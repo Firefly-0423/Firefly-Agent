@@ -25,6 +25,9 @@ export interface SideSnapshot extends SideChatKey {
   readonly phase: "idle" | "running" | "terminal" | "unavailable";
   readonly seq: number;
   readonly messages: readonly SideChatMessage[];
+  /** Main-issued one-use intent for a new turn; not a renderer-selected authority. */
+  readonly nextIntentId?: string;
+  readonly truncated?: true;
   readonly intentId?: string;
   readonly runId?: string;
   readonly assistantTurnId?: string;

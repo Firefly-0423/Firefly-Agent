@@ -1,0 +1,189 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IPC } from "../../../shared/ipc-channels";
+import type { SideAguiRunRequest } from "./agui-bridge";
+import type { SideSnapshot } from "../../../shared/side-chat";
+
+const profile = vi.hoisted(() => ({ root: "" }));
+vi.mock("electron", () => ({ app: { getPath: () => profile.root }, shell: { openPath: vi.fn() } }));
+beforeEach(() => { vi.resetModules(); profile.root = fs.mkdtempSync(join(tmpdir(), "side-ipc-contract-")); });
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(profile.root, { recursive: true, force: true }); });
+
+async function fixture() {
+  const store = await import("../sessions/chats-store"); store.initialize();
+  const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+  const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+  const { createIpcScope } = await import("../../base/ipc/ipc-scope");
+  const { registerSideChatIpc } = await import("./side-chat-ipc");
+  const primary = store.createSession({ mode: "code", modelProfileId: "saved-model", initialMessages: [
+    { id: "primary-u", role: "user", content: "PRIMARY_ONLY_SECRET", at: 1 },
+  ] });
+  const sent: any[] = [];
+  const sender = Object.assign(new EventEmitter(), { id: 8, mainFrame: {}, isDestroyed: () => false,
+    send: vi.fn((channel: string, event: any) => sent.push({ channel, event })) });
+  const other = Object.assign(new EventEmitter(), { id: 9, mainFrame: {}, isDestroyed: () => false, send: vi.fn() });
+  const caller = { sender: sender as never, senderFrame: sender.mainFrame as never };
+  const targets = createActiveChatTargetRegistry();
+  targets.setActive({ sender: sender as never, sessionId: primary.id, mode: "code", rendererTargetId: "foreground" });
+  const scope = {}, doc = new AbortController(), model = new AbortController();
+  const handlers = new Map<string, (...args: any[]) => any>();
+  const routes = createIpcScope({ handle: (channel, fn) => handlers.set(channel, fn), on() {}, removeHandler: channel => handlers.delete(channel), removeListener() {} });
+  const transcript = getConversationTranscriptStore(profile.root);
+  let holdAck = false, failAdmission = false;
+  const runs: { request: SideAguiRunRequest; runId: string; finishAck(): void }[] = [];
+  const ingress = { startSide: vi.fn(async (_invocation: unknown, _key: string, request: SideAguiRunRequest) => {
+    if (failAdmission) throw Error("PRIVATE_RAW_PROVIDER_ERROR");
+    const runId = "side-run-fixture-" + (runs.length + 1);
+    let finishAck!: () => void; const ack = new Promise<void>(resolve => { finishAck = resolve; });
+    runs.push({ request, runId, finishAck });
+    request.onPacket({ type: "RUN_STARTED", runId });
+    if (holdAck) await ack;
+    return { success: true, runId, mainOwnsTerminal: true };
+  }) };
+  const controller = registerSideChatIpc({
+    targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
+    getDocumentSignal: (_invocation: unknown, key: string) => key === "page-key" ? doc.signal : undefined,
+    readParent: (id: string) => id === primary.id ? { id, mode: "code", modelProfileId: "saved-model", scope, selectionRevision: 0 } : null,
+    acquireModelLease: () => ({ signal: model.signal, release() {} }), onParentAuthorityChanged: () => () => {},
+    ingress,
+  }, routes);
+  const invoke = (channel: string, payload: unknown, event = caller, pageKey = "page-key") =>
+    Promise.resolve().then(() => handlers.get(channel)!(event, pageKey, payload));
+  const open = () => invoke(IPC.SIDE_CHAT_OPEN, primary.id) as Promise<SideSnapshot>;
+  const keyOf = ({ sideId, generation }: SideSnapshot) => ({ sideId, generation });
+  const emit = (index: number, delta: string) => runs[index].request.onPacket({ type: "TEXT_MESSAGE_CONTENT", runId: runs[index].runId, delta });
+  const finish = async (index: number, status: "success" | "cancelled" | "runtime_error", text: string, saved = true) => {
+    const { request, runId } = runs[index];
+    const s = store.getSession(request.lease.sessionId)!;
+    if (saved) {
+      store.upsertMessage(s.id, { ...s.messages.at(-1)!, content: text });
+      await transcript.append(s.id, { id: request.userTurnId, kind: "user", turnId: request.userTurnId, revision: 1, payload: { text: s.messages.at(-2)!.content } });
+    }
+    request.onSettled({ runId, status, saved });
+  };
+  return { store, primary, caller, other, sender, sent, targets, doc, routes, transcript, runs, ingress, invoke, open, keyOf, emit, finish, controller,
+    holdAck: () => { holdAck = true; }, failAdmission: () => { failAdmission = true; } };
+}
+describe("Main-owned side chat IPC", () => {
+  it("uses host intent and turn identities, isolates text/snapshot, and deduplicates only the exact original send", async () => {
+    const f = await fixture();
+    try {
+      const opened = await f.open(), key = f.keyOf(opened);
+      expect(opened).toMatchObject({ phase: "idle", messages: [], nextIntentId: expect.any(String), seq: 0 });
+      expect(await f.open()).toEqual(opened);
+      await expect(f.invoke(IPC.SIDE_CHAT_OPEN, f.primary.id, { sender: f.other as never, senderFrame: f.other.mainFrame as never })).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      await expect(f.invoke(IPC.SIDE_CHAT_STATUS, key, f.caller, "old-page")).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      await expect(f.invoke(IPC.SIDE_CHAT_SEND, { ...key, intentId: "forged", text: "FORGED" })).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      const intent = { ...key, intentId: opened.nextIntentId!, text: "SIDE_QUESTION" };
+      await expect(f.invoke(IPC.SIDE_CHAT_SEND, { ...intent, history: [{ role: "user", content: "PRIMARY_COPY" }] })).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      await expect(f.invoke(IPC.SIDE_CHAT_SEND, { ...intent, text: "你".repeat(6000) })).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      expect(f.ingress.startSide).not.toHaveBeenCalled();
+      f.holdAck();
+      const pending = f.invoke(IPC.SIDE_CHAT_SEND, intent);
+      await vi.waitFor(() => expect(f.runs).toHaveLength(1));
+      const duplicate = f.invoke(IPC.SIDE_CHAT_SEND, intent);
+      await expect(f.invoke(IPC.SIDE_CHAT_SEND, { ...intent, text: "different" })).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      const { request, runId, finishAck } = f.runs[0];
+      expect(request.lease.sessionId).not.toBe(f.primary.id);
+      expect(f.store.listSessions().map(row => row.id)).toEqual([f.primary.id]);
+      expect(fs.existsSync(join(profile.root, "firefly-chats", "sessions", request.lease.sessionId + ".json"))).toBe(false);
+      request.onPacket({ type: "REASONING_MESSAGE_CONTENT", runId, delta: "HIDDEN_REASONING" });
+      request.onPacket({ type: "TEXT_MESSAGE_CONTENT", runId: "side-run-wrong", delta: "WRONG_RUN" });
+      f.emit(0, "SIDE_ANSWER");
+      const during = await f.invoke(IPC.SIDE_CHAT_STATUS, key) as SideSnapshot;
+      expect(during.messages.map(row => row.text)).toEqual(["SIDE_QUESTION", "SIDE_ANSWER"]);
+      expect(during.nextIntentId).toBeUndefined();
+      expect(JSON.stringify([during, f.sent])).not.toContain(request.lease.sessionId);
+      expect(JSON.stringify([during, f.sent])).not.toContain("PRIMARY_ONLY_SECRET");
+      expect(JSON.stringify([during, f.sent])).not.toContain("HIDDEN_REASONING");
+      expect(JSON.stringify([during, f.sent])).not.toContain("WRONG_RUN");
+      finishAck(); const result = await pending; expect(await duplicate).toEqual(result);
+      expect(result).toMatchObject({ ...key, intentId: intent.intentId, runId, assistantTurnId: request.assistantTurnId });
+      expect(f.ingress.startSide).toHaveBeenCalledTimes(1);
+      expect(await f.invoke(IPC.SIDE_CHAT_CANCEL, { ...key, intentId: intent.intentId, runId: "side-run-fake" })).toEqual({ ok: false });
+      expect(request.signal.aborted).toBe(false);
+      await f.finish(0, "success", "SIDE_ANSWER");
+      const finished = await f.invoke(IPC.SIDE_CHAT_STATUS, key) as SideSnapshot;
+      expect(finished).toMatchObject({ phase: "terminal", terminal: "success", nextIntentId: expect.any(String) });
+      expect(finished.nextIntentId).not.toBe(intent.intentId);
+      const eventSeq = f.sent.map(row => row.event.seq);
+      expect(eventSeq).toEqual([...new Set(eventSeq)].sort((a, b) => a - b));
+      expect(await f.invoke(IPC.SIDE_CHAT_SEND, intent)).toEqual(result);
+      expect(f.ingress.startSide).toHaveBeenCalledTimes(1);
+      expect(await f.invoke(IPC.SIDE_CHAT_CLOSE, key)).toEqual({ ok: true });
+      expect(f.store.getSession(request.lease.sessionId)).toBeNull();
+      expect((await f.transcript.read(request.lease.sessionId)).entries).toHaveLength(0);
+      expect(f.store.getSession(f.primary.id)?.messages[0].content).toBe("PRIMARY_ONLY_SECRET");
+    } finally { f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
+
+  it("revokes before late ACK, rejects re-open during real settlement, then permits a fresh generation only", async () => {
+    const f = await fixture();
+    try {
+      const opened = await f.open(), key = f.keyOf(opened);
+      f.holdAck();
+      const pending = f.invoke(IPC.SIDE_CHAT_SEND, { ...key, intentId: opened.nextIntentId!, text: "FIRST_SIDE" });
+      const pendingResult = expect(pending).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      await vi.waitFor(() => expect(f.runs).toHaveLength(1));
+      const { request, finishAck } = f.runs[0];
+      const closing = f.invoke(IPC.SIDE_CHAT_CLOSE, key);
+      await vi.waitFor(() => expect(request.signal.aborted).toBe(true));
+      const sent = f.sent.length;
+      f.emit(0, "LATE_SIDE_DATA");
+      expect(f.sent).toHaveLength(sent);
+      await expect(f.open()).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      await expect(f.invoke(IPC.SIDE_CHAT_STATUS, key)).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      expect(f.store.getSession(request.lease.sessionId)).not.toBeNull();
+      finishAck(); await pendingResult;
+      await f.finish(0, "cancelled", "");
+      expect(await closing).toEqual({ ok: true });
+      expect(f.store.getSession(request.lease.sessionId)).toBeNull();
+      expect((await f.transcript.read(request.lease.sessionId)).entries).toHaveLength(0);
+      const reopened = await f.open();
+      expect(reopened.sideId).not.toBe(opened.sideId);
+      expect(reopened.generation).toBeGreaterThan(opened.generation);
+      expect(reopened.messages).toEqual([]);
+      expect(await f.invoke(IPC.SIDE_CHAT_CLOSE, key)).toEqual({ ok: false });
+      await f.invoke(IPC.SIDE_CHAT_CLOSE, f.keyOf(reopened));
+    } finally { f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
+
+  it("cuts a large Unicode delta at an explicit byte boundary and stops only that side run", async () => {
+    const f = await fixture();
+    try {
+      const opened = await f.open(), key = f.keyOf(opened);
+      await f.invoke(IPC.SIDE_CHAT_SEND, { ...key, intentId: opened.nextIntentId!, text: "short" });
+      f.emit(0, "你".repeat(8000));
+      const s = await f.invoke(IPC.SIDE_CHAT_STATUS, key) as SideSnapshot;
+      expect(s.truncated).toBe(true);
+      expect(Buffer.byteLength(s.messages.at(-1)!.text)).toBeLessThanOrEqual(16 * 1024);
+      expect(s.messages.at(-1)!.text).not.toContain("\ufffd");
+      expect(f.runs[0].request.signal.aborted).toBe(true);
+      await f.finish(0, "cancelled", s.messages.at(-1)!.text);
+      const terminal = await f.invoke(IPC.SIDE_CHAT_STATUS, key) as SideSnapshot;
+      expect(terminal.nextIntentId).toBeUndefined();
+      expect(terminal.safeCode).toBe("SIDE_CHAT_OUTPUT_LIMIT");
+      await f.invoke(IPC.SIDE_CHAT_CLOSE, key);
+    } finally { f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
+
+  it("sanitizes admission failure and never replays a failed intent", async () => {
+    const f = await fixture();
+    try {
+      const opened = await f.open(), key = f.keyOf(opened);
+      const intent = { ...key, intentId: opened.nextIntentId!, text: "side request" };
+      f.failAdmission();
+      await expect(f.invoke(IPC.SIDE_CHAT_SEND, intent)).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      const s = await f.invoke(IPC.SIDE_CHAT_STATUS, key) as SideSnapshot;
+      expect(s).toMatchObject({ phase: "unavailable", terminal: "runtime_error", safeCode: "SIDE_CHAT_UNAVAILABLE" });
+      expect(JSON.stringify(s)).not.toContain("PRIVATE_RAW_PROVIDER_ERROR");
+      expect(s.nextIntentId).toBeUndefined();
+      await expect(f.invoke(IPC.SIDE_CHAT_SEND, intent)).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      expect(f.ingress.startSide).toHaveBeenCalledTimes(1);
+      await f.invoke(IPC.SIDE_CHAT_CLOSE, key);
+    } finally { f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
+});

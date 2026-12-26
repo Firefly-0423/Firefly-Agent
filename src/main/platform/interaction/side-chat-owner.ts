@@ -213,12 +213,14 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
       return Promise.resolve(false);
     },
     refresh,
-    dispose(): void {
-      if (disposed) return;
-      disposed = true;
-      if (live) void retire(live);
-      stopParentChanges();
-      stopDeleted();
+    dispose(): Promise<boolean> {
+      if (!disposed) {
+        disposed = true;
+        if (live) void retire(live);
+        stopParentChanges();
+        stopDeleted();
+      }
+      return closing?.retirement ?? Promise.resolve(!cleanupFailed);
     },
   });
 }
