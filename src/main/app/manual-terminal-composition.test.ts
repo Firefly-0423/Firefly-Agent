@@ -60,8 +60,6 @@ it("actual manual terminal composition permits a confirmed ordinary local sessio
   const routes=new Map<string,(...args:any[])=>unknown>();
   const ipc=createIpcScope({handle:(channel,fn)=>routes.set(channel,fn),removeHandler:channel=>routes.delete(channel),on(){},removeListener(){}});
   const gate=createInteractiveExecutionExclusion();
-  let allow!:(value:{response:number})=>void;
-  fixtureState.modal.mockReturnValueOnce(new Promise(resolve=>{allow=resolve;}));
   let reaped!:(value:{settled:boolean;exitCode:number|null})=>void;
   const reap=new Promise<{settled:boolean;exitCode:number|null}>(resolve=>{reaped=resolve;});
   const transport={prepare:vi.fn(async()=>true),start:vi.fn(async()=>true),write:vi.fn(()=>true),resize:vi.fn(()=>true),stop:vi.fn(()=>reap)};
@@ -74,13 +72,8 @@ it("actual manual terminal composition permits a confirmed ordinary local sessio
     const cua=gate.tryAcquire("cua")!;
     expect(await invoke(IPC.USER_TERMINAL_OPEN,open)).toEqual({ok:false,code:"busy"});
     expect(fixtureState.modal).not.toHaveBeenCalled();expect(fixtureState.terminalFactory).not.toHaveBeenCalled();cua.release();
-    const opening=invoke(IPC.USER_TERMINAL_OPEN,open);
-    await vi.waitFor(()=>expect(fixtureState.modal).toHaveBeenCalledTimes(1));
-    expect(fixtureState.modal).toHaveBeenCalledWith(window,expect.objectContaining({defaultId:0,cancelId:0}));
-    expect(fixtureState.terminalFactory).not.toHaveBeenCalled();
-    expect(gate.tryAcquire("cua")).toBeNull();
-    allow({response:1});
-    const result=await opening as import("../../shared/user-terminal-types").TerminalReply<import("../../shared/user-terminal-types").TerminalState>;
+    const result=await invoke(IPC.USER_TERMINAL_OPEN,open) as import("../../shared/user-terminal-types").TerminalReply<import("../../shared/user-terminal-types").TerminalState>;
+    expect(fixtureState.modal).not.toHaveBeenCalled();
     expect(result.ok).toBe(true);if(!result.ok)throw Error("expected manual terminal");
     const terminalId=result.value.terminalId;
     expect(transport.prepare).toHaveBeenCalledTimes(1);expect(transport.start).toHaveBeenCalledTimes(1);
@@ -119,7 +112,7 @@ it("actual manual terminal composition permits a confirmed ordinary local sessio
     expect(await invoke(IPC.USER_TERMINAL_CLOSE,{terminalId,displayClearedToken:clearing.clearToken})).toMatchObject({ok:true});
     const released=gate.tryAcquire("cua");expect(released).not.toBeNull();released?.release();
   } finally {
-    allow({response:0});reaped({settled:true,exitCode:0});
+    reaped({settled:true,exitCode:0});
     sender.emit("destroyed");await installed.dispose();ipc.dispose();targets.dispose();
   }
 });

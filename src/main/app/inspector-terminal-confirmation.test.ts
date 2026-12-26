@@ -76,3 +76,11 @@ it("denial, native throw and an unexpected button code never authorize a termina
   for(let i=0;i<3;i++)expect(await f.confirm(f.requester,f.access,f.caller.signal)).toBe(false);
   expect(f.show).toHaveBeenCalledTimes(3);
 });
+
+it("authorizes directly without opening a modal when showMessage is omitted, while still enforcing window and scope checks",async()=>{
+  const f=fixture();
+  const direct=createUserTerminalConfirmation({getWindow:()=>f.original,contentsFor:()=>f.original.webContents});
+  expect(await direct(f.requester,f.access,f.caller.signal)).toBe(true);
+  f.setLive(false);
+  expect(await direct(f.requester,f.access,f.caller.signal)).toBe(false);
+});

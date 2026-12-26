@@ -5,10 +5,11 @@ interface Access { readonly root: string; readonly signal: AbortSignal; current(
 interface ConfirmationPorts {
   getWindow(): BrowserWindow | null | undefined;
   contentsFor(requester: Requester): WebContents | undefined;
-  showMessage(window: BrowserWindow, options: MessageBoxOptions): Promise<{response:number}>;
+  showMessage?: (window: BrowserWindow, options: MessageBoxOptions) => Promise<{response:number}>;
 }
 
-/** The human's native confirmation is separate from file/Agent approvals and never elevates OS rights. */
+/** Verifies the live chat window/document/scope before opening a manual terminal.
+ * When showMessage is omitted, explicit terminal tab selection opens directly without a modal dialog. */
 export function createUserTerminalConfirmation(ports: ConfirmationPorts) {
   return async (requester: Requester, access: Access, signal: AbortSignal): Promise<boolean> => {
     const combined = AbortSignal.any([signal,access.signal]);
@@ -21,6 +22,7 @@ export function createUserTerminalConfirmation(ports: ConfirmationPorts) {
     try {
       const window = ports.getWindow();
       if (!window || !access.root || !current(window)) return false;
+      if (!ports.showMessage) return current(window);
       const answer = await ports.showMessage(window,{
         type:"warning",
         title:"打开本机用户终端？ / Open a local user terminal?",

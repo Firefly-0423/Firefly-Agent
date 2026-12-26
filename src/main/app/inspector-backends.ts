@@ -1,4 +1,4 @@
-import { app, dialog, type BrowserWindow } from "electron";
+import { app, type BrowserWindow } from "electron";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDev } from "../base/identity/env";
@@ -97,7 +97,6 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
     tryAcquireExclusive: options.tryAcquireTerminalExclusion,
     confirmUser: createUserTerminalConfirmation({
       getWindow: options.getChatWindow, contentsFor: authority.terminalContentsFor,
-      showMessage: (window, request) => dialog.showMessageBox(window, request),
     }),
     createTransport: createWindowsTerminalTransportFactory({
       isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesDirectory: process.resourcesPath,
