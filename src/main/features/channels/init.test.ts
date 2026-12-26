@@ -428,3 +428,46 @@ it("publishes only configured state when inbound initialization and explicit cle
   expect(send).toHaveBeenLastCalledWith(IPC.CHANNELS_STATUS_CHANGED, expect.objectContaining({ inboundSharedSecret: { phase: "unconfigured" } }));
   for (const [, payload] of send.mock.calls) expect(JSON.stringify(payload)).not.toContain("sharedSecret");
 });
+
+it("rejects a known authentic private side at CHANNELS_CONTEXT_BIND before session read or persistent binding", async () => {
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+  const { EventEmitter } = await import("node:events");
+  const { ChannelConversationBindingStore } = await vi.importActual<typeof import("./conversation-binding-store")>("./conversation-binding-store");
+  const { bindContextConversation } = await vi.importActual<typeof import("./conversation-binding-api")>("./conversation-binding-api");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "side-channel-binding-contract-"));
+  const filename = path.join(directory, "bindings.json"), store = new ChannelConversationBindingStore(filename);
+  store.observe({ sessionId: "external-chat", channel: "qq", chatId: "synthetic-channel", chatType: "private", lastAt: 1 });
+  const original = fs.readFileSync(filename);
+  await setup();
+  mocks.bind.mockImplementation((_existingStore, payload, exists) => bindContextConversation(store, payload, exists));
+  const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+  const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+  const { getSession } = await import("../sessions/chats-store");
+  const sender = Object.assign(new EventEmitter(), { id: 10, mainFrame: {}, isDestroyed: () => false });
+  const caller = { sender: sender as never, senderFrame: sender.mainFrame as never };
+  const targets = createActiveChatTargetRegistry();
+  targets.setActive({ sender: sender as never, sessionId: "session-1", mode: "chat", rendererTargetId: "foreground" });
+  const scope = {}, document = new AbortController(), model = new AbortController();
+  const owner = createSideChatOwner({
+    targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
+    getDocumentSignal: (_caller, key) => key === "page-key" ? document.signal : undefined,
+    readParent: () => ({ id: "session-1", mode: "chat", modelProfileId: "saved-model", scope, selectionRevision: 0 }),
+    createTemporary: modelProfileId => ({ id: "known-private-channel-side", mode: "chat", temporary: true, modelProfileId }),
+    acquireModelLease: () => ({ signal: model.signal, release() {} }), onRevoked() {}, onParentAuthorityChanged: () => () => {},
+  });
+  try {
+    const side = owner.open(caller, "session-1", "page-key");
+    expect(handler(IPC.CHANNELS_CONTEXT_BIND)(trustedSettingsEvent(), { sessionId: "external-chat", conversationId: side.sessionId }))
+      .toMatchObject({ ok: false });
+    expect(getSession).not.toHaveBeenCalled();
+    expect(fs.readFileSync(filename)).toEqual(original);
+    expect(store.resolve("external-chat")).toBeNull();
+    expect(handler(IPC.CHANNELS_CONTEXT_BIND)(trustedSettingsEvent(), { sessionId: "external-chat", conversationId: "session-1" }))
+      .toEqual({ ok: true });
+    expect(getSession).toHaveBeenCalledExactlyOnceWith("session-1");
+    expect(new ChannelConversationBindingStore(filename).resolve("external-chat")).toBe("session-1");
+  } finally {
+    await owner.dispose(); targets.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -1,61 +1,39 @@
-// SideChatPanel — 右侧「侧边聊天」面板前端壳体。
-// 为 Codex 后端留好清晰的 SideChatBridge 接口：接上 window.sideChat 后即可独立进行支线问答而不污染主任务上下文。
+// User-designed sidebar: host-owned private F0 conversation and streaming lifecycle.
 
-import { useState } from "react";
-import { ArrowUp, MessageSquarePlus, RotateCcw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowUp, MessageSquarePlus, RotateCcw, Square } from "lucide-react";
 import { useTranslation } from "../../../i18n";
+import type { SideChatApi } from "../../../../../shared/side-chat";
+import { useSideChat } from "./useSideChat";
 import "./SideChatPanel.css";
 
-export interface SideChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
+function sideChatBridge(): SideChatApi | undefined {
+  return typeof window === "undefined" ? undefined : (window as Window & { sideChat?: SideChatApi }).sideChat;
 }
-
-/** Contract for Codex backend implementation (preload: window.sideChat). */
-export interface SideChatBridge {
-  send?: (input: { parentSessionId?: string; prompt: string; history: readonly SideChatMessage[] }) => Promise<{ reply: string }>;
-}
-
-function sideChatBridge(): SideChatBridge | undefined {
-  return (window as typeof window & { sideChat?: SideChatBridge }).sideChat;
-}
-
 export interface SideChatPanelProps {
   sessionId?: string;
 }
-
 export function SideChatPanel({ sessionId }: SideChatPanelProps) {
   const { t } = useTranslation();
-  const [messages, setMessages] = useState<SideChatMessage[]>([]);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-
+  const [draftState, setDraftState] = useState({ sessionId, text: "" });
+  const draft = draftState.sessionId === sessionId ? draftState.text : "";
+  const setDraft = (text: string) => setDraftState({ sessionId, text });
   const bridge = sideChatBridge();
-  const connected = Boolean(bridge?.send);
-
-  const handleSend = async () => {
-    const text = draft.trim();
-    if (!text || sending) return;
-    if (!bridge?.send) {
-      setNotice(t("sideChat.backendPending"));
-      return;
-    }
-    const userMsg: SideChatMessage = { id: `u-${Date.now()}`, role: "user", content: text };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    setDraft("");
-    setNotice(null);
-    setSending(true);
-    try {
-      const result = await bridge.send({ parentSessionId: sessionId, prompt: text, history: nextHistory });
-      setMessages(curr => [...curr, { id: `a-${Date.now()}`, role: "assistant", content: result.reply }]);
-    } catch {
-      setNotice(t("sideChat.sendFailed"));
-    } finally {
-      setSending(false);
-    }
+  const { view, send, cancel, clear } = useSideChat(sessionId, bridge);
+  useEffect(() => setDraftState({ sessionId, text: "" }), [sessionId]);
+  const snapshot = view.snapshot;
+  const messages = snapshot?.messages ?? [];
+  const connected = view.connection === "ready";
+  const sending = Boolean(view.pendingIntent || snapshot?.phase === "running");
+  const canSend = connected && !!snapshot?.nextIntentId && !sending && !!draft.trim();
+  const notice = view.connection === "closing" ? t("sideChat.closing")
+    : view.notice ? t(view.notice)
+    : snapshot?.truncated || snapshot?.safeCode === "SIDE_CHAT_OUTPUT_LIMIT" ? t("sideChat.limitReached")
+    : snapshot?.safeCode ? t("sideChat.sendFailed")
+    : connected && !sending && snapshot?.phase === "terminal" && !snapshot.nextIntentId ? t("sideChat.limitReached")
+    : view.connection === "unavailable" && !!bridge ? t("sideChat.unavailable") : null;
+  const handleSend = () => {
+    if (canSend && send(draft.trim())) setDraft("");
   };
 
   return (
@@ -63,13 +41,13 @@ export function SideChatPanel({ sessionId }: SideChatPanelProps) {
       <header className="ff-side-chat__head">
         <span className="ff-side-chat__title">{t("sideChat.tab")}</span>
         <span className="ff-side-chat__sub">{t("sideChat.subtitle")}</span>
-        {messages.length > 0 && (
+        {(messages.length > 0 || connected && snapshot?.phase === "unavailable") && (
           <button
             type="button"
             className="ff-side-chat__clear"
             aria-label={t("sideChat.clear")}
             title={t("sideChat.clear")}
-            onClick={() => { setMessages([]); setNotice(null); }}
+            onClick={() => { setDraft(""); clear(); }}
           >
             <RotateCcw size={13} aria-hidden="true" />
           </button>
@@ -84,14 +62,14 @@ export function SideChatPanel({ sessionId }: SideChatPanelProps) {
             </span>
             <p className="ff-side-chat__empty-title">{t("sideChat.emptyTitle")}</p>
             <p className="ff-side-chat__empty-hint">
-              {connected ? t("sideChat.emptyHint") : t("sideChat.backendPending")}
+              {connected ? t("sideChat.emptyHint") : view.connection === "connecting" ? t("sideChat.connecting") : t("sideChat.backendPending")}
             </p>
           </div>
         ) : (
           <div className="ff-side-chat__list">
             {messages.map(msg => (
               <div key={msg.id} className={`ff-side-chat__msg is-${msg.role}`}>
-                <div className="ff-side-chat__bubble">{msg.content}</div>
+                <div className="ff-side-chat__bubble">{msg.text}</div>
               </div>
             ))}
           </div>
@@ -117,15 +95,17 @@ export function SideChatPanel({ sessionId }: SideChatPanelProps) {
             }
           }}
         />
-        <button
-          type="submit"
-          className="ff-side-chat__send"
-          disabled={!draft.trim() || sending}
-          aria-label={t("sideChat.send")}
-          title={t("sideChat.send")}
-        >
-          <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" />
-        </button>
+        {sending ? (
+          <button type="button" className="ff-side-chat__send" disabled={view.stopping}
+            aria-label={t("sideChat.stop")} title={t("sideChat.stop")} onClick={cancel}>
+            <Square size={13} fill="currentColor" aria-hidden="true" />
+          </button>
+        ) : (
+          <button type="submit" className="ff-side-chat__send" disabled={!canSend}
+            aria-label={t("sideChat.send")} title={t("sideChat.send")}>
+            <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" />
+          </button>
+        )}
       </form>
     </div>
   );

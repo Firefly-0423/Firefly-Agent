@@ -25,7 +25,8 @@ import { emitStop, type RunLifecycleHooks } from "../loop/lifecycle-hooks";
 import { createLive2dWorkRunTracker } from "./live2d-work-signal";
 import { recordMessage, recordPluginCall } from "../../base/storage/token-usage-store";
 import { runWithUsageAttribution, usageFeatureForMode } from "../../base/storage/usage-attribution";
-import { withSpan } from "../../base/telemetry";
+import { withSpan, withTelemetrySuppressed } from "../../base/telemetry";
+import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 
 export type SkillRouteInfo = {
   defaultExecutionMode?: "direct" | "plan";
@@ -42,6 +43,8 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  /** Main-only private F0 admission. A structured clone cannot represent the original lease. */
+  privateSide?: SideChatLease;
   prepareRunEvidence?:import("../memory-runtime/run-evidence-source").PrepareRunEvidence;
   /** Host-only soft compaction override, never a physical provider cap. */
   targetCompactWindowTokens?: number;
@@ -190,9 +193,21 @@ export class FireflyAgent extends AbstractAgent {
   protected _runOptions?: FireflyRunOptions;
 
   runWithEvents(options: FireflyRunOptions): Observable<BaseEvent> {
+    const side = options.privateSide;
+    if ((side !== undefined || isPrivateSideSession(options.conversationId)) &&
+        (!isLiveSideChatLease(side) || options.conversationId !== side.sessionId
+          || options.conversationMode !== "chat" || options.executionMode !== "chat"
+          || !options.runId?.startsWith("side-run-") || !options.openMemoryRun || !options.transcriptSink
+          || options.memoryRun || options.controlledResponses || options.backgroundMemory || options.workspaceAuthority
+          || options.resolvedWorkspaceRoot || options.prepareRunEvidence || options.imageCaptionFallback
+          || options.socialContext || options.collectTurnPluginContext || options.localRetrieval
+          || !Array.isArray(options.tools) || options.tools.length || options.allowedBuiltinToolIds?.size))
+      return new Observable<BaseEvent>(observer => observer.error(Error("SIDE_CHAT_UNAVAILABLE")));
     const thread = this.threadId;
     const run = options.runId ?? createRunId();
-    const current: FireflyRunOptions = { ...options, runId: run, executionLedger: options.executionLedger ?? ledgers.forScope(run) };
+    const current: FireflyRunOptions = { ...options, runId: run,
+      ...(side ? { signal: options.signal ? AbortSignal.any([options.signal, side.signal]) : side.signal }
+        : { executionLedger: options.executionLedger ?? ledgers.forScope(run) }) };
     const conversation = current.conversationId ?? "default";
     const cancellation = new AbortController();
     const work = createLive2dWorkRunTracker();
@@ -212,7 +227,9 @@ export class FireflyAgent extends AbstractAgent {
         ?? (conversation.startsWith("plugin:") ? conversation.slice("plugin:".length) : undefined);
       if (plugin) recordPluginCall(plugin);
       const mode = resolveExecutionMode(options.executionMode);
-      void runWithUsageAttribution(plugin ? { feature: "plugin", pluginId: plugin }
+      // Aggregate actual token usage under Chat, but never create a public side-session identity.
+      const perform = () => runWithUsageAttribution(side ? { feature: "chat", primitive: "orchestrator" }
+        : plugin ? { feature: "plugin", pluginId: plugin }
         : { feature: usageFeatureForMode(current.conversationMode ?? options.executionMode), sessionId: current.conversationId, primitive: "orchestrator" }, () =>
         withSpan({
           kind: "session",
@@ -266,6 +283,7 @@ export class FireflyAgent extends AbstractAgent {
               settings: options.settings, adapter: vendor, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
               runtimeContext: options.soulRuntimeContext ?? "", timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
               runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
+              ...(side ? { strictTextOnly: true as const } : {}),
               onEvent: notify, signal: cancellation.signal, mode: options.conversationMode, transcriptSink: current.transcriptSink, memoryRun: current.memoryRun,
             }));
           } else {
@@ -292,7 +310,8 @@ export class FireflyAgent extends AbstractAgent {
           const hasResults = (execution?.successfulTools.length ?? 0) > 0;
           const phase = execution?.phase ?? "unknown";
           const diagnostic = classifyRunError(failure, firstAbort, run, conversation, phase, hasResults);
-          console.error("[FireflyAgent]", `run 失败 [${diagnostic.source}]:`, diagnostic.diagnostics);
+          if (side) console.error("[FireflyAgent] private side failed", { code: publicRunFailure(failure).code });
+          else console.error("[FireflyAgent]", `run 失败 [${diagnostic.source}]:`, diagnostic.diagnostics);
           if (diagnostic.source === "user_cancelled") {
             stopStatus = "cancelled";
             try { await current.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: null }); }
@@ -335,6 +354,7 @@ export class FireflyAgent extends AbstractAgent {
           }
         }
       })));
+      void (side ? withTelemetrySuppressed(perform) : perform());
       return () => { unsubscribed = true; detach(); if (!settled && !cancellation.signal.aborted) markAbort("upstream_cleanup"); };
     });
   }

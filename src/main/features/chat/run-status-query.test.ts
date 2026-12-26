@@ -38,3 +38,35 @@ describe("trusted batch run status query", () => {
     expect(f.context.getSession).not.toHaveBeenCalled();
   });
 });
+
+it("a known private side ID is unavailable to ordinary run-status even if supplied as active target", async () => {
+  const f = fixture();
+  const { EventEmitter } = await import("node:events");
+  const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+  const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+  const sender = Object.assign(new EventEmitter(), f.event.sender);
+  f.event.sender = sender;
+  f.context.window.webContents = sender;
+  const targets = createActiveChatTargetRegistry();
+  targets.setActive({ sender: sender as never, sessionId: "parent", mode: "chat", rendererTargetId: "trusted" });
+  const scope = {}, document = new AbortController();
+  const owner = createSideChatOwner({
+    getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
+    targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
+    readParent: () => ({ id: "parent", mode: "chat", modelProfileId: "saved", scope, selectionRevision: 0 }),
+    createTemporary: modelProfileId => ({ id: "private-side-status-fixture", mode: "chat", temporary: true, modelProfileId }),
+    acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+    onRevoked() {}, onParentAuthorityChanged: () => () => {},
+  });
+  try {
+    const side = owner.open(f.event as never, "parent", "test-page-key");
+    f.context.target.sessionId = side.sessionId;
+    f.context.getSession.mockReturnValue({ id: side.sessionId, mode: "chat" });
+    f.context.getStatus.mockReturnValue({ ...status, sessionId: side.sessionId } as typeof status);
+    expect(queryRunStatus(f.event as never, { ...request, sessionId: side.sessionId }, f.context as never)).toEqual(
+      request.candidates.map(c => ({ assistantTurnId: c.assistantTurnId, phase: "unavailable" })),
+    );
+    expect(f.context.getSession).not.toHaveBeenCalled();
+    expect(f.context.getStatus).not.toHaveBeenCalled();
+  } finally { owner.dispose(); targets.dispose(); }
+});

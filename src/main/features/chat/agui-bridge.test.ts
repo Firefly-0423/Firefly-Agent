@@ -114,9 +114,9 @@ async function bridge(options: {
             return message?.runSnapshot?.status === "terminal" ? { phase: "finished", runId: message.runSnapshot.runId, message } : undefined;
         });
     }
-    module.registerAgUiIpc(build, effects, () => options.taskRevisionMode ? { webContents: sender as never, isDestroyed: () => false } : null, undefined, undefined, options.pendingTurns, options.memory, options.ttsAutoRead);
+    const ingress=module.registerAgUiIpc(build, effects, () => options.taskRevisionMode ? { webContents: sender as never, isDestroyed: () => false } : null, undefined, undefined, options.pendingTurns, options.memory, options.ttsAutoRead);
     const run = (id = "conversation", patch: any = {}) => wire.handlers.get(IPC.AGUI_RUN)({ sender, senderFrame: sender.mainFrame }, { messages: [{ role: "user", content: question }], sessionId: id, ...patch });
-    return { module, build, effects, sent, sender, run, cancel: (id?: string) => wire.handlers.get(IPC.AGUI_CANCEL)({}, id), adjust: (payload: any) => wire.handlers.get(IPC.CHATS_PENDING_ADJUST)({ sender }, payload), idle: async () => vi.waitFor(() => expect(module.hasActiveConversationRun()).toEqual(false)) };
+    return { module, ingress, build, effects, sent, sender, run, cancel: (id?: string) => wire.handlers.get(IPC.AGUI_CANCEL)({}, id), adjust: (payload: any) => wire.handlers.get(IPC.CHATS_PENDING_ADJUST)({ sender }, payload), idle: async () => vi.waitFor(() => expect(module.hasActiveConversationRun()).toEqual(false)) };
 }
 function running(cooperative = false) { wire.omitTerminal = true; wire.keepOpen = true; wire.finishOnAbort = cooperative; }
 const agentOptions = () => wire.run.mock.calls.at(-1)![0];
@@ -1408,5 +1408,125 @@ describe("desktop Work / Code last-turn editing", () => {
         const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
         expect((await getConversationTranscriptStore(wire.root).read(before.id)).entries).toStrictEqual([]);
         expect(wire.sessions.get(before.id).messages).toStrictEqual(before.messages);
+    });
+});
+
+it("ordinary AGUI cannot dispatch a known private side session or inspect its pending queue", async () => {
+    const f = await bridge({ taskRevisionMode: "code" });
+    const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
+    const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+    const scope = {}, document = new AbortController();
+    session("conversation", "code");
+    const owner = createSideChatOwner({
+        getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
+        targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+        readParent: () => ({ id: "conversation", mode: "code", modelProfileId: "saved-model", scope, selectionRevision: 0 }),
+        createTemporary: modelProfileId => {
+            const created = session("private-side-agui-fixture", "chat");
+            created.modelProfileId = modelProfileId;
+            created.temporary = true;
+            return created;
+        },
+        acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+        onRevoked() {}, onParentAuthorityChanged: () => () => {},
+    });
+    try {
+        const lease = owner.open({ sender: f.sender as never, senderFrame: f.sender.mainFrame as never }, "conversation", "test-page-key");
+        await expect(f.run(lease.sessionId)).rejects.toThrow(`AGUI_RUN 会话不存在: ${lease.sessionId}`);
+        expect(f.adjust({ sessionId: lease.sessionId, messageId: "pending" }))
+            .toEqual({ ok: false, error: "session-not-found" });
+        expect(f.build).not.toHaveBeenCalled();
+        expect(wire.run).not.toHaveBeenCalled();
+        expect(f.sent).toEqual([]);
+        expect(f.module.hasActiveConversationRun()).toBe(false);
+        expect(targets.getActive()).toMatchObject({ sessionId: "conversation", mode: "code" });
+        expect(lease.current()).toBe(true);
+    } finally { owner.dispose(); targets.dispose(); }
+});
+
+describe("private side admitted AGUI", () => {
+    it("routes independently via existing guarded AGUI, rejects forged owner, and cannot be stopped by primary cancel-all", async () => {
+        wire.keepOpen = true; wire.omitTerminal = true; wire.finishOnAbort = true;
+        const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+        const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+        const fakeMainGrant = new AbortController();
+        const authorizedSide = vi.fn((lease: any) => ({ signal: lease.signal, release: vi.fn() }));
+        const memory = { authorizeRun: vi.fn(() => ({ signal: fakeMainGrant.signal, release: vi.fn() })),
+            authorizeSideRun: authorizedSide, afterTranscript: vi.fn(), usesCanonicalUserContent: true, onTurnSucceeded: vi.fn() };
+        const build = vi.fn(async (input: any, context?: any) => context?.sideChat
+            ? { ...built({ resolvedWorkspaceRoot: undefined, privateSide: context.sideChat, tools: [],
+                capabilities: { mode: "chat", tools: [], skills: [], toolIds: new Set(), skillIds: new Set() },
+                openMemoryRun: async () => { throw new Error("synthetic runner owns execution"); } }, "SIDE_RUNTIME_ONLY"),
+                boundRunWorkspace: undefined }
+            : built());
+        const f = await bridge({ taskRevisionMode: "code", memory, build });
+        const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
+        const parent = session("conversation", "code", [user("parent-u", "PRIMARY_RUNTIME_ONLY"), { ...answer("parent-a", ""), answersUserMessageId: "parent-u" }]);
+        const doc = new AbortController(), scope = {};
+        const owner = createSideChatOwner({
+            targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+            getDocumentSignal: (_caller, key) => key === "page-key" ? doc.signal : undefined,
+            readParent: () => ({ id: parent.id, mode: "code", modelProfileId: "saved-side", scope, selectionRevision: 0 }),
+            createTemporary: modelProfileId => {
+                const s = session("side-agui-own-run-fixture", "chat", [user("side-u", "SIDE_RUNTIME_ONLY"), { ...answer("side-a", ""), answersUserMessageId: "side-u" }]);
+                s.modelProfileId = modelProfileId; s.temporary = true; ephemeralConversations.mark(s.id); return s;
+            },
+            acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+            onRevoked() {}, onParentAuthorityChanged: () => () => {},
+        });
+        const caller = { sender: f.sender as never, senderFrame: f.sender.mainFrame as never };
+        const packets: any[] = [], completed = vi.fn(), cancel = new AbortController();
+        try {
+            const primary = await f.run("conversation", { userTurnId: "parent-u", assistantTurnId: "parent-a", messages: [{ role: "user", content: "PRIMARY_RUNTIME_ONLY" }] });
+            const lease = owner.open(caller, "conversation", "page-key");
+            const request = { lease, userTurnId: "side-u", assistantTurnId: "side-a", signal: cancel.signal,
+                onPacket: (packet: any) => packets.push(packet), onSettled: completed };
+            await expect(f.ingress.startSide(caller, "page-key", { ...request, lease: { ...lease, current: () => true } }))
+                .rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+            const side = await f.ingress.startSide(caller, "page-key", request);
+            expect(side.success).toBe(true);
+            expect(side.runId).not.toBe(primary.runId);
+            expect(authorizedSide).toHaveBeenCalledExactlyOnceWith(lease);
+            expect(memory.authorizeRun).toHaveBeenCalledTimes(1);
+            expect(wire.run).toHaveBeenCalledTimes(2);
+            expect(build.mock.calls[1][0]).toMatchObject({ sessionId: lease.sessionId, mode: "chat", executionMode: "chat", useTranscriptContext: true });
+            expect(JSON.stringify(build.mock.calls[1][0])).not.toContain("PRIMARY_RUNTIME_ONLY");
+            expect(JSON.stringify(build.mock.calls[1][0])).toContain("SIDE_RUNTIME_ONLY");
+            expect(build.mock.calls[1][1]).toMatchObject({ sideChat: lease });
+            expect(wire.run.mock.calls[1][0]).toMatchObject({ conversationId: lease.sessionId, conversationMode: "chat", tools: [] });
+            expect(packets.some(packet => packet.type === "RUN_STARTED")).toBe(true);
+            expect(f.sent.some(packet => packet.runId === side.runId)).toBe(false);
+            wire.subscriptions[0].next({ type: "REASONING_MESSAGE_START", messageId: "primary-thinking", runId: primary.runId });
+            wire.subscriptions[0].next({ type: "REASONING_MESSAGE_CONTENT", messageId: "primary-thinking", runId: primary.runId, delta: "PRIMARY_REASONING_MUST_STAY" });
+            wire.subscriptions[0].next({ type: "REASONING_MESSAGE_END", messageId: "primary-thinking", runId: primary.runId });
+            wire.subscriptions[1].next({ type: "REASONING_MESSAGE_START", messageId: "side-thinking", runId: side.runId });
+            wire.subscriptions[1].next({ type: "REASONING_MESSAGE_CONTENT", messageId: "side-thinking", runId: side.runId, delta: "PRIVATE_SIDE_REASONING_NOT_RETAINED" });
+            wire.subscriptions[1].next({ type: "REASONING_MESSAGE_END", messageId: "side-thinking", runId: side.runId });
+            wire.subscriptions[1].next({ type: "CUSTOM", name: "firefly.process_text", runId: side.runId, value: { content: "PRIVATE_SIDE_PROCESS_NOT_RETAINED" } });
+            wire.subscriptions[1].next({ type: "TEXT_MESSAGE_START", messageId: "side-visible", runId: side.runId, role: "assistant" });
+            wire.subscriptions[1].next({ type: "TEXT_MESSAGE_CONTENT", messageId: "side-visible", runId: side.runId, delta: "SIDE_VISIBLE_TEXT" });
+            wire.subscriptions[1].next({ type: "TEXT_MESSAGE_END", messageId: "side-visible", runId: side.runId });
+            f.cancel(side.runId); f.cancel();
+            expect(wire.run.mock.calls[0][0].signal.aborted).toBe(true);
+            expect(wire.run.mock.calls[1][0].signal.aborted).toBe(false);
+            expect(completed).not.toHaveBeenCalled();
+            expect(lease.current()).toBe(true);
+            cancel.abort();
+            await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(1));
+            expect(completed.mock.calls[0][0]).toMatchObject({ runId: side.runId, status: "cancelled", saved: true });
+            const primaryDisplay = wire.terminalWrites.mock.calls.find(([identity]) => identity.runId === primary.runId)?.[1];
+            const sideDisplay = wire.terminalWrites.mock.calls.find(([identity]) => identity.runId === side.runId)?.[1];
+            expect(primaryDisplay).toBeDefined();
+            expect(sideDisplay).toBeDefined();
+            expect(JSON.stringify(primaryDisplay)).toContain("PRIMARY_REASONING_MUST_STAY");
+            expect(JSON.stringify(sideDisplay)).toContain("SIDE_VISIBLE_TEXT");
+            expect(JSON.stringify(sideDisplay)).not.toContain("PRIVATE_SIDE_REASONING_NOT_RETAINED");
+            expect(JSON.stringify(sideDisplay)).not.toContain("PRIVATE_SIDE_PROCESS_NOT_RETAINED");
+            expect(f.sent.some(packet => packet.runId === side.runId)).toBe(false);
+            expect(f.effects).not.toHaveBeenCalled();
+            expect(memory.onTurnSucceeded).not.toHaveBeenCalled();
+            expect(targets.getActive()).toMatchObject({ sessionId: "conversation", mode: "code" });
+            await f.idle();
+        } finally { owner.dispose(); targets.dispose(); ephemeralConversations.release("side-agui-own-run-fixture"); }
     });
 });

@@ -417,6 +417,12 @@ export function setSessionHarnessTier(id: string, tier?: import("../../../shared
 
 const modelSelectionRevisions = new Map<string, number>();
 let modelSelectionRevision = 0;
+const modelSelectionObservers = new Set<(id: string) => void>();
+/** Synchronous notification after the authoritative per-session selection revision changes. */
+export function onSessionModelSelectionChanged(observer: (id: string) => void): () => void {
+  modelSelectionObservers.add(observer);
+  return () => { modelSelectionObservers.delete(observer); };
+}
 /** Main-only, monotonic even when selections change within the same clock tick. */
 export function getSessionModelSelectionRevision(id: string): number { return modelSelectionRevisions.get(id) ?? 0; }
 
@@ -425,7 +431,10 @@ export function setSessionModelProfile(id: string, modelProfileId: string | unde
     conversation.modelProfileId = modelProfileId;
     conversation.updatedAt = Date.now();
   });
-  if (updated) modelSelectionRevisions.set(id, ++modelSelectionRevision);
+  if (updated) {
+    modelSelectionRevisions.set(id, ++modelSelectionRevision);
+    for (const observer of [...modelSelectionObservers]) { try { observer(id); } catch { /* Observers cannot undo a saved selection. */ } }
+  }
   return updated;
 }
 export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapshot): ChatSession | null {

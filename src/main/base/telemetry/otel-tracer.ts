@@ -146,6 +146,11 @@ const NOOP_HANDLE: TelemetrySpanHandle = {
   end() {},
 };
 
+/** Run a private operation without recording any child spans, without toggling other runs. */
+export function withTelemetrySuppressed<T>(fn: () => T): T {
+  return suppressed.run(true, fn);
+}
+
 export function currentTelemetryContext(): ActiveSpanContext | undefined {
   return spanStorage.getStore();
 }
