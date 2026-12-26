@@ -4,9 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const lifecycle = vi.hoisted(() => ({ sideMount: vi.fn(), sideDispose: vi.fn(), terminalMount: vi.fn(), terminalDispose: vi.fn() }));
-vi.mock("./SideChatPanel", () => ({ SideChatPanel: ({ sessionId }: {sessionId?:string}) => {
+vi.mock("./SideChatPanel", () => ({ SideChatPanel: ({ sessionId, hasMainSession, mainSessionPending }: {sessionId?:string;hasMainSession?:boolean;mainSessionPending?:boolean}) => {
   useEffect(() => { lifecycle.sideMount(); return () => { lifecycle.sideDispose(); }; }, []);
-  return createElement("output", { "data-side-host": sessionId ?? "none" });
+  return createElement("output", { "data-side-host": sessionId ?? "none", "data-side-main-present": String(hasMainSession), "data-side-main-pending": String(mainSessionPending) });
 } }));
 vi.mock("./TerminalWorkspacePanel", () => ({ TerminalWorkspacePanel: ({ sessionId, workspaceRoot, mode }: {sessionId?:string;workspaceRoot?:string;mode?:string}) => {
   useEffect(() => { lifecycle.terminalMount(); return () => { lifecycle.terminalDispose(); }; }, []);
@@ -39,6 +39,25 @@ it("never hands a projected parent to either backend before Main certifies the a
   expect(observed("data-terminal-host")).toBe("s"); expect(observed("data-terminal-root")).toBe("D:/fixture"); expect(observed("data-terminal-mode")).toBe("work");
   await render({browserOwnerStatus:"unavailable"}); expect(observed("data-side-host")).toBe("none"); expect(observed("data-terminal-host")).toBe("none");
 });
+it("projects display-only main-session prerequisites without passing an unacknowledged session ID",async()=>{
+  await render({sessionId:undefined,browserOwnerStatus:"unavailable"});
+  expect(observed("data-side-host")).toBe("none");
+  expect(observed("data-side-main-present")).toBe("false");
+  expect(observed("data-side-main-pending")).toBe("false");
+  await render({sessionId:"s",browserOwnerStatus:"pending"});
+  expect(observed("data-side-host")).toBe("none");
+  expect(observed("data-side-main-present")).toBe("true");
+  expect(observed("data-side-main-pending")).toBe("true");
+  await render({sessionId:"s",browserOwnerStatus:"unavailable"});
+  expect(observed("data-side-host")).toBe("none");
+  expect(observed("data-side-main-present")).toBe("true");
+  expect(observed("data-side-main-pending")).toBe("false");
+  await render({sessionId:"s",browserOwnerStatus:"ready"});
+  expect(observed("data-side-host")).toBe("s");
+  expect(observed("data-side-main-present")).toBe("true");
+  expect(observed("data-side-main-pending")).toBe("false");
+});
+
 it("same-path new workspace binding remounts terminal only, whereas tab switch and dock hide retain both panes",async()=>{
   await render({browserOwnerStatus:"ready"}); const first=host.querySelector("[data-terminal-host]"); const side=host.querySelector("[data-side-host]");
   expect(first).not.toBeNull(); expect(side).not.toBeNull();

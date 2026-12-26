@@ -1066,6 +1066,8 @@
   },
   "sideChat": {
     "backendPending": "Side-chat backend unavailable.",
+    "selectParent": "Create or open a main conversation first.",
+    "openFailed": "Could not start side chat. Check the main conversation and saved model settings, then reopen it.",
     "clear": "Clear side chat",
     "emptyHint": "Ask quick side questions without interrupting your main conversation.",
     "emptyTitle": "Side chat",
@@ -1082,6 +1084,9 @@
   },
   "terminalPanel": {
     "backendPending": "Terminal backend unavailable.",
+    "workCodeRequired": "Switch to Work or Code and choose a workspace.",
+    "sessionWorkspaceRequired": "Open a Work or Code session, choose an authorized workspace, and wait for host readiness. Starting the terminal requires full access and confirmation.",
+    "workspaceRequired": "Choose an authorized workspace first. Starting the terminal requires full access and confirmation.",
     "backgroundTasks": "Background tasks (snapshot)",
     "refreshJobs": "Refresh tasks",
     "inputPlaceholder": "Run a command…",

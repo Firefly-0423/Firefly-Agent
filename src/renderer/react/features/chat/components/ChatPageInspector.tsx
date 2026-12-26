@@ -245,7 +245,7 @@ export function ChatPageInspector({
     tabs.push({ id: "page", kind: "page", label: t("scratchPage.tab"), content: <ScratchPagePanel sessionId={sessionId} /> });
   }
   if (sideChatTabOpen) {
-    tabs.push({ id: "sidechat", kind: "sidechat", label: t("sideChat.tab"), content: <SideChatPanel key={JSON.stringify([sessionId, mode])} sessionId={hostedSessionId} /> });
+    tabs.push({ id: "sidechat", kind: "sidechat", label: t("sideChat.tab"), content: <SideChatPanel key={JSON.stringify([sessionId, mode])} sessionId={hostedSessionId} hasMainSession={!!sessionId} mainSessionPending={browserOwnerStatus === "pending"} /> });
   }
   if (terminalTabOpen) {
     tabs.push({
