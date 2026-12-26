@@ -76,7 +76,7 @@ describe("terminal workspace real surface and job list",()=>{
     expect(host.textContent).not.toContain("terminalPanel.manualNotice");
     expect(emulator.construct).toHaveBeenCalledWith(expect.objectContaining({
       minimumContrastRatio:4.5,
-      theme:expect.objectContaining({brightYellow:"#c85a17",white:"#334155",green:"#0c8570"}),
+      theme:expect.objectContaining({brightYellow:"#1d5bbf",white:"#475569",green:"#0c8570"}),
     }));
     expect(emulator.write).toHaveBeenCalledWith([228,184,173]);
   });

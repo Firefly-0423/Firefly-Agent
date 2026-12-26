@@ -7,9 +7,9 @@ const FONT_SIZE=13;
 const LINE_HEIGHT=1.2;
 const SANS_FALLBACK='"Cascadia Mono", Consolas, monospace';
 const LIGHT_ANSI:ITheme={
-  black:"#1e2430",red:"#cf222e",green:"#0c8570",yellow:"#c26d00",
-  blue:"#2563eb",magenta:"#7c3aed",cyan:"#0284c7",white:"#334155",
-  brightBlack:"#6c7689",brightRed:"#dc2626",brightGreen:"#0f967f",brightYellow:"#c85a17",
+  black:"#1e2430",red:"#cf222e",green:"#0c8570",yellow:"#b76e00",
+  blue:"#2563eb",magenta:"#7c3aed",cyan:"#0284c7",white:"#475569",
+  brightBlack:"#6c7689",brightRed:"#dc2626",brightGreen:"#0a7360",brightYellow:"#1d5bbf",
   brightBlue:"#1d4ed8",brightMagenta:"#6d28d9",brightCyan:"#0369a1",brightWhite:"#0f172a",
   selectionBackground:"rgba(12, 133, 112, 0.16)",selectionInactiveBackground:"rgba(12, 133, 112, 0.09)",
   cursorAccent:"#ffffff",
