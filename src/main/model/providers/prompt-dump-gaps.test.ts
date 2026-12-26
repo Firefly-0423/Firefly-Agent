@@ -106,7 +106,7 @@ describe("dumpRequest policy and failure handling", () => {
       phase: "request",
       transport: "openai",
       endpointClass: "remote",
-      model: "demo",
+      modelClass: "specified",
       messageCount: 1,
       toolCount: 0,
     });
@@ -127,25 +127,21 @@ describe("dumpRequest policy and failure handling", () => {
   it("swallows synchronous and asynchronous write failures", async () => {
     process.env.FIREFLY_PROMPT_DUMP = "1";
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    osMock.home=path.join("C:\\","PRIVATE_LOG_HOME");
     fsMock.writeFile.mockImplementation(() => {
-      throw new Error("synthetic queue failure");
+      throw new Error("PRIVATE_LOG_QUEUE_FAILURE");
     });
     const { dumpRequest } = await loadModule();
 
     expect(() => dumpRequest(request)).not.toThrow();
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("queue failed"),
-      "synthetic queue failure",
-    );
+    expect(warn).toHaveBeenCalledWith("[prompt-dump] queue failed");
 
     fsMock.writeFile.mockReset().mockImplementation((_target, _data, callback: WriteCallback) => {
-      callback(new Error("synthetic disk full"));
+      callback(new Error("PRIVATE_LOG_WRITE_FAILURE"));
     });
     expect(() => dumpRequest(request)).not.toThrow();
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("write failed"),
-      "synthetic disk full",
-    );
+    expect(warn).toHaveBeenCalledWith("[prompt-dump] write failed");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("PRIVATE_LOG_");
   });
 
   it("disables dumping once a temporary conversation exists, without caching that refusal", async () => {
@@ -242,4 +238,16 @@ describe("dumpResponse payloads and guards", () => {
     dumpResponse("trace-1", response);
     expect(fsMock.writeFile).not.toHaveBeenCalled();
   });
+});
+
+it("classifies unknown model labels without recording their private text",async()=>{
+  process.env.FIREFLY_PROMPT_DUMP="1";
+  const {dumpRequest}=await loadModule();
+  const label="PRIVATE_LOG_MODEL_7";
+  const body={...request.body,model:label};
+  dumpRequest({...request,body});
+  const [,data]=fsMock.writeFile.mock.calls[0] as [string,string,WriteCallback];
+  expect(JSON.parse(data)).toMatchObject({modelClass:"specified"});
+  expect(data).not.toContain(label);
+  expect(body.model).toBe(label);
 });

@@ -184,7 +184,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         if (hasResponsesCompaction(hinted.messages) || options.adapter.transport === "google-genai" || vendor.anthropicNative)
           throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "HTTP " + response.status);
         const detail = await response.text().catch(() => "");
-        console.error(`[image-send] ChatLoop 请求被拒 HTTP ${response.status}:`, detail.slice(0, 500) || "(无响应体)");
+        console.error(`[model-request] ChatLoop 请求被拒 HTTP ${response.status}`);
         throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", `模型请求失败：HTTP ${response.status}${detail ? ` - ${detail.slice(0, 200)}` : ""}`);
       }
       return options.adapter.parseResponse(await response.json(), vendor);

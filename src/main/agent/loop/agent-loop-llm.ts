@@ -204,8 +204,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   if (hasNativeWindow || transientArtifact || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`模型请求失败：HTTP ${response.status}`);
   if (hasNativeWindow) throw new Error("RESPONSES_COMPACTED_REQUEST_HTTP_" + response.status);
   const detail = await response.text().catch(() => "");
-  console.error("[image-send] LLM 请求被拒:", `\n  model id: ${vendorConfig.model}`, `\n  baseUrl: ${serialized.url}`,
-    `\n  error: HTTP ${response.status} ${detail.slice(0, 500) || "(无响应体)"}`);
+  console.error(`[model-request] LLM 请求被拒 HTTP ${response.status}`);
   let failure = `模型请求失败：HTTP ${response.status}`;
   try {
     const decoded = JSON.parse(detail || "{}") as { error?: { message?: unknown } } | null;
@@ -274,9 +273,8 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
       round: telemetry?.round,
     });
     if (hasNativeWindow || adapter.transport === "google-genai" || vendorConfig.anthropicNative) throw new Error(`摘要请求失败：HTTP ${response.status}`);
-    const detail = await response.text().catch(() => "");
-    console.error("[image-send] 摘要请求被拒:", `\n  model id: ${vendorConfig.model}`, `\n  baseUrl: ${serialized.url}`,
-      `\n  error: HTTP ${response.status} ${detail.slice(0, 500) || "(无响应体)"}`);
+    await response.text().catch(() => "");
+    console.error(`[model-request] 摘要请求被拒 HTTP ${response.status}`);
     throw new Error(`摘要请求失败：HTTP ${response.status}`);
   }
   let summaryUsage: ChatResponse["usage"];

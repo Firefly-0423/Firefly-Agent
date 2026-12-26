@@ -54,10 +54,10 @@ function queueDump(directory: string, filename: string, data: unknown): void {
   const destination = path.join(directory, filename);
   try {
     fs.writeFile(destination, JSON.stringify(data, null, 2), (failure) => {
-      if (failure) console.warn(`[prompt-dump] write failed: ${destination}`, failure.message);
+      if (failure) console.warn("[prompt-dump] write failed");
     });
-  } catch (failure) {
-    console.warn(`[prompt-dump] queue failed: ${destination}`, (failure as Error).message);
+  } catch {
+    console.warn("[prompt-dump] queue failed");
   }
 }
 function endpointClass(endpoint: string): "loopback" | "remote" | "unknown" {
@@ -87,7 +87,7 @@ export function dumpRequest(meta: DumpRequestMeta, persistDiagnostics = true): s
     queueDump(directory, `${identity}_req.json`, {
       traceId: identity, ts: new Date().toISOString(), phase: "request",
       transport: meta.transport, endpointClass: endpointClass(meta.endpoint),
-      ...(typeof meta.body.model === "string" ? { model: meta.body.model } : {}),
+      modelClass: typeof meta.body.model === "string" && meta.body.model.length > 0 ? "specified" : "unspecified",
       messageCount: Array.isArray(meta.body.messages) ? meta.body.messages.length
         : Array.isArray(meta.body.input) ? meta.body.input.length
         : Array.isArray(meta.body.contents) ? meta.body.contents.length : 0,

@@ -79,7 +79,7 @@ it("keeps actual opt-in dump files metadata-only for every transport and never m
     const text=fs.readFileSync(path.join(root,String(f)),"utf8");
     const entry=JSON.parse(text);
     expect(text).not.toContain("PRIVATE_DUMP_");
-    if(entry.phase==="request")expect(entry).toMatchObject({endpointClass:"remote",model:"fixture-model",messageCount:1,toolCount:1});
+    if(entry.phase==="request")expect(entry).toMatchObject({endpointClass:"remote",modelClass:"specified",messageCount:1,toolCount:1});
     else expect(entry).toMatchObject({ok:true,toolCallCount:1,usage:{input:5,output:2}});
   }
   expect({requestBody,raw}).toEqual(before);

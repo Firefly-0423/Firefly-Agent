@@ -301,3 +301,15 @@ it("records MAX_TOKENS usage when the stream returns only thinking and rejects t
     expect(spans.mock.calls[0][0]).toMatchObject({ status: "error", usage });
   } finally { spans.mockRestore(); }
 });
+
+it("keeps nonstream HTTP failure details private while preserving the actual fallback error", async()=>{
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("stream unsupported",{status:400}))
+    .mockResolvedValueOnce(new Response("PRIVATE_LOG_CHAT_BODY",{status:503}));
+  const test=scenario();
+  await expect(test.run()).rejects.toMatchObject({code:"E_MODEL_REQUEST_FAILED",message:expect.stringContaining("PRIVATE_LOG_CHAT_BODY")});
+  expect(test.requests.map(({stream})=>stream)).toEqual([true,false]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(log.mock.calls)).toContain("503");
+  expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_LOG_CHAT_BODY");
+});
