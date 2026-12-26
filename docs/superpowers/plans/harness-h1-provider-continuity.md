@@ -28,3 +28,20 @@ Official contracts: [Claude extended thinking and tools](https://platform.claude
 - Ordinary `/compact` input is distinct from its opaque native output window. The normal Main summary path already projects visible role/text; the direct Responses preparation filters ordinary inputs by provenance. This work does **not** re-sign, split, or claim new cross-account evidence for the existing whole-window protocol. No package/lock/sandbox changes, real provider call, GUI, installer, full-suite acceptance, push or merge.
 
 Final exact-source result: 16 files, 323/323 (23.22s); physical SQLite 2/2 (4.05s, 221 unrelated tests excluded by filter); Main and Renderer TypeScript exit 0. Git status empty before/after.
+
+## Independent reviewer follow-up (2026-12-27 local)
+
+Max identified two raw-array boundaries: unknown-origin Responses message/function items and Anthropic document/text/tool/compaction blocks could still enter the wire. The approved fix reuses the same response receipt and row seal for all actual native assistant arrays, including arrays with no thinking block. Without a verified origin these adapters reconstruct from canonical content/tool declarations. Gemini no longer interprets foreign native parts before authorization; valid canonical tool arguments still work, and malformed JSON is rejected. The existing DeepSeek notice clarifies that further requests stopped and tools were not automatically rerun. The distinct, indivisible Responses compaction window remains unchanged.
+
+- RED `95e02de7a73569e28ea330c60de1ff79276310c0` (tree `aac674eb90b40222a63ea7ef416c3bf264b105f2`): 52/60 (8 expected failures, 2.55s). Actual foreign document/opaque content, item IDs/annotations, differing visible text and tool arguments on the generated wire; no receipt for true ordinary raw arrays and an incorrect early Gemini rejection.
+- Product fix `61464e46`; notice fix `493c0cd061c396bb960c1eb2ad17aa5cf47ba380` (tree `e55062bba60567b466b03c65100fd7d74ab39380`). Five suites 163/163, 11.96s, including real provider parser/serializer fixtures preserving native order, source-owned IDs, pairing and compaction/null pause.
+- Initial seven near-neighbour suites 243/246, 31.71s. Three old prepared-call fixtures supplied bare raw arrays and expected those arrays to be serialized. No product/count/send guard changes followed. Test-only `45ddfe4a62f8fe33b4be880e71b3d0a9ab1283bc` (tree `c5fc4636be1079ff5870548e05ce6e24b4f0d703`) uses the real adapter parse path and existing profile lease/receipt. A trusted unsupported document remains rejected by the counter; accessors remain uninvoked; mutating the original canonical raw array after counting cannot change the once-frozen SDK body. No-authority assertions verify discarded native material and retained visible history.
+- Exact-source seven-suite rerun at clean `45ddfe4a`: 246/246, 39.09s, no skips/failures. Main and Renderer noEmit both exit 0 without diagnostics; git status empty before/after. The preceding five-suite result is separate (only the prepared-call test file differs). Earlier 325 targeted results belong to `994840c8`, not a claim of full-suite coverage of the new head.
+
+Local raw synthetic-fixture evidence (SHA256):
+- `H1-3B-review-RED.log` CED9F628B4EF143DB5743C0676F5FF8CBA0283B41FE65BEA79AB3BC30D726413
+- `H1-3B-review-GREEN1.log` 90D77ECD2275B44145BAE3E354B6DC1C2A8A236CFD03F96B8A952680081E4577
+- `H1-3B-review-near1.log` 8137DB0F402779944F7B32D5022341F0416A3ABD4EB6A0B4D80A8E5D49294429
+- `H1-3B-review-near2.log` 0660A67CC4251BFE5EC6A2369F5AA3251B270300ECE85E4B528EA8C9AD3ECEFF
+
+TSC success produced no output file (Tee-Object writes only on input). No full regression, real external provider, GUI, installer, push or merge. These checks are not acceptance of the opaque whole-window protocol.
