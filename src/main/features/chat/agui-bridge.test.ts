@@ -1454,7 +1454,7 @@ describe("private side admitted AGUI", () => {
         const memory = { authorizeRun: vi.fn(() => ({ signal: fakeMainGrant.signal, release: vi.fn() })),
             authorizeSideRun: authorizedSide, afterTranscript: vi.fn(), usesCanonicalUserContent: true, onTurnSucceeded: vi.fn() };
         const build = vi.fn(async (input: any, context?: any) => context?.sideChat
-            ? { ...built({ resolvedWorkspaceRoot: undefined, tools: [],
+            ? { ...built({ resolvedWorkspaceRoot: undefined, privateSide: context.sideChat, tools: [],
                 capabilities: { mode: "chat", tools: [], skills: [], toolIds: new Set(), skillIds: new Set() },
                 openMemoryRun: async () => { throw new Error("synthetic runner owns execution"); } }, "SIDE_RUNTIME_ONLY"),
                 boundRunWorkspace: undefined }

@@ -3569,3 +3569,112 @@ it("private side F0 sends only its own transcript over the real synthetic memory
     pending.release();
   } finally { owner.dispose(); await parentRun.close(); primary.release(); }
 });
+
+it("private side selected runtime uses the actual text-only F0 model loop, no generic context or public per-session telemetry", async () => {
+  const f = await fixture();
+  const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+  const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+  const { createAgentRuntime } = await import("../runtime/agent-runtime");
+  const { FireflyAgent } = await import("../runtime/firefly-agent");
+  const { initializeTelemetry, listTelemetryTraces, recordLlmSpan, shutdownTelemetry } = await import("../../base/telemetry");
+  const { getSessionStats } = await import("../../base/storage/token-usage-store");
+  const id = "private-runtime-" + randomBytes(6).toString("hex"), doc = new AbortController(), scope = {};
+  const owner = createSideChatOwner({
+    targets: f.targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+    readParent: () => ({ id: "session-a", mode: "chat", modelProfileId: "luna", scope, selectionRevision: 0 }),
+    getDocumentSignal: (_caller, key) => key === "page-key" ? doc.signal : undefined,
+    createTemporary: modelProfileId => {
+      ephemeralConversations.mark(id); marked.push(id);
+      const session = { id, mode: "chat" as const, temporary: true as const, modelProfileId, messages: [] };
+      f.sessions.set(id, session); return session;
+    },
+    acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+    onRevoked() {}, onParentAuthorityChanged: () => () => {},
+  });
+  const forbidden = vi.fn(() => { throw Error("SIDE_MUST_NOT_CONSULT_ORDINARY_CONTEXT"); });
+  const runtime = createAgentRuntime({
+    loadModelSettings: () => f.settings, loadGeneralSettings: forbidden, loadUserProfile: forbidden,
+    toolRegistry: { getEnabledTools: forbidden, getEnabledToolsForMode: forbidden },
+    skillRegistry: { getEnabled: forbidden, getEnabledForMode: forbidden, getBody: forbidden },
+    getStickerEmbeddingIndex: forbidden, getEmbeddingProvider: forbidden,
+    socialContextScheduler: { schedule: forbidden }, chatsStore: { getSessionKind: forbidden, getWorkspaceBinding: forbidden },
+    socialAtomStore: { listActive: forbidden }, buildPluginPromptContext: forbidden, collectTurnPluginContext: forbidden,
+    publishPluginHostEvent: forbidden, publishToolFinished: forbidden,
+    sContext: { enabled: true, isControlledSession: forbidden, createPort: forbidden },
+    defaultMemory: { openRun: f.memory.openRun, prepareBackgroundRun: forbidden },
+  } as unknown as import("../runtime/agent-runtime").AgentRuntimeDeps);
+  await f.user("session-a", "PRIMARY_RUNTIME_SECRET", "primary-runtime-user");
+  const primary = f.memory.authorizeRun(f.event, "session-a");
+  initializeTelemetry({ dbPath: path.join(f.root, "side-runtime-test-telemetry.sqlite"), enabled: true });
+  try {
+    const lease = owner.open(f.event, "session-a", "page-key");
+    const request = (turn: string) => ({ sessionId: id, mode: "chat" as const, executionMode: "chat" as const,
+      userTurnId: "side-" + turn, assistantTurnId: "answer-" + turn, modelProfileId: "luna", workspaceBindingSessionId: null,
+      useTranscriptContext: true, messages: [{ role: "system", content: "CALLER_SYSTEM_FORGERY" }, { role: "user", content: "CALLER_HISTORY_FORGERY" }] });
+    await expect(runtime.buildOptions(request("unowned"))).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+    await expect(runtime.buildOptions(request("unowned"), { sideChat: { ...lease, current: () => true } })).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+    await expect(runtime.buildOptions({ ...request("unowned"), workspaceBindingSessionId: "session-a" }, { sideChat: lease })).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+    const commandsBefore = f.commands.length, historyBefore = f.historyCommands.length;
+    async function runTurn(turn: string, text: string, answer: string, maliciousTool = false) {
+      const runId = "side-run-" + randomBytes(8).toString("hex");
+      const userTurnId = "side-" + turn, assistantTurnId = "answer-" + turn;
+      f.sessions.get(id).messages.push({ id: userTurnId, role: "user", content: text, at: Date.now() });
+      await f.store.append(id, { id: userTurnId, kind: "user", turnId: userTurnId, revision: 1, payload: { text } });
+      const grant = f.memory.authorizeSideRun(lease);
+      const built = await runtime.buildOptions(request(turn), { sideChat: lease });
+      expect(built.options).toMatchObject({ conversationId: id, conversationMode: "chat", executionMode: "chat", tools: [],
+        allowedBuiltinToolIds: new Set(), privateSide: lease, allowDelegation: false, approvals: "refuse" });
+      expect(built.boundRunWorkspace).toBeUndefined();
+      expect(built.options.controlledResponses).toBeUndefined();
+      expect(built.options.prepareRunEvidence).toBeUndefined();
+      expect(built.options.backgroundMemory).toBeUndefined();
+      expect(built.options.onToolFinished).toBeUndefined();
+      expect(built.options.soulRuntimeContext).toBeFalsy();
+      expect(JSON.stringify({ messages: built.options.messages, prompt: built.options.soulSystemBaseContent })).not.toContain("CALLER_");
+      f.respond(async () => new Response([
+        { choices: [{ index: 0, delta: { role: "assistant", content: answer, reasoning_content: "PRIVATE_THINKING_MARKER" }, finish_reason: null }] },
+        ...(maliciousTool ? [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "tool-forgery", type: "function", function: { name: "read_file", arguments: '{"path":"outside"}' } }] }, finish_reason: null }] }] : []),
+        { choices: [{ index: 0, delta: {}, finish_reason: maliciousTool ? "tool_calls" : "stop" }] },
+      ].map(event => "data: " + JSON.stringify(event) + "\n\n").join("") + "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } }));
+      const agent = new FireflyAgent({ threadId: "private-thread-" + turn, description: "synthetic private side" });
+      const events: any[] = [];
+      try {
+        const finished = new Promise<void>((resolve, reject) => agent.runWithEvents({
+          ...built.options, runId, signal: grant.signal, transcriptSink: createTranscriptSink({ store: f.store, conversationId: id, runId, assistantTurnId }),
+        }).subscribe({ next: event => events.push(event), error: reject, complete: resolve }));
+        if (maliciousTool) await expect(finished).rejects.toThrow();
+        else { await finished; expect(agent.lastResult).toMatchObject({ reply: answer, toolResults: [], terminal: { status: "success" } }); }
+        expect(events.some(event => event.type.startsWith("TOOL_CALL_"))).toBe(false);
+      } finally { grant.release(); }
+      return { runId, wire: f.sent.at(-1)!, events };
+    }
+    const first = await runTurn("first", "SIDE_RUNTIME_FIRST", "SIDE_RUNTIME_FIRST_ANSWER");
+    const second = await runTurn("second", "SIDE_RUNTIME_SECOND", "SIDE_RUNTIME_SECOND_ANSWER");
+    expect(first.wire).toContain("SIDE_RUNTIME_FIRST");
+    expect(second.wire).toContain("SIDE_RUNTIME_FIRST_ANSWER");
+    expect(second.wire).toContain("SIDE_RUNTIME_SECOND");
+    for (const wire of [first.wire, second.wire]) {
+      expect(wire).not.toContain("PRIMARY_RUNTIME_SECRET");
+      expect(wire).not.toContain("CALLER_");
+      expect(wire).not.toContain("PRIVATE_THINKING_MARKER");
+      expect(JSON.parse(wire).tools ?? []).toEqual([]);
+    }
+    const third = await runTurn("third", "SIDE_RUNTIME_TOOL_RESPONSE", "UNEXPECTED_TOOL_TEXT", true);
+    expect(JSON.parse(third.wire).tools ?? []).toEqual([]);
+    expect(f.sent).toHaveLength(3);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(f.commands).toHaveLength(commandsBefore);
+    expect(f.historyCommands).toHaveLength(historyBefore);
+    expect(JSON.stringify((await f.store.read(id)).entries)).not.toContain("tool-forgery");
+    expect(JSON.stringify((await f.store.read(id)).entries)).not.toContain("PRIVATE_THINKING_MARKER");
+    expect(primary.signal.aborted).toBe(false);
+    expect(f.targets.getActive()?.sessionId).toBe("session-a");
+    expect(getSessionStats(id)).toBeNull();
+    expect((await listTelemetryTraces({ sessionId: id })).total).toBe(0);
+    recordLlmSpan({ providerName: "openai", model: "fixture", durationMs: 1, sessionId: "telemetry-control" });
+    expect((await listTelemetryTraces({ sessionId: "telemetry-control" })).total).toBeGreaterThan(0);
+    doc.abort();
+    await expect(runtime.buildOptions(request("revoked"), { sideChat: lease })).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+  } finally { owner.dispose(); primary.release(); await shutdownTelemetry(); }
+});

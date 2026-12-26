@@ -730,7 +730,7 @@ export function registerAgUiIpc(
       }));
       if (side) {
         const options = preparation.options;
-        if (abortSource.signal.aborted || !isLiveSideChatLease(side.lease) || !options.openMemoryRun
+        if (abortSource.signal.aborted || !isLiveSideChatLease(side.lease) || options.privateSide !== side.lease || !options.openMemoryRun
             || preparation.boundRunWorkspace || options.resolvedWorkspaceRoot || options.workspaceAuthority
             || options.controlledResponses || options.memoryRun || options.backgroundMemory || options.imageCaptionFallback
             || options.localRetrieval || options.availableSkills?.length || options.socialContext

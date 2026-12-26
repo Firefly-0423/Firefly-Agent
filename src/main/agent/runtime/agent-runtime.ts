@@ -19,6 +19,8 @@ import { resolveCaptionVisionConfig } from "../../model/vision/image-router";
 import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
 import { resolveModelSettingsProfile, getDefaultModelProfile } from "../../model/config/model-settings";
 import { resolveRunContextCapacity } from "../../model/config/ollama-show";
+import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext } from "./environment";
@@ -245,7 +247,45 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
   }
   const toolFinished = rawDeps.publishToolFinished ? (event: AgentLoopToolFinishedEvent) => rawDeps.publishToolFinished!(event) : undefined;
 
+  // Never invoke the ordinary options assembly for this ingress: it can consult workspace,
+  // F1/F2, plugin/skill/social/relationship context, and the optional controlled Responses route.
+  async function buildSideOptions(input: AguiRunInput, side: SideChatLease) {
+    if (!isLiveSideChatLease(side) || !rawDeps.defaultMemory || input.sessionId !== side.sessionId
+        || input.modelProfileId !== side.modelProfileId || input.mode !== "chat" || input.executionMode !== "chat"
+        || input.workspaceBindingSessionId !== null || input.useTranscriptContext !== true
+        || !input.userTurnId || !input.assistantTurnId || input.channel || input.promptSource || input.promptChannel
+        || input.workCodeTurnEdit || input.transcriptRewind || input.resumeFromRunId || input.takeoverFromRunId
+        || input.recoveryContext || input.attachments?.length || input.workDocuments?.length || input.imageAttachments?.length)
+      throw Error("SIDE_CHAT_UNAVAILABLE");
+    const model = resolveModelSettingsProfile(rawDeps.loadModelSettings(), side.modelProfileId);
+    // The generic resolver falls back to top-level settings for an absent profile. Side must not.
+    if (model.profileId !== side.modelProfileId || !model.baseUrl || !model.model) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const capacity = await resolveRunContextCapacity(model);
+    if (!isLiveSideChatLease(side)) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const options: FireflyRunOptions = {
+      privateSide: side, conversationId: side.sessionId, conversationMode: "chat", executionMode: "chat",
+      settings: { ...vendorConfigFromSettings(model), profileId: model.profileId, contextWindowTokens: capacity.tokens,
+        profileTargetCompactTokens: model.profileTargetCompactTokens, globalTargetCompactTokens: model.targetCompactWindowTokens,
+        ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
+        ...(model.harnessTier ? { harnessTier: model.harnessTier } : {}),
+        ...(model.meterRates ? { meterRates: model.meterRates } : {}) },
+      // The actual F0 run always materializes the canonical in-memory transcript. Renderer
+      // messages are never authority and this branch does not even copy them into the prompt.
+      messages: [], soulSystemBaseContent: buildModePrompt("chat"), toolSystemContent: "",
+      timeoutMs: getTimeoutSettings().chatRequestTimeout,
+      tools: [], capabilities: { mode: "chat", tools: [], toolIds: new Set(), skills: [], skillIds: new Set() },
+      allowedBuiltinToolIds: new Set(), allowDelegation: false, interactiveTools: false, approvals: "refuse",
+      openMemoryRun: current => {
+        if (!isLiveSideChatLease(side) || current.privateSide !== side || current.conversationId !== side.sessionId
+            || current.signal?.aborted) return Promise.reject(Error("SIDE_CHAT_UNAVAILABLE"));
+        return rawDeps.defaultMemory!.openRun(current);
+      },
+    };
+    return { options, latestUserText: "" };
+  }
   const buildOptions = Object.assign(async (input: AguiRunInput, mainContext?: MainBuildOptionsContext) => {
+    if (mainContext?.sideChat !== undefined) return buildSideOptions(input, mainContext.sideChat);
+    if (isPrivateSideSession(input.sessionId)) throw Error("SIDE_CHAT_UNAVAILABLE");
     const configuration = rawDeps.sContext;
     let controlled: { scope: { conversationId?: string; userTurnId?: string; assistantTurnId?: string }; buildRequest: (options: FireflyRunOptions) => ChatRequest } | undefined;
     if (configuration?.enabled === true && selectedSInput(configuration, input)) {
