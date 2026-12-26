@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import bingIcon from "../../../../assets/site-icons/bing.ico";
 import wikipediaIcon from "../../../../assets/site-icons/wikipedia.png";
@@ -55,22 +56,31 @@ export function BrowserNewTab({ onOpen, available = true }: { onOpen(url: string
   const recent = recentSites();
   const tools = useContext(BrowserNewTabToolsContext);
   return <div className="ff-browser-newtab" data-browser-newtab data-disabled={!available || undefined}>
-    {tools.length > 0 && <section aria-label={t("browserWorkspace.newTabTools")}>
-      <h3>{t("browserWorkspace.newTabTools")}</h3>
-      <ul className="ff-browser-newtab__tools">{tools.map(tool => <li key={tool.id}>
-        <button type="button" className="ff-browser-newtab__tool" data-browser-tool={tool.id} onClick={tool.onSelect}>
-          <span className="ff-browser-newtab__tool-icon" aria-hidden="true">{tool.icon}</span>
-          <span className="ff-browser-newtab__tool-label">{tool.label}</span>
-        </button>
-      </li>)}</ul>
-    </section>}
-    {recent.length > 0 && <section aria-label={t("browserWorkspace.newTabRecent")}>
-      <h3>{t("browserWorkspace.newTabRecent")}</h3>
-      <div className="ff-browser-newtab__row">{recent.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
-    </section>}
-    <section aria-label={t("browserWorkspace.newTabSites")}>
-      <h3>{t("browserWorkspace.newTabSites")}</h3>
-      <div className="ff-browser-newtab__row">{BROWSER_START_SITES.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
-    </section>
+    <div className="ff-browser-newtab__inner">
+      <div className="ff-browser-newtab__hero" aria-hidden="true">
+        <span className="ff-browser-newtab__hero-badge">
+          <Sparkles size={13} strokeWidth={1.9} />
+        </span>
+        <span className="ff-browser-newtab__hero-title">{t("browserWorkspace.title")}</span>
+        <span className="ff-browser-newtab__hero-beam" />
+      </div>
+      {tools.length > 0 && <section className="ff-browser-newtab__section" aria-label={t("browserWorkspace.newTabTools")}>
+        <h3>{t("browserWorkspace.newTabTools")}</h3>
+        <ul className="ff-browser-newtab__tools">{tools.map(tool => <li key={tool.id}>
+          <button type="button" className="ff-browser-newtab__tool" data-browser-tool={tool.id} onClick={tool.onSelect}>
+            <span className="ff-browser-newtab__tool-icon" aria-hidden="true">{tool.icon}</span>
+            <span className="ff-browser-newtab__tool-label">{tool.label}</span>
+          </button>
+        </li>)}</ul>
+      </section>}
+      {recent.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__card" aria-label={t("browserWorkspace.newTabRecent")}>
+        <h3>{t("browserWorkspace.newTabRecent")}</h3>
+        <div className="ff-browser-newtab__row">{recent.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
+      </section>}
+      <section className="ff-browser-newtab__section ff-browser-newtab__card" aria-label={t("browserWorkspace.newTabSites")}>
+        <h3>{t("browserWorkspace.newTabSites")}</h3>
+        <div className="ff-browser-newtab__row">{BROWSER_START_SITES.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
+      </section>
+    </div>
   </div>;
 }

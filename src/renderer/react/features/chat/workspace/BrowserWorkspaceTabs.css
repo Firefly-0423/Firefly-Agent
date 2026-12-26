@@ -15,9 +15,9 @@
   box-sizing: border-box;
   height: var(--ff-workspace-header-height, 48px);
   min-height: var(--ff-workspace-header-height, 48px);
-  padding: 0 8px 0 6px;
-  border-bottom: 1px solid var(--ff-border);
-  background: var(--ff-bg-page, var(--ff-surface));
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 60%, transparent);
+  background: var(--ff-bg-workspace, var(--ff-surface));
   app-region: no-drag;
 }
 .ff-browser-window__strip-spacer { flex: 1 1 auto; }
@@ -77,10 +77,13 @@
 .ff-browser-window__tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ff-browser-window__tab > button[role="tab"]:hover:enabled { background: var(--ff-bg-hover); color: var(--ff-text); }
 .ff-browser-window__tab > button[role="tab"][aria-selected="true"] {
-  border: 1px solid var(--ff-border);
-  background: var(--ff-bg-workspace, var(--ff-surface));
+  border: 1px solid color-mix(in srgb, var(--ff-border) 75%, transparent);
+  background: var(--ff-layer-side, var(--ff-surface));
   color: var(--ff-text);
-  box-shadow: 0 1px 2px var(--ff-palette-1f2330-8);
+  box-shadow: none;
+}
+.ff-browser-window__tab > button[role="tab"][aria-selected="true"] > svg {
+  color: var(--ff-firefly-dot, var(--ff-text));
 }
 .ff-browser-window__tab > button[role="tab"]:disabled { opacity: .5; cursor: default; }
 .ff-browser-window__tab > button[role="tab"]:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
