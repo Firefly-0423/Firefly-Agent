@@ -27,12 +27,14 @@ function fixture() {
   let ready = true;
   let workspaceCurrent = true;
   let root = "D:/authorized";
+  let bindingId = "host-grant";
+  let bindingRevision = 0;
   let temporary = false;
   const permissionChanges = new Set<(next: object|undefined)=>void>();
   const workspaceChanges = new Set<(sessionId:string)=>void>();
   const captureWorkspace = vi.fn((id:string, selectedMode:"work"|"code") =>
     id === target?.sessionId && selectedMode === mode
-      ? {root,bindingId:"host-grant",current:()=>workspaceCurrent} : null);
+      ? {root,bindingId,current:()=>workspaceCurrent} : null);
   const authority = createInspectorTerminalAuthority({
     getChatContents:()=>host?.asContents(),
     getActiveTarget:()=>target,
@@ -55,7 +57,10 @@ function fixture() {
     setHost(next:Contents) {host=next;},
     setRendererTargetId(id:string) {active.abort();active=new AbortController();if(target)target={...target,rendererTargetId:id};},
     setWorkspaceCurrent(v:boolean) {workspaceCurrent=v;},
-    changeWorkspace(id:string,nextRoot:string) {root=nextRoot;for(const fn of workspaceChanges)fn(id);},
+    changeWorkspace(id:string,nextRoot:string) {
+      if(id===target?.sessionId){root=nextRoot;bindingId=`host-grant-${++bindingRevision}`;}
+      for(const fn of workspaceChanges)fn(id);
+    },
     setScope(v:object|undefined) {scope=v;},
     setReady(v:boolean) {ready=v;},
     setTemporary(v:boolean) {temporary=v;},
@@ -231,5 +236,58 @@ it("cleans a partially attached document watcher on registration failure before 
   }
   expect(f.authority.captureRequester(f.contents.requester(),"real-page")).not.toBeNull();
   expect(f.contents.listenerCount("did-start-navigation")).toBe(1);
+  f.authority.dispose();
+});
+
+
+it.each(["read-only","per-action","full"])("admits own existing job metadata/stop scope at %s without granting a manual terminal", level=>{
+  const f=fixture();
+  const requester=f.authority.captureRequester(f.contents.requester(),"real-page")!;
+  f.setPermission(level);
+  const job=f.authority.captureJobScope(requester,"parent");
+  expect(job).toMatchObject({sessionId:"parent",root:"D:/authorized",bindingId:"host-grant"});
+  expect(job?.current()).toBe(true);
+  expect(job?.storageIdentity).toBeTruthy();
+  expect(f.authority.captureAccess(requester,"parent")!==null).toBe(level==="full");
+  f.authority.dispose();
+});
+
+it("fresh job scope remains usable after a known downgrade for the same binding, but retired captures and same-root rebinding cannot revive", () => {
+  const f=fixture();
+  const requester=f.authority.captureRequester(f.contents.requester(),"real-page")!;
+  const first=f.authority.captureJobScope(requester,"parent")!;
+  f.setPermission("read-only");
+  expect(first.signal.aborted).toBe(true);
+  expect(first.current()).toBe(false);
+  const downgraded=f.authority.captureJobScope(requester,"parent")!;
+  expect(downgraded.current()).toBe(true);
+  expect(downgraded.bindingId).toBe(first.bindingId);
+  expect(downgraded.storageIdentity).toBe(first.storageIdentity);
+  f.changeWorkspace("parent","D:/authorized");
+  expect(downgraded.signal.aborted).toBe(true);
+  expect(downgraded.current()).toBe(false);
+  const rebound=f.authority.captureJobScope(requester,"parent")!;
+  expect(rebound.bindingId).not.toBe(first.bindingId);
+  expect(rebound.root).toBe(first.root);
+  f.forgetPermission();
+  expect(rebound.signal.aborted).toBe(true);
+  expect(f.authority.captureJobScope(requester,"parent")).toBeNull();
+  f.authority.dispose();
+});
+
+it("rejects unrelated, temporary, Chat and retired-profile job scope without workspace access", () => {
+  const f=fixture();
+  const requester=f.authority.captureRequester(f.contents.requester(),"real-page")!;
+  expect(f.authority.captureJobScope(requester,"other")).toBeNull();
+  f.setMode("chat");
+  expect(f.authority.captureJobScope(requester,"parent")).toBeNull();
+  f.setMode("work"); f.setTemporary(true);
+  expect(f.authority.captureJobScope(requester,"parent")).toBeNull();
+  expect(f.captureWorkspace).not.toHaveBeenCalled();
+  f.setTemporary(false);
+  const valid=f.authority.captureJobScope(requester,"parent")!;
+  f.setScope({});
+  expect(valid.current()).toBe(false);
+  expect(valid.signal.aborted).toBe(true);
   f.authority.dispose();
 });

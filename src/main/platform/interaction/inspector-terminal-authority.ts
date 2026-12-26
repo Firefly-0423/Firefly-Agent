@@ -151,15 +151,18 @@ export function createInspectorTerminalAuthority(options: Options) {
     } catch { return null; }
   }
 
-  function captureAccess(requester: Requester, sessionId: string) {
+  function captureScope(requester: Requester, sessionId: string, purpose: "terminal" | "existing-job") {
+    const allowedLevel = (level:unknown) => level === "full" ||
+      (purpose === "existing-job" && (level === "per-action" || level === "read-only"));
     const document = documentFor(requester);
     if (!document || document.navigation.signal.aborted) return null;
     try {
       const target = options.getActiveTarget(), foreground = options.captureActiveSignal();
       if (!target || !foreground || foreground.aborted || target.sessionId !== sessionId ||
           target.webContentsId !== document.sender.id || target.rendererTargetId !== document.pageTargetKey ||
-          (target.mode !== "work" && target.mode !== "code") || options.getPermissionLevel() !== "full" ||
+          (target.mode !== "work" && target.mode !== "code") || !allowedLevel(options.getPermissionLevel()) ||
           !options.isReady()) return null;
+      const selected = Object.freeze({...target,mode:target.mode});
       const generation = options.getPermissionGeneration(), identity = options.getStorageIdentity();
       const kind = options.getSessionKind(sessionId);
       if (!generation || !identity || !kind || kind.mode !== target.mode || kind.temporary) return null;
@@ -167,28 +170,41 @@ export function createInspectorTerminalAuthority(options: Options) {
       const invalidate = new AbortController();
       const signal = AbortSignal.any([invalidate.signal, document.navigation.signal, foreground,
         permissionEpoch.signal, workspaceEpoch.signal]);
-      const workspace = options.captureWorkspace(sessionId,target.mode);
+      const workspace = options.captureWorkspace(sessionId,selected.mode);
       if (!workspace?.bindingId || !workspace.root) return null;
+      const { root, bindingId } = workspace;
       const current = ():boolean => {
         if (signal.aborted) return false;
         try {
           const liveKind = options.getSessionKind(sessionId);
-          if (documentFor(requester) === document && options.isReady() && options.getPermissionLevel() === "full" &&
+          if (documentFor(requester) === document && options.isReady() && allowedLevel(options.getPermissionLevel()) &&
               options.getPermissionGeneration() === generation && options.getStorageIdentity() === identity &&
-              sameTarget(target,options.getActiveTarget()) && options.captureActiveSignal() === foreground &&
-              liveKind?.mode === target.mode && !liveKind?.temporary && workspace.current() && !signal.aborted) return true;
+              sameTarget(selected,options.getActiveTarget()) && options.captureActiveSignal() === foreground &&
+              liveKind?.mode === selected.mode && !liveKind?.temporary && workspace.current() && !signal.aborted) return true;
         } catch {/* Unknown or failed authority never renews an old capture. */}
         invalidate.abort();
         return false;
       };
       if (!current()) return null;
-      return Object.freeze({sessionId,root:workspace.root,signal,documentGone:document.gone.signal,current});
+      return {sessionId,mode:selected.mode,root,bindingId,storageIdentity:identity,signal,documentGone:document.gone.signal,current};
     } catch { return null; }
   }
 
   return Object.freeze({
     captureRequester,
-    captureAccess,
+    captureAccess(requester:Requester, sessionId:string) {
+      const scope=captureScope(requester,sessionId,"terminal");
+      if (!scope) return null;
+      const {root,signal,documentGone,current}=scope;
+      return Object.freeze({sessionId,root,signal,documentGone,current});
+    },
+    /** Only for metadata/cancellation of an already proven job; the full-only PTY uses captureAccess. */
+    captureJobScope(requester:Requester, sessionId:string) {
+      const scope=captureScope(requester,sessionId,"existing-job");
+      if (!scope) return null;
+      const {mode,root,bindingId,storageIdentity,signal,current}=scope;
+      return Object.freeze({sessionId,mode,root,bindingId,storageIdentity,signal,current});
+    },
     isCurrentRequester(requester: Requester): boolean { return !!documentFor(requester); },
     contentsFor(requester: Requester): WebContents | undefined { return documentFor(requester)?.sender; },
     documentSignal(requester: Requester): AbortSignal | undefined {
