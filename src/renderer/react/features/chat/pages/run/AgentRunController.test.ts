@@ -359,6 +359,7 @@ test("missing provider continuation gives actionable guidance without exposing p
   await s.fail("synthetic untrusted provider error",{code:"MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE",errorSource:"context"});
   const visible=JSON.stringify(s.disk.upsert.mock.calls.at(-1));
   expect(visible).toContain("请新建对话"); expect(visible).toContain("手动更改");
+  expect(visible).toContain("后续请求已停止"); expect(visible).toContain("未自动重跑工具");
   expect(visible).not.toContain("synthetic untrusted provider error");
   expect(visible).not.toContain("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
 });
