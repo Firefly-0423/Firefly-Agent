@@ -18,15 +18,15 @@
 ## 文件清单
 ### 新建
 - `docs/superpowers/plans/ui-user-terminal-progress.md`
-- `src/shared/user-terminal.ts` / tests，`src/preload/user-terminal.ts` / tests，`src/main/platform/user-terminal/` 的 owner、transport、buffer / tests，`src/main/features/sessions/user-terminal-ipc.ts` / tests，受信任 native helper 与真实 job receipt 专属文件。
+- `src/shared/user-terminal-types.ts` / tests，`src/preload/user-terminal.ts` / tests，`src/main/platform/user-terminal/` 的 owner、transport、buffer / tests，`src/main/features/sessions/user-terminal-ipc.ts` / tests，受信任 native helper 与真实 job receipt 专属文件。
 ### 修改
 - A 独占 `src/renderer/react/features/chat/components/TerminalWorkspacePanel.tsx` / CSS 与专属 tests，真实 run_shell 后台元数据入口仅经既有权限成功后窄接缝（如涉及冻结或 P0-2，停止此项）。
 - C 独占 `src/shared/ipc-channels.ts`、preload/index/global.d.ts、default-dependencies、ChatPage/Inspector、i18n、owner signal/CUA/文档索引和构建/包注册的串行胶水；不改六冻 browser-request-policy.ts / browser-startup-config.ts / electron-browser-guest.ts / permission-policy.ts / permission.ts / bootstrap.ts。不得重复注册或层级例外。
 
 ## 施工包 A
 ### A1：DTO、Owner、Mock transport（本轮）
-- [ ] 新增封闭 DTO/parser：非法类型、未声明字段、非法 base64/长度、无效光标/尺寸必须拒绝。先 RED 再 GREEN：`pnpm exec vitest run src/shared/user-terminal.test.ts`。
-- [ ] `terminal-owner.test.ts` 先 RED：不可信/错 owner/错 scope、未确认、并发 open、modal/prepare/start 待决时撤销、输出与输入的前后重验、同 ID 复用拒绝、clear ack/文档失效与 native 清理双条件释放、未证实/throw/timing 真实退出不得标 settled。再 GREEN：owner 注入 `captureAccess/current/signal/documentGone/tryAcquireExclusive/confirmUser/emitChanged/transport`；精确读取和退出，不持久化。验证 `pnpm exec vitest run src/main/platform/user-terminal/terminal-owner.test.ts`。
+- [ ] 新增封闭 DTO/parser：非法类型、未声明字段、非法 base64/长度、无效光标/尺寸必须拒绝。先 RED 再 GREEN：`node node_modules/vitest/vitest.mjs run src/shared/user-terminal-types.test.ts`。
+- [ ] `terminal-owner.test.ts` 先 RED：不可信/错 owner/错 scope、未确认、并发 open、modal/prepare/start 待决时撤销、输出与输入的前后重验、同 ID 复用拒绝、clear ack/文档失效与 native 清理双条件释放、未证实/throw/timing 真实退出不得标 settled。再 GREEN：owner 注入 `captureAccess/current/signal/documentGone/tryAcquireExclusive/confirmUser/emitChanged/transport`；精确读取和退出，不持久化。验证 `node node_modules/vitest/vitest.mjs run src/main/platform/user-terminal/terminal-owner.test.ts`。
 - [ ] buffer/cursor：启动输出无丢序、<=1MiB 的确定性丢头、读分页、过错/失效清空；backpressure/通知合并，在 owner 定向测试验。
 - [ ] C 实际权限、工作区、CUA guard 装配与同步撤销 tests；A 不擅自改共享文件；如无可靠证明不开放真实终端。
 
