@@ -14,7 +14,7 @@ import { getAgentRunStore, type AgentRunRequestSnapshot } from "../../loop/run-s
 import { appendRunFact, materializeAgentLoopStartTranscript, buildAgentLoopPromptLayers } from "./prompt-builder";
 import { resolveHarnessTier } from "../../loop/turn-meter";
 import { preparePlanRunContext } from "./plan-lifecycle";
-import { getApprovedPlan, getPlanState, isToolAllowedInPlan } from "../../tools/plan-mode";
+import { assertPlanForRun, getApprovedPlan, getPlanState, isToolAllowedInPlan } from "../../tools/plan-mode";
 import { app } from "electron";
 import { logger, LogTag } from "../../../base/logging/logger";
 
@@ -74,6 +74,7 @@ export interface PreparedAgentLoopRun {
   vendorConfig: VendorConfig;
   planState: Awaited<ReturnType<typeof preparePlanRunContext>>["planState"];
   queuedApprovedPlan?: NonNullable<ReturnType<typeof getApprovedPlan>>;
+  approvedPlan?: NonNullable<ReturnType<typeof getApprovedPlan>>;
   messageId: string;
   runId: string;
   threadId: string;
@@ -90,6 +91,7 @@ export async function prepareAgentLoopRun(
     "[AgentLoopAdapter] options.runId is required. FireflyAgent.runWithEvents must populate it before invoking the adapter.",
   );
   const conversationId = config.conversationId ?? "default";
+  if(config.conversationMode==="code")assertPlanForRun(conversationId,config.workspaceAuthority);
   const queuedApprovedPlan = settings.deferApprovedPlanUntilLease && config.conversationMode === "code"
     ? getApprovedPlan(conversationId) : undefined;
   // Capture the approval identity without journalling its execution instructions while the run is queued.
@@ -97,8 +99,8 @@ export async function prepareAgentLoopRun(
   const planRun: Awaited<ReturnType<typeof preparePlanRunContext>> = isMarch7Request
     ? { planState: config.conversationMode === "code" ? getPlanState(conversationId) : undefined }
     : queuedApprovedPlan
-      ? { planState: "EXECUTING" } : await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId });
-  const { planState: plannedState, planFact, planContextBlock } = planRun;
+      ? { planState: "EXECUTING" } : await preparePlanRunContext({ mode: config.conversationMode, threadId: conversationId, authority:config.workspaceAuthority });
+  const { planState: plannedState, planFact, planContextBlock,approvedPlan } = planRun;
   logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
   const vendor: VendorConfig = vendorConfigFromSettings(config.settings);
   const enabled = config.workspaceAutoPermit?.tools ?? config.capabilities?.tools ?? config.tools ?? toolRegistry.getEnabledTools();
@@ -236,6 +238,7 @@ export async function prepareAgentLoopRun(
     threadId: conversationId, runId: executionId, messageId: responseId,
     planState: plannedState, vendorConfig: vendor, tools: available,
     ...(queuedApprovedPlan ? { queuedApprovedPlan } : {}),
+    ...(approvedPlan?{approvedPlan}:{}),
     promptLayers: assembled, agentLoopPromptLayers: stable, systemPrompt: system,
     runMessages: transcript,
     ...(initialState ? { initialState } : {}), ...(restoration ? { recovered: restoration } : {}),
@@ -247,15 +250,16 @@ export async function prepareAgentLoopRun(
 /** Called only after the ordinary Code owner has the existing repository lease. */
 export async function admitQueuedPlanAtDispatch(
   config: FireflyRunOptions, prepared: PreparedAgentLoopRun, signal: AbortSignal,
-): Promise<Pick<PreparedAgentLoopRun, "planState" | "runMessages" | "tools">> {
+): Promise<Pick<PreparedAgentLoopRun, "planState" | "runMessages" | "tools"|"approvedPlan">> {
   const { threadId, runId, queuedApprovedPlan: expected, runStore } = prepared;
   if (!expected || getApprovedPlan(threadId) !== expected) throw new Error("PLAN_APPROVAL_NOT_CURRENT");
-  const { planState, planFact } = await preparePlanRunContext({ threadId, mode: "code" });
+  const { planState, planFact } = await preparePlanRunContext({ threadId, mode: "code", authority:config.workspaceAuthority });
   signal.throwIfAborted();
+  assertPlanForRun(threadId,config.workspaceAuthority);
   if (!planFact || planState === "EXECUTING" && getApprovedPlan(threadId) !== expected)
     throw new Error("PLAN_APPROVAL_NOT_CURRENT");
   const tools = planState === "EXECUTING" ? prepared.tools : prepared.tools.filter(isToolAllowedInPlan);
   const runMessages = appendRunFact(prepared.runMessages, runId, "plan_state", planFact);
   runStore.checkpoint(runId, { messages: runMessages, request: snapshotAgentLoopRequest(config, prepared.agentLoopPromptLayers, tools) });
-  return { planState, tools, runMessages };
+  return { planState, tools, runMessages,...(planState==="EXECUTING"?{approvedPlan:expected}:{}) };
 }

@@ -25,7 +25,7 @@ import { buildEnvironmentContext } from "./environment";
 import { buildToneInjection } from "./tone-injector";
 import {createHash as evidenceHash} from "node:crypto";
 const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
-import {workspaceBindingEpochReader,type BoundWorkspace} from "./run-local-retrieval";
+import {workspaceBindingEpochReader,type BoundWorkspace,type WorkspaceRunAuthority} from "./run-local-retrieval";
 import {configuredWorldbookEvidence} from "../memory-runtime/worldbook-run-evidence";
 import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
@@ -77,7 +77,7 @@ export type AgentRuntimeDeps = {
   buildPluginPromptContext: (input: PluginPromptBuildInput) => Promise<string>;
   collectTurnPluginContext?: (input: { source: PluginRunSource; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
   socialAtomStore: { listActive: (conversationId: string, now: number) => SocialAtom[] };
-  chatsStore: { getSessionKind?: (sessionId:string)=>{mode:ConversationMode}|null; getWorkspaceBinding: (conversationId: string) => (BoundWorkspace & { displayName:string }) | undefined; onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void };
+  chatsStore: { getSessionKind?: (sessionId:string)=>{mode:ConversationMode}|null; getWorkspaceBinding: (conversationId: string) => (BoundWorkspace & { displayName:string }) | undefined; onWorkspaceBindingChanged?(observer:(sessionId:string)=>void):()=>void; captureWorkspaceBindingForRun?(id:string,mode:ConversationMode):WorkspaceRunAuthority|null|undefined };
   socialContextScheduler: { schedule: (input: SocialExtractionInput) => void };
   getEmbeddingProvider: () => unknown;
   getStickerEmbeddingIndex: () => unknown;
@@ -220,6 +220,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         getCurrentSessionMode: chatsStore.getSessionKind ? (id: string) => chatsStore.getSessionKind?.(id)?.mode : undefined,
         getWorkspaceBinding: (conversation: string) => chatsStore.getWorkspaceBinding(conversation),
         getWorkspaceBindingEpoch: workspaceEpoch,
+        captureWorkspaceBindingForRun: chatsStore.captureWorkspaceBindingForRun,
       } : {}),
       buildPluginPromptContext: (request) => rawDeps.buildPluginPromptContext(request),
       ...(rawDeps.collectTurnPluginContext ? { collectTurnPluginContext: rawDeps.collectTurnPluginContext } : {}),
@@ -261,6 +262,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       }
     }
     const dependencies = optionDependencies();
+    if(mainContext?.workspaceAuthority!==undefined)dependencies.originalWorkspaceAuthority=mainContext.workspaceAuthority;
     if (mainContext?.codeWritePilot) {
       dependencies.codeWritePilot = true;
       dependencies.buildPluginPromptContext = undefined;

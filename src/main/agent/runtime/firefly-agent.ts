@@ -62,6 +62,7 @@ export type FireflyRunOptions = {
   onToolFinished?: (event: import("../loop/types").AgentLoopToolFinishedEvent) => void;
   signal?: AbortSignal;
   resolvedWorkspaceRoot?: string;
+  workspaceAuthority?: import("../../tooling/registry/tool-context").WorkspaceRunAuthority|null;
   executionLedger?: ExecutionLedger;
   availableSkills?: SkillRouteInfo[];
   socialContext?: { enabled: true; conversationId: string; userTurnId: string; assistantTurnId: string; retrievedAtoms: SocialAtom[]; now: number; };

@@ -105,6 +105,7 @@ export function installDemoBridges(lang: DemoLang): void {
     setModelProfile: async (id) => { const session = found(id); return session ? clone(session) : null; },
     delete: async (id) => { const removed = sessions.delete(id); if (removed) changed(); return removed; },
     exportWorkMarkdown: async () => ({ ok: false, error: desktopOnly }),
+    workspaceAuthorityMode: async () => "unavailable" as const,
     pickWorkspaceFolder: async () => ({ ok: false, error: desktopOnly }),
     setWorkspace: async () => ({ ok: false, error: desktopOnly }),
     openWorkspace: async () => ({ ok: false, error: desktopOnly }),

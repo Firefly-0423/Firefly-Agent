@@ -2,14 +2,17 @@ import * as fs from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
+import { searchPolicyFence } from "./search-observation-policy";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
-import { localRetrievalCacheScope, type ToolContext } from "../../tooling/registry/tool-context";
+import { localRetrievalCacheScope, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState, type WorkspaceReadAuthority } from "../../tooling/registry/tool-context";
 import { protectedFilePolicy } from "./protected-file-targets";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
+  captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
+  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -71,23 +74,26 @@ interface Rule {
   pattern: string;
   dirOnly: boolean;
 }
+type ReadSource = "workspace" | "selected-file";
 interface Doc {
+  source: ReadSource;
   file: string;
   label: string;
   text: string;
   scope: string | null;
+  /** Set only after the selected line scope has passed its actual path/hash/range checks. */
+  exactReadScope: boolean;
   version: string;
+  contentDigest: string;
 }
 interface Corpus {
   fingerprint: string;
-  documents: readonly Doc[];
-  observed: ReadonlyMap<string, string>;
-  directories: ReadonlySet<string>;
+  manifest: string;
+  admittedFiles: ReadonlySet<string>;
   hitCache: Map<string, SearchHit[]>;
-  skipped: readonly string[];
   expires: number;
 }
-// One strictly bounded, volatile content view per run lease. Never shared across owners or persisted.
+// A bounded, same-owner coordinate memo. It never contains raw text or authorizes a read.
 const corpora = new WeakMap<object, Corpus>();
 const extractedCache = new WeakMap<object, Map<string, string>>();
 const version = (s: { dev: bigint; ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint }) =>
@@ -175,6 +181,10 @@ export async function authorizedSearch(
       throw Error("SEARCH_NOT_AUTHORIZED");
     }
   };
+  // Capture only the original whole-root invocation. The real Main lease
+  // independently rejects originally selected/unknown attachments; an empty
+  // filtered list alone is not a proof.
+  const ordinary=root&&!paths&&!selected.length?owner.captureWorkspaceReadAuthority?.(id):undefined;
   const blocked = protectedFilePolicy();
   const allowed = (p: string) => {
     check();
@@ -190,8 +200,16 @@ export async function authorizedSearch(
     textBytes = 0,
     limited = false,
     oversized = false;
-  const observed = new Map<string, string>(),
-    directories = new Set<string>();
+  const observed = new Map<string, string>();
+  // The host key groups equivalent spellings; the exact filesystem-resolved
+  // spelling also has to agree. Never infer an alias from case-folding alone.
+  type RuleFact = { canonicalDir: string; digest: string | null; bytes:number };
+  const ruleFacts = new Map<string, RuleFact>();
+  const sameRule = (left: RuleFact | undefined, right: RuleFact) =>
+    left?.canonicalDir === right.canonicalDir && left.digest === right.digest;
+  let incomplete = false, rejectedReadBudgets = 0;
+
+  let lostAdmission = false;
   let cacheable = true;
   const observe = (p: string, v: string) => {
     const prev = observed.get(p);
@@ -199,20 +217,30 @@ export async function authorizedSearch(
     if (cacheable) observed.set(p, v);
   };
   const fingerprint = JSON.stringify([id, root, selected.map(stamp), paths, globs, fileLimit, entryLimit, byteLimit]);
+  // A previous read set is meaningful only inside the very same live tool/scope.
+  // A workspace-only alias rejecting an attachment is not loss of another tool's grant.
+  const candidateMemo = corpora.get(cacheScope);
+  const debitWork = () => {
+    if (entries >= entryLimit) { limited = true; rejectedReadBudgets++; return false; }
+    entries++;
+    return true;
+  };
+  const previous = candidateMemo?.fingerprint === fingerprint && candidateMemo.expires >= Date.now() ? candidateMemo : undefined;
   const tick = async () => {
     if ((entries & 31) === 0) await new Promise<void>((r) => setImmediate(r));
     check();
   };
-  async function samePhysical(p: string) {
+  async function physicalName(p: string) {
     try {
-      return key(await fs.realpath(p)) === key(p);
+      const resolved = path.normalize(await fs.realpath(p));
+      return key(resolved) === key(p) ? resolved : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
   async function readBytes(p: string, cap: number, admitted?: BigIntStats) {
     check();
-    if (!admitted && (!allowed(p) || !(await samePhysical(p)))) return null;
+    if (!admitted && (!allowed(p) || !(await physicalName(p)))) return null;
     const before = admitted ?? (await fs.lstat(p, { bigint: true }));
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) return null;
     if (before.size > BigInt(cap)) {
@@ -221,11 +249,12 @@ export async function authorizedSearch(
     }
     const length = Number(before.size);
     if (inputBytes + length > byteLimit) {
+      rejectedReadBudgets++;
       limited = true;
       return null;
     }
+    if (!allowed(p) || !debitWork()) return null;
     inputBytes += length;
-    if (!allowed(p)) return null;
     const fh = await fs.open(p, "r");
     try {
       const st = await fh.stat({ bigint: true });
@@ -235,16 +264,18 @@ export async function authorizedSearch(
         st.ino !== before.ino ||
         st.nlink !== 1n ||
         st.size !== before.size ||
-        !(await samePhysical(p)) ||
+        !(await physicalName(p)) ||
         !allowed(p)
       )
         return null;
       const b = Buffer.alloc(length);
+      const hash = createHash("sha256");
       let done = 0;
       while (done < length) {
-        check();
+        if (!allowed(p)) throw Error("SEARCH_NOT_AUTHORIZED");
         const { bytesRead } = await fh.read(b, done, Math.min(64 * 1024, length - done), done);
         if (!bytesRead) return null;
+        hash.update(b.subarray(done, done + bytesRead));
         done += bytesRead;
       }
       const after = await fh.stat({ bigint: true });
@@ -256,33 +287,52 @@ export async function authorizedSearch(
         closedName.dev !== st.dev ||
         closedName.ino !== st.ino ||
         !allowed(p) ||
-        !(await samePhysical(p))
+        !(await physicalName(p))
       )
         return null;
       observe(p, version(after));
-      return { bytes: b, version: version(after) };
+      return { bytes: b, version: version(after), digest: hash.digest("hex") };
     } finally {
       await fh.close();
     }
   }
-  async function directoryRules(dir: string, rules: Rule[]): Promise<Rule[] | null> {
-    if (!allowed(dir)) return null;
-    const ig = path.join(dir, ".gitignore");
+  // What was the rule content? Missing is evidence, unreadable is not missing.
+  // The parent directory is governed before inspecting even the name's absence.
+  async function readRuleInput(dir: string) {
+    if (!debitWork() || !allowed(dir)) return undefined;
+    const canonicalDir = await physicalName(dir);
+    if (!canonicalDir || !allowed(dir)) return undefined;
+    const file = path.join(dir, ".gitignore");
     try {
-      const data = await readBytes(ig, 32 * 1024);
-      if (!data) {
-        // A missing file is fine. An existing but unreadable/oversize rules file must not
-        // turn into permission to traverse a subtree with unknown exclusions.
-        if (!allowed(dir)) return null;
-        try {
-          await fs.lstat(ig);
-          oversized = true;
-          return null;
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code === "ENOENT") return rules;
-          throw e;
-        }
+      const captured = await readBytes(file, 32 * 1024);
+      if (captured) return { canonicalDir, data: captured };
+      if (!allowed(dir) || !debitWork()) return undefined;
+      try {
+        await fs.lstat(file);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT" && allowed(dir)) return { canonicalDir, data: null };
       }
+    } catch { check(); }
+    return undefined;
+  }
+  async function directoryRules(dir: string, rules: Rule[]): Promise<Rule[] | null> {
+    try {
+      const input = await readRuleInput(dir);
+      if (input === undefined) {
+        incomplete = true;
+        return null;
+      }
+      const { canonicalDir, data } = input;
+      const fact = { canonicalDir, digest: data?.digest ?? null, bytes:data?.bytes.length??0 }, ruleKey = key(dir);
+      const prior = ruleFacts.get(ruleKey);
+      if (prior && !sameRule(prior, fact)) {
+        // Earlier documents were captured under another rule from this directory.
+        // The later observation cannot overwrite their provenance.
+        failure = Error("SEARCH_NOT_AUTHORIZED");
+        throw failure;
+      }
+      ruleFacts.set(ruleKey, fact);
+      if (!data) return rules;
       const lines = data.bytes.toString("utf8").split(/\r?\n/);
       if (lines.length > 256) {
         oversized = true;
@@ -320,7 +370,7 @@ export async function authorizedSearch(
         skippedDirs.add(part);
         return null;
       }
-      if (!allowed(dir) || !(await samePhysical(dir))) return null;
+      if (!allowed(dir) || !(await physicalName(dir))) return null;
       const next = await directoryRules(dir, rules);
       if (!next) return null;
       rules = next;
@@ -341,14 +391,14 @@ export async function authorizedSearch(
   const pending = new Set<Promise<void>>(),
     heavy = new Set<Promise<void>>(),
     loadedDocs: { ordinal: number; doc: Doc }[] = [];
-  async function schedule(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats) {
+  async function schedule(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats, source: ReadSource) {
     const office = isExtractedDocumentExt(ext);
     while (pending.size >= 3 || (office && heavy.size >= 2)) {
       await Promise.race(office && heavy.size >= 2 ? heavy : pending);
       check();
     }
     check();
-    const task = materialize(ordinal, p, rel, ext, stat)
+    const task = materialize(ordinal, p, rel, ext, stat, source)
       .catch((e) => {
         failure = e instanceof Error ? e : Error("SEARCH_FAILED");
       })
@@ -361,17 +411,22 @@ export async function authorizedSearch(
     if (office) heavy.add(task);
     host.onScanWork?.(pending.size);
   }
-  async function visit(p: string, rules: Rule[], depth: number): Promise<void> {
+  async function visit(p: string, rules: Rule[], depth: number, source: ReadSource): Promise<void> {
     check();
     if (limited) return;
-    if (++entries > entryLimit || depth > 48) {
+    if (!debitWork() || depth > 48) {
       limited = true;
       return;
     }
     await tick();
     if (seen.has(key(p))) return;
-    if (!allowed(p) || !(await samePhysical(p))) {
+    if (!allowed(p)) {
+      if (previous?.admittedFiles.has(key(p))) lostAdmission = true;
       cacheable = false;
+      return;
+    }
+    if (!(await physicalName(p))) {
+      incomplete = true;
       return;
     }
     seen.add(key(p));
@@ -379,8 +434,8 @@ export async function authorizedSearch(
     try {
       stat = await fs.lstat(p, { bigint: true });
       observe(p, version(stat));
-      if (stat.isDirectory()) directories.add(p);
     } catch {
+      incomplete = true;
       return;
     }
     if (stat.isSymbolicLink()) return;
@@ -392,8 +447,13 @@ export async function authorizedSearch(
           (!rule.dirOnly || stat.isDirectory()) &&
           maybeGlob(path.relative(rule.base, p).split(path.sep).join("/"), rule.pattern),
       )
-    )
+    ) {
+      // A workspace exclusion is not a veto on a separately selected exact
+      // document. Only this exclusion can release dedup, never failure or revocation.
+      if (!paths && source === "workspace" && stat.isFile() && stat.nlink === 1n &&
+          selected.some(d => key(d.filePath) === key(p))) seen.delete(key(p));
       return;
+    }
     if (stat.isDirectory()) {
       if (!root || !nested(p, root)) return;
       if (key(p) !== key(root) && ignoreDirs.has(name)) {
@@ -402,23 +462,24 @@ export async function authorizedSearch(
       }
       const localRules = await directoryRules(p, rules);
       if (!localRules) return;
-      if (!allowed(p)) return;
+      if (!allowed(p) || !debitWork()) return;
       let dir;
       try {
         dir = await fs.opendir(p);
       } catch {
+        incomplete = true;
         return;
       }
       for await (const child of dir) {
         if (limited) break;
         check();
-        if (child.isSymbolicLink()) continue;
+        if (child.isSymbolicLink()) { if (!debitWork()) break; continue; }
         if (child.isDirectory() && ignoreDirs.has(child.name)) {
           skippedDirs.add(child.name);
-          if (++entries > entryLimit) limited = true;
+          if (!debitWork()) break;
           continue;
         }
-        await visit(path.join(p, child.name), localRules, depth + 1);
+        await visit(path.join(p, child.name), localRules, depth + 1, source);
       }
       return;
     }
@@ -434,28 +495,32 @@ export async function authorizedSearch(
       limited = true;
       return;
     }
-    await schedule(files, p, rel, ext, stat);
+    await schedule(files, p, rel, ext, stat, source);
   }
-  async function materialize(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats) {
+  async function materialize(ordinal: number, p: string, rel: string, ext: string, stat: BigIntStats, source: ReadSource) {
     check();
     const selected = owner.document(id, p);
     const scope = selected?.readScope;
     const originalScope = stamp(selected);
-    if (!root || !nested(p, root)) {
+    if (source === "selected-file" || !root || !nested(p, root)) {
       if (!selected || key(path.resolve(selected.filePath)) !== key(p)) return;
     }
-    let loaded: { bytes: Buffer; version: string } | null;
+    let loaded: Awaited<ReturnType<typeof readBytes>>;
     try {
       loaded = await readBytes(p, isExtractedDocumentExt(ext) ? DOC_FILE : MAX_FILE, stat);
     } catch {
       check();
+      incomplete = true;
       return;
     }
-    if (!loaded) return;
+    if (!loaded) {
+      incomplete = true;
+      return;
+    }
     const data = loaded.bytes;
     if (
       scope &&
-      (scope.sha256 !== createHash("sha256").update(data).digest("hex") ||
+      (scope.sha256 !== loaded.digest ||
         key(scope.path) !== key(p) ||
         !Number.isSafeInteger(scope.endLine) ||
         scope.endLine < 1 ||
@@ -465,7 +530,7 @@ export async function authorizedSearch(
     let text: string,
       checkedBeforeCache = false;
     const extracted = isExtractedDocumentExt(ext),
-      digest = extracted ? createHash("sha256").update(data).digest("hex") : "";
+      digest = loaded.digest;
     const cacheKey = JSON.stringify([p, originalScope, ext, digest]);
     let cache = extractedCache.get(cacheScope);
     const prior = extracted ? cache?.get(cacheKey) : undefined;
@@ -477,6 +542,7 @@ export async function authorizedSearch(
           text = await extractSearchDocument(data, ext, signal);
         } catch {
           check();
+          incomplete = true;
           return;
         }
       } else {
@@ -514,78 +580,43 @@ export async function authorizedSearch(
         limited = true;
         break;
       }
-    loadedDocs.push({ ordinal, doc: { file: p, label: rel, text, scope: originalScope, version: loaded.version } });
+    loadedDocs.push({ ordinal, doc: { source, file: p, label: rel, text, scope: originalScope, exactReadScope: !!scope && originalScope !== null, version: loaded.version, contentDigest: loaded.digest } });
   }
   try {
     check();
-    const starts = paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)];
-    let reusable = corpora.get(cacheScope);
-    if (reusable && (reusable.expires < Date.now() || reusable.fingerprint !== fingerprint)) reusable = undefined;
-    if (reusable) {
-      // Directory capabilities are validated ancestor-first before examining previously admitted
-      // plain-file metadata. No new path is constructed; this does not grant an open or a result.
-      // Exact selected files (including those inside the root) do not use this workspace fast path.
-      const view = reusable,
-        checkedDirectories = new Set<string>(),
-        ordered = [...view.directories].sort((a, b) => a.length - b.length);
-      for (const dir of ordered) {
-        try {
-          if (!allowed(dir) || version(await fs.lstat(dir, { bigint: true })) !== view.observed.get(dir)) {
-            reusable = undefined;
-            break;
-          }
-        } catch {
-          check();
-          reusable = undefined;
-          break;
-        }
-        checkedDirectories.add(dir);
+    const starts = paths ? paths.map(item => ({ item, independent: false })) : [
+      ...(root ? [{ item: ".", independent: false }] : []),
+      ...selected.map(d => ({ item: d.filePath, independent: true })),
+    ];
+    for (const { item, independent } of starts) {
+      if (limited) break;
+      const p = path.isAbsolute(item) ? path.normalize(item) : root ? path.resolve(root, item) : null;
+      if (!p || ((!root || !nested(p, root)) && !selected.some((d) => key(d.filePath) === key(p))) || !allowed(p)) {
+        rejectedPaths.push(item);
+        continue;
       }
-      const cacheRoot =
-        reusable && root && checkedDirectories.has(root) && owner.workspaceRoot(id) === root ? root : undefined;
-      const scopeFiles = new Set(selected.map((d) => key(d.filePath)));
-      const entries = [...view.observed].filter(([p]) => !view.directories.has(p));
-      for (let i = 0; reusable && i < entries.length; i += 16) {
-        check();
-        const ok = await Promise.all(
-          entries.slice(i, i + 16).map(async ([p, v]) => {
-            const metadataOnly =
-              cacheRoot && nested(p, cacheRoot) && checkedDirectories.has(path.dirname(p)) && !scopeFiles.has(key(p));
-            if (!metadataOnly && !allowed(p)) return false;
-            try {
-              const stat = await fs.lstat(p, { bigint: true });
-              return stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n && version(stat) === v;
-            } catch {
-              return false;
-            }
-          }),
-        );
-        check();
-        if (ok.some((x) => !x)) reusable = undefined;
-      }
-      if (reusable?.documents.some((d) => stamp(owner.document(id, d.file)) !== d.scope)) reusable = undefined;
+      const rules = paths ? await inherited(p) : [];
+      const source = independent || !root || !nested(p, root) ? "selected-file" : "workspace";
+      if (rules) await visit(p, rules, 0, source);
     }
-    if (reusable) {
-      docs.push(...reusable.documents);
-      for (const name of reusable.skipped) skippedDirs.add(name);
-    } else {
+    await Promise.all([...pending]);
+    check();
+    docs.push(...loadedDocs.sort((a, b) => a.ordinal - b.ordinal).map((x) => x.doc));
+    if (lostAdmission) {
       corpora.delete(cacheScope);
-      for (const item of starts) {
-        if (limited) break;
-        const p = path.isAbsolute(item) ? path.normalize(item) : root ? path.resolve(root, item) : null;
-        if (!p || ((!root || !nested(p, root)) && !selected.some((d) => key(d.filePath) === key(p))) || !allowed(p)) {
-          rejectedPaths.push(item);
-          continue;
-        }
-        const rules = paths ? await inherited(p) : [];
-        if (rules) await visit(p, rules, 0);
-      }
+      host.onCorpus?.("revalidated");
+      throw Error("SEARCH_NOT_AUTHORIZED");
     }
-    if (!reusable) {
-      await Promise.all([...pending]);
-      check();
-      docs.push(...loadedDocs.sort((a, b) => a.ordinal - b.ordinal).map((x) => x.doc));
-    }
+    // The index/order and all source bytes were captured anew in this invocation.
+    // Fingerprint only bounded, complete captures; never hold raw projections in this memo.
+    const complete = cacheable && !incomplete && !limited && !oversized && !rejectedPaths.length && textBytes <= 2 * 1024 * 1024;
+    const manifest = complete ? createHash("sha256").update(JSON.stringify([
+      [...observed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+      [...ruleFacts], docs.map(d => [d.source, d.file, d.scope, d.version, d.contentDigest]),
+    ])).digest("hex") : undefined;
+    const reusable = manifest && previous && previous.expires >= Date.now() &&
+      previous.fingerprint === fingerprint && previous.manifest === manifest ? previous : undefined;
+    if (!reusable) corpora.delete(cacheScope);
     host.onCorpus?.(reusable ? "revalidated" : "materialized");
     const hitKey = createHash("sha256")
       .update(JSON.stringify([query, args.mode === "regex", args.caseSensitive === true, maximum]))
@@ -596,7 +627,16 @@ export async function authorizedSearch(
     const hits =
       savedHits ??
       (await matchAuthorizedText(
-        docs,
+        () => {
+          // This is an invocation-local supplier, not an issued/cached grant. The
+          // selected backend calls it only when it is ready to accept the payload.
+          check();
+          return docs.map(d => {
+            if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope)
+              throw Error("SEARCH_NOT_AUTHORIZED");
+            return { text: d.text };
+          });
+        },
         query,
         args.mode === "regex",
         args.caseSensitive === true,
@@ -636,42 +676,101 @@ export async function authorizedSearch(
     // The other sources were scoped/versioned before matching and send no evidence or count.
     check();
     const contributing = [...new Set(hits.map(([i]) => docs[i]))];
+    const proofDirs = new Map<string, string>();
     for (const d of contributing) {
-      if (
-        !allowed(d.file) ||
-        stamp(owner.document(id, d.file)) !== d.scope ||
-        version(await fs.lstat(d.file, { bigint: true })) !== d.version
-      )
+      if (d.source !== "workspace" || !root) continue;
+      for (let dir = path.dirname(d.file); nested(dir, root); dir = path.dirname(dir)) {
+        proofDirs.set(key(dir), dir);
+        if (key(dir) === key(root)) break;
+      }
+    }
+    // Verification cannot silently buy more bytes or entries than the original call.
+    // When proof does not fit, an explicit partial with no unverified coordinates is truthful.
+    const unverified = () => {
+      check();
+      return JSON.stringify({ matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content" });
+    };
+    for (const [ruleKey, dir] of proofDirs) {
+      if (!debitWork()) return unverified();
+      const budgetBefore = rejectedReadBudgets;
+      const now = await readRuleInput(dir);
+      if (rejectedReadBudgets > budgetBefore) return unverified();
+      if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null, bytes:now.data?.bytes.length??0 }))
         throw Error("SEARCH_NOT_AUTHORIZED");
+    }
+    for (const d of contributing) {
+      if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope) throw Error("SEARCH_NOT_AUTHORIZED");
+      if (!debitWork()) return unverified();
+      const budgetBefore = rejectedReadBudgets;
+      const again = await readBytes(d.file, isExtractedDocumentExt(path.extname(d.file).toLowerCase()) ? DOC_FILE : MAX_FILE);
+      if (rejectedReadBudgets > budgetBefore) return unverified();
+      if (!again || again.version !== d.version || again.digest !== d.contentDigest) throw Error("SEARCH_NOT_AUTHORIZED");
     }
     check();
     if (contributing.some((d) => !allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope))
       throw Error("SEARCH_NOT_AUTHORIZED");
+    if (owner.recordSearchObservation) {
+      // Positive historical counts depend on every matching contributor, including the non-returned lookahead;
+      // no claim is made about current membership of unrelated directories. Without a small proof for a
+      // zero/partial result or diagnostic path list, do not silently project that aggregate.
+      const needsCoverage = !contributing.length || !!rejectedPaths.length || !!skippedDirs.size || limited || oversized || incomplete;
+      const rules = needsCoverage ? Array.from(ruleFacts.values()) : [...proofDirs.keys()].map(k=>ruleFacts.get(k)!);
+      const sources = contributing.map(({file,scope})=>({file,scope}));
+      const fence=(facts:typeof rules,inputs:typeof sources)=>searchPolicyFence(owner,id,facts,inputs,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal);
+      // Only complete, implicit-root results with two actually returned source kinds
+      // select the mixed excerpt route. Mere selection presence is not a match;
+      // an unscoped whole-file selection is not a verified exact line scope.
+      const mixed=!!root&&!paths&&!needsCoverage&&hits.length<=maximum&&
+        all.some(([i])=>docs[i].source==="workspace"&&docs[i].scope===null)&&
+        all.some(([i])=>docs[i].exactReadScope);
+      // Fix the original first exact row before any projection or send. A
+      // missing proof for it is unavailable, never a second row or whole body.
+      const rowIndex=mixed?all.findIndex(([i])=>docs[i].exactReadScope):0;
+      const first=all.length&&rowIndex>=0?docs[all[rowIndex][0]]:undefined, row=matches[rowIndex];
+      let excerpt:SearchHitExcerpt|undefined;
+      if(first && row){
+        const applicable:RuleFact[]=[];
+        let proved=true;
+        if(first.source==="workspace" && root){
+          for(let dir=path.dirname(first.file);nested(dir,root);dir=path.dirname(dir)){
+            const fact=ruleFacts.get(key(dir));
+            if(!fact){proved=false;break;}
+            applicable.push(fact);if(key(dir)===key(root))break;
+          }
+        }
+        if(proved)excerpt={row:{path:row.path,line:row.line,preview:row.preview},
+          witnessPaths:[first.file,...applicable.flatMap(r=>r.digest===null?[r.canonicalDir]:[r.canonicalDir,path.join(r.canonicalDir,".gitignore")])],
+          policy:fence(applicable,[{file:first.file,scope:first.scope}])};
+      }
+      // A lower bound from the same actual reads, not a permission decision or another I/O.
+      // Only the positive, complete ordinary-root result is relaxed. The
+      // exact row/count/diagnostic proof is still required at read time.
+      // Zero, partial, mixed, rejected, or lookahead bodies stay strict until
+      // independently proved; no discarding rows to qualify a result.
+      const pure=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum&&
+        docs.every(d=>d.source==="workspace"&&d.scope===null);
+      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),pure?ordinary:undefined,mixed?"mixed-excerpt":undefined);
+    }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);
       reusable.hitCache.set(hitKey, hits);
     }
-    if (!reusable && cacheable && !limited && !oversized && !rejectedPaths.length && textBytes <= 2 * 1024 * 1024) {
+    if (!reusable && manifest) {
       corpora.set(cacheScope, {
-        fingerprint,
-        documents: docs,
-        hitCache: new Map([[hitKey, hits]]),
-        observed,
-        directories,
-        skipped: [...skippedDirs],
-        expires: Date.now() + 60_000,
+        fingerprint, manifest, admittedFiles: new Set(docs.map(d => key(d.file))),
+        hitCache: new Map([[hitKey, hits]]), expires: Date.now() + 60_000,
       });
     }
     let message = rejectedPaths.length ? "部分路径不在已授权范围，已跳过。" : !matches.length ? "未找到匹配内容。" : "";
     if (skippedDirs.size) message += " 已排除镜像/依赖目录：" + [...skippedDirs].slice(0, 5).join(", ") + "。";
-    if (limited || oversized) message += " 扫描已达预算，仅返回已检查部分。";
+    if (limited || oversized || incomplete) message += " 扫描已达预算，仅返回已检查部分。";
     return JSON.stringify({
       matches,
       totalMatches: hits.length,
       returnedMatches: matches.length,
-      truncated: limited || oversized || hits.length > maximum,
+      truncated: limited || oversized || incomplete || hits.length > maximum,
       searchType: "content",
-      ...(limited || oversized ? { scanLimited: true } : {}),
+      ...(limited || oversized || incomplete ? { scanLimited: true } : {}),
       ...(message ? { message } : {}),
       ...(rejectedPaths.length ? { rejectedPaths } : {}),
       ...(skippedDirs.size ? { skippedDirs: [...skippedDirs].slice(0, 10) } : {}),

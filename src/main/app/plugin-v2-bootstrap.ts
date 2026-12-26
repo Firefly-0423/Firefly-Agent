@@ -169,6 +169,7 @@ export async function startPluginV2Bootstrap(deps: PluginV2BootstrapDeps): Promi
     protectedRoots: [storage.profile.appData, storage.profile.userData, storage.profile.sessionData, storage.profile.logs, app.getAppPath()],
     listSessions: chatsStore.listSessions,
     getSession: chatsStore.getSession,
+    getSessionForWorkspaceAccess: chatsStore.getSessionForWorkspaceAccess,
     getActiveChatTarget: () => {
       const active = activeChatTargetRegistry.getActive();
       return active ? { sessionId: active.sessionId, mode: active.mode } : null;

@@ -14,7 +14,7 @@ const m = vi.hoisted(() => ({ exposed: new Map<string, any>(), handlers: new Map
   storage: null as any, chat: null as any, core: null as CoreDependencies | null, shell: null as ShellDependencies | null, windowOptions: null as any,
   events: [] as string[], reviews: [] as ExternalSkillReview[], hosts: [] as ExternalHostSession[], resources: new Map<string, { phase: string; dispose: () => Promise<void> | void }>(),
   app: { once: vi.fn(), on: vi.fn(), removeListener: vi.fn(), quit: vi.fn(), commandLine: { hasSwitch: () => false, appendSwitch: vi.fn() }, isPackaged: false,
-    requestSingleInstanceLock: vi.fn(() => true), getPath: vi.fn((name: string): string => name === "exe" ? "/tmp/firefly-test/app.exe" : "/tmp/firefly-test"), setPath: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), setAppLogsPath: vi.fn(), getAppPath: () => "/tmp/firefly-test", getVersion: () => "0.0.0-test" },
+    requestSingleInstanceLock: vi.fn(() => true), hasSingleInstanceLock:vi.fn(():boolean=>m.app.requestSingleInstanceLock.mock.results.at(-1)?.value===true), getPath: vi.fn((name: string): string => name === "exe" ? "/tmp/firefly-test/app.exe" : "/tmp/firefly-test"), setPath: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), setAppLogsPath: vi.fn(), getAppPath: () => "/tmp/firefly-test", getVersion: () => "0.0.0-test" },
 }));
 vi.mock("electron", () => ({ app: m.app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, screen: {}, powerMonitor: { on: vi.fn(), removeListener: vi.fn() }, globalShortcut: { register: vi.fn(() => true), unregister: vi.fn(), isRegistered: vi.fn(() => false) },
   contextBridge: { exposeInMainWorld: (name: string, value: any) => m.exposed.set(name, value) },
@@ -46,7 +46,7 @@ vi.mock("../../memory/policy/memory-settings-ipc", () => ({ registerMemorySettin
 vi.mock("../../agent/tools/browser-workspace-executor", () => ({ createBrowserWorkspaceExecutor: vi.fn() }));
 vi.mock("../../agent/memory-runtime/main-desktop-memory", () => ({ createMainDesktopMemory: vi.fn() }));
 vi.mock("../../agent/memory-runtime/desktop-memory-backend", () => ({ openDesktopMemoryBackend: vi.fn(), desktopMemoryAdmissionMode: vi.fn() }));
-vi.mock("../../conversation/transcript/conversation-transcript-store", () => ({ getConversationTranscriptStore: vi.fn() }));
+// Primary startup uses the actual SQLite transcript owner in this fixture isolation root.
 vi.mock("../../agent/loop/run-store", () => ({ getAgentRunStore: vi.fn() }));
 vi.mock("../../base/identity/gpu-sandbox-acl", () => ({ ensureGpuSandboxAcl: vi.fn() }));
 vi.mock("../../base/storage/external-content-migration", () => ({ migrateStagedExternalContent: vi.fn() }));
@@ -125,11 +125,13 @@ vi.mock("../../memory/legacy/memory-store", () => ({ memoryStore: vi.fn() }));
 vi.mock("../../memory/legacy/obsidian-exporter", () => ({ exportMemoryToObsidianVault: vi.fn(), syncToBoundVault: vi.fn() }));
 vi.mock("../../memory/legacy/obsidian-vault-config", () => ({ loadObsidianVaultConfig: () => ({}), saveObsidianVaultConfig: vi.fn(), unbindVault: vi.fn() }));
 vi.mock("../../features/sessions/chats-store", () => ({
-  getSession: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: () => [],
+  initialize:vi.fn(),getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: () => [],
   getSessionModelSelectionRevision: vi.fn(() => 0),
   onWorkspaceBindingChanged: () => () => {},
 }));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: { getAll: () => [], register: vi.fn() } }));
+import { initialize as initializeChatsStore } from "../../features/sessions/chats-store";
+import { registerChatsIpc } from "../../features/sessions/chats-ipc";
 import { createDefaultApplicationDependencies } from "../../app/default-dependencies";
 import { IPC } from "../../../shared/ipc-channels";
 import type { ExternalResult, ExternalSkillSourceId } from "../../../shared/external-skills";
@@ -227,11 +229,25 @@ async function fixture(sourceId: ExternalSkillSourceId = "anthropic", options: {
   vi.stubGlobal("fetch", transport);
   m.app.getPath.mockImplementation((name: string) => name === "exe" ? path.join(isolated.root, "app.exe") : isolated.storage.profile[name as "userData"]);
   applyElectronPaths(m.app as any, isolated.storage.profile);
-  const deps = createDefaultApplicationDependencies(); deps.prepare(); await deps.startShell(); m.shell!.createWindowManager();
+  const deps = createDefaultApplicationDependencies(); const admission=deps.prepare(); expect(admission.isPrimaryProcess).toBe(true);
+  let owner:Parameters<typeof initializeChatsStore>[0]=undefined;
+  cleanup.push(async()=>{
+    await m.resources.get("workspace-binding-owner")?.dispose();
+    if(owner)expect(owner.isLive()).toBe(false);
+    await m.resources.get("transcript-owner")?.dispose();
+    await m.resources.get("telemetry")?.dispose();
+  });
+  const initialized=vi.mocked(initializeChatsStore).mock.calls.length;
+  deps.startPersistence!();
+  expect(vi.mocked(initializeChatsStore).mock.calls.length).toBe(initialized+1);
+  owner=vi.mocked(initializeChatsStore).mock.calls.at(-1)?.[0];expect(owner?.isLive()).toBe(true);
+  expect(m.resources.get("transcript-owner")?.phase).toBe("flushPersistence");
+  await deps.startShell(); m.shell!.createWindowManager();
   const chat = contents(); m.chat = { webContents: chat, isDestroyed: () => false }; m.event = { sender: chat, senderFrame: chat.mainFrame };
   const ipc = { handle: (channel: string, handler: any) => m.handlers.set(channel, handler), on: vi.fn(), removeHandler: vi.fn(), dispose: vi.fn() };
   await deps.startCore({ ipc, windowManager: {}, tray: {} } as any); await m.core!.initSkills();
   m.core!.registerCoreIpc({ ipc, runtime: { buildOptions: vi.fn(), onRunFinished: vi.fn() }, services: { screenshot: {}, proactive: {}, embedding: {}, update: {} } } as any);
+  expect(vi.mocked(registerChatsIpc).mock.calls.at(-1)?.[1]?.workspaceBindingOwner).toBe(owner);
   await import("../../../preload/index"); const settings = m.exposed.get("settings") as SettingsApi; expect(settings.externalSkills).toBeDefined();
   const api = settings.externalSkills!;
   const paths = mutationAudit(isolated.root);

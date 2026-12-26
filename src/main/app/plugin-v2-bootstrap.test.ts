@@ -73,7 +73,7 @@ vi.mock("../platform/interaction/active-chat-target", () => ({
   },
 }));
 vi.mock("../tooling/registry/tool-registry", () => ({ toolRegistry: {} }));
-vi.mock("../features/sessions/chats-store", () => ({ listSessions: vi.fn(), getSession: vi.fn() }));
+vi.mock("../features/sessions/chats-store", () => ({ listSessions: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn() }));
 
 const notificationsMock = vi.hoisted(() => ({
   createNotifications: undefined as undefined | ((access: unknown) => unknown),

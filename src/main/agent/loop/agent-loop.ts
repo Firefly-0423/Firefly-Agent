@@ -1,3 +1,4 @@
+import { assertPlanForRun, getApprovedPlan,getPlanState } from "../tools/plan-mode";
 import {mergeInboundTaint} from "../governance/inbound-injection-probe";
 import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
@@ -35,6 +36,7 @@ import { logger, LogTag } from "../../base/logging/logger";
 import { frameRunInsertion } from "./run-insertion-framing";
 
 import { projectRetrievalMessages } from "./scoped-retrieval-evidence";
+import { createSearchSendFrame } from "./search-observation";
 import { retireScopedRetrievalReceipts } from "./transcript-sink";
 import { createDisclosureCatalog, isExternalDefinition, type DisclosureCatalog, type DisclosureEpoch } from "../../tooling/registry/disclosure-catalog";
 import { resolveHarnessTier } from "./turn-meter";
@@ -470,7 +472,8 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   const messageCount=run.messages.length;
   const signal=limits.modelRequestTimeoutMs>0?AbortSignal.any([...(host.signal?[host.signal]:[]),AbortSignal.timeout(limits.modelRequestTimeoutMs)]):host.signal;
   let failed=false;
-  const start=()=>{onSend();host.onCompactionLifecycle?.({status:"started",messageCountBefore:messageCount});};
+  const validatePlanSend=planSendAuthority(run);
+  const start=()=>{validatePlanSend?.();onSend();host.onCompactionLifecycle?.({status:"started",messageCountBefore:messageCount});};
   const guard=async(send:()=>Promise<Response>)=>{signal?.throwIfAborted(); start();return send();};
   const compactTelemetry = {
     sessionId: host.toolContext?.conversationId ?? null,
@@ -542,6 +545,17 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   checkpoint(run);
   return {after,failed:false};
 }
+function planSendAuthority(run:AgentLoopRun):(()=>void)|undefined{
+  const context=run.input.toolContext,original=context?.workspaceAuthority,id=context?.conversationId;
+  if(run.input.conversationMode!=="code"||!id||original===undefined)return undefined;
+  const previouslyPlanned=Boolean(run.input.planState&&run.input.planState!=="NORMAL");
+  if(!previouslyPlanned&&getPlanState(id)==="NORMAL")return undefined;
+  return ()=>{
+    if(!original?.directoryCurrent()||getPlanState(id)==="NORMAL")throw Error("PLAN_WORKSPACE_NOT_CURRENT");
+    assertPlanForRun(id,original);
+    if(run.input.approvedPlan&&getApprovedPlan(id)!==run.input.approvedPlan)throw Error("PLAN_APPROVAL_NOT_CURRENT");
+  };
+}
 async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, roundId: string, view: ChatMessage[]): Promise<ChatResponse> {
   const reasoningId = `reasoning-${run.rounds}`;
   let thinking = false;
@@ -553,11 +567,12 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
     const { runId, toolContext } = run.input;
     const scope = runId && toolContext?.conversationId ? { runId, sessionId: toolContext.conversationId } : undefined;
     const expanded = window?.take(view, scope) ?? view;
-    const scoped = !run.input.memoryRun&&run.input.toolContext?.localRetrieval ? projectRetrievalMessages(expanded):undefined;
+    const frame=!run.input.memoryRun && run.input.toolContext?.localRetrieval ? createSearchSendFrame(Object.freeze({})) : undefined;
+    const scoped = frame ? projectRetrievalMessages(expanded,true,{run,frame}):undefined;
     const projected=scoped?.messages??expanded;
     const modelMessages = observation ? [...projected, observation] : projected;
     const validateRetrieval=scoped?.checks.length?()=>{
-      if(scoped.checks.some(check=>!check()))throw new ContextError("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+      if(scoped.checks.some(check=>!check(frame?.budget)))throw new ContextError("MEMORY_CONTEXT_TRANSCRIPT_STALE");
     }:undefined;
     return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
       (delta) => {
@@ -572,7 +587,7 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
         runId: runId ?? null,
         round: run.rounds,
         ...(run.input.meterRates ? { rates: run.input.meterRates } : {}),
-      });
+      },frame,planSendAuthority(run));
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });

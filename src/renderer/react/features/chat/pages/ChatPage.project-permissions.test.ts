@@ -33,6 +33,7 @@ it("keeps the confirmed model and current workspace when an older real model-pic
     get: async () => ({ ...current }), setModelProfile,
     onChanged: () => () => {}, onReactSwitchSession: () => () => {}, notifyReactReady() {},
     setActiveSession: async () => {}, pendingList: async () => [], pendingClaim: async () => ({ok:true,claimed:false}),
+    workspaceAuthorityMode: async () => "legacy" as const,
     pickWorkspaceFolder: async () => ({ ok: true, path: project("new-project").workspaceRoot, displayName: "new-project" }),
     setWorkspace: async () => { current = { ...current, workspaceBinding: project("new-project") }; return { ok: true }; },
   } as unknown as ChatStoreApi;

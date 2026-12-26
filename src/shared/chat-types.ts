@@ -192,6 +192,15 @@ export type ConversationWorkspaceBinding = {
     displayName: string;
     workspaceRoot: string;
 };
+/** Opaque Main-issued workspace intent. Client transport is never the grant authority. */
+export type WorkspaceAuthorityMode = "legacy" | "isolated" | "unavailable";
+export type WorkspaceSelectionIntent =
+    | { purpose: "bind-session"; sessionId: string; mode: "work" | "code" }
+    | { purpose: "new-task"; mode: "work" | "code" };
+export type WorkspaceInheritanceRef = { sessionId: string; bindingId: string };
+export type WorkspaceCreateRefs = { workspaceSelectionRef?: string; inheritWorkspaceFrom?: WorkspaceInheritanceRef };
+export type WorkspacePickerResult = { ok: boolean; path?: string; displayName?: string; selectionRef?: string; canceled?: boolean; error?: string };
+export type WorkspaceSetResult = { ok: boolean; binding?: ConversationWorkspaceBinding; error?: string };
 export type PendingChatAttachment = {
     caption?: string;
     filePath: string;

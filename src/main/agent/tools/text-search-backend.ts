@@ -7,13 +7,16 @@ export type SearchDocument = { text: string };
 export type SearchHit = readonly [number, number, number]; // document ordinal, line, UTF-16 column
 export interface SearchHostOptions {
   native?: "auto" | "off";
+  // files counts candidate documents, not open() calls. entries is a shared bound
+  // on enumerated entries, directory opens, rule probes, content opens and final
+  // verification work; bytes and time cover both capture and verification.
   limits?: { files?: number; entries?: number; bytes?: number; timeoutMs?: number }; // may only lower built-in limits
   /** Composition/test harness only. No executable, command line or paths from tool arguments. */
   application?: { isPackaged: boolean; getAppPath(): string; resources: string };
   onScanWork?(active: number): void; // host-only bounded materialization telemetry
-  onHitCache?(): void; // coordinates reused; onBackend fires only for real matching work
+  onHitCache?(): void; // coordinates reused; no backend selection on a coordinate-cache hit
   onCorpus?(stage: "materialized" | "revalidated"): void; // host-only telemetry
-  onBackend?(backend: "native" | "async-node"): void;
+  onBackend?(backend: "native" | "async-node"): void; // selected on a miss; data handoff still requires a fresh owner
 }
 const cmp = (p: string) => (process.platform === "win32" ? path.normalize(p).toLowerCase() : path.normalize(p));
 const inside = (p: string, r: string) =>
@@ -183,7 +186,7 @@ async function nodeMatch(
   });
 }
 export async function matchAuthorizedText(
-  docs: SearchDocument[],
+  projectCurrent: () => SearchDocument[],
   q: string,
   regex: boolean,
   sensitive: boolean,
@@ -195,10 +198,10 @@ export async function matchAuthorizedText(
   signal.throwIfAborted();
   const exe = regex ? null : await nativePath(h, deniedRoots);
   signal.throwIfAborted();
-  if (exe) {
-    h.onBackend?.("native");
-    return nativeMatch(exe, docs, q, sensitive, max, signal);
-  }
-  h.onBackend?.("async-node");
-  return nodeMatch(docs, q, regex, sensitive, max, signal);
+  h.onBackend?.(exe ? "native" : "async-node");
+  // Resolve the trusted binary before opening the data gate. No await between the
+  // fresh host projection and transfer to native stdin, regex worker, or literal matcher.
+  const docs = projectCurrent();
+  return exe ? nativeMatch(exe, docs, q, sensitive, max, signal)
+             : nodeMatch(docs, q, regex, sensitive, max, signal);
 }

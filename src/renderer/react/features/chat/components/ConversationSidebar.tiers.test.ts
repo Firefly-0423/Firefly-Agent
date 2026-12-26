@@ -29,7 +29,7 @@ beforeEach(() => {
     if (input.patch.kind === "set-sort") snapshot.layout.modes.work.sortMode = input.patch.sortMode;
     return { ok: true, snapshot };
   }), onChanged: callback => { changed = callback; return () => {}; } };
-  window.chatStore = { sidebarLayout: api } as ChatStoreApi;
+  window.chatStore = { sidebarLayout: api, workspaceAuthorityMode: async () => "legacy" } as ChatStoreApi;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); delete window.chatStore; vi.unstubAllGlobals(); });

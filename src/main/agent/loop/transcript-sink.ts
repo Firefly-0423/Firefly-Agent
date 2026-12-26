@@ -12,6 +12,7 @@
  * 本文件只包含类型与逻辑，不依赖任何运行时对象（store 由调用方注入）。
  */
 
+import type {HistoricalReadProof} from "./observe-retrieval";
 import { bindStoredRetrievalMessage, retireStoredRetrievalMessages } from "./scoped-retrieval-evidence";
 import { TranscriptPersistenceError, type TranscriptAppendGuard } from "../../conversation/transcript/conversation-transcript-store";
 import {
@@ -84,9 +85,9 @@ export function requireTranscriptSinkBinding(sink:TranscriptSink,target:{convers
  const binding=bindings.get(sink);if(!binding||(store!==undefined&&binding.store!==store)||binding.conversationId!==target.conversationId||binding.runId!==target.runId||binding.assistantTurnId!==target.assistantTurnId)throw Error("MEMORY_CONTEXT_STREAM_SINK_DENIED");
 }
 
-export function bindScopedRetrievalReceipt(sink: TranscriptSink, message: ChatMessage, current: () => boolean): void {
+export function bindScopedRetrievalReceipt(sink: TranscriptSink, message: ChatMessage, current: () => boolean, parent?:string,historicalRead?:HistoricalReadProof): void {
  const binding=bindings.get(sink);
- if(binding)bindStoredRetrievalMessage(binding.store,binding.conversationId,binding.runId,message,current);
+ if(binding)bindStoredRetrievalMessage(binding.store,binding.conversationId,binding.runId,message,current,parent,historicalRead);
 }
 export function retireScopedRetrievalReceipts(sink: TranscriptSink | undefined):void {
  const binding=sink&&bindings.get(sink);
@@ -223,8 +224,8 @@ export function wrapTranscriptSink(sink: TranscriptSink, hooks: TranscriptSinkHo
   return Object.freeze(facade);
 }
 
-export function createTranscriptSink(input: { store: ConversationTranscriptStore; conversationId: string; runId: string; assistantTurnId?: string }): TranscriptSink {
-  const { store, conversationId, runId, assistantTurnId } = input;
+export function createTranscriptSink(input: { store: ConversationTranscriptStore; conversationId: string; runId: string; assistantTurnId?: string; onAssistantCommitted?:(entryId:string)=>void }): TranscriptSink {
+  const { store, conversationId, runId, assistantTurnId,onAssistantCommitted } = input;
   // 记录每个 toolCallId 是由哪条 assistant 条目声明的，合成闭合时需要这个锚点
   const assistantEntryOfCall = new Map<string, string>();
   // ChatLoop 单轮路径没有 roundId，用递增序号代替
@@ -279,6 +280,7 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
         ...(roundId ? { roundId } : {}),
         payload: message,
       }, guard);
+      onAssistantCommitted?.(entry.id);
       return entry.id;
     },
 

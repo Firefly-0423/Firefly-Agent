@@ -14,6 +14,7 @@ import {extractMaintenance} from '../policy/maintenance-extractor';
 import {claimSubjectKeys} from '../policy/policy-repository';
 import {resolveProject} from '../policy/project-scope';
 import {historyTranscriptDigest} from './history-transcript-digest';
+import type {HistoryOriginEvent,HistoryAudience,HistoryProjectAncestor} from './history-origins';
 import {parseHistoryDocument} from './history-repository';
 import {verifyExcerptSlice} from './history-excerpts';
 import {normalizeVector} from './history-ranking';
@@ -34,8 +35,12 @@ export function createMainHistoryProvider(authority:MainActorAuthority,actorToke
  authority.requireActor(actorToken);if(typeof options.withLease!=='function')fail('MEMORY_HISTORY_PROVIDER_DENIED');const cap=Object.freeze({});providers.set(cap,{actorToken,authority,withLease:options.withLease.bind(options),check:options.check,checkEvidence:options.checkEvidence,onInvalidated:options.onInvalidated,onCaptured:options.onCaptured,transcriptProgress:options.transcriptProgress,responseFactory:options.responseFactory});return cap;
 }
 /** Opaque evidence only; a copied token or renderer DTO cannot supply dependencies or prompt text. */
+/** Final synchronous authority check without cloning selected prompt evidence. */
+export function checkHistoryEvidence(authority:MainActorAuthority,actorToken:object,value:object):void {
+ authority.requireActor(actorToken);const state=evidence.get(value);if(!state||state.authority!==authority||state.actorToken!==actorToken)fail('MEMORY_HISTORY_EVIDENCE_DENIED');state.check();
+}
 export function readHistoryEvidence(authority:MainActorAuthority,actorToken:object,value:object):{unit:ContextUnit;dependencies:HistoryDependency[]}{
- authority.requireActor(actorToken);const state=evidence.get(value);if(!state||state.authority!==authority||state.actorToken!==actorToken)fail('MEMORY_HISTORY_EVIDENCE_DENIED');state.check();return structuredClone({unit:state.unit,dependencies:state.dependencies});
+ checkHistoryEvidence(authority,actorToken,value);const state=evidence.get(value)!;return structuredClone({unit:state.unit,dependencies:state.dependencies});
 }
 export async function validateHistoryEvidence(authority:MainActorAuthority,actorToken:object,value:object):Promise<void>{
  readHistoryEvidence(authority,actorToken,value);await evidence.get(value)!.validate();
@@ -210,7 +215,19 @@ export function createMainHistory(options:Options){
  function retireResponseTranscript(token:object,value:object,ref:TranscriptDependency){actor(token);const state=transcriptCaps.get(value);if(!state||state.actorToken!==token||canonicalJson(state.ref)!==canonicalJson(ref))fail('MEMORY_HISTORY_PROVIDER_DENIED');state.active=false;state.invalidation=Promise.resolve()}
  /** After a forget the raw transcripts of this actor stay unreadable (anti-resurrection). That is a policy outcome, not an integrity failure, so it has its own code. */
  async function assertUnboundCaptureAllowed(token:object){const a=actor(token),baseline=await command<{generation:number;unboundDisabled?:boolean}>(a,'baseline',{});if(baseline.generation>0)fail('MEMORY_HISTORY_DISABLED_BY_FORGET');if(baseline.unboundDisabled)fail('MEMORY_HISTORY_DISABLED_BY_RETRACTION')}
+ async function sessionAffiliation(token:object,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience):Promise<boolean>{const a=actor(token);return (await command<{allowed:boolean}>(a,'sessionAffiliation',{events,incarnation,audience})).allowed===true}
+ async function proveSessionAffiliation(token:object,events:HistoryOriginEvent[],incarnation:string,audience:HistoryAudience):Promise<{allowed:boolean;projectAncestors:HistoryProjectAncestor[]}>{
+  const a=actor(token),raw=objectFields(await command(a,'sessionAffiliation',{events,incarnation,audience,includeAncestors:true}),['allowed','projectAncestors']);
+  if(typeof raw.allowed!=='boolean'||!Array.isArray(raw.projectAncestors)||raw.projectAncestors.length>1000||!raw.allowed&&raw.projectAncestors.length)fail('MEMORY_HISTORY_ORIGIN_INVALID');
+  const projectAncestors=raw.projectAncestors.map(value=>{
+   const p=objectFields(value,['actorKey','providerId','sessionId','incarnation']);
+   if(p.actorKey!==a.actorKey||typeof p.incarnation!=='string'||! /^[a-f0-9]{64}$/.test(p.incarnation))fail('MEMORY_HISTORY_ORIGIN_INVALID');
+   return {actorKey:a.actorKey,providerId:parseInternalId(p.providerId),sessionId:parseInternalId(p.sessionId),incarnation:p.incarnation};
+  });
+  if(new Set(projectAncestors.map(p=>canonicalJson(p))).size!==projectAncestors.length)fail('MEMORY_HISTORY_ORIGIN_INVALID');
+  return {allowed:raw.allowed,projectAncestors};
+ }
  async function projectNative(token:object,document:HistoryDocument):Promise<{documents:HistoryDocument[];partial:boolean}>{const a=actor(token);return command(a,'projectNative',{document})}
  async function retireOrigins(token:object,mutation:'append'|'delete'|'repair',entry?:unknown){const a=actor(token);return options.actorAuthority.coordinate(()=>command(a,'retireOrigins',{mutation,...(entry?{entry}:{})},randomUUID()))}
- return {retireOrigins,projectNative,captureSource,captureTranscript,prepareTranscriptChange,retireResponseTranscript,assertUnboundCaptureAllowed,grantSessions,query,remove};
+ return {retireOrigins,sessionAffiliation,proveSessionAffiliation,projectNative,captureSource,captureTranscript,prepareTranscriptChange,retireResponseTranscript,assertUnboundCaptureAllowed,grantSessions,query,remove};
 }

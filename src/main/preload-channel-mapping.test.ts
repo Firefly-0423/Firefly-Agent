@@ -314,6 +314,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "chatStore.openWorkspace", op: "invoke", channel: IPC.CHATS_OPEN_WORKSPACE, callArgs: ["/repo"], expectedArgs: ["/repo"] },
   { path: "chatStore.setActiveSession", op: "invoke", channel: IPC.CHATS_SET_ACTIVE_SESSION, callArgs: [null], expectedArgs: [null] },
   { path: "chatStore.setWorkspace", op: "invoke", channel: IPC.CHATS_SET_WORKSPACE, callArgs: ["s-1", "/repo"], expectedArgs: [{ sessionId: "s-1", workspaceRoot: "/repo" }] },
+  { path: "chatStore.workspaceAuthorityMode", op: "invoke", channel: IPC.CHATS_WORKSPACE_AUTHORITY_MODE, callArgs: [], expectedArgs: [] },
   { path: "chatStore.pickWorkspaceFolder", op: "invoke", channel: IPC.CHATS_PICK_WORKSPACE_FOLDER, callArgs: [], expectedArgs: [] },
   { path: "chatStore.openInReactChatWindow", op: "invoke", channel: IPC.CHATS_OPEN_IN_REACT_WINDOW, callArgs: ["s-1"], expectedArgs: ["s-1"] },
   { path: "chatStore.notifyReactReady", op: "send", channel: IPC.CHATS_REACT_READY, callArgs: [], expectedArgs: [] },
@@ -408,10 +409,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(255); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
+    expect(mapped).toHaveLength(256); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(300);
+    expect(allExposedFunctions).toHaveLength(301);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

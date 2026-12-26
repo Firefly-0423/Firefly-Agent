@@ -1,4 +1,4 @@
-import type { WorkCodeTurnEdit } from "../../../../../../shared/work-code-turn-edit";
+import { WORK_CODE_TURN_EDIT_NO_PROOF,type WorkCodeTurnEdit } from "../../../../../../shared/work-code-turn-edit";
 import { publicRunFailure } from "../../../../../../shared/run-failure";
 import type {
   AgentRoundRecord, ChatMessage, ChatSession, ConversationMode, ProcessMessageRecord, ReasoningBlock,
@@ -42,6 +42,7 @@ export type AgentRunHost = {
   onRunFinished(input: { mode: ConversationMode; sessionId: string; queuePaused: boolean }): void;
   clearTakeover(sessionId: string): void;
   publishWorkCodeTurn?(sessionId: string, messages: ChatMessageItem[]): void;
+  onWorkCodeTurnUnavailable?(sessionId:string):void;
   requestTakeover(sessionId: string, activeRunId: string, retry: () => Promise<void>): void;
   onTakeoverStuck?(sessionId: string, activeRunId: string): void;
   setModeBusy(mode: ConversationMode, busy: boolean): void;
@@ -251,7 +252,13 @@ export class AgentRunController {
       await this.settleTerminalSave();
     } catch (failure) {
       if (workCodeTurnEdit && !this.accepted) {
-        this.request.onWorkCodeTurnAdmission?.(await publishTaskEdit());
+        const accepted=await publishTaskEdit();
+        if(!accepted){
+          const code=(failure instanceof Error?failure.message:String(failure)).trim();
+          if(code===WORK_CODE_TURN_EDIT_NO_PROOF||code.endsWith(": Error: "+WORK_CODE_TURN_EDIT_NO_PROOF))
+            this.ports.host.onWorkCodeTurnUnavailable?.(this.request.sessionId);
+        }
+        this.request.onWorkCodeTurnAdmission?.(accepted);
         return;
       }
       this.finishStatus = this.finishStatus ?? "runtime_error";

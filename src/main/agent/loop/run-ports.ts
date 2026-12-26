@@ -47,7 +47,7 @@ export type RunModelSettings = {
   provider: string;
 };
 export interface MainMemoryRun {
-  call(input: SdkStreamRunInput): Promise<ChatResponse>;
+  call(input: SdkStreamRunInput & {validatePlanSend?:()=>void}): Promise<ChatResponse>;
   bindSink(sink: TranscriptSink): TranscriptSink;
   getContextPolicy?(): import("../../../shared/context-policy").ContextPolicy | undefined;
   getAcceptedCompactionGeneration?(): number | undefined;

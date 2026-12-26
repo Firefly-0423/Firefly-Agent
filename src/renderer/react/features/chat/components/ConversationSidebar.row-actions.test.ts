@@ -39,6 +39,7 @@ const onSelect = vi.fn();
 const onTogglePin = vi.fn();
 const onNewProjectTask = vi.fn();
 const pickWorkspaceFolder = vi.fn();
+const workspaceAuthorityMode=vi.fn(async()=>"legacy");
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -46,8 +47,8 @@ beforeEach(() => {
   snapshot = { layout: { schemaVersion: 1, revision: 0, projects: [{ id: "p1", workspaceRoot: "C:\\work\\demo-project", displayName: "Backend" }],
     modes: { chat: { ...state(), viewMode: "merged" }, work: state(), code: state() } }, sessionProjectIds: { a: "p1", b: "p1" }, notices: [] };
   const api: SidebarLayoutApi = { get: vi.fn(async () => ({ ok: true, snapshot })), mutate: vi.fn(async () => ({ ok: true, snapshot })), onChanged: () => () => {} };
-  window.chatStore = { sidebarLayout: api, pickWorkspaceFolder } as unknown as ChatStoreApi;
-  vi.clearAllMocks();
+  window.chatStore = { sidebarLayout: api, pickWorkspaceFolder, workspaceAuthorityMode } as unknown as ChatStoreApi;
+  vi.clearAllMocks();workspaceAuthorityMode.mockResolvedValue("legacy");
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); delete window.chatStore; vi.unstubAllGlobals(); });
@@ -154,4 +155,21 @@ it("keeps an add-project button in the empty state, so the first project can sti
   await act(async () => add.click());
   await chooseFolderAndCreate();
   expect(onNewProjectTask).toHaveBeenCalledWith("E:\first", "first");
+});
+
+it("the actual create-project dialog forwards the opaque picker reference alongside its display name", async () => {
+  // Controlled bridge reply; the separate real ChatPage/Main fixture proves issuance and admission.
+  workspaceAuthorityMode.mockResolvedValue("isolated");pickWorkspaceFolder.mockResolvedValue({ok:true,path:"E:/chosen",displayName:"chosen",selectionRef:"host-only-ref"});
+  await render();
+  await act(async()=>host.querySelector<HTMLButtonElement>(".ff-tier__add")!.click());
+  await chooseFolderAndCreate("Friendly name");
+  expect(onNewProjectTask).toHaveBeenCalledWith("E:/chosen","Friendly name",{selectionRef:"host-only-ref"});
+});
+it("a project row's new-task action identifies a source session, not only a catalog path",async()=>{
+  workspaceAuthorityMode.mockResolvedValue("isolated");
+  await render();const action=host.querySelector<HTMLButtonElement>('.ff-conversation-project__actions button[aria-label="sidebar.newProjectChat"]')!;
+  expect(action).not.toBeNull();await act(async()=>action.click());
+  const args=onNewProjectTask.mock.calls[0];
+  expect(args?.slice(0,2)).toEqual(["C:\\work\\demo-project","Backend"]);
+  expect(["a","b"]).toContain(args?.[2]?.sourceSessionId);
 });

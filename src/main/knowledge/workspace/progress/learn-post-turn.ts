@@ -17,6 +17,8 @@ export interface LearnPostTurnDeps {
   adapter: ChatVendorAdapter;
   cfg: VendorConfig;
   workspace: ObsidianWorkspaceService;
+  /** The original Main scope, optional only for the legacy composition. */
+  currentWorkspace?:()=>boolean;
   accessLevel: AgentFileAccessLevel;
   assistantMessage: string;
   userMessage: string;
@@ -30,7 +32,7 @@ const MIN_TEACHING_REPLY_LENGTH = 50;
 
 /** 判断本轮是否值得更新进度：先看权限，再看 vault，再看回复长度，最后看 Learn 权限。 */
 async function shouldUpdateProgress(deps: LearnPostTurnDeps): Promise<boolean> {
-  if (policyFor(deps.accessLevel, "fs-write") !== "allow") {
+  if (policyFor(deps.accessLevel, "fs-write") !== "allow" || (deps.currentWorkspace&&!deps.currentWorkspace())) {
     return false;
   }
   if (!deps.workspace.isReady()) {
@@ -42,7 +44,7 @@ async function shouldUpdateProgress(deps: LearnPostTurnDeps): Promise<boolean> {
     if (deps.assistantMessage.length < MIN_TEACHING_REPLY_LENGTH && !hasQuiz) {
       return false;
     }
-    return await canUpdateLearningProgress(deps.workspace);
+    return await canUpdateLearningProgress(deps.workspace,deps.currentWorkspace);
   } catch {
     return false;
   }
@@ -66,19 +68,22 @@ function pickTurnText(t: { systemPrompt: string; userMessage: string; assistantM
 
 /** 提取增量、读取现有进度、套用增量、写回。无实质变化时直接结束。 */
 async function updateProgressAsync(deps: LearnPostTurnDeps): Promise<void> {
-  const { adapter, cfg, quizEvidence, ...turn } = deps;
+  if(deps.currentWorkspace&&!deps.currentWorkspace())return;
+  const { adapter, cfg, quizEvidence, currentWorkspace, ...turn } = deps;
   const change = await extractProgress({
     ...pickTurnText(turn),
     quizEvidence,
     cfg,
     adapter,
+    currentWorkspace,
   });
-  if (!change || !change.hasMeaningfulChange) {
+  if (!change || !change.hasMeaningfulChange || (currentWorkspace&&!currentWorkspace())) {
     return;
   }
-  const current = await loadProgress(deps.workspace);
+  const current = await loadProgress(deps.workspace,currentWorkspace);
+  if(currentWorkspace&&!currentWorkspace())return;
   const next = applyUpdate(current, change);
-  await saveProgress(next, deps.workspace);
+  await saveProgress(next, deps.workspace,currentWorkspace);
 }
 
 /** 放到下一轮事件循环执行，避免占用当前调用栈。 */

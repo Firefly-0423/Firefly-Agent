@@ -49,9 +49,10 @@ import { openDesktopMemoryBackend,desktopMemoryAdmissionMode } from "../agent/me
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { startTranscriptPersistence } from "./transcript-startup";
+import { createWorkspaceBindingOwner, type WorkspaceBindingOwner } from "../features/sessions/workspace-binding-owner";
 import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
-import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell, type IpcMainInvokeEvent } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -90,7 +91,7 @@ import { setLive2dWorkSignalSender } from "../agent/runtime/live2d-work-signal";
 import { registerAllTools } from "../agent/tools/tool-registration";
 import { LspManager } from "../platform/lsp/manager";
 import { initSandbox } from "../agent/sandbox/sandbox-exec";
-import { enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, } from "../agent/tools/plan-mode";
+import { assertPlanForRun, enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, } from "../agent/tools/plan-mode";
 import { initMcpManager, pruneMcpServersByIds } from "../agent/mcp/mcp-manager";
 import { syncPlaywrightMcp, REMOVED_BUILTIN_MCP_IDS } from "../agent/mcp/sync-mcp-builtin";
 import { registerAppUpdateIpc } from "../platform/updater/app-update-ipc";
@@ -245,22 +246,42 @@ async function reconcileUserMemoryIndex(): Promise<void> {
 
 type PlanSetModePayload = { conversationId?: string; target?: "on" | "off"; workspaceRoot?: string };
 
-function handlePlanSetMode(payload: PlanSetModePayload) {
+function handlePlanSetMode(event:IpcMainInvokeEvent,payload: PlanSetModePayload) {
   const conversationId = payload?.conversationId;
   const target = payload?.target;
   if (!conversationId) return { ok: false, reason: "缺少 conversationId" };
   if (target !== "on" && target !== "off") return { ok: false, reason: "target 必须是 on/off" };
 
+  const host=reactChatWindow?.webContents;
+  const trusted=()=>Boolean(host&&!host.isDestroyed()&&host===reactChatWindow?.webContents&&event.sender===host&&event.senderFrame===host.mainFrame);
+  const authority=chatsStore.captureWorkspaceBindingForAccess(conversationId, trusted);
+  if(authority!==undefined){
+    if(!trusted()||!authority||!authority.directoryCurrent())return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+    const active=activeChatTargetRegistry.getActive();
+    if(active?.sessionId!==conversationId||active.mode!=="code"||active.webContentsId!==host?.id||
+      chatsStore.getSessionKind(conversationId)?.mode!=="code")return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+    if(payload.workspaceRoot!==undefined&&path.resolve(payload.workspaceRoot)!==authority.binding.workspaceRoot)return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+  }
   const current = getPlanState(conversationId);
   if (target === "on") {
     // 已经处于计划模式时不做任何事
-    if (current !== "NORMAL") return { ok: true, state: current };
-    const entered = enterPlanDiscussing(conversationId, payload.workspaceRoot);
+    if (current !== "NORMAL") {
+      if(authority!==undefined){try{assertPlanForRun(conversationId,authority);}catch{return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT",state:current};}}
+      return { ok: true, state: current };
+    }
+    const entered = enterPlanDiscussing(conversationId,authority===undefined?payload.workspaceRoot:authority?.binding.workspaceRoot,authority);
     return entered.ok
       ? { ok: true, state: getPlanState(conversationId) }
       : { ok: false, reason: entered.reason, state: current };
   }
 
+  if(authority!==undefined&&current!=="NORMAL"){
+    try{assertPlanForRun(conversationId,authority);}catch{
+      // Explicit user off after a new authorized selection is recovery, not
+      // an automatic downgrade of the stale execution into unrestricted tools.
+      exitPlanMode(conversationId);return {ok:true,state:getPlanState(conversationId)};
+    }
+  }
   if (current === "EXECUTING") {
     return { ok: false, reason: "计划执行中，不可手动退出", state: current };
   }
@@ -308,7 +329,7 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
     gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
     return gitExecutable;
   };
-  const git = createGitService({ getSession: chatsStore.getSession, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
+  const git = createGitService({ getSession: chatsStore.getSessionForWorkspaceAccess, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
 
   const lsp = new LspManager({ getServerOverrides: () => loadGeneralSettings().lspServerOverrides });
 
@@ -453,6 +474,7 @@ function readSkillModeOverrides() {
 export function createDefaultApplicationDependencies(): ApplicationDependencies {
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
+  let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
   const externalHost: ExternalHostSession = { runId: randomUUID(), isPrimaryProcess: () => primaryProcess };
   let externalSkillsIpc: ReturnType<typeof registerExternalSkillsIpc> | undefined;
   let workspaceFiles: ReturnType<typeof registerWorkspaceFilesIpc> | undefined;
@@ -501,6 +523,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     timeoutMs: SHUTDOWN_TIMEOUT_MS,
     beforeShutdown: () => workspaceFiles?.confirmBeforeShutdown() ?? Promise.resolve(true),
   });
+  // Confirmed quit closes grants before any later quiesce resource can run.
+  shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => workspaceBindingOwner?.dispose() });
 
   // ---- 电脑操作安全门与急停（C1：总开关默认关闭，输入保持禁用） ----
   let computerUseDriver: ComputerUseDriver | null = null;
@@ -836,6 +860,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         targets: activeChatTargetRegistry,
         getSession: chatsStore.getSession,
         getSessionModelSelectionRevision: chatsStore.getSessionModelSelectionRevision,
+        getSessionForWorkspaceAccess: chatsStore.getSessionForWorkspaceAccess,
+        captureWorkspaceBindingForRun: chatsStore.captureWorkspaceBindingForRun,
         getSessionKind: chatsStore.getSessionKind,
         lookupSessionTitles: chatsStore.lookupSessionTitles,
         listSessionIds: () => chatsStore.listSessions().map((session) => session.id),
@@ -1192,7 +1218,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   const registerWorkspaceAndRunIpc = (input: RegisterCoreIpcInput): void => {
     const { ipc, runtime, services } = input;
     // 会话存储 IPC（chats-store.initialize 会建好 firefly-chats 目录并载入索引）
+    if (!workspaceBindingOwner?.isLive()) throw new Error("WORKSPACE_OWNER_UNAVAILABLE");
     registerChatsIpc(ipc, {
+      workspaceBindingOwner,
+      getChatContents: () => reactChatWindow?.webContents,
       ...(desktopMemory ? { memory: desktopMemory } : {}),
       llmClient: services.llm,
       isPrimaryModelBusy: hasActiveConversationRun,
@@ -1214,7 +1243,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getLocalModelProfiles: () => loadModelSettings().modelProfiles ?? [],
       acquireLocalModelLease: id => acquireSavedModelProfileLease(id),
       binding: id => {
-        const session = chatsStore.getSession(id);
+        const session = chatsStore.getSessionForWorkspaceAccess(id);
         return session?.mode === "code" ? session.workspaceBinding ?? undefined : undefined;
       },
     });
@@ -1269,7 +1298,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     // 会话工作区的只读文件（右侧文件树与预览）
     workspaceFiles = registerWorkspaceFilesIpc(ipc, { getChatContents: () => reactChatWindow?.webContents,projectGrant:defaultMemory?.projectLessonGrant });
     // 工作区右上角“打开”菜单：探测本机应用并执行打开
-    registerOpenInAppIpc(ipc);
+    registerOpenInAppIpc(ipc,{getChatContents:()=>reactChatWindow?.webContents});
 
     // AG-UI 事件桥：渲染端 invoke(AGUI_RUN) 后由 FireflyAgent 跑 Agent 循环并透传事件
     registerAgUiIpc(
@@ -1306,7 +1335,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       finalAction: () => services.update.install(),
     });
 
-    ipc.handle(IPC.PLAN_SET_MODE, (_event, payload: PlanSetModePayload) => handlePlanSetMode(payload));
+    ipc.handle(IPC.PLAN_SET_MODE, (event, payload: PlanSetModePayload) => handlePlanSetMode(event,payload));
     ipc.handle(IPC.PLAN_GET_STATE, (_event, payload: { conversationId?: string }) => handlePlanGetState(payload));
 
     // 权限模块：从磁盘加载并注册权限/选择卡片 IPC（要在 createWindow 之后、任何工具调用之前）
@@ -1350,6 +1379,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         legacyDataRoot: profile.kind === "production" ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
         onWillQuit: close => { app.once("will-quit", close); },
       });
+      if (workspaceBindingOwner) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
+      workspaceBindingOwner = createWorkspaceBindingOwner();
+      try { chatsStore.initialize(workspaceBindingOwner); }
+      catch (error) { workspaceBindingOwner.dispose(); throw error; }
       const telemetryDb = storage.files?.telemetryDb;
       if (telemetryDb) {
         const hash = createHash("sha256").update(profile.userData ?? "").digest("hex").slice(0, 16);

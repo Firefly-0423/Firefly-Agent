@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { installedStorageContext } from "../../base/storage/storage-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
+import type {SearchDisclosureBudget,SearchPolicyState} from "../../tooling/registry/tool-context";
 
 const windows = process.platform === "win32";
 
@@ -21,35 +22,63 @@ function policyName(value: string): string {
   return name;
 }
 
-function canonicalExistingPrefix(absolute: string): string | undefined {
-  const suffix: string[] = [];
-  for (let prefix = absolute; ; prefix = path.dirname(prefix)) {
-    try {
-      return localAbsolute(path.join(fs.realpathSync.native(prefix), ...suffix));
-    } catch (error) {
-      // A nonexistent output is allowed only if its nearest existing ancestor can be resolved.
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || path.dirname(prefix) === prefix) return undefined;
-      try {
-        // A dangling link is not a new file or directory.
-        fs.lstatSync(prefix);
-        return undefined;
-      } catch (missing) {
-        if ((missing as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
-      }
+/** The resolved mapping includes the nearest existing object for an absent root.
+ * Never interpret a dangling alias, inaccessible path, or exhausted proof as absence. */
+function existingPrefix(absolute:string,budget?:SearchDisclosureBudget):{canonical:string;existing:string;present:boolean}|undefined {
+  const suffix:string[]=[];
+  for(let prefix=absolute;;prefix=path.dirname(prefix)){
+    if(budget&&!budget.debit())return undefined;
+    try{
+      const existing=localAbsolute(fs.realpathSync.native(prefix));
+      const canonical=existing&&localAbsolute(path.join(existing,...suffix));
+      return existing&&canonical?{canonical,existing,present:suffix.length===0}:undefined;
+    }catch(error){
+      if((error as NodeJS.ErrnoException).code!=="ENOENT"||path.dirname(prefix)===prefix)return undefined;
+      if(budget&&!budget.debit())return undefined;
+      try{fs.lstatSync(prefix);return undefined;}
+      catch(missing){if((missing as NodeJS.ErrnoException).code!=="ENOENT")return undefined;}
       suffix.unshift(path.basename(prefix));
     }
   }
 }
+function canonicalExistingPrefix(absolute:string):string|undefined{return existingPrefix(absolute)?.canonical;}
 
-export function createProtectedFilePolicy(roots: readonly string[]): (file: string) => boolean {
-  const protectedRoots = new Set<string>();
-  for (const root of roots) {
-    const lexical = localAbsolute(root);
-    if (!lexical) continue;
-    protectedRoots.add(policyName(lexical));
-    const canonical = canonicalExistingPrefix(lexical);
-    if (canonical) protectedRoots.add(policyName(canonical));
+function collectProtectedRoots(roots:readonly string[],observe=false,budget?:SearchDisclosureBudget){
+  const names=new Set<string>();
+  const facts=new Map<string,readonly [string,string,boolean,string]>();
+  const seen=new Set<string>();
+  let complete=true;
+  for(const root of roots){
+    const lexical=localAbsolute(root);
+    if(!lexical){complete=false;continue;}
+    const normalized=policyName(lexical);
+    names.add(normalized);
+    // Duplicated environment aliases do not buy extra work or change the domain.
+    const exact=lexical; // Case variants must resolve independently before comparing normalized facts.
+    if(observe&&seen.has(exact)&&path.isAbsolute(root))continue;
+    if(observe)seen.add(exact);
+    const resolved=existingPrefix(lexical,budget);
+    if(!resolved){complete=false;continue;}
+    const canonical=policyName(resolved.canonical);
+    names.add(canonical);
+    if(!observe)continue;
+    if(!path.isAbsolute(root)||budget&&!budget.debit()){complete=false;continue;}
+    try{
+      const stat=fs.lstatSync(resolved.existing,{bigint:true});
+      if(!stat.isDirectory()||stat.isSymbolicLink()||stat.ino===0n){complete=false;continue;}
+      const fact=[canonical,policyName(resolved.existing),resolved.present,[stat.dev,stat.ino].join(":")] as const;
+      const prior=facts.get(normalized);
+      if(prior&&JSON.stringify(prior)!==JSON.stringify(fact))complete=false;
+      facts.set(normalized,fact);
+    }catch{complete=false;}
   }
+  return {names,fingerprint:observe&&complete&&(!budget||budget.debit(0))?JSON.stringify([...facts].sort(([a],[b])=>a<b?-1:a>b?1:0)):undefined};
+}
+
+export function createProtectedFilePolicy(roots:readonly string[]):(file:string)=>boolean {
+  return policyForRoots(collectProtectedRoots(roots).names);
+}
+function policyForRoots(protectedRoots:ReadonlySet<string>):(file:string)=>boolean {
   const protectedName = (value: string) => {
     const target = policyName(value);
     const components = target.split(path.sep);
@@ -82,9 +111,34 @@ function protectedRoots(): string[] {
     ...(storage ? [storage.dataRoot, storage.sessionRoot, storage.logsRoot] : [])];
 }
 
+// One process's last *observed* finite protection mapping, not a cache of read
+// permission. Real host policy construction and first-send fences use the same
+// roots. Earlier generations never become current again after an observed change.
+let observed:{storage:ReturnType<typeof installedStorageContext>;fingerprint:string|undefined;generation:object}|undefined;
+function observeProtectedRoots(budget?:SearchDisclosureBudget){
+  const storage=installedStorageContext();
+  const collected=collectProtectedRoots(protectedRoots(),true,budget);
+  // A cooperative deadline cannot manufacture an observed filesystem change.
+  if(budget?.exhausted)return {names:collected.names,generation:undefined};
+  const fingerprint=storage?collected.fingerprint:undefined;
+  if(!observed||observed.storage!==storage||observed.fingerprint!==fingerprint){
+    observed={storage,fingerprint,generation:Object.freeze({})};
+  }
+  return {names:collected.names,generation:fingerprint===undefined?undefined:observed.generation};
+}
 /** Model-facing filesystem boundary. This is not privilege isolation for arbitrary code. */
 export function protectedFilePolicy(): (file: string) => boolean {
-  return createProtectedFilePolicy(protectedRoots());
+  return policyForRoots(observeProtectedRoots().names);
+}
+/** Main-only bounded check of the same finite roots, never a file-read grant. */
+export function captureProtectedRootObservation():(budget?:SearchDisclosureBudget)=>SearchPolicyState {
+  const original=observeProtectedRoots().generation;
+  return budget=>{
+    if(!original||observed?.generation!==original)return "invalid";
+    const current=observeProtectedRoots(budget).generation;
+    if(budget?.exhausted)return "unavailable";
+    return current===original?"allowed":"invalid";
+  };
 }
 export function fileTarget(target: string | null | undefined): readonly string[] {
   return target ? [target] : [];

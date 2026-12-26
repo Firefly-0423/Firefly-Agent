@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 // Real SQLite / filesystem integration cases: the 5 s default is too tight on CI runners, so this file allows 30 s. Other files keep the default.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 import { AgentRunStore } from "../loop/run-store";
@@ -29,9 +30,14 @@ import { createMemoryAutomationPanel } from "../../../renderer/settings/memory/a
 import type { MemoryPanelAction, MemoryPanelOutcome } from "../../../shared/memory-panel-contracts";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 import { frameRunInsertion, RUN_INSERTION_FRAME_HEAD } from "../loop/run-insertion-framing";
+import { IPC } from "../../../shared/ipc-channels";
+import type { WorkspaceBindingOwner } from "../../features/sessions/workspace-binding-owner";
 
-const isolatedAgentApp = vi.hoisted(() => ({ userData: "", credentialFixture: false, values: new Map<string, string>() }));
-vi.mock("electron", () => ({ app: { isPackaged:false, getAppPath:()=>process.cwd(), getPath: () => isolatedAgentApp.userData }, safeStorage: {
+const isolatedAgentApp = vi.hoisted(() => ({ userData: "", credentialFixture: false, values: new Map<string, string>(), f2Home: "", f2Contents: undefined as any, f2Window: undefined as any, f2Dialog: vi.fn() }));
+vi.mock("electron", () => ({ app: { isPackaged:false, getAppPath:()=>process.cwd(), getPath: (key: string) => isolatedAgentApp.f2Home && key !== "userData" ? (key === "home" ? isolatedAgentApp.f2Home : path.join(isolatedAgentApp.f2Home,key)) : isolatedAgentApp.userData },
+  BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===isolatedAgentApp.f2Contents?isolatedAgentApp.f2Window:null},
+  dialog:{showOpenDialog:isolatedAgentApp.f2Dialog},shell:{openPath:vi.fn()},
+  ipcMain:{handle:vi.fn(),on:vi.fn(),removeHandler:vi.fn(),removeListener:vi.fn()},safeStorage: {
   isEncryptionAvailable: () => isolatedAgentApp.credentialFixture,
   encryptString: (value:string) => {
     if(!value.startsWith("synthetic-"))throw Error("not a synthetic credential");
@@ -45,35 +51,108 @@ vi.mock("electron", () => ({ app: { isPackaged:false, getAppPath:()=>process.cwd
   },
 } }));
 
-const isolation = fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
+// Optional two-process acceptance. The caller supplies only a fresh random run id and
+// synthetic fixture key. No caller-controlled path or existing desktop profile is accepted.
+function separateOwnerFixture(){
+  const phase=process.env.FIREFLY_TEST_SEARCH_OWNER_PHASE,tag=process.env.FIREFLY_TEST_SEARCH_OWNER_ID,key=process.env.FIREFLY_TEST_SEARCH_OWNER_KEY;
+  if(!phase&&!tag&&!key)return undefined;
+  if((phase!=="seed"&&phase!=="resume")||!tag||!/^[a-f0-9]{32}$/.test(tag)||!key||!/^[a-f0-9]{64}$/.test(key)
+    ||process.env.FIREFLY_RUNTIME_PROFILE!=="smoke")throw Error("invalid isolated test phase");
+  const root=path.join(path.resolve(os.tmpdir()),"ff-lifecycle-owner-"+tag),ticket=path.join(root,"run-id");
+  if(phase==="seed"){fs.mkdirSync(root);fs.writeFileSync(ticket,tag,{flag:"wx"});}
+  else if(fs.realpathSync.native(root)!==root||fs.readFileSync(ticket,"utf8")!==tag)throw Error("isolated fixture identity changed");
+  return {phase,root,key:Buffer.from(key,"hex")};
+}
+const separateOwner=separateOwnerFixture();
+const isolation = separateOwner?path.join(separateOwner.root,"application"):fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
+if(separateOwner?.phase==="seed")fs.mkdirSync(isolation);
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
 const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
+let trustedHistoryOwner: WorkspaceBindingOwner | undefined;
+afterAll(()=>trustedHistoryOwner?.dispose());
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); if(!separateOwner)fs.rmSync(path.join(storage.dataRoot, "transcripts"), { recursive: true, force: true }); });
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
+// Only an owned, newly created test SQLite leaf may leave the shared synthetic
+// profile, after its real owner closes. Each fixture therefore starts with an
+// independent physical database; legacy cases never need a test-order trick.
+function assertFixturePathAbsent(entry:string){
+  try{fs.lstatSync(entry);}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return;throw error;}
+  throw Error("F2_FIXTURE_PATH_ALREADY_EXISTS");
+}
+function moveOwnedHistoryFixture(leaf:string,fixtureRoot:string){
+  const target=path.join(fixtureRoot,"owned-session-events");
+  const assertPlain=(entry:string)=>{
+    const item=fs.lstatSync(entry);
+    expect(item.isSymbolicLink()).toBe(false);expect(item.isFile()||item.isDirectory()).toBe(true);
+    expect(path.relative(entry,fs.realpathSync.native(entry))).toBe("");return item;
+  };
+  for(const dir of [isolation,storage.dataRoot,fixtureRoot,leaf]){
+    expect(path.isAbsolute(dir)).toBe(true);expect(assertPlain(dir).isDirectory()).toBe(true);
+  }
+  const within=(root:string,entry:string)=>{const relative=path.relative(root,entry);return !!relative&&!relative.startsWith("..")&&!path.isAbsolute(relative);};
+  expect(within(isolation,storage.dataRoot)).toBe(true);
+  expect(within(os.tmpdir(),fixtureRoot)).toBe(true);
+  expect(leaf).toBe(path.join(storage.dataRoot,"session-events"));
+  expect(within(fixtureRoot,target)).toBe(true);assertFixturePathAbsent(target);
+  expect(fs.statSync(leaf).dev).toBe(fs.statSync(fixtureRoot).dev);
+  if(process.platform==="win32"){
+    // Node's lstat/realpath reject symbolic links and junctions, but do not
+    // expose every Windows reparse attribute. Inspect each entry before
+    // descending; no file body is read and no user-controlled command string.
+    const powershell=path.join(process.env.SystemRoot??"C:\\Windows","System32","WindowsPowerShell","v1.0","powershell.exe");
+    const verify=" $ErrorActionPreference='Stop'; $q=New-Object 'System.Collections.Generic.Stack[object]'; $q.Push((Get-Item -LiteralPath $env:FF_TEST_OWN_SQLITE_LEAF -Force)); while($q.Count){$x=$q.Pop(); if($x.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'F2_FIXTURE_REPARSE_POINT'}; if($x.PSIsContainer){foreach($child in (Get-ChildItem -LiteralPath $x.FullName -Force)){$q.Push($child)}}} ";
+    execFileSync(powershell,["-NoProfile","-NonInteractive","-Command",verify],{windowsHide:true,env:{...process.env,FF_TEST_OWN_SQLITE_LEAF:leaf},stdio:"pipe"});
+  }
+  function walk(dir:string){for(const name of fs.readdirSync(dir)){const entry=path.join(dir,name);expect(within(leaf,entry)).toBe(true);const stat=assertPlain(entry);if(stat.isDirectory())walk(entry);}}
+  walk(leaf);fs.renameSync(leaf,target);assertFixturePathAbsent(leaf);
+}
+
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trustedHistory?:boolean; reopenedSqlite?:boolean; lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
     projectWire?: {
       prepared(count:number):void|Promise<void>;
       committed(state:Readonly<{revision:number;pending:boolean;witnessed:boolean;finalized:boolean}>):void;
     } } = {}) {
   const { createMainDefaultMemory } = await import("./main-default-memory");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "owner-sqlite-"));
-  const databasePath = path.join(root, "memory.sqlite"), key = randomBytes(32);
-  const repo = openMemoryRepository({ databasePath, key, clock: Date.now, enableBatchJournal: options.batchJournal });
+  const paired=options.reopenedSqlite?separateOwner:undefined;
+  const root=paired?path.join(paired.root,"test-owner"):fs.mkdtempSync(path.join(os.tmpdir(),"owner-sqlite-"));
+  if(paired?.phase==="seed")fs.mkdirSync(root);
+  const databasePath=path.join(root,"memory.sqlite"),key=paired?Buffer.from(paired.key):randomBytes(32);
+  const openRepo=()=>openMemoryRepository({ databasePath, key, clock: Date.now, enableBatchJournal: options.batchJournal });
+  let repo=openRepo();
   const commands: any[] = []; let pauseNaturalOperation: string | undefined;
   const transport = { sourceCommand: async (command: unknown) => { commands.push(command); return repo.sourceCommand(command); },
     contextCommand: async (command: unknown) => { commands.push(command); return repo.contextCommand(command); },
     policyCommand: async (command: unknown) => { commands.push(command); const c = command as any; if (c.kind === "naturalJob" && c.body.operation === pauseNaturalOperation) throw Error("SYNTHETIC_CRASH_BEFORE_APPLY"); return repo.policyCommand(command); } };
   const f = { root, repo, commands, transport, databasePath, key };
-  const sender = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false });
+  const sender = Object.assign(new EventEmitter(), { id: 7, mainFrame: {}, isDestroyed: () => false, send: vi.fn() });
   const settingsSender = Object.assign(new EventEmitter(), { id: 99, mainFrame: {}, isDestroyed: () => false });
   const settingsWindow = { webContents: settingsSender, isDestroyed: () => false };
   const settingsEvent = { sender: settingsSender, senderFrame: settingsSender.mainFrame } as any;
-  const targets = createActiveChatTargetRegistry();
+  const trustedStore = options.trustedHistory ? await import("../../features/sessions/chats-store") : undefined;
+  const targets = options.trustedHistory ? (await import("../../platform/interaction/active-chat-target")).activeChatTargetRegistry : createActiveChatTargetRegistry();
   const sessions = new Map<string, any>([["session-a", { id: "session-a", mode, messages: [], modelProfileId: "luna" }]]);
+  const trustedIds=new Set<string>();
+  let trustedHistoryOrder:string[]|undefined;
+  const originalUserData=isolatedAgentApp.userData;
+  const homeEnvironment=process.platform==="win32"?"USERPROFILE":"HOME",originalHome=process.env[homeEnvironment];
+  const ownHistoryLeaf=path.join(storage.dataRoot,"session-events");
+  if(trustedStore){
+    sessions.clear();
+    fs.mkdirSync(storage.dataRoot,{recursive:true});
+    assertFixturePathAbsent(ownHistoryLeaf);
+    isolatedAgentApp.userData=storage.dataRoot;
+    isolatedAgentApp.f2Home=path.join(root,"isolated-home");
+    for(const key of ["desktop","documents","downloads"])fs.mkdirSync(path.join(isolatedAgentApp.f2Home,key),{recursive:true});
+    process.env[homeEnvironment]=isolatedAgentApp.f2Home;
+    isolatedAgentApp.f2Contents=sender;
+    isolatedAgentApp.f2Window={webContents:sender,isDestroyed:()=>false};
+    trustedHistoryOwner??=(await import("../../features/sessions/workspace-binding-owner")).createWorkspaceBindingOwner();
+  }
+  const getSession=(id:string)=>trustedStore?.getSession(id)??sessions.get(id);
   let modelSelectionRevision = 0, beforeProjectRead: (() => Promise<void>) | undefined;
-  const select = (id = "session-a") => targets.setActive({ sender: sender as any, sessionId: id, mode: sessions.get(id).mode, rendererTargetId: "renderer-" + id });
-  select();
+  const select = (id = "session-a") => targets.setActive({ sender: sender as any, sessionId: id, mode: getSession(id).mode, rendererTargetId: "renderer-" + id });
+  if(!trustedStore)select();
   const config = options.nativeProvider === "responses" ? { provider: "ChatGPT（OpenAI）", model: "gpt-5.2", baseUrl: "https://api.openai.com/v1", apiKey: "synthetic-only", explicitTransport: "responses" as const }
     : options.nativeProvider === "google-genai" ? { provider: "Gemini（Google 原生）", model: "gemini-2.5-flash", baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "synthetic-only", explicitTransport: "google-genai" as const }
     : options.nativeProvider === "ollama-native"
@@ -82,7 +161,11 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
     ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
     : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
-  const store = new ConversationTranscriptStore(storage.dataRoot), runStore = new AgentRunStore(root);
+  const transcriptData=options.reopenedSqlite&&!paired?path.join(root,"transcript-fixture"):storage.dataRoot;
+  if(options.reopenedSqlite)fs.mkdirSync(transcriptData,{recursive:true});
+  let store=new ConversationTranscriptStore(transcriptData), runStore=new AgentRunStore(root);
+  const openOwner=()=>store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:transcriptData});
+  let sqlite=options.reopenedSqlite||options.trustedHistory?openOwner():undefined;
   let opened = 0, closed = 0, nativeStarts = 0;
   let unavailable = false, nativeError: string | undefined;
   const sent: string[] = [], sentSignals: AbortSignal[] = [], probes: string[] = [];
@@ -104,8 +187,9 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
         return prepared;
       }}:{}),
       clock:options.clock,lifecycleHooks:options.lifecycleHooks,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}) as any,
-    getSettingsWindow: () => settingsWindow as any, targets, getSession: id => sessions.get(id), getSessionModelSelectionRevision: () => modelSelectionRevision,
-    lookupSessionTitles: ids => new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => [...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
+    getSettingsWindow: () => settingsWindow as any, targets, getSession, getSessionModelSelectionRevision: id => trustedStore?.getSessionModelSelectionRevision(id)??modelSelectionRevision,
+    ...(trustedStore?{getSessionKind:trustedStore.getSessionKind,getSessionForWorkspaceAccess:trustedStore.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:trustedStore.captureWorkspaceBindingForRun}:{}),
+    lookupSessionTitles: ids => trustedStore?.lookupSessionTitles(ids)??new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => trustedHistoryOrder??trustedStore?.listSessions().map(x=>x.id)??[...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand:async (command:unknown)=>{
         if((command as {kind?:string}).kind==="projectRead"&&beforeProjectRead){
@@ -139,20 +223,98 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { lifec
     return instance;
   };
   let memory = makeMemory();
-  cleanups.push(async () => { try { await memory.close(); } finally { repo.close(); fs.rmSync(root, { recursive: true, force: true }); } });
   const event = { sender, senderFrame: sender.mainFrame } as any;
+  const handlers=new Map<string,(event:any,payload?:any)=>any>();
+  let ipcScope:import("../../base/ipc/ipc-scope").IpcScope|undefined;
+  const registerTrusted=async()=>{
+    if(!trustedStore)return;
+    ipcScope?.dispose();
+    const {createIpcScope}=await import("../../base/ipc/ipc-scope");
+    ipcScope=createIpcScope({handle:(channel,fn)=>handlers.set(channel,fn),on:()=>{},removeHandler:channel=>handlers.delete(channel),removeListener:()=>{}});
+    const {registerChatsIpc}=await import("../../features/sessions/chats-ipc");
+    registerChatsIpc(ipcScope,{memory,workspaceBindingOwner:trustedHistoryOwner,getChatContents:()=>sender as any,isPrimaryModelBusy:()=>false});
+  };
+  const invoke=(channel:string,payload?:unknown)=>handlers.get(channel)!(event,payload);
+  const createTrusted=(mode:"chat"|"work"|"code",title?:string)=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    const created=invoke(IPC.CHATS_CREATE,{mode,title});trustedIds.add(created.id);
+    trustedStore.setSessionModelProfile(created.id,"luna");return created.id as string;
+  };
+  // A real persisted legacy row, not a registered fresh APPEND: it must not
+  // receive an origin receipt. Used solely to test unknown ranked candidates.
+  const createUnprovenHistory=async(title:string,text:string)=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    const message={id:"legacy-"+crypto.randomUUID(),role:"user" as const,content:text};
+    const created=trustedStore.createSession({mode:"chat",title,modelProfileId:"luna",initialMessages:[message]});
+    trustedIds.add(created.id);
+    await store.append(created.id,{id:message.id,kind:"user",turnId:message.id,revision:1,payload:{text}});
+    return created.id;
+  };
+  const orderTrustedHistory=(ids:string[])=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    expect([...ids].sort()).toEqual(trustedStore.listSessions().map(x=>x.id).sort());
+    trustedHistoryOrder=[...ids];
+  };
+  // Inject only after the actual owned SQLite read succeeds. No authority,
+  // receipt, or successful transcript is fabricated by this fault seam.
+  const faultOwnedHistoryRead=(id:string,initial:"missing"|"no-owner"|Error)=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    const original=store.readOwnedSqliteHistory.bind(store);
+    let fault=initial,calls=0;
+    vi.spyOn(store,"readOwnedSqliteHistory").mockImplementation((session,root,limit)=>{
+      const actual=original(session,root,limit);
+      if(session!==id)return actual;
+      expect(actual?.status).toBe("read");calls++;
+      if(fault instanceof Error)throw fault;
+      return fault==="missing"?{status:"missing"}:undefined;
+    });
+    return {get calls(){return calls;},set(next:typeof fault){fault=next;}};
+  };
+  const bindTrusted=async(id:string,mode:"work"|"code",directory:string)=>{
+    if(!trustedStore)throw Error("trusted history fixture required");
+    fs.mkdirSync(directory,{recursive:true});select(id);isolatedAgentApp.f2Dialog.mockResolvedValueOnce({canceled:false,filePaths:[directory]});
+    const pick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode,sessionId:id});
+    expect(pick).toMatchObject({ok:true,selectionRef:expect.any(String)});
+    expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:pick.path,selectionRef:pick.selectionRef})).toMatchObject({ok:true});
+    const scope=trustedStore.captureWorkspaceBindingForRun(id,mode);expect(scope?.directoryCurrent()).toBe(true);return scope!;
+  };
+  const clearTrusted=(id:string)=>{if(!trustedStore)throw Error("trusted history fixture required");return trustedStore.clearWorkspaceBinding(id);};
+  cleanups.push(async () => {
+    if(!trustedStore){try{await memory.close();}finally{sqlite?.close();repo.close();if(!paired)fs.rmSync(root,{recursive:true,force:true});}return;}
+    let completed=false;
+    try{
+      await memory.close();ipcScope?.dispose();
+      for(const id of trustedIds){await store.deleteConversation(id);trustedStore.deleteSession(id);}
+      completed=true;
+    }finally{
+      isolatedAgentApp.userData=originalUserData;isolatedAgentApp.f2Home="";isolatedAgentApp.f2Contents=undefined;isolatedAgentApp.f2Window=undefined;
+      if(originalHome===undefined)delete process.env[homeEnvironment];else process.env[homeEnvironment]=originalHome;
+      sqlite?.close();repo.close();
+    }
+    if(completed){moveOwnedHistoryFixture(ownHistoryLeaf,root);fs.rmSync(root,{recursive:true,force:true});}
+  });
+  await registerTrusted();
   async function user(id = "session-a", content = "I prefer PowerShell", messageId = "u1", at = 1000) {
     const message = { id: messageId, role: "user" as const, content };
-    await memory.appendUser(event, id, message, () => { sessions.get(id).messages.push(message); });
+    if(trustedStore)expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
+    else await memory.appendUser(event, id, message, () => { sessions.get(id).messages.push(message); });
     await store.append(id, { id: messageId, kind: "user", turnId: messageId, revision: 1, at, payload: { text: content } });
   }
   function input(id = "session-a", runId = "run-a"): FireflyRunOptions {
-    return { settings: { ...config, contextWindowTokens: options.localAuto ? 8192 : 128000 }, conversationId: id, conversationMode: sessions.get(id).mode, runId,
+    const mode=getSession(id).mode;
+    return { settings: { ...config, contextWindowTokens: options.localAuto ? 8192 : 128000 }, conversationId: id, conversationMode: mode, runId,
+      ...(trustedStore?{workspaceAuthority:trustedStore.captureWorkspaceBindingForRun(id,mode)??undefined}:{}),
       transcriptSink: createTranscriptSink({ store, conversationId: id, runId, assistantTurnId: "assistant-" + runId }),
       messages: [{ role: "user", content: "caller history is not authority" }], timeoutMs: 5000, toolSystemContent: "", soulSystemBaseContent: "" };
   }
   const call = () => ({ adapter: getAdapterForConfig(config), config, request: { model: config.model, stream: false, messages: [{ role: "user" as const, content: "caller history is not authority" }] }, timeoutMs: 5000 });
-  return { ...f, get memory() { return memory; }, runStore, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, store, user, input, call, select, sent, sentSignals, probes, historyCommands,
+  async function reopenPhysicalOwners(){
+    if(!sqlite)throw Error("isolated SQLite owner required");
+    await memory.close();sqlite.close();repo.close();
+    store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
+    memory=makeMemory();await registerTrusted();
+  }
+  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
@@ -314,20 +476,21 @@ async function primeHistory(f:Awaited<ReturnType<typeof fixture>>,id='session-a'
  try{await run.call(f.call())}finally{await run.close();admission.release()}f.sent.length=0;
 }
 it("shares one backend between sessions and queries only other authorized history", async () => {
-  const f = await fixture(); await f.user("session-a", "harbor prior discussion"); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "harbor current question"); f.memory.authorizeRun(f.event, "session-b");
-  const input = f.input("session-b", "run-b"), run = await f.memory.openRun(input);
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor prior discussion"); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, "harbor current question"); f.memory.authorizeRun(f.event, b);
+  const input = f.input(b, "run-b"), run = await f.memory.openRun(input);
   await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: "answer" } });
   expect(f.opened).toBe(1); expect(f.sent[0]).toContain("harbor prior discussion");
   expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"complete"});
   const puts = f.historyCommands.filter(command => command.kind === "put");
-  expect(puts.length).toBeGreaterThan(0); expect(JSON.stringify(puts)).not.toContain('"sessionId":"session-b"');
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1 });
+  expect(puts.length).toBeGreaterThan(0); expect(JSON.stringify(puts)).not.toContain(`"sessionId":"${b}"`);
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({ status: "complete", selected: 1, covered: 1 });
 });
 
-it.each(["snapshot", "helper"])("reports missing %s with a counted coverage notice without repair or legacy fallback", async missing => {
+it.each(["snapshot", "helper"])("excludes unproved legacy history before reaching missing %s without repair or legacy fallback", async missing => {
   const f = await fixture(); await f.user("session-a", "harbor prior discussion");
   if (missing === "helper") { await f.store.checkpoint("session-a"); f.unavailable(); }
   const prior = fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"));
@@ -335,9 +498,9 @@ it.each(["snapshot", "helper"])("reports missing %s with a counted coverage noti
   await f.user("session-b", "harbor question"); f.memory.authorizeRun(f.event, "session-b");
   const run = await f.memory.openRun(f.input("session-b", "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.sent[0]).toContain(missing === "snapshot" ? "MEMORY_HISTORY_COVERAGE_INSUFFICIENT" : "MEMORY_HISTORY_NATIVE_UNAVAILABLE");
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "insufficient", selected: 1, covered: 0 });
-  expect(f.sent).toHaveLength(1); expect(f.sent[0]).toContain("没有可检索的历史会话"); expect(f.sent[0]).not.toContain("harbor prior discussion"); expect(f.sent[0]).toContain("不能据此断言历史不存在"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
+  expect(f.nativeStarts).toBe(0); expect(f.historyCommands.some(command=>command.kind==="put")).toBe(false);
+  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ selected: 0, covered: 0 });
+  expect(f.sent).toHaveLength(1); expect(f.sent[0]).not.toContain("harbor prior discussion"); expect(fs.readFileSync(path.join(storage.dataRoot, "transcripts", "session-a", "transcript.jsonl"))).toEqual(prior);
   if (missing === "snapshot") expect(fs.existsSync(path.join(storage.dataRoot, "transcripts", "session-a", "snapshot.json"))).toBe(false);
 });
 
@@ -410,25 +573,50 @@ it("waits for the actual pending provider settlement before closing the backend"
 });
 
 it("reports an exhausted history excerpt budget as an incomplete result, not as complete coverage", async () => {
-  const f = await fixture(); await f.user("session-a", "harbor " + "x".repeat(7000)); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "harbor current question"); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b"));
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor " + "x".repeat(7000)); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, "harbor current question"); f.memory.authorizeRun(f.event, b);
+  const run = await f.memory.openRun(f.input(b, "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "insufficient", selected: 1, covered: 1, retrieval: "excerpt-budget-exhausted" });
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).toContain("MEMORY_HISTORY_EXCERPT_BUDGET_EXHAUSTED");
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({ status: "insufficient", selected: 1, covered: 1, retrieval: "excerpt-budget-exhausted" });
+  expect(f.memory.getHistoryCoverage(b).diagnostics).toContain("MEMORY_HISTORY_EXCERPT_BUDGET_EXHAUSTED");
   expect(f.sent[0]).toContain("历史检索结果不完整"); expect(f.sent[0]).toContain("MEMORY_HISTORY_EXCERPT_BUDGET_EXHAUSTED"); expect(f.sent[0]).toContain("不能据此断言历史不存在");
   await run.close();
 });
 
 it("returns a labelled excerpt of an oversized earlier conversation instead of dropping it, and tells the model it is partial", async () => {
-  const f = await fixture(); await f.user("session-a", "start of an old discussion", "ua");
-  for (let i = 1; i < 20; i++) { const admission=f.memory.authorizeRun(f.event,"session-a"),input=f.input("session-a","old-run-"+i),run=await f.memory.openRun(input); await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:"assistant",content:(i===9?"zebra passport ":"filler "+i+" ")+"y".repeat(700)}}); await run.close();admission.release(); } f.sent.length=0;
-  await f.store.checkpoint("session-a");
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "zebra passport question", "ub"); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b"));
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  // One real user APPEND and one admitted run with complete paired rounds.
+  // Separate user turns yield separate small docs; separate runs on the old
+  // event cannot re-sign it. Preserve one true oversized canonical document.
+  await f.user(a,"start of an old discussion","ua");
+  const admission=f.memory.authorizeRun(f.event,a),input=f.input(a,"old-long-run"),sourceRun=await f.memory.openRun(input),sink=sourceRun.bindSink(input.transcriptSink!);
+  try{
+    for(let i=1;i<20;i++){
+      const content=(i===9?"zebra passport ":"filler "+i+" ")+"y".repeat(700),callId="excerpt-lookup-"+i,roundId="excerpt-round-"+i;
+      f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content,...(i<19?{tool_calls:[{id:callId,type:"function",function:{name:"lookup",arguments:"{}"}}]}:{})},finish_reason:i<19?"tool_calls":"stop"}]}));
+      const call=f.call(),result=await sourceRun.call({...call,request:{...call.request,tools:[{name:"lookup",description:"Synthetic lookup",parameters:{type:"object"}}]}});
+      expect(result.text).toBe(content);
+      expect(result.finishReason).toBe(i<19?"tool_calls":"stop");
+      expect(result.toolCalls).toHaveLength(i<19?1:0);
+      const assistantEntryId=await sink.appendAssistant({roundId,message:result.assistantMessage});
+      if(i<19){expect(result.toolCalls[0]).toMatchObject({id:callId,name:"lookup",arguments:"{}"});await sink.appendToolResult({assistantEntryId,roundId,message:{role:"tool",name:"lookup",toolCallId:callId,content:"Synthetic lookup completed."},outcome:"success"});}
+    }
+  }finally{await sourceRun.close();admission.release();}
+  const entries=(await f.store.read(a)).entries;
+  expect(entries.filter(e=>e.kind==="user")).toHaveLength(1);
+  expect(entries.filter(e=>e.kind==="assistant")).toHaveLength(19);
+  expect(entries.filter(e=>e.kind==="tool_result")).toHaveLength(18);
+  expect(entries).toHaveLength(38);
+  expect(entries.map(e=>e.seq)).toEqual(Array.from({length:38},(_,i)=>i+1));
+  f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+  f.sent.length=0;
+  await f.store.checkpoint(a);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, "zebra passport question", "ub"); f.memory.authorizeRun(f.event, b);
+  const run = await f.memory.openRun(f.input(b, "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
   const request = f.sent[0];
   expect(request).toContain("zebra passport");
@@ -436,80 +624,89 @@ it("returns a labelled excerpt of an oversized earlier conversation instead of d
   expect(request).not.toContain("filler 2 "); expect(request).not.toContain("filler 17 ");
   expect(request).toContain("并非完整会话"); expect(request).toContain("不能据此断言片段之外没有相关内容");
   expect(request).not.toContain("历史检索结果不完整");
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete", excerpted: 1 });
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete", excerpted: 1 });
   expect(run.getMemoryUse?.()).toEqual({ facts: 0, historyMatches: 1, historyCoverage: "complete", historyExcerpted: true });
   await run.close();
 });
 
 async function twoDatedSessions(f: Awaited<ReturnType<typeof fixture>>, question: string) {
   const day = 86_400_000, now = Date.now();
-  await f.user("session-a", "harbor recent plan", "ua", now - day); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  f.sessions.set("session-c", { id: "session-c", mode: "chat", messages: [], modelProfileId: "luna" }); f.select("session-c");
-  await f.user("session-c", "harbor old plan", "uc", now - 10 * day); await f.store.checkpoint("session-c");
-  await primeHistory(f,'session-c');
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", question, "ub", now); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b")); await run.call(f.call()); await run.close();
-  return f.sent[0];
+  const a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor recent plan", "ua", now - day); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const c=f.createTrusted("chat");f.select(c);
+  await f.user(c, "harbor old plan", "uc", now - 10 * day); await f.store.checkpoint(c);
+  await primeHistory(f,c);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, question, "ub", now); f.memory.authorizeRun(f.event, b);
+  const run = await f.memory.openRun(f.input(b, "run-b")); await run.call(f.call()); await run.close();
+  return {request:f.sent[0],id:b};
 }
 
 it("limits history retrieval to the time window the user asked for and says so", async () => {
-  const f = await fixture(), request = await twoDatedSessions(f, "最近3天 harbor current question");
+  const f = await fixture("chat",{trustedHistory:true}), {request,id} = await twoDatedSessions(f, "最近3天 harbor current question");
   expect(request).toContain("harbor recent plan"); expect(request).not.toContain("harbor old plan");
   expect(request).toContain("已按时间限定检索历史"); expect(request).toContain("过去 3 天");
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", temporal: "applied" });
+  expect(f.memory.getHistoryCoverage(id)).toMatchObject({ status: "complete", temporal: "applied" });
 });
 
 it("retrieves across all time and sends no time notice when the question has no time intent", async () => {
-  const f = await fixture(), request = await twoDatedSessions(f, "harbor current question");
+  const f = await fixture("chat",{trustedHistory:true}), {request,id} = await twoDatedSessions(f, "harbor current question");
   expect(request).toContain("harbor recent plan"); expect(request).toContain("harbor old plan");
   expect(request).not.toContain("已按时间限定检索历史");
-  expect(f.memory.getHistoryCoverage("session-b").temporal).toBeUndefined();
+  expect(f.memory.getHistoryCoverage(id).temporal).toBeUndefined();
 });
 
 it("does not guess when the question names two different time windows", async () => {
-  const f = await fixture(), request = await twoDatedSessions(f, "昨天和上周 harbor current question");
+  const f = await fixture("chat",{trustedHistory:true}), {request} = await twoDatedSessions(f, "昨天和上周 harbor current question");
   expect(request).toContain("harbor old plan"); expect(request).not.toContain("已按时间限定检索历史");
 });
 
 it("finds the authorized named history at position 32 with no transcript authority from its title", async () => {
-  const f=await fixture(); await f.user("session-a","Orion rendezvous marker aubergine"); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  const target=f.sessions.get("session-a"); f.sessions.delete("session-a");
-  for(let i=0;i<31;i++){const id="older-"+i;f.sessions.set(id,{id,mode:"chat",messages:[{id:"placeholder",role:"user",content:"not verified"}],title:"unrelated",modelProfileId:"luna"});}
-  f.sessions.set("session-a",{...target,title:"Orion"});
-  f.sessions.set("session-b",{id:"session-b",mode:"code",messages:[],modelProfileId:"luna"});f.select("session-b");
-  await f.user("session-b","Orion previous conversation");f.memory.authorizeRun(f.event,"session-b");
-  const run=await f.memory.openRun(f.input("session-b","run-ranked"));
+  const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat","Orion");f.select(a);
+  await f.user(a,"Orion rendezvous marker aubergine"); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const old:string[]=[];for(let i=0;i<31;i++)old.push(await f.createUnprovenHistory("unrelated","not verified"));
+  const b=f.createTrusted("code");f.select(b);
+  // Catalog order is a controlled fixture, never authority: all 31 old
+  // records are actual canonical unknowns, and target stays exactly 32nd.
+  f.orderTrustedHistory([...old,a,b]);
+  await f.user(b,"Orion previous conversation");f.memory.authorizeRun(f.event,b);
+  const run=await f.memory.openRun(f.input(b,"run-ranked"));
   try {await run.call(f.call()); expect(f.sent[0]).toContain("aubergine"); expect(f.sent[0]).not.toContain("not verified");
     expect(run.getMemoryUse?.()).toEqual({facts:0,historyMatches:1,historyCoverage:"partial"});
-    expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({selected:32,status:"insufficient"});
+    expect(f.memory.getHistoryCoverage(b)).toMatchObject({selected:32,status:"insufficient"});
   } finally {await run.close();}
 });
 
 it("keeps complete coverage and sends no incomplete-result notice when the history fits its budgets", async () => {
-  const f = await fixture(); await f.user("session-a", "harbor prior discussion"); await f.store.checkpoint("session-a");
-  await primeHistory(f);
-  f.sessions.set("session-b", { id: "session-b", mode: "code", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "harbor current question"); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b")); await run.call(f.call());
-  expect(f.memory.getHistoryCoverage("session-b")).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete" });
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor prior discussion"); await f.store.checkpoint(a);
+  await primeHistory(f,a);
+  const b=f.createTrusted("code");f.select(b);
+  await f.user(b, "harbor current question"); f.memory.authorizeRun(f.event, b);
+  const run = await f.memory.openRun(f.input(b, "run-b")); await run.call(f.call());
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({ status: "complete", selected: 1, covered: 1, retrieval: "complete" });
   expect(f.sent[0]).not.toContain("历史检索结果不完整");
   await run.close();
 });
 
 it("refreshes coverage diagnostics when a retry fails for a different verified reason", async () => {
-  const f = await fixture(); await f.user("session-a", "harbor prior discussion");
-  f.sessions.set("session-b", { id: "session-b", mode: "work", messages: [], modelProfileId: "luna" }); f.select("session-b");
-  await f.user("session-b", "harbor question"); f.memory.authorizeRun(f.event, "session-b");
-  const run = await f.memory.openRun(f.input("session-b", "run-b"));
+  const f = await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);
+  await f.user(a, "harbor prior discussion");await primeHistory(f,a);
+  const b=f.createTrusted("work");f.select(b);
+  await f.user(b, "harbor question"); f.memory.authorizeRun(f.event, b);
+  const fault=f.faultOwnedHistoryRead(a,"no-owner");
+  const run = await f.memory.openRun(f.input(b, "run-b"));
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).toContain("MEMORY_HISTORY_SNAPSHOT_MISSING");
-  await f.store.checkpoint("session-a"); f.unavailable();
+  expect(f.memory.getHistoryCoverage(b)).toMatchObject({status:"insufficient",selected:1,covered:0});
+  expect(f.memory.getHistoryCoverage(b).diagnostics).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN");
+  expect(fault.calls).toBeGreaterThan(0);const prior=fault.calls;fault.set("missing");
   await expect(run.call(f.call())).resolves.toMatchObject({ text: "synthetic answer" });
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).toContain("MEMORY_HISTORY_NATIVE_UNAVAILABLE");
-  expect(f.memory.getHistoryCoverage("session-b").diagnostics).not.toContain("MEMORY_HISTORY_SNAPSHOT_MISSING");
+  expect(f.memory.getHistoryCoverage(b).diagnostics).toContain("MEMORY_HISTORY_COVERAGE_INSUFFICIENT");
+  expect(f.memory.getHistoryCoverage(b).diagnostics).not.toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN");
+  expect(fault.calls).toBeGreaterThan(prior);expect(f.sent).toHaveLength(2);expect(f.sent.every(raw=>!raw.includes("harbor prior discussion"))).toBe(true);
+  expect(f.nativeStarts).toBe(0);
 });
 
 it.each(['false','throw'])('retries a definitely uncommitted synchronous append after %s without minting provenance',async outcome=>{
@@ -823,9 +1020,11 @@ it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in
  await expect(run.call(f.call())).resolves.toMatchObject({text:'synthetic answer'});
  const request=f.sent.at(-1)!;
  expect(request).toContain('Which language do I prefer?');expect(request).toContain('I prefer English');
- expect(request).not.toContain('I prefer PowerShell');if(id==='session-b')expect(request).toContain('MEMORY_HISTORY_ORIGIN_UNPROVEN');
+ expect(request).not.toContain('I prefer PowerShell');
  expect(f.nativeStarts).toBeGreaterThanOrEqual(reads);expect(f.historyCommands.filter(command=>command.kind==='put')).toHaveLength(puts);
- if(id==='session-b')expect(f.memory.getHistoryCoverage(id)).toMatchObject({status:'insufficient',selected:1,covered:0});
+ // This fixture has legacy, non-SQLite source history: it is excluded before
+ // F2 acquisition, not a partial result from an admitted historical source.
+ if(id==='session-b'){expect(f.memory.getHistoryCoverage(id)).toMatchObject({selected:0,covered:0});expect(f.nativeStarts).toBe(reads);}
  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts.map(fact=>fact.assertion)).toEqual(['I prefer English']);
  await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:'assistant',content:'new permitted answer'}});await run.close();
  await f.user(id,'Continue our new conversation','next-user');
@@ -848,12 +1047,11 @@ it('does not retain a failed settings submission or its correction text as a per
  await expect(f.memory.settingsHost.applyAction(f.settingsEvent,action)).resolves.toMatchObject({status:'active'});
 });
 
-it.each(['MEMORY_ACTOR_DENIED','MEMORY_HISTORY_STALE','synthetic private native error'])('never downgrades %s into partial coverage or sends an unverified request',async error=>{
- const f=await fixture();await f.user('session-a','harbor prior discussion');await f.store.checkpoint('session-a');f.nativeFailure(error);
- f.sessions.set('session-b',{id:'session-b',mode:'work',messages:[],modelProfileId:'luna'});f.select('session-b');
- await f.user('session-b','harbor question');f.memory.authorizeRun(f.event,'session-b');
- const run=await f.memory.openRun(f.input('session-b','run-b'));
- await expect(run.call(f.call())).rejects.toThrow(/MEMORY_/);expect(f.sent).toHaveLength(0);
+it.each(['MEMORY_ACTOR_DENIED','MEMORY_HISTORY_STALE','synthetic private owned read error'])('never downgrades %s into partial coverage or sends an unverified request',async error=>{
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);await f.user(a,'harbor prior discussion');await primeHistory(f,a);
+ const b=f.createTrusted("work");f.select(b);await f.user(b,'harbor question');f.memory.authorizeRun(f.event,b);
+ const fault=f.faultOwnedHistoryRead(a,new Error(error));const run=await f.memory.openRun(f.input(b,'run-b'));
+ await expect(run.call(f.call())).rejects.toThrow(/MEMORY_/);expect(fault.calls).toBeGreaterThan(0);expect(f.sent).toHaveLength(0);expect(f.nativeStarts).toBe(0);
 });
 it('rejects above the actual saved hard budget instead of discarding conversation history without a bound summary',async()=>{
  const f=await fixture();f.settings.contextWindowTokens=16000;
@@ -1053,9 +1251,9 @@ async function backgroundIngress(entry:'scheduler'|'proactive'|'child',sessionId
  const ingress=issuer.capture({source,sessionId,sourceKey:'source-'+sessionId,instructionText,signal:controller.signal});
  return {ingress,instructionText,sessionId,controller,retire(){current=false}};
 }
-async function preparedBackground(f:Awaited<ReturnType<typeof fixture>>,event:Awaited<ReturnType<typeof backgroundIngress>>,suffix='background-run',readParentGrant?:import('./main-memory-runtime').MainMemoryRun){
+async function preparedBackground(f:Awaited<ReturnType<typeof fixture>>,event:Awaited<ReturnType<typeof backgroundIngress>>,suffix='background-run',readParentGrant?:import('./main-memory-runtime').MainMemoryRun,inputId?:string,withoutWorkspaceGrant=false){
  const prepared=await f.memory.prepareBackgroundRun({ingress:event.ingress,instructionText:event.instructionText,modelProfileId:'luna',runId:suffix,userTurnId:'user-'+suffix,assistantTurnId:'assistant-'+suffix,...(readParentGrant?{readParentGrant}:{})});
- const input={...f.input(),conversationId:prepared.sessionId,runId:suffix,transcriptSink:prepared.transcriptSink,signal:prepared.signal};
+ const input={...f.input(inputId),...(withoutWorkspaceGrant?{workspaceAuthority:undefined}:{}),conversationId:prepared.sessionId,runId:suffix,transcriptSink:prepared.transcriptSink,signal:prepared.signal};
  const run=await prepared.openMemoryRun(input);return {prepared,input,run,sink:run.bindSink(prepared.transcriptSink)};
 }
 it.each(['scheduler','proactive','child'] as const)('background %s uses the shared backend and system/model provenance without minting user memory',async entry=>{
@@ -1076,23 +1274,94 @@ it('background source proofs and exact instruction text are required before any 
  expect(f.opened).toBe(0);expect((await f.store.read(event.sessionId)).entries).toEqual([]);
 });
 it('a child can inherit only a genuine live parent run capability, and parent cancellation revokes the child',async()=>{
- const f=await fixture();await f.user('session-a','parent authorized historical note');await f.store.checkpoint('session-a');await primeHistory(f);f.memory.authorizeRun(f.event,'session-a');
- const parent=await f.memory.openRun(f.input()),event=await backgroundIngress('child','scoped-child','Read the authorized parent context');
- await expect(preparedBackground(f,event,'forged-child',{...parent})).rejects.toThrow(exactly("MEMORY_RUN_READ_DENIED"));
- const child=await preparedBackground(f,event,'real-child',parent);await child.run.call(f.call());
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);await f.user(a,'parent authorized historical note');await f.store.checkpoint(a);await primeHistory(f,a);f.memory.authorizeRun(f.event,a);
+ const parent=await f.memory.openRun(f.input(a)),event=await backgroundIngress('child','scoped-child','Read the authorized parent context');
+ await expect(preparedBackground(f,event,'forged-child',{...parent},a)).rejects.toThrow(exactly("MEMORY_RUN_READ_DENIED"));
+ const child=await preparedBackground(f,event,'real-child',parent,a);await child.run.call(f.call());
  expect(f.sent[0]).toContain('parent authorized historical note');expect(f.sent[0]).toContain(event.instructionText);
  await parent.close();expect(child.prepared.signal.aborted).toBe(true);
  await expect(child.run.call(f.call())).rejects.toThrow(exactly("MEMORY_CONTEXT_CANCELLED"));
  expect(f.sent).toHaveLength(1);await child.prepared.close();
 });
 it('children of one parent share one history capture, so siblings running together both read the parent context',async()=>{
- const f=await fixture();await f.user('session-a','parent authorized historical note');await f.store.checkpoint('session-a');await primeHistory(f);f.memory.authorizeRun(f.event,'session-a');
- const parent=await f.memory.openRun(f.input());
- const one=await preparedBackground(f,await backgroundIngress('child','child-one','Read the parent context'),'child-one',parent);
- const two=await preparedBackground(f,await backgroundIngress('child','child-two','Read the parent context'),'child-two',parent);
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat");f.select(a);await f.user(a,'parent authorized historical note');await f.store.checkpoint(a);await primeHistory(f,a);f.memory.authorizeRun(f.event,a);
+ const parent=await f.memory.openRun(f.input(a));
+ const one=await preparedBackground(f,await backgroundIngress('child','child-one','Read the parent context'),'child-one',parent,a);
+ const two=await preparedBackground(f,await backgroundIngress('child','child-two','Read the parent context'),'child-two',parent,a);
  await Promise.all([one.run.call(f.call()),two.run.call(f.call())]);
  expect(f.sent.filter(sent=>sent.includes('parent authorized historical note'))).toHaveLength(2);
  await one.prepared.close();await two.prepared.close();await parent.close();
+});
+it('one original Work parent grants its proved history to siblings but cannot renew it after actual same-root rebind',async()=>{
+ const f=await fixture("work",{trustedHistory:true}),a=f.createTrusted("work"),root=path.join(f.root,"child-project"),marker="F2_WORK_PARENT_CALENDAR_CANARY";
+ const original=await f.bindTrusted(a,"work",root);f.select(a);await f.user(a,"calendar project parent note "+marker);await primeHistory(f,a);
+ const admitted=f.memory.authorizeRun(f.event,a),parent=await f.memory.openRun(f.input(a,"work-parent"));
+ const children:Awaited<ReturnType<typeof preparedBackground>>[]=[];
+ const child=async(suffix:string)=>{const prepared=await preparedBackground(f,await backgroundIngress('child',suffix,'Read the authorized calendar project parent note'),suffix,parent,a,true);children.push(prepared);return prepared;};
+ const assertRevoked=async(action:()=>Promise<unknown>)=>{
+   const before=f.sent.length;let error:unknown;
+   try{await action();}catch(e){error=e;}
+   if(error){expect(error).toBeInstanceOf(Error);expect((error as Error).message).toMatch(/^(MEMORY_RUN_READ_DENIED|MEMORY_CONTEXT_CANCELLED|MEMORY_HISTORY_STALE)$/);expect(f.sent).toHaveLength(before);}
+   else {expect(f.sent).toHaveLength(before+1);expect(f.sent.at(-1)).toContain('Read the authorized calendar project parent note');expect(f.sent.at(-1)).not.toContain(marker);}
+ };
+ try{
+   const one=await child('work-parent-child-one'),two=await child('work-parent-child-two');
+   const before=f.sent.length;await Promise.all([one.run.call(f.call()),two.run.call(f.call())]);
+   expect(f.sent.slice(before)).toHaveLength(2);for(const request of f.sent.slice(before))expect(request).toContain(marker);
+   const pending=await child('work-parent-child-pending');
+   expect(f.clearTrusted(a)).toBeTruthy();const replacement=await f.bindTrusted(a,"work",root);
+   expect(replacement.binding.bindingId).not.toBe(original.binding.bindingId);
+   expect(replacement.directoryCurrent()).toBe(true);expect(original.directoryCurrent()).toBe(false);
+   await assertRevoked(()=>pending.run.call(f.call()));
+   // A later real sibling of the same original admission must not acquire the
+   // new cell, even though the selected path is now the same again.
+   await assertRevoked(async()=>{const late=await child('work-parent-child-after-rebind');return late.run.call(f.call());});
+ }finally{for(const c of children)await c.prepared.close();await parent.close();admitted.release();}
+});
+it('a genuine child cannot read unknown parent origin, and a pending sibling cannot send after parent cancellation',async()=>{
+ const f=await fixture("chat",{trustedHistory:true}),marker="F2_UNPROVED_PARENT_CALENDAR_CANARY";
+ const a=await f.createUnprovenHistory("old unknown parent","calendar parent history "+marker);f.select(a);
+ expect((await f.store.read(a)).entries).toMatchObject([{kind:"user",payload:{text:"calendar parent history "+marker}}]);
+ const admission=f.memory.authorizeRun(f.event,a),parent=await f.memory.openRun(f.input(a,"unknown-parent"));
+ const children:Awaited<ReturnType<typeof preparedBackground>>[]=[];
+ const child=async(suffix:string)=>{const prepared=await preparedBackground(f,await backgroundIngress('child',suffix,'Read calendar parent history'),suffix,parent,a);children.push(prepared);return prepared;};
+ try{
+   const first=await child('unknown-parent-child-one'),prior=f.sent.length;await first.run.call(f.call());
+   expect(f.sent).toHaveLength(prior+1);expect(f.sent.at(-1)).toContain('Read calendar parent history');expect(f.sent.at(-1)).not.toContain(marker);
+   expect(f.memory.getHistoryCoverage(first.prepared.sessionId)).toMatchObject({status:"insufficient",selected:1,covered:0});
+   expect(f.memory.getHistoryCoverage(first.prepared.sessionId).diagnostics).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN");
+   const pending=await child('unknown-parent-child-pending'),beforeCancel=f.sent.length;
+   await parent.close();expect(pending.prepared.signal.aborted).toBe(true);
+   await expect(pending.run.call(f.call())).rejects.toThrow(exactly("MEMORY_CONTEXT_CANCELLED"));expect(f.sent).toHaveLength(beforeCancel);
+ }finally{await parent.close();for(const c of children)await c.prepared.close();admission.release();}
+});
+it('a pending canonical parent tool declaration invalidates the original child-family history without allowing reacquisition',async()=>{
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat"),marker="F2_PARENT_PENDING_CALENDAR_CANARY";
+ f.select(a);await f.user(a,"calendar parent note "+marker);await primeHistory(f,a);
+ const admission=f.memory.authorizeRun(f.event,a),input=f.input(a,"pending-parent"),parent=await f.memory.openRun(input),children:Awaited<ReturnType<typeof preparedBackground>>[]=[];
+ const child=async(suffix:string)=>{const c=await preparedBackground(f,await backgroundIngress('child',suffix,'Read the authorized calendar parent note'),suffix,parent,a);children.push(c);return c;};
+ const assertRevoked=async(action:()=>Promise<unknown>)=>{
+   const before=f.sent.length;let error:unknown;try{await action();}catch(e){error=e;}
+   if(error){expect(error).toBeInstanceOf(Error);expect((error as Error).message).toMatch(/^(MEMORY_RUN_READ_DENIED|MEMORY_CONTEXT_CANCELLED|MEMORY_HISTORY_STALE)$/);expect(f.sent).toHaveLength(before);}
+   else{expect(f.sent).toHaveLength(before+1);expect(f.sent.at(-1)).toContain('Read the authorized calendar parent note');expect(f.sent.at(-1)).not.toContain(marker);}
+ };
+ try{
+   const first=await child('pending-parent-child-actual');await first.run.call(f.call());expect(f.sent.at(-1)).toContain(marker);
+   const pending=await child('pending-parent-child-existing'),original=f.store.captureHistoryOriginLifecycle(a);expect(original?.current()).toBe(true);
+   const callId="unresolved-parent-lookup";
+   f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"Checking the pending lookup.",tool_calls:[{id:callId,type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]}));
+   const call=f.call(),response=await parent.call({...call,request:{...call.request,tools:[{name:"lookup",description:"Synthetic lookup",parameters:{type:"object"}}]}});
+   expect(response.finishReason).toBe("tool_calls");expect(response.toolCalls).toMatchObject([{id:callId,name:"lookup",arguments:"{}"}]);
+   const entryId=await parent.bindSink(input.transcriptSink!).appendAssistant({roundId:"parent-pending",message:response.assistantMessage});
+   const entries=(await f.store.read(a)).entries;
+   expect(entries.at(-1)).toMatchObject({id:entryId,kind:"assistant",payload:{toolCalls:[{id:callId,name:"lookup"}]}});
+   expect(entries.some(e=>e.kind==="tool_result")).toBe(false);expect(original?.current()).toBe(false);
+   // Deliberately leave this genuine declaration pending; no synthetic paired
+   // result or origin receipt is inserted, and the original family is stale.
+   f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+   await assertRevoked(()=>pending.run.call(f.call()));
+   await assertRevoked(async()=>{const late=await child('pending-parent-child-late');return late.run.call(f.call());});
+ }finally{for(const c of children)await c.prepared.close();await parent.close();admission.release();}
 });
 it('background producer cancellation prevents late dispatch and preserves its canonical instruction',async()=>{
  const f=await fixture(),event=await backgroundIngress('proactive'),p=await preparedBackground(f,event);event.controller.abort();
@@ -1585,9 +1854,13 @@ it("ordinary sessions keep their persistent memory behaviour next to a temporary
 
 // ── One continuous user story: remember → recall in another session → correct → forget → keep chatting ──
 it("remember, recall in a new session, correct, forget, and keep chatting without resurrecting the forgotten text", async () => {
-  const f = await fixture("chat");
+  const f = await fixture("chat",{trustedHistory:true});
   // History is read from checkpointed transcripts, so every story turn is checkpointed once it ends.
-  const turn = async (id: string, text: string) => { const request = await turnIn(f, id, "chat", null, text); await f.store.checkpoint(id); return request; };
+  const turn = async (label: string, text: string) => {
+    const id=f.createTrusted("chat");f.select(id);await f.user(id,text,"u-"+label);
+    const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"run-"+label));
+    try{await run.call(f.call());return f.sent.at(-1)!;}finally{await run.close();admission.release();await f.store.checkpoint(id);}
+  };
   await turn('safe-before-a','harbor sapphire independent note');
   await turn('safe-before-b','harbor emerald independent note');
   await turn("story-1", "请叫我小林");
@@ -1607,7 +1880,7 @@ it("remember, recall in a new session, correct, forget, and keep chatting withou
   expect(afterCorrect).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN"); expect(afterCorrect).not.toContain(stated.assertion);
 
   expect(await f.memory.settingsHost.applyAction(f.settingsEvent, { kind: "forget", id: stated.factId, expectedRevision: corrected.factRevision! })).toMatchObject({ status: "forgotten" });
-  await turn('safe-new','harbor amber new history');await f.restart();
+  await turn('safe-new','harbor amber new history');await f.reopenPhysicalOwners();
   const restarted=await turn('safe-restart-query','harbor sapphire emerald amber');
   expect(restarted).toContain('harbor sapphire independent note');expect(restarted).toContain('harbor emerald independent note');expect(restarted).toContain('harbor amber new history');expect(restarted).not.toContain(stated.assertion);
   // The next turns must not fail, must not carry the fact, and must not bring the forgotten wording back through raw history.
@@ -1718,25 +1991,30 @@ it("rebinding a session to another workspace changes which project facts it sees
 });
 
 // ── Project isolation also bounds which other sessions' raw history a turn may read ──
-async function historyTurn(f: Awaited<ReturnType<typeof fixture>>, id: string, mode: "chat" | "code", workspace: string | null, text: string) {
-  f.sessions.set(id, { id, mode, messages: [], modelProfileId: "luna", ...(workspace ? { workspaceBinding: binding(workspace) } : {}) });
-  f.select(id); await f.user(id, text, "u-" + id); await f.store.checkpoint(id);
+async function historyTurn(f: Awaited<ReturnType<typeof fixture>>, label: string, mode: "chat" | "code", workspace: string | null, text: string) {
+  const id=f.createTrusted(mode);if(workspace&&mode==="code")await f.bindTrusted(id,mode,path.join(f.root,workspace));
+  f.select(id); await f.user(id, text, "u-" + label); await f.store.checkpoint(id);
   await primeHistory(f,id);
 }
+async function trustedHistoryQuestion(f:Awaited<ReturnType<typeof fixture>>,mode:"chat"|"code",workspace:string|null,text:string){
+  const id=f.createTrusted(mode);if(workspace&&mode==="code")await f.bindTrusted(id,mode,path.join(f.root,workspace));
+  f.select(id);await f.user(id,text,"question-"+id);const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"run-"+id));
+  try{await run.call(f.call());return f.sent.at(-1)!;}finally{await run.close();admission.release();}
+}
 it("a project session reads history from its own project and from unbound chats, never from another project", async () => {
-  const f = await fixture("code");
+  const f = await fixture("code",{trustedHistory:true});
   await historyTurn(f, "h-alpha", "code", "alpha", "zephyr alphamark");
   await historyTurn(f, "h-beta", "code", "beta", "zephyr betamark");
   await historyTurn(f, "h-chat", "chat", null, "zephyr chatmark");
-  const request = await turnIn(f, "ask-alpha", "code", "alpha", "zephyr");
+  const request = await trustedHistoryQuestion(f, "code", "alpha", "zephyr");
   expect(request).toContain("alphamark"); expect(request).toContain("chatmark"); expect(request).not.toContain("betamark");
 });
 
 it("an unbound session never reads project history", async () => {
-  const f = await fixture("code");
+  const f = await fixture("code",{trustedHistory:true});
   await historyTurn(f, "h-alpha", "code", "alpha", "zephyr alphamark");
   await historyTurn(f, "h-chat", "chat", null, "zephyr chatmark");
-  const request = await turnIn(f, "ask-chat", "chat", null, "zephyr");
+  const request = await trustedHistoryQuestion(f, "chat", null, "zephyr");
   expect(request).toContain("chatmark"); expect(request).not.toContain("alphamark");
 });
 
@@ -2805,7 +3083,7 @@ it("includes one current same-tier Effort and Plan fact after JSON recovery on t
 
 
 it("routes four local Researcher windows through desktop Code and one SMH budget without sharing sibling results", async () => {
-  const f = await fixture("code");
+  const f = await fixture("code",{trustedHistory:true});
   isolatedAgentApp.userData = f.root;
   const modelSettings = await import("../../model/config/model-settings");
   const { toolRegistry } = await import("../../tooling/registry/tool-registry");
@@ -2817,19 +3095,17 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
   // ask Electron's real credential store to persist any key in this fixture.
   const saved = vi.spyOn(modelSettings, "loadModelSettings").mockReturnValue(f.settings);
   cleanups.push(async () => { saved.mockRestore(); isolatedAgentApp.userData = ""; });
-  const id = "session-a", runId = "parallel-calendar-research";
+  const id = f.createTrusted("code"), runId = "parallel-calendar-research";
   const current = "Compare the four local calendar draft notes before reporting their differences.";
-  const ref = "session-calendar-reference";
-  f.sessions.set(ref, { id: ref, mode: "work", messages: [], modelProfileId: "luna" });
+  const ref = f.createTrusted("work"), workspace = path.join(f.root, "workspace");
+  await f.bindTrusted(ref,"work",workspace);
   f.select(ref);
   await f.user(ref, "Calendar project earlier record: use the COMET_WORKWEEK timetable.", "calendar-prior");
   await f.store.checkpoint(ref);
   await primeHistory(f, ref);
-  f.select(id);
+  await f.bindTrusted(id,"code",workspace);f.select(id);
   await f.user(id, current, "calendar-question", 2000);
   await f.store.checkpoint(id);
-  const workspace = path.join(f.root, "workspace");
-  fs.mkdirSync(workspace);
   const routes = [1, 2, 3, 4].map(index => ({
     id: "calendar-review-" + index, objective: "Read calendar draft " + index + " in the calendar project.",
     path: "draft-" + index + ".md", evidence: "CALENDAR_DRAFT_VALUE_" + index,
@@ -3085,3 +3361,151 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
     isolatedAgentApp.credentialFixture=false;isolatedAgentApp.values.clear();isolatedAgentApp.userData=previousData;
   }
 },45_000);
+/** Offline application owners: actual desktop admission/lease/SQLite, synthetic windows and model. */
+async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId:string,runId:string,workspace:string,query:string,afterReceipt?:()=>void){
+ const {wrapTranscriptSink}=await import("../loop/transcript-sink");
+ const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
+ const {runAgentLoop}=await import("../loop/agent-loop");
+ const {toolRegistry}=await import("../../tooling/registry/tool-registry");
+ const {registerSearchTextTool}=await import("../tools/search-code-tools");
+ const previous=toolRegistry.getById("search_text");registerSearchTextTool({native:"off"});
+ const binding={workspaceRoot:workspace,displayName:"Calendar",boundAt:1,bindingId:"library-"+sessionId};
+ const session=f.sessions.get(sessionId);session.workspaceBinding=binding;f.select(sessionId);
+ await f.user(sessionId,"Find the entry in this project's calendar.",runId+"-question",Date.now());
+ const admission=f.memory.authorizeRun(f.event,sessionId);
+ const opts=f.input(sessionId,runId),run=await f.memory.openRun(opts);
+ const lease=createRunLocalRetrieval({session:sessionId,mode:"work",currentMode:()=>f.sessions.get(sessionId)?.mode,
+   workspace:binding,liveWorkspace:()=>f.sessions.get(sessionId)?.workspaceBinding,available:id=>id==="search_text",documents:()=>[]});
+ const begin=f.sent.length; let n=0;
+ f.respond(async request=>{
+   expect(request && new URL(request.url).hostname).toBe("synthetic.invalid");n++;
+   const delta=n===1?{role:"assistant",tool_calls:[{index:0,id:"source-"+runId,type:"function",function:{name:"search_text",arguments:JSON.stringify({query,response_format:"concise"})}}]}:{role:"assistant",content:"Lookup complete."};
+   const end=n===1?"tool_calls":"stop";
+   return new Response([{choices:[{index:0,delta,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:end}]}].map(e=>"data: "+JSON.stringify(e)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}});
+ });
+ try{
+   const sink=afterReceipt?wrapTranscriptSink(opts.transcriptSink!,{run:async(method,operation)=>{
+     const value=await operation();if(method==="appendToolResult")afterReceipt();return value;
+   }}):opts.transcriptSink;
+   const outcome=await runAgentLoop({conversationMode:"work",vendorConfig:f.config,memoryRun:run,transcriptSink:sink,
+     runId,systemPrompt:"Offline calendar.",messages:opts.messages,tools:[toolRegistry.getById("search_text")!],
+     config:{maxRounds:3,maxParallelToolCalls:1},toolContext:{mode:"work",conversationId:sessionId,runId,
+       resolvedWorkspaceRoot:workspace,localRetrieval:lease,fileAccessLevel:"read-only"},checkPermission:async id=>id==="search_text"});
+   expect(outcome.failure).toBeUndefined();
+   expect(n).toBe(2);
+   const wires=f.sent.slice(begin),{createHash}=await import("node:crypto");
+   console.info("[governed-owner-wire]",JSON.stringify({session:sessionId,run:runId,attempts:wires.map(s=>({
+     sha:createHash("sha256").update(s).digest("hex"),tools:(JSON.parse(s).messages as {role:string;content:string;tool_call_id?:string}[])
+       .filter(m=>m.role==="tool").map(m=>({id:m.tool_call_id,projection:m.content===libraryUnavailable?"unavailable":m.content.includes(libraryBadge)?"observation":"other"}))}))}));
+   return wires.map(s=>JSON.parse(s) as {messages:{role:string;content:string;tool_call_id?:string}[]});
+ }finally{await run.close();admission.release();toolRegistry.unregister("search_text");if(previous)toolRegistry.register(previous);}
+}
+const libraryBadge="Observed during this search; not a live filesystem assertion.";
+const libraryUnavailable="[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
+it("governed lifecycle rebuilds the runtime and both SQLite owners without renewing an old search",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),workspace=path.join(f.root,"books");
+ const file=path.join(workspace,"index.md"),old="Maple calendar blue",fresh="Violet calendar blue";
+ const {createHash}=await import("node:crypto");const digest=(receipt:unknown)=>createHash("sha256").update(canonicalJson(receipt)).digest("hex");
+ const proof=separateOwner?path.join(separateOwner.root,"closed-owner-receipt.json"):undefined;
+ if(separateOwner?.phase==="resume"){
+   const saved=JSON.parse(fs.readFileSync(proof!,"utf8"));expect(saved.pid).not.toBe(process.pid);
+   // New module graph, new store and authority; pair membership comes from the dedicated
+   // profile, whereas the original record itself must be retrieved from SQLite.
+   const prior=(await f.store.read("session-a")).entries.find(e=>e.id===saved.receiptId);
+   expect(prior?.kind).toBe("tool_result");expect(digest(prior)).toBe(saved.digest);expect(JSON.stringify(prior)).toContain(old);
+   fs.writeFileSync(file,fresh);
+   const after=await lawfulLibraryTurn(f,"session-a","library-other-process",workspace,"blue");
+   for(const frame of after){expect(JSON.stringify(frame.messages)).not.toContain(old);expect(frame.messages.find(m=>m.tool_call_id==="source-library-initial")?.content).toBe(libraryUnavailable);}
+   const now=after[1].messages.find(m=>m.tool_call_id==="source-library-other-process");expect(now?.content).toContain(libraryBadge);expect(now?.content).toContain(fresh);
+   console.info("[governed-process-owner]",JSON.stringify({phase:"resume",pid:process.pid,originalPid:saved.pid,receipt:saved.digest,rawRetained:true,oldModelBody:false,freshModelBody:true,requests:after.length}));
+   return;
+ }
+ fs.mkdirSync(workspace);fs.writeFileSync(file,old);
+ const before=await lawfulLibraryTurn(f,"session-a","library-initial",workspace,"blue");
+ expect(before[1].messages.find(m=>m.tool_call_id==="source-library-initial")?.content).toContain(libraryBadge);
+ expect(JSON.stringify(before[1].messages)).toContain(old);
+ const original=f.store, owner=f.memory;
+ const oldEntries=(await original.read("session-a")).entries;
+ const oldReceipt=oldEntries.find(e=>e.kind==="tool_result" && e.runId==="library-initial");
+ expect(oldReceipt?.kind).toBe("tool_result");expect(JSON.stringify(oldReceipt)).toContain(old);
+ if(separateOwner?.phase==="seed"){
+   const evidence={pid:process.pid,receiptId:oldReceipt!.id,digest:digest(oldReceipt)};
+   fs.writeFileSync(proof!,JSON.stringify(evidence),{flag:"wx"});
+   console.info("[governed-process-owner]",JSON.stringify({phase:"seed",pid:process.pid,receipt:evidence.digest,requests:before.length}));
+   return; // fixture cleanup closes Main, transcript SQLite and memory SQLite before this process exits.
+ }
+ await f.reopenPhysicalOwners();expect(f.store).not.toBe(original);expect(f.memory).not.toBe(owner);expect(f.closed).toBe(1);
+ expect((await f.store.read("session-a")).entries.find(e=>e.id===oldReceipt!.id)).toEqual(oldReceipt);
+ fs.writeFileSync(file,fresh);
+ const after=await lawfulLibraryTurn(f,"session-a","library-resumed",workspace,"blue");
+ for(const frame of after){
+   expect(JSON.stringify(frame.messages)).not.toContain(old);
+   const prior=frame.messages.find(m=>m.tool_call_id==="source-library-initial");
+   expect(prior?.content).toBe(libraryUnavailable);
+ }
+ const m=after[1].messages.find(m=>m.tool_call_id==="source-library-resumed");
+ expect(m?.content).toContain(libraryBadge);expect(m?.content).toContain(fresh);
+ console.info("[governed-owners]",JSON.stringify({reopened:true,oldRawRetained:true,oldModelBody:false,freshModelBody:true,requests:[before.length,after.length]}));
+});
+it("governed lifecycle does not attach a result after its desktop workspace binding changes",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),a=path.join(f.root,"first"),b=path.join(f.root,"second");
+ fs.mkdirSync(a);fs.mkdirSync(b);const old="raw blue reference",fresh="new blue reference";
+ fs.writeFileSync(path.join(a,"calendar.md"),old);fs.writeFileSync(path.join(b,"calendar.md"),fresh);
+ let changed=false;
+ const previous=await lawfulLibraryTurn(f,"session-a","rebind-before-send",a,"blue",()=>{
+   changed=true;f.sessions.get("session-a").workspaceBinding={workspaceRoot:b,displayName:"Other library",boundAt:2,bindingId:"new-library"};
+ });
+ expect(changed).toBe(true);expect(JSON.stringify(previous)).not.toContain(old);
+ expect(previous[1].messages.find(m=>m.tool_call_id==="source-rebind-before-send")?.content).toBe(libraryUnavailable);
+ const actual=await lawfulLibraryTurn(f,"session-a","new-binding",b,"blue");
+ expect(actual[1].messages.find(m=>m.tool_call_id==="source-new-binding")?.content).toContain(fresh);expect(JSON.stringify(actual)).not.toContain(old);
+});
+it("governed lifecycle isolates selected desktop sessions and authentic channel accounts without importing a workspace grant",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),workspace=path.join(f.root,"alpha"),other=path.join(f.root,"bravo");
+ fs.mkdirSync(workspace);fs.mkdirSync(other);
+ const old="Maple private calendar",fresh="Acorn local calendar";
+ fs.writeFileSync(path.join(workspace,"index.md"),old);fs.writeFileSync(path.join(other,"index.md"),fresh);
+ const one=await lawfulLibraryTurn(f,"session-a","first-desk",workspace,"calendar");
+ expect(JSON.stringify(one[1].messages)).toContain(old);
+ f.sessions.set("session-b",{id:"session-b",mode:"work",messages:[],modelProfileId:"luna"});
+ const two=await lawfulLibraryTurn(f,"session-b","second-desk",other,"calendar");
+ expect(JSON.stringify(two)).not.toContain(old);expect(JSON.stringify(two[1].messages)).toContain(fresh);
+ const {enforceChannelAgentPolicy,resolveChannelAgentPolicy}=await import("../../features/channels/agent-policy");
+ const accounts=await channelAccount("qq:synthetic-calendar-one");
+ let firstSession="",secondSession="";
+ for(const [index,word] of ["saffron account question","ochre account question"].entries()){
+   // Authentication of the next owner happens while its predecessor still exists below.
+   const ev=await accounts.receive({text:word}),p=await preparedChannel(f,ev,"channel-calendar-"+index);
+   try {
+     if(index)secondSession=p.prepared.sessionId;else firstSession=p.prepared.sessionId;
+     // Reach the same application policy as channel bootstrap. Its tool-enabled mode has
+     // no desktop file grant, even when a local desktop has an active working folder.
+     enforceChannelAgentPolicy(p.input,resolveChannelAgentPolicy("all",{channel:"qq",chatType:"private"}),
+       p.prepared.attachmentGrant?{grant:p.prepared.attachmentGrant,sessionId:p.prepared.sessionId,userTurnId:"user-channel-calendar-"+index}:undefined);
+     expect(p.input.tools?.map(t=>t.id)).toEqual([]);expect(p.input.resolvedWorkspaceRoot).toBeUndefined();
+     const offset=f.sent.length;
+     const {runAgentLoop}=await import("../loop/agent-loop");
+     f.respond(async()=>new Response('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Channel calendar acknowledged."},"finish_reason":null}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',{headers:{"content-type":"text/event-stream"}}));
+     const answer=await runAgentLoop({conversationMode:"work",vendorConfig:f.config,memoryRun:p.run,runId:p.input.runId,
+       transcriptSink:p.prepared.transcriptSink,signal:p.prepared.signal,systemPrompt:"Offline channel.",messages:p.input.messages,
+       tools:p.input.tools!,allowedBuiltinToolIds:p.input.allowedBuiltinToolIds,includeInteractiveTools:p.input.interactiveTools,
+       config:{maxRounds:1,maxParallelToolCalls:1}});
+     expect(answer.failure).toBeUndefined();expect(answer.finalAnswer).toBe("Channel calendar acknowledged.");
+     const wire=f.sent.slice(offset);expect(wire).toHaveLength(1);const body=JSON.parse(wire[0]);
+     expect(JSON.stringify(body.messages)).toContain(word);expect(JSON.stringify(body.messages)).not.toContain(old);
+     expect(JSON.stringify(body.messages)).not.toContain(fresh);expect(JSON.stringify(body.tools??[])).not.toContain("search_text");
+     console.info("[governed-channel-wire]",JSON.stringify({account:index,requests:wire.length,distinct:!index||firstSession!==secondSession,
+       hasOwnText:JSON.stringify(body.messages).includes(word),hasDesktopData:wire.some(s=>s.includes(old)||s.includes(fresh)),disclosedTools:(body.tools??[]).map((t:{function?:{name?:string}})=>t.function?.name)}));
+     if(index)expect(JSON.stringify(body.messages)).not.toContain("saffron account question");
+     else{
+       accounts.identity.authenticate("qq:synthetic-calendar-two");
+       expect(p.prepared.signal.aborted).toBe(true);
+       const previousCount=f.sent.length;
+       await expect(p.run.call(f.call())).rejects.toThrow(/MEMORY_.*(CANCELLED|DENIED|REVOKED|CLOSED)/);
+       expect(f.sent).toHaveLength(previousCount);
+     }
+   }finally{await p.prepared.close();}
+ }
+ expect(firstSession).not.toBe(secondSession);expect(firstSession).not.toBe("session-a");expect(secondSession).not.toBe("session-b");
+ console.info("[governed-owners]",JSON.stringify({desktopSearches:2,distinctChannelAccounts:2,desktopSearchInChannel:false}));
+});

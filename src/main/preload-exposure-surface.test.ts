@@ -98,6 +98,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "setWorkspace",
     "sidebarLayout",
     "upsert",
+    "workspaceAuthorityMode",
   ],
   chatTts: ["onEvent", "play", "stop"],
   choice: ["resolve"],

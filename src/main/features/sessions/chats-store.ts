@@ -2,6 +2,7 @@ import type { RunPresentationIdentity, RunPresentationRecord, RunStatusItem } fr
 import * as path from "path";
 import * as fs from "fs";
 import { randomUUID } from "crypto";
+import { matchesWorkspaceDirectory, type WorkspaceBindingOwner, type WorkspaceDirectoryProof } from "./workspace-binding-owner";
 import { app, shell } from "electron";
 import { LogTag, logger } from "../../base/logging/logger";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
@@ -14,6 +15,9 @@ import {
 import type { ContextUsageSnapshot } from "../../../shared/context-usage";
 
 let ready = false;
+// A primary process installs one fresh Owner. Durable chat data is display/history only.
+let processWorkspace: WorkspaceBindingOwner | undefined;
+const storeInstance=Object.freeze({});
 let unreadable = false;
 let directory = "";
 let sessionsDirectory = "";
@@ -97,6 +101,7 @@ function read(id: string): ChatSession | null {
       throw new Error("Invalid session data");
     }
     if (!validMode(decoded.mode)) throw new Error("Invalid session mode");
+    if (processWorkspace) decoded.workspaceBinding=processWorkspace.peek(id);
     return decoded;
   } catch {
     logger.warn(LogTag.Runtime, "chat session read failed; original file preserved");
@@ -153,8 +158,16 @@ function change(id: string, apply: (conversation: ChatSession) => void): ChatSes
   return conversation;
 }
 
-export function initialize(): void {
-  if (ready) return;
+export function assertWorkspaceOwnerRegistration(owner?: WorkspaceBindingOwner):void {
+  if(owner && !owner.isLive())throw new Error("WORKSPACE_OWNER_FROZEN");
+  if(ready && owner!==processWorkspace)throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
+}
+
+export function initialize(owner?: WorkspaceBindingOwner): void {
+  assertWorkspaceOwnerRegistration(owner);
+  if(ready)return;
+  if(owner && !owner.attach(storeInstance,notifyWorkspaceBindingChanged))throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
+  processWorkspace=owner;
   directory = fireflyDataDirectory(app.getPath("userData"), "chats");
   sessionsDirectory = path.join(directory, "sessions");
   indexFilename = path.join(directory, "index.json");
@@ -188,8 +201,44 @@ export function getCachedSessionIdsForCoverage(): CachedCoverageSessions {
 
 export function getRootDir(): string { return directory; }
 export function getSession(id: string): ChatSession | null { return read(id); }
+// Explicit selection only, not a hot read/recall path. No old projection becomes authority.
+function workspaceSessionIdentity(id:string,mode:ConversationMode) {
+  if(!ready || unreadable || !processWorkspace?.isLive() || (mode!=="work" && mode!=="code") ||
+    typeof id!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
+    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i.test(id) || volatile.has(id))return undefined;
+  const row=catalog.filter(entry=>entry.id===id);
+  if(row.length!==1 || row[0].mode!==mode || row[0].purpose!==undefined)return undefined;
+  const filename=filenameFor(id);
+  // Inspect only the expected regular body; do not reuse a previous parse after a reentrant write.
+  const version=()=>{
+    const stat=fs.lstatSync(filename,{bigint:true});
+    return stat.isFile() && stat.ino!==0n && stat.nlink===1n
+      ? [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs,stat.birthtimeNs].join(":") : undefined;
+  };
+  try {
+    const before=version();if(!before)return undefined;
+    const session=read(id);
+    const current=()=>processWorkspace?.isLive()===true && !unreadable && !volatile.has(id) &&
+      catalog.filter(entry=>entry.id===id).length===1 && catalog.includes(row[0]) &&
+      version()===before;
+    const temporary:unknown=session?.temporary; // Runtime history is not trusted to match the TypeScript shape.
+    if(!session || session.id!==id || session.mode!==mode || session.purpose!==undefined ||
+      (temporary!==undefined && temporary!==false) || !current())return undefined;
+    return {session,current:()=>{try{return current();}catch{return false;}}};
+  }catch{return undefined;}
+}
+
+/** Only the trusted, active Main picker may request an empty cell for existing history. */
+export function workspaceScopeForSelection(owner:WorkspaceBindingOwner,id:string,mode:ConversationMode) {
+  if(processWorkspace!==owner || !workspaceSessionIdentity(id,mode))return undefined;
+  const previous=owner.scope(id);
+  if(previous)return previous.mode===mode?previous:undefined;
+  owner.created(id,mode,false);
+  return owner.scope(id);
+}
 /** A session's mode and whether it is temporary, from the index or memory; never reads the session file. */
 export function getSessionKind(id: string): { mode: ConversationMode; temporary: boolean } | null {
+  const scope=processWorkspace?.scope(id);if(scope)return {mode:scope.mode,temporary:false};
   const memoryCopy = volatile.get(id);
   if (memoryCopy) return { mode: memoryCopy.mode, temporary: memoryCopy.temporary === true };
   const row = catalog.find((entry) => entry.id === id);
@@ -217,7 +266,10 @@ export function listSessions(options?: { mode?: ConversationMode }): ChatSession
     if (!left.pinned && right.pinned) return 1;
     return newest(left, right);
   });
-  return ordered.map((row) => ({ ...row }));
+  return ordered.map((row) => {
+    if(!processWorkspace)return {...row};
+    const live=processWorkspace.peek(row.id);return {...row,workspaceRoot:live?.workspaceRoot,workspaceDisplayName:live?.displayName};
+  });
 }
 
 export function getSessionPage(id: string, before: number | null, limit: number): {
@@ -238,7 +290,8 @@ export function getSessionPage(id: string, before: number | null, limit: number)
 export function createSession(opts?: {
   title?: string; identityId?: string | null; initialMessages?: ChatMessage[];
   purpose?: ChatSessionPurpose; mode?: ConversationMode; modelProfileId?: string; temporary?: boolean;
-}): ChatSession {
+}, requestedOwner?: WorkspaceBindingOwner): ChatSession {
+  if(processWorkspace && !processWorkspace.isLive())throw new Error("WORKSPACE_OWNER_FROZEN");
   const timestamp = Date.now();
   const history = opts?.initialMessages ?? [];
   const selectedMode = opts?.mode ?? (opts?.purpose === "proactive-chat" ? "chat" : "work");
@@ -259,6 +312,7 @@ export function createSession(opts?: {
     return created;
   }
   save(created);
+  if(processWorkspace && requestedOwner===processWorkspace)processWorkspace.created(created.id,created.mode,false);
   return created;
 }
 
@@ -379,9 +433,17 @@ export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapsho
 }
 
 export function deleteSession(id: string): boolean {
+  if(processWorkspace && !processWorkspace.isLive())return false;
+  if(processWorkspace){
+    processWorkspace.forget(id);notifyWorkspaceBindingChanged(id);
+    if(!processWorkspace.isLive())return false;
+  }
   modelSelectionRevisions.delete(id);
   for (const [runId, pending] of terminalRetryTimers) {
-    if (pending.sessionId === id) { clearTimeout(pending.timer); terminalRetryTimers.delete(runId); pending.completed?.(false); }
+    if (pending.sessionId === id) {
+      clearTimeout(pending.timer);terminalRetryTimers.delete(runId);pending.completed?.(false);
+      if(processWorkspace && !processWorkspace.isLive())return false;
+    }
   }
   for (const [runId, record] of liveRunPresentations) {
     if (record.sessionId === id) liveRunPresentations.delete(runId);
@@ -428,7 +490,21 @@ function notifyWorkspaceBindingChanged(sessionId: string): void {
   }
 }
 
-export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding): ChatSession | null {
+export function setWorkspaceBinding(sessionId: string, binding: ConversationWorkspaceBinding, directory?:WorkspaceDirectoryProof): ChatSession | null {
+  if(processWorkspace){
+    if(!processWorkspace.isLive() || !directory || directory.root!==binding.workspaceRoot || !matchesWorkspaceDirectory(directory))return null;
+    const scope=processWorkspace.scope(sessionId);
+    const identity=scope && workspaceSessionIdentity(sessionId,scope.mode);
+    if(!scope || !identity || !scope.current())return null;
+    const changeOwner=processWorkspace.begin(sessionId);if(!changeOwner)return null;
+    notifyWorkspaceBindingChanged(sessionId);
+    if(!changeOwner.current() || !identity.current() || !matchesWorkspaceDirectory(directory))return null;
+    const next=changeOwner.newBinding(binding);
+    const saved=identity.session;
+    saved.workspaceBinding=next;saved.updatedAt=Date.now();
+    save(saved);
+    return changeOwner.publish(next,directory) ? saved : null;
+  }
   const updated = change(sessionId, (conversation) => {
     // The store is the writer. Neither timestamps nor caller-supplied identities can revive an old binding.
     conversation.workspaceBinding = {workspaceRoot:binding.workspaceRoot,displayName:binding.displayName,boundAt:binding.boundAt,bindingId:randomUUID()};
@@ -437,10 +513,41 @@ export function setWorkspaceBinding(sessionId: string, binding: ConversationWork
   if (updated) notifyWorkspaceBindingChanged(sessionId);
   return updated;
 }
+/** Access, not display: verify the single live root grant before disclosing/using it. */
+export function getSessionForWorkspaceAccess(sessionId:string):ChatSession|null {
+  const session=read(sessionId);
+  if(session && processWorkspace){
+    const scope=processWorkspace.scope(sessionId);
+    // Body/catalog metadata is a projection, not a new mode or a new workspace grant.
+    session.workspaceBinding=scope && session.id===sessionId && session.mode===scope.mode && !session.temporary && scope.directoryCurrent()?scope.binding:undefined;
+  }
+  return session;
+}
+/** undefined = legacy store, null = isolated owner denies. No disk-derived replacement scope. */
+export function captureWorkspaceBindingForRun(sessionId:string,mode:ConversationMode) {
+  if(!processWorkspace)return undefined;
+  const scope=processWorkspace.scope(sessionId);
+  return scope?.binding && scope.mode===mode && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,observedDirectoryKey:scope.observedDirectoryKey,directoryCurrent:scope.directoryCurrent}) : null;
+}
+/** A consumer captures the actual live cell once, never a replacement grant at the same path.
+ * undefined preserves the legacy composition; null is an isolated owner denial. */
+export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>boolean) {
+  if(!processWorkspace)return undefined;
+  if(admitted&&!admitted())return null; // Reject a foreign isolated caller before any directory probe.
+  const scope=processWorkspace.scope(sessionId);
+  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
+}
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
-  return read(sessionId)?.workspaceBinding;
+  if(!processWorkspace)return read(sessionId)?.workspaceBinding;
+  const scope=processWorkspace.scope(sessionId);return scope?.binding && scope.directoryCurrent()?scope.binding:undefined;
 }
 export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
+  if(processWorkspace){
+    if(!processWorkspace.begin(sessionId))return null;
+    notifyWorkspaceBindingChanged(sessionId);
+    if(!processWorkspace.isLive())return null;
+    return change(sessionId,session=>{session.workspaceBinding=undefined;session.updatedAt=Date.now();});
+  }
   const updated = change(sessionId, (conversation) => {
     conversation.workspaceBinding = undefined;
     conversation.updatedAt = Date.now();
