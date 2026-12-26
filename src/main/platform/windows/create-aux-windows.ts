@@ -57,7 +57,10 @@ export function createReactChatWindowShell(): BrowserWindow {
     title: "流萤 · 聊天",
     minHeight: CHAT_MIN_HEIGHT,
     minWidth: CHAT_MIN_WIDTH,
-    webPreferences: auxWebPreferences(),
+    webPreferences: {
+      ...auxWebPreferences(),
+      preload: path.join(app.getAppPath(), "dist", "preload", "preload", "chat-window.js"),
+    },
   });
   setReactChatWindow(win);
   if (placement.maximized) win.maximize();

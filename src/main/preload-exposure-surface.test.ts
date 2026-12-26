@@ -307,6 +307,24 @@ describe("preload exposure surface", () => {
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
   });
 
+  it("initializes the dedicated real chat preload from the same common APIs and document identity", async () => {
+    const common = [...harness.exposed.keys()].sort();
+    vi.resetModules();
+    harness.exposed.clear();
+    harness.exposedCalls.length=0;
+    harness.invoke.mockReset();
+    await import("../preload/chat-window");
+    const {pageTargetKey} = await import("../preload/index");
+    expect([...harness.exposed.keys()].sort()).toEqual(common);
+    expect(harness.exposedCalls.map(([name])=>name).sort()).toEqual(common);
+    expect(harness.exposed.has("pageTargetKey")).toBe(false);
+    const chatStore=harness.exposed.get("chatStore")!;
+    await (chatStore.setActiveSession as (id:string,mode:string)=>unknown)("current-chat","chat");
+    expect(harness.invoke).toHaveBeenLastCalledWith("chats:set-active-session",{
+      sessionId:"current-chat",mode:"chat",rendererTargetId:pageTargetKey,
+    });
+  });
+
   it.each(Object.entries(EXPECTED_NAMESPACE_KEYS))(
     "freezes exact method keys and function types on window.%s",
     (namespace, expectedKeys) => {
