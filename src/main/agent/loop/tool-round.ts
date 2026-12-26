@@ -1,3 +1,4 @@
+import {stageCodeResult,confirmCodeResult} from "./observed-code-runtime";
 import {afterDurableRepairPair,isRepairEditTool,noteOtherRepairMutation,reserveRepairEdit} from "../tools/project-repair-observer";
 import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
@@ -263,17 +264,19 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
 }): Promise<void> {
   const advertised = run.disclosureRefs?.has(input.call) ? CALL : run.routedToolDeclarations?.get(input.call)?.name;
   const message = advertised ? { ...input.message, name: advertised } : input.message;
+  const codeCommand=stageCodeResult(run.input,run.currentAssistantEntryId,input.call);
   run.messages.push(message);
   try {
     const parent=run.input.transcriptSink ? requireAssistantEntryId(run):undefined;
     await run.input.transcriptSink?.appendToolResult({ assistantEntryId: parent!, message,
-      outcome: input.outcome, ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
+      outcome: input.outcome, ...(codeCommand?{codeCommand}:{}), ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
     if(input.retrievalCurrent){
       bindLiveRetrievalMessage(message,input.retrievalCurrent,input.outcome==="success"&&!run.input.memoryRun?run:undefined);
       if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent,parent,input.historicalRead);
     }
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);
+    confirmCodeResult(run.input,input.call,codeCommand);
   } catch (cause) {
     preserveUncertainEffectIfNeeded(run, input.call, input.toolSideEffect);
     throw new TranscriptWriteError("tool_result", cause);

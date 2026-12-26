@@ -213,8 +213,8 @@ export function openSqliteTranscriptOwner(dataRoot: string, options: ColdTranscr
         throw Error("TRANSCRIPT_LEDGER_INVALID");
       return entries;
     }
-    function incarnation(session: string) {
-      check();
+    function incarnation(session: string,requireCurrent=false) {
+      check(requireCurrent);
       const row=db.prepare("SELECT incarnation FROM p12_incarnations WHERE session=?").get(session);
       if (!row) throw Error("TRANSCRIPT_BATCH_INCARNATION_UNAVAILABLE");
       return createHash("sha256").update(meta.era + ":" + row.incarnation).digest("hex");
@@ -320,6 +320,7 @@ export function openSqliteTranscriptOwner(dataRoot: string, options: ColdTranscr
         }
         if (legacyConflicts.size) console.warn("[TranscriptOwner] "+cleanupConflict);
       },
+      currentCodeIncarnation(session:string) {return incarnation(session,true)},
       stageRestore(bytes: Uint8Array) {
         check(true);
         if (db.isTransaction) throw Error("TRANSCRIPT_BUSY");

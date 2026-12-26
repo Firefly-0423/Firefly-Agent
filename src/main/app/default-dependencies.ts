@@ -178,6 +178,7 @@ import { bootstrapMusicService } from "../features/music/bootstrap";
 import { initializeScreenshotService } from "../platform/screenshot/screenshot-lifecycle";
 import { bootstrapConfigGetters } from "./bootstrap-config";
 import { bootstrapPermission } from "../platform/permission/bootstrap";
+import { observePermissionRegistration } from "../base/status/observed-permission-generation";
 import { registerPopQuizIpc, registerPopQuizTool } from "../agent/runtime/pop-quiz";
 import { createIpcScope } from "../base/ipc/ipc-scope";
 import type { IpcScope } from "../base/ipc/ipc-scope";
@@ -1339,7 +1340,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     ipc.handle(IPC.PLAN_GET_STATE, (_event, payload: { conversationId?: string }) => handlePlanGetState(payload));
 
     // 权限模块：从磁盘加载并注册权限/选择卡片 IPC（要在 createWindow 之后、任何工具调用之前）
-    bootstrapPermission(ipc);
+    bootstrapPermission(observePermissionRegistration(ipc,getCurrentLevel));
     // pop_quiz 抽查：提交/跳过的 IPC，以及仅 Work 模式可见的工具
     registerPopQuizIpc(ipc);
     registerPopQuizTool();

@@ -1,4 +1,5 @@
 import { assertPlanForRun, getApprovedPlan,getPlanState } from "../tools/plan-mode";
+import {codeDeclares,freezeCodeFacts} from "./observed-code-runtime";
 import {mergeInboundTaint} from "../governance/inbound-injection-probe";
 import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
@@ -230,10 +231,12 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       if (routed !== call) (run.routedToolDeclarations ??= new WeakMap()).set(routed, call);
       return routed;
     }) : declaredCalls;
+    if(calls.length===0)freezeCodeFacts(host);
     const declaration = toAssistantMessage(generated);
     run.messages.push(declaration);
     try { run.currentAssistantEntryId = await host.transcriptSink?.appendAssistant({ message: declaration, roundId: round }); }
     catch (cause) { return failedStage(run, cause, "runtime", "会话轨迹保存失败："); }
+    codeDeclares(host,run.currentAssistantEntryId,calls);
     if (generated.text) run.streamController.bufferProgressContent(generated.text);
     if (generated.finishReason === "length") console.warn(`${logTag} round ${run.rounds} finishReason=length (输出命中上限被截断)`);
     if (calls.length > 0) {
@@ -274,6 +277,7 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       if (run.pluginContext) run.pluginContext.loaded = false;
       continue;
     }
+    freezeCodeFacts(host);
     const reply = run.streamController.commitProgressBuffer() + suffix;
     host.onEvent?.({ type: "round_end", roundId: round });
     host.onEvent?.({ type: "final_answer", content: reply });

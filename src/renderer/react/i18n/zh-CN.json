@@ -1037,6 +1037,27 @@
     "restore": "还原",
     "toggle": "展开/收起右侧面板"
   },
+  "codeObservation": {
+    "ended": "本轮已结束",
+    "analysis": "本轮仅作分析",
+    "no_confirmed_change": "未确认有改动",
+    "changed": "本轮已记录改动",
+    "partial": "部分改动待核对",
+    "unknown": "改动待核对",
+    "unavailable": "验证状态不可确认",
+    "command": "{{kind}}：{{result}}",
+    "typecheck": "类型检查",
+    "test": "单测",
+    "lint": "静态检查",
+    "build": "构建",
+    "exited_zero": "当轮命令退出 0",
+    "failed": "当轮命令失败",
+    "timed_out": "当轮命令超时",
+    "cancelled": "当轮命令取消",
+    "failed_to_start": "当轮命令未能启动",
+    "stale_or_unconfirmed": "过期或不可确认",
+    "not_run": "未运行"
+  },
   "runActivity": {
     "elapsedMinutes": "{{minutes}}分{{seconds}}秒",
     "elapsedSeconds": "{{seconds}}秒"
