@@ -731,10 +731,10 @@
 .ff-add-menu__back { color: var(--ff-text-muted); font-size: var(--ff-fs-caption); }
 .ff-add-menu .ff-sticker-picker { width: 100%; padding: 4px; }
 
-/* Permission chip: neutral by default, warm when the agent has full access. */
+/* Permission chip: unified transparent trigger matching neighboring dock controls (no colored fill block). */
 .ff-permission-control { border-radius: var(--ff-ctl-radius); }
-.ff-permission-control.is-full { background: var(--ff-caution-soft); }
-.ff-permission-control.is-full:hover:not(:disabled) { background: var(--ff-caution-soft-hover); color: var(--ff-caution); }
+.ff-permission-control.is-full { background: transparent; }
+.ff-permission-control.is-full:hover:not(:disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
 
 /* 输入框上下留白收紧：空输入框不再占一大块高度，多行时仍随内容增高 */
 .ff-composer .ant-sender-content { min-height: 76px; padding: 12px 16px 6px; row-gap: 0; }
@@ -846,14 +846,14 @@
 .ff-composer__mic:active:not(:disabled) {
   background: var(--ff-bg-active);
 }
-/* Full access permission chip keeps a restrained warm amber tint so elevated privilege stays clear. */
+/* Full access permission chip stays flat & transparent like neighboring controls; only the shield icon carries subtle amber. */
 .ff-composer .ff-permission-control.is-full {
-  background: var(--ff-caution-soft);
-  color: var(--ff-text);
+  background: transparent;
+  color: var(--ff-text-secondary);
   box-shadow: none;
 }
 .ff-composer .ff-permission-control.is-full:hover:not(:disabled) {
-  background: var(--ff-caution-soft-hover);
+  background: var(--ff-bg-hover);
   color: var(--ff-text);
 }
 .ff-composer .ff-permission-control.is-full > svg:first-child { color: var(--ff-caution); }
@@ -919,38 +919,63 @@
 .ff-add-menu .ff-sticker-picker::-webkit-scrollbar { width: 6px; }
 .ff-add-menu .ff-sticker-picker::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--ff-border); }
 
-/* The workspace chip (Work and Code) sits in the card's bottom row next to the add button; a long folder name
-   truncates instead of pushing the model picker and send button out. */
-.ff-composer .ant-sender-prefix { flex: 1 1 auto; min-width: 0; overflow: hidden; }
-.ff-composer .ant-sender-actions-list { flex: 0 1 auto; min-width: 0; }
+/* Lock the composer into one unified 2-row grid (textarea full-width on row 1, prefix + suffix locked on one row 2)
+   so narrowing the chat column can never break the bottom toolbar into stacked rows. */
+.ff-composer .ant-sender-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 8px;
+}
+.ff-composer .ant-sender-input {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+.ff-composer .ant-sender-prefix {
+  grid-column: 1;
+  flex: none;
+  min-width: 0;
+  margin-right: 0;
+  overflow: hidden;
+}
+.ff-composer .ant-sender-actions-list {
+  grid-column: 2;
+  justify-self: end;
+  flex: none;
+  min-width: 0;
+}
 .ff-composer__prefix-actions { min-width: 0; overflow: hidden; }
 .ff-composer__prefix-actions > * { flex: 0 0 auto; }
-.ff-composer__prefix-actions > .ff-composer__workspace { flex: 0 1 auto; min-width: 40px; max-width: min(220px, 32vw); }
+.ff-composer__prefix-actions > .ff-composer__workspace { flex: 0 1 auto; min-width: 40px; max-width: min(180px, 28vw); }
 .ff-composer__workspace > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-composer__workspace svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .ff-composer__workspace .ff-composer__code-folder-icon,
 .ff-composer__workspace .ff-composer__terminal-folder-icon { stroke-width: 3.4; }
 .ff-composer__workspace > svg:last-child { width: 12px; height: 12px; color: var(--ff-text-muted); }
-.ff-composer__suffix { min-width: 0; }
+.ff-composer__suffix { min-width: 0; flex-wrap: nowrap; }
 .ff-composer__suffix .ff-model-effort { min-width: 0; flex: 0 1 auto; }
 
-/* Progressive compacting when side panels narrow the chat column — prevents prefix/suffix collisions. */
-@container composer (max-width: 520px) {
-  .ff-composer .ant-sender-content { padding: 13px 12px 9px; }
+/* Progressive compacting when side panels narrow the chat column — keeps all controls on one unified bottom row. */
+@container composer (max-width: 640px) {
   .ff-composer__prefix-actions,
   .ff-composer__suffix { gap: 3px; }
   .ff-composer__prefix-actions .ff-composer__footer-button,
   .ff-composer__prefix-actions .ff-composer__agent-button,
   .ff-composer__suffix .ff-composer__agent-button { padding: 0 7px; }
+  .ff-composer__prefix-actions > .ff-composer__workspace { max-width: 112px; }
+}
+@container composer (max-width: 560px) {
+  .ff-composer .ant-sender-content { padding: 13px 12px 9px; }
   .ff-composer__prefix-actions > .ff-composer__workspace { min-width: 0; padding: 0 6px; gap: 3px; }
   .ff-composer__workspace > span { display: none; }
 }
-@container composer (max-width: 440px) {
+@container composer (max-width: 460px) {
   .ff-composer .ff-permission-control { padding: 0 6px; gap: 3px; }
   .ff-composer .ff-permission-control > span { display: none; }
   .ff-composer .ff-model-effort__effort { display: none; }
 }
-@container composer (max-width: 340px) {
+@container composer (max-width: 350px) {
   .ff-composer .ff-model-effort__model { display: none; }
 }
 
