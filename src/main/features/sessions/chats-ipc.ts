@@ -45,6 +45,7 @@ import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execut
 import { getRunReviewTracker, reviewTargetVersion } from "../../agent/review/run-review-tracker";
 import { getAdapterForConfig } from "../../model/providers";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
+import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint } from "../../../shared/context-window";
 import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
 import { callSummarizeModel } from "../../agent/loop/context-manager";
@@ -311,6 +312,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
       runId => getAgentRunStore(dataRoot).insertionEvidence(runId)) };
   };
   ipc.handle(IPC.CHATS_GET, async (_event, id: string) => {
+    if (isPrivateSideSession(id)) return null;
     const session = chatsStore.getSession(id);
     if (session?.mode !== "work" && session?.mode !== "code") return project(id, session);
     const transcript = getConversationTranscriptStore(getStorageContext().dataRoot);
@@ -322,6 +324,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
 
   ipc.handle(IPC.CHATS_EXPORT_WORK_MARKDOWN, async (event, id: unknown) => {
     if (typeof id !== "string" || !id) return { ok: false, error: "invalid-session" };
+    if (isPrivateSideSession(id)) return { ok: false, error: "work-task-not-finished" };
     const session = chatsStore.getSession(id);
     const markdown = session && createWorkMarkdownSnapshot(session);
     if (!markdown) return { ok: false, error: "work-task-not-finished" };
@@ -367,7 +370,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   );
 
   ipc.handle(IPC.CHATS_APPEND, async (event, payload: { id: string; message: ChatMessage }) => {
-    if (!payload || !payload.id || !payload.message) return null;
+    if (!payload || !payload.id || !payload.message || isPrivateSideSession(payload.id)) return null;
     const { id, message } = payload;
     const commit = () => chatsStore.appendMessage(id, stripSProjection(message));
     const session =
@@ -388,7 +391,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   });
 
   ipc.handle(IPC.CHATS_UPSERT, async (event, payload: { id: string; message: ChatMessage } | null | undefined) => {
-    if (!payload?.id || !payload.message) return null;
+    if (!payload?.id || !payload.message || isPrivateSideSession(payload.id)) return null;
     const { id, message } = payload;
     const before = chatsStore.getSession(id)?.messages ?? [];
     const next = before.filter((m) => m.id !== message.id).concat(message);
@@ -405,7 +408,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   ipc.handle(
     IPC.CHATS_REPLACE_TAIL,
     async (event, payload: { id: string; startIndex: number; messages: ChatMessage[] }) => {
-      if (!payload?.id || !Array.isArray(payload.messages)) return null;
+      if (!payload?.id || !Array.isArray(payload.messages) || isPrivateSideSession(payload.id)) return null;
       const { id, startIndex, messages } = payload;
       const before = chatsStore.getSession(id)?.messages ?? [];
       const next = before.slice(0, startIndex).concat(messages);
@@ -450,6 +453,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   ipc.handle(IPC.CHATS_COMPACT, async (event, payload: { sessionId?: unknown; action?:unknown }) => {
     const sessionId = payload?.sessionId;
     if (typeof sessionId !== "string" || !sessionId.trim()) return {ok:false,error:"missing sessionId"};
+    if (isPrivateSideSession(sessionId)) return {ok:false,error:"session-not-found"};
     const action = readCompactionAction(payload.action);
     if (!action) return {ok:false,error:"INVALID_COMPACTION_ACTION"};
     if (memory?.ownsSession?.(sessionId)) {
@@ -464,14 +468,14 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   });
 
   ipc.handle(IPC.CHATS_RENAME, (event, payload: { id: string; title: string }) => {
-    if (!payload || !payload.id) return null;
+    if (!payload || !payload.id || isPrivateSideSession(payload.id)) return null;
     const renamed = chatsStore.renameSession(payload.id, payload.title ?? "");
     if (renamed) broadcastChanged(event.sender);
     return publicSession(renamed);
   });
 
   ipc.handle(IPC.CHATS_DELETE, async (event, id: string) => {
-    if (!id) return false;
+    if (!id || isPrivateSideSession(id)) return false;
     const userMessageIds = (chatsStore.getSession(id)?.messages ?? []).filter((m) => m.role === "user").map((m) => m.id);
     const deleted = await mutate(event, id, userMessageIds, () => chatsStore.deleteSession(id));
     if (!deleted) return deleted;
@@ -504,7 +508,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   });
 
   ipc.handle(IPC.CHATS_SET_PINNED, (event, payload: { id: string; pinned: boolean }) => {
-    if (!payload || typeof payload.id !== "string") return null;
+    if (!payload || typeof payload.id !== "string" || isPrivateSideSession(payload.id)) return null;
     const pinned = chatsStore.setSessionPinned(payload.id, Boolean(payload.pinned));
     if (pinned) broadcastChanged(event.sender);
     return pinned;
@@ -517,6 +521,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     const sessionId = textOrEmpty(payload?.sessionId);
     const entry = payload?.entry as chatsStore.PendingChatMessageInput | undefined;
     if (!sessionId || !entry || typeof entry !== "object") return { ok: false, error: "invalid-payload" };
+    if (isPrivateSideSession(sessionId)) return { ok: false, error: "session-not-found" };
 
     const session = chatsStore.getSession(sessionId);
     if (!session) return { ok: false, error: "session-not-found" };
@@ -565,7 +570,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   });
 
   ipc.handle(IPC.CHATS_PENDING_LIST, (_event, sessionId: unknown) => {
-    if (typeof sessionId !== "string" || !sessionId) return null;
+    if (typeof sessionId !== "string" || !sessionId || isPrivateSideSession(sessionId)) return null;
     return chatsStore.getPendingMessages(sessionId);
   });
 
@@ -573,6 +578,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     const sessionId = textOrEmpty(payload?.sessionId);
     const messageId = textOrEmpty(payload?.messageId);
     if (!sessionId || !messageId) return { ok: false, error: "invalid-payload" };
+    if (isPrivateSideSession(sessionId)) return { ok: false, error: "session-not-found" };
     const outcome = chatsStore.unmarkPendingAdjust(sessionId, messageId, isRunAdjustmentInFlight(sessionId, messageId));
     if (outcome.ok) broadcastChanged(event.sender);
     return outcome;
@@ -583,6 +589,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     const sessionId = textOrEmpty(payload?.sessionId);
     const messageId = textOrEmpty(payload?.messageId);
     if (!sessionId || !messageId) return { ok: false, error: "invalid-payload" };
+    if (isPrivateSideSession(sessionId)) return { ok: false, error: "session-not-found" };
     const outcome = chatsStore.removePendingMessage(sessionId, messageId, { withdrawMark: !isRunAdjustmentInFlight(sessionId, messageId) });
     if (outcome.ok && outcome.removed) broadcastChanged(event.sender);
     return outcome;
@@ -593,6 +600,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   const claimsInFlight = new Map<string, Promise<chatsStore.ClaimPendingResult>>();
   ipc.handle(IPC.CHATS_PENDING_CLAIM, (event, sessionId: unknown) => {
     if (typeof sessionId !== "string" || !sessionId) return { ok: false, error: "invalid-payload" };
+    if (isPrivateSideSession(sessionId)) return { ok: false, error: "session-not-found" };
 
     const claimHead = async (): Promise<chatsStore.ClaimPendingResult> => {
       const session = chatsStore.getSession(sessionId);
@@ -645,6 +653,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     const sessionId = textOrEmpty(payload?.sessionId);
     const messageId = textOrEmpty(payload?.messageId);
     if (!sessionId || !messageId) return { ok: false, error: "invalid-payload" };
+    if (isPrivateSideSession(sessionId)) return { ok: false, error: "session-not-found" };
     return chatsStore.completePendingDispatch(sessionId, messageId);
   });
 
@@ -663,6 +672,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     if (!sessionId || !messageId || typeof payload.rawContent !== "string") {
       return { ok: false, error: "invalid-payload" };
     }
+    if (isPrivateSideSession(sessionId)) return { ok: false, error: "session-not-found" };
     const outcome = chatsStore.editPendingMessage(sessionId, messageId, {
       rawContent: payload.rawContent,
       visibleContent: typeof payload.visibleContent === "string" ? payload.visibleContent : payload.rawContent,
@@ -673,14 +683,14 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   });
 
   ipc.handle(IPC.CHATS_SET_HARNESS_TIER, (event, payload?: {id?:unknown; tier?:unknown}) => {
-    if (typeof payload?.id !== "string" || !payload.id.trim()
+    if (typeof payload?.id !== "string" || !payload.id.trim() || isPrivateSideSession(payload.id)
       || (payload.tier !== "auto" && !isHarnessTier(payload.tier))) return false;
     const updated = chatsStore.setSessionHarnessTier(payload.id,payload.tier === "auto" ? undefined : payload.tier);
     if (updated) broadcastChanged(event.sender);
     return Boolean(updated);
   });
   ipc.handle(IPC.CHATS_SET_MODEL_PROFILE, (event, payload: { id: string; modelProfileId?: string }) => {
-    if (!payload || typeof payload.id !== "string") return null;
+    if (!payload || typeof payload.id !== "string" || isPrivateSideSession(payload.id)) return null;
     const updated = chatsStore.setSessionModelProfile(payload.id, payload.modelProfileId);
     if (updated) broadcastChanged(event.sender);
     return publicSession(updated);
@@ -708,6 +718,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     if (!(payload?.sessionId && payload?.workspaceRoot)) {
       return { ok: false, error: "missing sessionId or workspaceRoot" };
     }
+    if (isPrivateSideSession(payload.sessionId)) return { ok: false, error: "session not found" };
     const admitted=choices?.consume(event,payload.sessionId,payload.workspaceRoot,payload.selectionRef);
     if(choices && !admitted)return {ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};
     const existing = choices ? options.workspaceBindingOwner!.scope(payload.sessionId) : chatsStore.getSession(payload.sessionId);
@@ -734,6 +745,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   // Composition capability is descriptive, never a workspace grant.
   ipc.handle(IPC.CHATS_WORKSPACE_AUTHORITY_MODE, event => choices ? (choices.trusted(event) ? "isolated" : "unavailable") : "legacy");
   ipc.handle(IPC.CHATS_PICK_WORKSPACE_FOLDER, async (event, request?: Parameters<ReturnType<typeof createWorkspaceFolderChoices>["start"]>[1]) => {
+    if (request?.purpose === "bind-session" && isPrivateSideSession(request.sessionId)) return {ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};
     const attempt=choices?.start(event,request);
     if(choices && !attempt)return {ok:false,error:"WORKSPACE_CHOICE_UNAVAILABLE"};
     const owner = BrowserWindow.fromWebContents(event.sender);

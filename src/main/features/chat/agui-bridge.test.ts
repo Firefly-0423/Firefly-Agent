@@ -1410,3 +1410,35 @@ describe("desktop Work / Code last-turn editing", () => {
         expect(wire.sessions.get(before.id).messages).toStrictEqual(before.messages);
     });
 });
+
+it("ordinary AGUI cannot dispatch a known private side session or inspect its pending queue", async () => {
+    const f = await bridge({ taskRevisionMode: "code" });
+    const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
+    const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+    const scope = {};
+    session("conversation", "code");
+    const owner = createSideChatOwner({
+        targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+        readParent: () => ({ id: "conversation", mode: "code", modelProfileId: "saved-model", scope, selectionRevision: 0 }),
+        createTemporary: modelProfileId => {
+            const created = session("private-side-agui-fixture", "chat");
+            created.modelProfileId = modelProfileId;
+            created.temporary = true;
+            return created;
+        },
+        acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+        onRevoked() {}, onParentAuthorityChanged: () => () => {},
+    });
+    try {
+        const lease = owner.open({ sender: f.sender as never, senderFrame: f.sender.mainFrame as never }, "conversation");
+        await expect(f.run(lease.sessionId)).rejects.toThrow(`AGUI_RUN 会话不存在: ${lease.sessionId}`);
+        expect(f.adjust({ sessionId: lease.sessionId, messageId: "pending" }))
+            .toEqual({ ok: false, error: "session-not-found" });
+        expect(f.build).not.toHaveBeenCalled();
+        expect(wire.run).not.toHaveBeenCalled();
+        expect(f.sent).toEqual([]);
+        expect(f.module.hasActiveConversationRun()).toBe(false);
+        expect(targets.getActive()).toMatchObject({ sessionId: "conversation", mode: "code" });
+        expect(lease.current()).toBe(true);
+    } finally { owner.dispose(); targets.dispose(); }
+});

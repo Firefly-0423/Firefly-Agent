@@ -82,3 +82,37 @@ it("starts entry work only on an actual target transition from the current top-l
     expect(invoke(event, null)).toBe(true);
     expect(changed.mock.calls).toEqual([[event, "s-a"], [event, "s-b"], [event, null]]);
 });
+
+it("a private side session from the host cannot become primary target or drive public reasoning settings", async () => {
+    const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+    const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
+    const changed = vi.fn();
+    await register(changed);
+    const event = { sender: state.sender, senderFrame: state.sender.mainFrame };
+    const primary = { sessionId: "primary", mode: "work", rendererTargetId: "renderer-317" };
+    expect(state.handlers.get(IPC.CHATS_SET_ACTIVE_SESSION)(event, primary)).toBe(true);
+    const scope = {};
+    state.sessions.set("private-side-fixture", { id: "private-side-fixture", mode: "chat", temporary: true, modelProfileId: "reasoning-custom" });
+    const owner = createSideChatOwner({
+        targets, getChatWindow: () => ({ webContents: state.sender as never, isDestroyed: () => false }),
+        readParent: () => ({ id: "primary", mode: "work", modelProfileId: "reasoning-custom", scope, selectionRevision: 0 }),
+        acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+        createTemporary: () => state.sessions.get("private-side-fixture"),
+        onRevoked() {}, onParentAuthorityChanged: () => () => {},
+    });
+    try {
+        const lease = owner.open(event as never, "primary");
+        expect(state.handlers.get(IPC.CHATS_SET_ACTIVE_SESSION)(event, {
+            sessionId: lease.sessionId, mode: "chat", rendererTargetId: "renderer-317",
+        })).toBe(false);
+        expect(targets.getActive()).toMatchObject(primary);
+        expect(changed).toHaveBeenCalledTimes(1);
+        expect(state.handlers.get(IPC.CHATS_OPEN_IN_REACT_WINDOW)(event, lease.sessionId)).toBe(false);
+        expect(state.handlers.get(IPC.CHAT_GET_REASONING_STATE)(event, { sessionId: lease.sessionId }))
+            .toEqual(state.handlers.get(IPC.CHAT_GET_REASONING_STATE)(event, {}));
+        state.handlers.get(IPC.CHAT_SET_REASONING)(event, { sessionId: lease.sessionId, providerKey: "自定义", preference: { mode: "on", effort: "high" } });
+        expect(state.saveProfile).not.toHaveBeenCalled();
+        expect(state.saveSettings).not.toHaveBeenCalled();
+        expect(lease.current()).toBe(true);
+    } finally { owner.dispose(); targets.dispose(); }
+});

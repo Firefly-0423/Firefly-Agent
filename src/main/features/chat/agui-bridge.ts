@@ -6,6 +6,7 @@ import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
 import { parseDesktopOperatorRequest } from "../../agent/runtime/desktop-operator-request";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
+import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
 import { queryRunStatus } from "./run-status-query";
 import { publicRunFailure } from "../../../shared/run-failure";
 import {readMainAttachmentGrant,type MainAttachmentGrant} from "../../memory/context/main-attachment-projection";
@@ -318,7 +319,7 @@ export function registerAgUiIpc(
   }
 
   routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (_notice, id: unknown) => {
-    if (typeof id !== "string" || !id) return null;
+    if (typeof id !== "string" || !id || isPrivateSideSession(id)) return null;
     const checkpoint = getAgentRunStore(app.getPath("userData")).getLatestInterrupted(id);
     return checkpoint ? {
       runId: checkpoint.runId,
@@ -336,6 +337,8 @@ export function registerAgUiIpc(
 
   const finishTurn = onRunFinished;
   routes.handle(IPC.AGUI_RUN, async (invocation: IpcMainInvokeEvent, payload: unknown) => perf.withTurn(async (telemetry) => {
+    const requestedSessionId = (payload as AguiRunInput)?.sessionId;
+    if (isPrivateSideSession(requestedSessionId)) throw Error(`AGUI_RUN 会话不存在: ${requestedSessionId}`);
     if (!optionBuilder || !finishTurn) throw new Error("AG-UI 桥未初始化");
     const suppliedMode = (payload as AguiRunInput)?.mode;
     if (suppliedMode !== undefined && suppliedMode !== "chat" && suppliedMode !== "work" && suppliedMode !== "code") {
@@ -1333,6 +1336,7 @@ export function registerAgUiIpc(
     const conversation = typeof adjustment?.sessionId === "string" ? adjustment.sessionId : "";
     const message = typeof adjustment?.messageId === "string" ? adjustment.messageId : "";
     if (!conversation || !message) return { ok: false, error: "invalid-payload" };
+    if (isPrivateSideSession(conversation)) return { ok: false, error: "session-not-found" };
     const saved = chatsStore.getSession(conversation);
     if (!saved) return { ok: false, error: "session-not-found" };
     const owner = runsByConversation.get(conversation);
