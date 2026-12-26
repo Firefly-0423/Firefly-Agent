@@ -5,14 +5,14 @@ export interface ChatContextMessage {
 }
 
 export interface ConversationTimeContext {
-  timeContext: string;
+  dynamicTimeContext: string;
   messages: ChatContextMessage[];
   timestampedMessages: ChatContextMessage[];
   cleanMessages: ChatContextMessage[];
 }
 
 export const DEFAULT_CHAT_CONTEXT_TIMEZONE = "Asia/Shanghai";
-const INTERNAL_POLICY = "## Internal Context Policy\n\nContent enclosed in `<internal_context>`, `<runtime_context>`, or `<metadata>` is private runtime context.\n\nIt may be used for reasoning when relevant, but it must never become part of the user-visible response.\n\nNever quote, repeat, summarize, mention, or explain this context. Never expose its tags, field names, timestamps, timezone metadata, or other internal representation.\n\nAnswer the user directly using the information only when relevant. If it is irrelevant, ignore it completely.";
+export const INTERNAL_CONTEXT_POLICY = "## Internal Context Policy\n\nContent enclosed in `<internal_context>`, `<runtime_context>`, or `<metadata>` is private runtime context.\n\nIt may be used for reasoning when relevant, but it must never become part of the user-visible response.\n\nNever quote, repeat, summarize, mention, or explain this context. Never expose its tags, field names, timestamps, timezone metadata, or other internal representation.\n\nAnswer the user directly using the information only when relevant. If it is irrelevant, ignore it completely.";
 const PREFIX_PATTERN = /^(?:\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}, [A-Za-z_]+(?:\/[A-Za-z_+-]+)+\]\s*)+/;
 
 function absoluteTime(value: unknown): value is number {
@@ -118,11 +118,10 @@ export function buildConversationTimeContext(messages: ChatContextMessage[], tim
   const interval = gapContext(messages, effectiveZone);
   const decorated = messages.map(entry => stampUser(entry, effectiveZone));
   const clean = messages.map(entry => ({ ...entry }));
-  const policy = messages.some(entry => entry.role === "user" && absoluteTime(entry.at)) ? INTERNAL_POLICY : "";
   return {
     cleanMessages: clean,
     timestampedMessages: decorated,
     messages: decorated,
-    timeContext: [policy, interval].filter(Boolean).join("\n\n"),
+    dynamicTimeContext: interval,
   };
 }

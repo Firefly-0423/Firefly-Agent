@@ -264,7 +264,8 @@ export class FireflyAgent extends AbstractAgent {
             flowLog("3. Chat 模式：生成回复");
             completed = await perf.track("chat_loop", () => runChatLoop({
               settings: options.settings, adapter: vendor, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
-              runtimeContext: options.soulRuntimeContext ?? "", timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
+              runtimeContext: options.soulRuntimeContext ?? "", runtimeEnvironmentContext: options.runtimeEnvironmentContext,
+              timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
               runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
               onEvent: notify, signal: cancellation.signal, mode: options.conversationMode, transcriptSink: current.transcriptSink, memoryRun: current.memoryRun,
             }));

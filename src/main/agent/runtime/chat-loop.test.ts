@@ -63,22 +63,37 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); roots.splice(0).forEach((root) => fs.rmSync(root, { force: true, recursive: true })); });
 
 describe("Plain chat request and event contract", () => {
-  it("compacts and sends the returned opaque window on an oversized plain Responses chat", async () => {
-    const settings = {provider:"ChatGPT(OpenAI)", baseUrl:"https://api.openai.com/v1", responsesNativeCompaction: true, model:"gpt-5.4", apiKey:"synthetic-key", contextWindowTokens:250};
+  function nativeCompactionScenario(contextWindowTokens: number) {
+    const settings = {provider:"ChatGPT(OpenAI)", baseUrl:"https://api.openai.com/v1", responsesNativeCompaction: true, model:"gpt-5.4", apiKey:"synthetic-key", contextWindowTokens};
     const base = gateway().adapter.capability;
     const adapter = new ResponsesAdapter("chatgpt", {...base, id:"chatgpt", transport:"responses", responsesEncryptedReasoning:true});
     const output = [{type:"compaction", id:"cmp_1", encrypted_content:"opaque"}];
     const fetch = vi.fn(async () => Response.json({output}));
     vi.stubGlobal("fetch", fetch);
-    const streamChat: NonNullable<ChatLoopOptions["streamChat"]> = async (input) => {
+    const streamChat = vi.fn<NonNullable<ChatLoopOptions["streamChat"]>>(async (input) => {
       expect(input.persistDiagnostics).toBe(false);
       expect(JSON.parse(adapter.buildRequest(input.request,input.config).body).input).toEqual(output);
       return completed();
-    };
+    });
     const options = scenario({adapter, settings, mode:"chat", streamChat,
       messages: Array.from({length:42},(_,index):ChatMessage=>({role:index%2===0?"user":"assistant",content:"Earlier history ".repeat(50)}))});
+    return { options, fetch, streamChat };
+  }
+
+  it("rejects a 250-token Responses window whose compacted history and actual stable prompt do not fit", async () => {
+    const { options, fetch, streamChat } = nativeCompactionScenario(250);
+    await expect(options.run()).rejects.toThrow("MEMORY_CONTEXT_BUDGET_EXCEEDED");
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
+    expect(streamChat).not.toHaveBeenCalled();
+  });
+
+  it("compacts and sends the exact returned opaque window when the 1024-token Responses window fits", async () => {
+    const { options, fetch, streamChat } = nativeCompactionScenario(1024);
     expect((await options.run()).reply).toBe("Calendar ready");
     expect(fetch).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
+    const compactBody = JSON.parse((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+    expect(compactBody.instructions).toBe("CALENDAR_PERSONA");
+    expect(streamChat).toHaveBeenCalledOnce();
   });
 
   it("attaches the Main receipt to the terminal event only", async () => {
@@ -106,14 +121,24 @@ describe("Plain chat request and event contract", () => {
     expect(test.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "text_message_end" }));
   });
   it("uses an injected SDK runner once and emits pre-request then terminal usage including the answer", async () => {
-    const streamChat = vi.fn(async (input: any) => { input.onDelta?.({ type: "text_delta", delta: "Calendar SDK answer" }); return completed("Calendar SDK answer"); });
+    const streamChat = vi.fn(async (input: any) => { input.onDelta?.({ type: "text_delta", delta: "Calendar SDK answer" }); return { ...completed("Calendar SDK answer"), usage: { input: 360, output: 12 } }; });
     const test = scenario({ streamChat, runtimeContext: "Calendar timezone: UTC" }), result = await test.run();
     expect(streamChat).toHaveBeenCalledOnce(); expect(result.reply).toEqual("Calendar SDK answer");
     const snapshots = test.emit.mock.calls.map(([event]) => event).filter(({ type }) => type === "context_usage").map(({ contextUsage }) => contextUsage);
     expect(snapshots.map(({ phase }) => phase)).toEqual(["preRequest", "terminal"]);
     expect(snapshots[0].messageCount).toEqual(1); expect(snapshots[1].messageCount).toEqual(2);
-    expect(snapshots[0].categories.find(({ key }: any) => key === "runtimeAndToolLogs").tokens).toBeGreaterThan(0);
-    expect(snapshots[1].categories.find(({ key }: any) => key === "conversation").tokens).toBeGreaterThan(snapshots[0].categories.find(({ key }: any) => key === "conversation").tokens);
+    expect(snapshots[0].measured).toBeUndefined();
+    expect(snapshots[1].measured).toBe(true);
+    expect(snapshots[1].totalTokens).toBe(372);
+    for (const snapshot of snapshots) {
+      expect(snapshot.categories.reduce((sum: number, bucket: { tokens: number }) => sum + bucket.tokens, 0)).toBe(snapshot.totalTokens);
+      const categories = Object.fromEntries(snapshot.categories.map(({ key, tokens }: { key: string; tokens: number }) => [key, tokens]));
+      expect(categories.systemPrompt).toBeGreaterThan(0);
+      expect(categories.runtimeAndToolLogs).toBeGreaterThan(0);
+      expect(categories.conversation).toBeGreaterThan(0);
+      expect(categories.tools).toBe(0);
+      expect(categories.skills).toBe(0);
+    }
   });
   it("forwards provider chunks and merges usage reported separately at stream start and end", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(streamResponse({ deltaText: "Calendar " }, { deltaText: "ready", usage: { input: 16, output: 8 } }, "[DONE]"));

@@ -5,8 +5,10 @@ import type { BaseEvent } from "@ag-ui/core";
 
 describe("Adapter facade prompt contracts", () => {
   const base = { soulSystemBaseContent: "审查助手角色核心", toolSystemContent: "审查工具目录" };
-  it("deduplicates environment facts and keeps recovery separate from the stable prefix", () => {
-    expect(buildAgentLoopSystemPrompt({ ...base, soulSystemBaseContent: "[WORKSPACE_FACTS]", runtimeEnvironmentContext: "[WORKSPACE_FACTS]" } as never).split("[WORKSPACE_FACTS]").length - 1).toBe(1);
+  it("preserves independent typed dynamic facts even when the identity contains the same text", () => {
+    const shared = buildAgentLoopPromptLayers({ ...base, soulSystemBaseContent: "Identity mentions [WORKSPACE_FACTS]", runtimeEnvironmentContext: "[WORKSPACE_FACTS]" } as never);
+    expect(shared.stablePrefix).toContain("Identity mentions [WORKSPACE_FACTS]");
+    expect(shared.runtimeContext).toBe("[WORKSPACE_FACTS]");
     const layers = buildAgentLoopPromptLayers({ ...base, recoveryContext: "已检查持久化边界" } as never);
     expect(layers.stablePrefix).not.toContain("RECOVERY_CONTEXT");
     expect(layers.runtimeContext).toBe("[RECOVERY_CONTEXT]\n已检查持久化边界");

@@ -74,6 +74,7 @@ describe("Prompt layering and run settings", () => {
     deps.loadUserProfile = () => ({ nickname: "日程伙伴", callPreference: "同行者", gender: "male", birthday: "1998-04-12", defaultCity: "杭州" });
     const result = await build({}, deps), options = result.options as typeof result.options & { askSystemContent?: unknown; trustedAskUserProfile?: unknown };
     expect(options.settings.reasoning).toEqual({ mode: "off" }); expect(options.runtimeEnvironmentContext).toEqual("CALENDAR_ENVIRONMENT");
+    expect(options.soulRuntimeContext).not.toContain("CALENDAR_ENVIRONMENT");
     expect(options.askSystemContent).toBeUndefined(); expect(options.trustedAskUserProfile).toBeUndefined();
   });
   it("keeps tools and persona separate, leaves raw history system-free, and retains the original last user", async () => {
@@ -104,7 +105,8 @@ describe("Prompt layering and run settings", () => {
     ] }, deps);
     expect(result.options.messages[0].content).toContain("<internal_context>用户发送这条消息的时间：2026-10-04 20:00");
     expect(result.options.messages[2].content).toContain("<internal_context>用户发送这条消息的时间：2026-10-05 11:00");
-    expect(result.options.soulRuntimeContext).toContain("## Internal Context Policy"); expect(result.options.toolSystemContent).toContain("## Internal Context Policy");
+    expect(result.options.soulRuntimeContext).not.toContain("## Internal Context Policy");
+    expect(result.options.toolSystemContent).not.toContain("## Internal Context Policy");
     expect(result.options.soulRuntimeContext).toContain("[对话时间信息]"); expect(result.options.soulRuntimeContext).toContain("距离上一条有效聊天消息：约 14 小时 58 分钟");
     expect(result.options.soulRuntimeContext?.match(/距离上一条有效聊天消息/g)).toHaveLength(1); expect(result.options.toolSystemContent).not.toContain("[对话时间信息]");
   });

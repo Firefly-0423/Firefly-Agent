@@ -1,5 +1,4 @@
 import { httpFailure, markSent, noteHttpStatus, wasSent } from "../../model/providers/wire-attempt";
-import { STORED_FACT_POLICY } from "../../model/context/working-context";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
@@ -19,7 +18,7 @@ import { isExplicitStreamUnsupported } from "../../model/providers/stream-suppor
 import { composePromptLayers } from "../../model/prompt/prompt-layers";
 import type { TranscriptSink } from "../loop/transcript-sink";
 import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
-import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
+import { buildRunPromptLayers } from "./adapter/prompt-builder";
 import { recordLlmSpan } from "../../base/telemetry";
 
 export interface ChatLoopOptions {
@@ -36,6 +35,7 @@ export interface ChatLoopOptions {
   imageCaptionFallback?: () => Promise<ChatMessage[]>;
   timeoutMs: number;
   runtimeContext?: string;
+  runtimeEnvironmentContext?: string;
   soulSystemBaseContent: string;
   messages: ChatMessage[];
   adapter: ChatVendorAdapter;
@@ -71,6 +71,11 @@ function stripToolProtocol(text: string): string {
 
 export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> {
   if (options.memoryRun && options.transcriptSink) options = { ...options, transcriptSink: options.memoryRun.bindSink(options.transcriptSink) };
+  const layers = buildRunPromptLayers({
+    soulSystemBaseContent: options.soulSystemBaseContent, toolSystemContent: "",
+    soulRuntimeContext: options.runtimeContext, runtimeEnvironmentContext: options.runtimeEnvironmentContext,
+    conversationMode: options.mode,
+  }, "chat");
   const began = Date.now();
   const account = options.recordUsage ?? ((input, output, calls, cachedInput, cacheCreation) => recordUsage(input, output, calls, cachedInput, options.settings.model, cacheCreation));
   let captionAttempted = false;
@@ -130,7 +135,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         throw error;
       }
     } } : {}),
-    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: [options.soulSystemBaseContent,options.runtimeContext].filter(Boolean).join("\n\n"),
+    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: [layers.stablePrefix, layers.runtimeContext].filter(Boolean).join("\n\n"),
     runId: options.runId, lifecycleHooks: options.lifecycleHooks, targetCompactWindowTokens: options.targetCompactWindowTokens,
     mode: options.mode, onEvent: options.onEvent, signal: options.signal,
   });
@@ -138,10 +143,10 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     const memoryUse = phase === "terminal" ? options.memoryRun?.getMemoryUse?.() : undefined;
     const signals = contextUsageSignals(options.memoryRun);
     const snapshot = buildContextUsageSnapshot({
-      phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: options.soulSystemBaseContent,
+      phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: layers.stablePrefix,
       // The request also carried what the memory run added (facts, retrieved history): only the provider's count sees it.
       ...(usage ? { measured: { inputTokens: promptTokensOf(usage), outputTokens: usage.output, messageCount: measuredMessages.length } } : {}),
-      ...(options.runtimeContext ? { runtimeContext: options.runtimeContext } : {}),
+      ...(layers.runtimeContext ? { runtimeContext: layers.runtimeContext } : {}),
       ...(reply !== undefined ? { messages: [...measuredMessages, { role: "assistant" as const, content: reply }] } : { messages: measuredMessages }),
     });
     options.onEvent?.({ type: "context_usage", contextUsage: { ...snapshot, ...signals, ...(memoryUse ? { memoryUse } : {}) } });
@@ -155,13 +160,9 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     return Math.max(1, Math.min(perRequest, left));
   };
   const makeRequest = (history: ChatMessage[], stream: boolean): ChatRequest => {
-    const stablePrefix = [options.soulSystemBaseContent,
-      options.soulSystemBaseContent.includes("[EXTERNAL_CONTENT_POLICY]") ? "" : `[EXTERNAL_CONTENT_POLICY]\n${EXTERNAL_DATA_UNTRUSTED_POLICY}`,
-      options.soulSystemBaseContent.includes(STORED_FACT_POLICY) ? "" : STORED_FACT_POLICY,
-    ].filter(Boolean).join("\n\n---\n\n");
     return {
       model: options.settings.model,
-      ...composePromptLayers({ stablePrefix, runtimeContext: options.runtimeContext, mode: options.mode }, history),
+      ...composePromptLayers(layers, history),
       stream,
     };
   };

@@ -111,7 +111,7 @@ export type AgentRuntime = {
   runSContext(input:MainSRuntimeInput):Promise<MainSRuntimeResult>;
 };
 
-type SchedulerRunOptions = Omit<FireflyRunOptions, "toolSystemContent" | "soulSystemBaseContent">;
+type SchedulerRunOptions = FireflyRunOptions & { modelProfileId?: string };
 
 export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
   const chatsStore = rawDeps.chatsStore;
@@ -349,9 +349,10 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const pluginPromptContext = strict
         ? ""
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
-      const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
-        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)),
-        pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
+      const soulSystemBaseContent = buildModePrompt(mode);
+      const runtimeEnvironmentContext = buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile);
+      const toolSystemContent = strict ? "" : scopedSkillSections(buildSkillCatalog(skills));
+      const soulRuntimeContext = [pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
@@ -362,7 +363,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
           googleContextCaching: configuration.googleContextCaching, ollamaNative: configuration.ollamaNative, anthropicNative: configuration.anthropicNative, profileId: configuration.profileId,
           explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: capacity.tokens,
           ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}) },
-        messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0,
+        messages: history, soulSystemBaseContent, toolSystemContent, runtimeEnvironmentContext, soulRuntimeContext, timeoutMs: 0,
         ...(strict ? {} : { onToolFinished: toolFinished }),
       };
     },
