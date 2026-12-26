@@ -2,6 +2,7 @@ import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
 import type { TtsErrorResult } from "../../../shared/tts-types";
 import type { IpcScope } from "../../base/ipc/ipc-scope";
+import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
 import type { ChatTtsService } from "./chat-tts-service";
 
 export interface ChatTtsIpcDeps {
@@ -61,7 +62,7 @@ export function registerChatTtsIpc(deps: ChatTtsIpcDeps): ChatTtsIpcRegistration
 
   deps.ipc.handle(IPC.CHAT_TTS_PLAY, (event: IpcMainInvokeEvent, req: unknown) => {
     const owner = ownerFor(event);
-    if (!owner) return FORBIDDEN;
+    if (!owner || isPrivateSideSession((req as { sessionId?: unknown } | null)?.sessionId)) return FORBIDDEN;
     bind(owner);
     return deps.service.playMessage(owner.id, req);
   });

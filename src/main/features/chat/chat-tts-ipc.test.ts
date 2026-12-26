@@ -54,6 +54,38 @@ describe("registerChatTtsIpc", () => {
     expect(service.stop).not.toHaveBeenCalled();
   });
 
+  it("denies a known authentic private side session before any ordinary TTS service call", async () => {
+    const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+    const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+    const handlers = new Map<string, (...args: any[]) => any>();
+    const ipc: Pick<IpcScope, "handle"> = { handle: (channel, handler) => { handlers.set(channel, handler); } };
+    const chatOwner = makeWebContents(10), targets = createActiveChatTargetRegistry();
+    const caller = { sender: chatOwner, senderFrame: chatOwner.mainFrame } as unknown as IpcMainInvokeEvent;
+    targets.setActive({ sender: chatOwner, sessionId: "ordinary-tts-parent", mode: "chat", rendererTargetId: "foreground" });
+    const scope = {}, document = new AbortController(), model = new AbortController();
+    const privateOwner = createSideChatOwner({
+      targets, getChatWindow: () => ({ webContents: chatOwner, isDestroyed: () => false }),
+      getDocumentSignal: (_caller, key) => key === "page-key" ? document.signal : undefined,
+      readParent: () => ({ id: "ordinary-tts-parent", mode: "chat", modelProfileId: "saved-model", scope, selectionRevision: 0 }),
+      createTemporary: modelProfileId => ({ id: "known-private-tts-side", mode: "chat", temporary: true, modelProfileId }),
+      acquireModelLease: () => ({ signal: model.signal, release() {} }), onRevoked() {}, onParentAuthorityChanged: () => () => {},
+    });
+    const playMessage = vi.fn(async () => ({ ok: true }));
+    const service = { playMessage, stop: vi.fn(), cancelOwner: vi.fn(), cancelAll: vi.fn() } as unknown as ChatTtsService;
+    const registration = registerChatTtsIpc({ ipc, getChatContents: () => chatOwner, service });
+    try {
+      const side = privateOwner.open(caller, "ordinary-tts-parent", "page-key");
+      expect(await handlers.get(IPC.CHAT_TTS_PLAY)!(caller, { sessionId: side.sessionId, messageId: "known-side-answer", generation: 1 }))
+        .toMatchObject({ ok: false, code: "tts_forbidden" });
+      expect(playMessage).not.toHaveBeenCalled();
+      expect(chatOwner.listenerCount("render-process-gone")).toBe(0);
+      const ordinary = { sessionId: "ordinary-tts-parent", messageId: "ordinary-assistant", generation: 2 };
+      expect(await handlers.get(IPC.CHAT_TTS_PLAY)!(caller, ordinary)).toEqual({ ok: true });
+      expect(playMessage).toHaveBeenCalledExactlyOnceWith(chatOwner.id, ordinary);
+      expect(chatOwner.listenerCount("render-process-gone")).toBe(1);
+    } finally { registration.dispose(); await privateOwner.dispose(); targets.dispose(); }
+  });
+
   it("cancels owner playback on main-frame navigation and window destruction", async () => {
     const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
     const ipc: Pick<IpcScope, "handle"> = {
