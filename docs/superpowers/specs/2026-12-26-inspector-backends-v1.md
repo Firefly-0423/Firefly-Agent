@@ -8,7 +8,7 @@
 
 - 终端是用户手动操作的本地 PowerShell PTY，不是模型、Agent、插件命令执行入口，也不是 OS 沙箱。仅 Windows、真实 Work/Code 当前会话、全权模式、宿主存在有效且隔离的当前工作区绑定；显式启动之前不创建进程。默认取消的宿主确认框说明当前系统帐号的实际权限、工作区仅为启动目录。拒绝、不确定或撤权立即停止；不从 renderer 的 cwd/环境/ID 推导权限或提升系统权限。
 - 手动终端、CUA 持有进程内同一宿主排他插槽。提交准备开始（即 native modal 之前、CUA 首个 async authorize 之前）抢占插槽；拒绝、失败、取消、异常、正常结束、真实 doc 销毁均需处理。终端只有实际进程树回收且原画面清空/原 doc 已消失才能释放；清屏 ACK 不证明权限或 OS 回收。CUA 未回收绝不启动终端，反向同理。不得开绕路 API。
-- 后台 Agent job 独立，读取和停止仅当当前 host 已证明 session/workspace/binding 对应的真实 job 创建归属；展示 metadata，不给原始命令、日志正文、路径、环境或 raw PID；无证据则不可用，不伪造 live 状态。
+- 后台 Agent job 独立，读取和停止仅当当前 host 已证明 session/workspace/binding/account 同真实 creation receipt 的归属；用户在只读、逐次确认、全权三档均可查/停止当前自己已存在的 job（取消是收紧，不是执行或提权），降档后持同有效 binding 的新捕获可停止旧合法 job。撤权、换会话、错账户/新 binding 不可查新列表。展示最少 metadata，不给原始命令、日志正文、路径、环境或 raw PID；无证据则不可用，不伪造 live 状态。手动 PTY 仍仅 full，不改变原 Agent stop。
 - 侧边聊天 V1 是独立临时 F0 Chat；只允许自然语言 user/assistant 文本，零工具、零附件、零 workspace、无副作用；复用现有 AGUI/Agent 循环，不另造模型调用、SQLite、记忆或持久主对话。不读写主会话 transcript/F1/F2、项目经验、世界书、计划、TTS、Proactive、文件或插件；禁由 renderer history 作为对话真实来源。Main 唯一签发 run、turn、scope、sequence；对同 intent 只执行一次，取消精确匹配，失败无隐式重送。主会话/Mode/账号/窗口生命周期必须隔离并通报 host；不允许通过 generic CHATS/AGUI 猜测内层 session ID 或转去通用任务入口。
 - React hidden/split/切检查器标签保留同 scope 实例，不能当成安全 cleanup。切主会话/Mode/关闭 tab 立即停止对应 owner；render 同步不展示旧 parent panel 或在新 parent 自动创建。所有 IPC 只接受预期主聊天窗口 MainFrame，完全验证 DTO；scope 绑定 Main page/account/profile/session/mode/workspace grant 与真实代次；权限不依赖 render state。窗口 navigate/destroy、注册释放、shutdown 兜底。已失效的数据及晚事件永不复活。
 - 维护现有 #258/#259 安全与非性能证据，六冻结文件/P0-2/严格附件预算、全套分层/进程边界完全不动；不添加依赖、不更改原有 CI 门槛、不发真实模型付费请求，初期不做全量实机或发布。

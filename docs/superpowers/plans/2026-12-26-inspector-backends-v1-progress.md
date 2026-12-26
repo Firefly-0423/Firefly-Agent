@@ -1,6 +1,6 @@
 # 右侧检查器后端 V1 共享施工进度
 
-状态：施工中（C1/C2 已过，C3 Main文档/权限捕获已过，C4 界面生命周期准备 RED；未验收）
+状态：施工中（C1/C2 已过，C3 Main文档/权限捕获已过，C4 界面生命周期已过；Job scope补充已过，待两条真实后端合成；未验收）
 
 - 真实远端 dev `1ecd26d5ff805e1825687fad7f0406706d898d98`，tree `ddc9edcfe0c9e690509df679ccebe11487bc9952`，两父为已合并 #258 `5575ac8d68f271ea86bdcc361e57fb8548395bbd` 与 #259 `614fd5bb1beee9eb2635a8974faeb2b3b4aa784e`。用户最后提交 UI `fb4118901e0f17ca617236763876bf892bdd0a6d`，tree `3dbb1d8fed446d2ea73d3e79bf97d0d62b355b6f` 干净且继承交接 `294ee45b`；未读取任何未提交内容。
 - `30588ed612af11741839f87bf06a60fdc357af27` 仅本地隔离 merge commit，ordered parents dev/UI；预先内存合并树、真实 Git index 与 commit tree 一致 `a97d9255a590c2d47edc428bc2a07636816fe8b9`，4153 entries；185 dev delta / 104 UI delta / 5 overlap，0 conflict、0 unstaged，新增 staged diff --check exit0。旧 CRLF inherited diff check 警告保留且与原dev一致。
@@ -21,3 +21,8 @@
 
 - C3 first GREEN 7/7；补两条明确真实反例 RED：第二次导航后历史 page key 被重签、事件部分注册失败留下监听器；实际 7 pass/2 fail、exit1。增加有界旧页 key 退役表和部分 watcher rollback，最终 9/9、exit0。3个共享 production 文件 strict targeted TypeScript noEmit exit0。commit `4c78fd608e676b21837218b70f333d48efc1ccc4`。
 - 终端/侧聊公共 transport 使用已有 preload 生成的固定 `pageTargetKey`（独立参数，不是 renderer DTO）。真正 MainFrame、active session、mode、storage identity，且终端要求 full access、实际 permission generation/isolated workspace grant；中央一次订阅 generation/绑定，捕获按原实时权限和目录校验。开始主文档导航或 crash 只撤权；主文档真正提交并完成显示、或宿主窗口销毁才认可旧文档消失。已退役的 page key 在该 WebContents 内不可再签发；退役表达到上限则拒绝新的捕获而非删老记录。未把这些本地 authority 测试宣称产品 IPC/GUI 验收。
+
+- C4 focused RED：原合成 UI 在切 Mode 或同模式另会话时继续挂载旧 side-chat / terminal，两个新增实际 DOM 用例失败。仅在 ChatPage 增加按真实 session+mode 渲染的两个独立 tab scope，离开时即时不渲染并忘记旧scope；hidden/split/切检查器标签与现有样式不变。随后完整 `ChatPage.inspector-integration.test.ts` 13/13（原11+新2），exit0，commit `eee9897578991ffc368e04907622fe94a8f3d0e8`；只是当前 UI shell 的 lifecycle，不是已接后端或实机验收。
+- 2026-12-26 追加用户确认：真实后台 job 最少 metadata/精确取消只需当前 Work/Code host 同账户、同binding/session incarnation，适用于三档；降档不应隐藏已存在合法任务停止入口。取消是收紧权限；不授权新命令，普通 Agent stop 保持；手动 user PTY 仍 full-only。C 单独 Main job capture port 待真实 TDD。
+- Job authority RED：9原测试通过、5新case因独立方法缺失失败；单独 Main-only `captureJobScope(requester,sessionId)` 收口三档已知权限、同原工作区binding/账户/session/mode，当前捕获权限代次与真实目录检查；许可变化后旧捕获退休，同有效binding可重新签发用于已存在合法任务的 metadata/取消，不扩大手动执行。GREEN 14/14，exit0；针对该文件 strict tsc 0。commit `56d14ebfb814a2db458a6c290cc3b22202d680b9`。
+- 当前 C 共享阶段主/renderer 静态 `node node_modules/typescript/bin/tsc -p tsconfig.main.json --noEmit` 与 `-p tsconfig.renderer.json --noEmit` 均 exit0/无 diagnostics。此检查不包括尚未合成的 A/B 实际后端。已准备 preload窄桥测试（固定文档 key 分离 transport、事件仅白名单、精确 unsubscribe），等待实际专属 types/handler 到位再接，不先暴露不可工作假接口。
