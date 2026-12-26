@@ -38,20 +38,21 @@
 .ff-session-overview[data-fade-bottom] { --fade-bottom: 24px; }
 .ff-session-overview[data-dragging] { cursor: grabbing; user-select: none; }
 
-/* Each floating card uses the calm cool-alabaster side tone; inner metric blocks rise brighter inside it. */
+/* Each overview card uses one unified, calm surface — no nested white boxes or harsh blocks. */
 .ff-overview-card {
   position: relative;
   flex: 0 0 auto;
   min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 72%, transparent);
-  border-radius: 10px;
-  background: var(--ff-layer-side, var(--ff-surface));
+  border: 1px solid color-mix(in srgb, var(--ff-border) 58%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--ff-layer-side) 66%, var(--ff-bg-workspace));
   box-shadow: none;
   transition: box-shadow 160ms ease, border-color 160ms ease, background-color 160ms ease, transform 200ms cubic-bezier(.32, .72, 0, 1), opacity 120ms ease;
 }
 .ff-overview-card:hover {
-  border-color: color-mix(in srgb, var(--ff-text-muted) 26%, var(--ff-border));
-  box-shadow: 0 1px 6px -1px var(--ff-black-alpha-6);
+  border-color: color-mix(in srgb, var(--ff-text-muted) 22%, var(--ff-border));
+  background: color-mix(in srgb, var(--ff-layer-side) 82%, var(--ff-bg-workspace));
+  box-shadow: none;
 }
 /* Resting cards slide aside to make room; the dragged card follows the pointer, tilts slightly and floats above them. */
 .ff-overview-card { transform: translateY(var(--ff-shift-y, 0px)); }
@@ -249,26 +250,28 @@
 .ff-session-overview:hover::-webkit-scrollbar-thumb { background-color: var(--ff-scroll-thumb); }
 .ff-session-overview:hover::-webkit-scrollbar-thumb:hover { background-color: var(--ff-scroll-thumb-hover); }
 
-/* Usage card: crisp raised KPI tiles nested cleanly inside the cooler outer card surface. */
-.ff-overview-usage { display: grid; gap: 8px; font-variant-numeric: tabular-nums; }
+/* Usage card: unified seamless typography inside the card, separated only by a quiet hairline (no nested boxes). */
+.ff-overview-usage { display: grid; gap: 10px; font-variant-numeric: tabular-nums; }
 .ff-overview-usage > section {
-  padding: 8px 9px;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 62%, transparent);
-  border-radius: 8px;
-  background: var(--ff-layer-raised, var(--ff-surface));
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.ff-overview-usage > section + section {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--ff-border) 58%, transparent);
 }
 .ff-overview-usage__head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 6px;
   margin-bottom: 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 55%, transparent);
 }
 .ff-overview-usage__head strong { font-size: 12px; font-weight: 600; color: var(--ff-text); }
 .ff-overview-usage__head span { color: var(--ff-text-secondary); font-size: 11.5px; font-weight: 500; }
 .ff-overview-usage__rows { display: grid; gap: 4px; margin: 0; }
-.ff-overview-usage__rows > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; line-height: 1.4; }
+.ff-overview-usage__rows > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; line-height: 1.45; }
 .ff-overview-usage__rows dt { color: var(--ff-text-muted); font-size: 11.5px; }
 .ff-overview-usage__rows dd { margin: 0; color: var(--ff-text); font-size: 11.5px; font-weight: 500; text-align: right; }

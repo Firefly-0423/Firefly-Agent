@@ -469,12 +469,26 @@ body {
   min-height: 0;
 }
 
-/* 细分隔线；拖拽命中区由 Panel Group 单独提供，悬停/拖拽时点亮 3px 流萤绿拖动线。 */
+/* 细分隔线；与左侧 .ff-sidebar-resizer 保持完全一致的 6px 负外边距占位 + 1px 静止细线 + 悬停/拖拽 3px 流萤绿拖动线。 */
 .ff-dock-separator {
   position: relative;
+  z-index: 8;
+  width: 6px;
+  margin-inline: -3px;
+  overflow: visible !important;
+  background: transparent;
+}
+
+.ff-dock-separator::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
   width: 1px;
+  transform: translateX(-50%);
+  pointer-events: none;
   background: var(--ff-layer-line);
-  transition: background-color 140ms ease;
 }
 
 .ff-dock-separator::after {
@@ -486,14 +500,16 @@ body {
   width: 3px;
   transform: translateX(-50%);
   border-radius: 999px;
+  pointer-events: none;
   background: transparent;
   transition: background 140ms ease, box-shadow 140ms ease;
 }
 
 .ff-dock-separator:hover::after,
-.ff-dock-separator:active::after {
+.ff-dock-separator:active::after,
+.ff-page-dock.is-resizing .ff-dock-separator::after {
   background: var(--ff-firefly-accent-line-v, var(--ff-accent));
-  box-shadow: 0 0 8px color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 38%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 45%, transparent);
 }
 
 /* Claude Desktop style "+ 新建" primary pill: soft flat neutral fill (no white box, no border, no bounce). */
