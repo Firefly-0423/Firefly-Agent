@@ -85,7 +85,7 @@ const anthropicAssistantBlockTypes = new Set(["text", "thinking", "redacted_thin
 /** 原文回放只对 Anthropic 自己的块成立，且必须覆盖声明里的文本与工具调用；否则交给 content/toolCalls 重建。 */
 function isReplayableAssistantContent(message: ChatMessage, allowCompaction = false): boolean {
   const raw = message.rawAssistant;
-  if (!Array.isArray(raw) || raw.length === 0) return false;
+  if (!nativeContinuationAuthorized(message) || !Array.isArray(raw) || raw.length === 0) return false;
   if (!raw.every((entry) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
     const block = entry as ContentBlock;
@@ -94,8 +94,8 @@ function isReplayableAssistantContent(message: ChatMessage, allowCompaction = fa
   })) return false;
   const blocks = raw as ContentBlock[];
   const privateBlocks=blocks.filter(b => b.type==="thinking" || b.type==="redacted_thinking");
-  if (privateBlocks.length && (!nativeContinuationAuthorized(message) || privateBlocks.some(b =>
-    b.type==="thinking" ? typeof b.signature!=="string" || !b.signature.length : typeof b.data!=="string" || !b.data.length)))
+  if (privateBlocks.some(b =>
+    b.type==="thinking" ? typeof b.signature!=="string" || !b.signature.length : typeof b.data!=="string" || !b.data.length))
     return false;
   const declared = new Set(blocks.filter((block) => block.type === "tool_use").map((block) => String(block.id ?? "")));
   if ((message.toolCalls ?? []).some((call) => !declared.has(call.id))) return false;

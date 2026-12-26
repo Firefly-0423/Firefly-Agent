@@ -57,7 +57,7 @@ function replayRawAssistant(items: OutputItem[]): Array<Record<string, unknown>>
  */
 function replayableOutputItems(message: ChatMessage, includeEncryptedReasoning: boolean): OutputItem[] | undefined {
   const raw = message.rawAssistant;
-  if (!Array.isArray(raw)) return undefined;
+  if (!nativeContinuationAuthorized(message) || !Array.isArray(raw)) return undefined;
   const replayable: OutputItem[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
@@ -72,7 +72,7 @@ function replayableOutputItems(message: ChatMessage, includeEncryptedReasoning: 
       replayable.push(item);
     } else if (item.type === "reasoning") {
       // 没有加密内容时无法回放，但它是本接口格式，不能据此判定历史异构。
-      if (includeEncryptedReasoning && nativeContinuationAuthorized(message) && typeof (item as ReasonItem).encrypted_content === "string") replayable.push(item);
+      if (includeEncryptedReasoning && typeof (item as ReasonItem).encrypted_content === "string") replayable.push(item);
     }
   }
   if (replayable.length === 0) return undefined;

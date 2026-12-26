@@ -23,8 +23,9 @@ function blockType(raw: unknown, predicate: (type: string) => boolean): boolean 
 }
 function privateKind(adapter: ChatVendorAdapter, message: ChatMessage, deepSeek?: string) {
   if (adapter.transport === "openai" && adapter.id === "deepseek" && typeof deepSeek === "string") return "deepseek";
-  if (adapter.transport === "anthropic" && blockType(message.rawAssistant, t => t === "thinking" || t === "redacted_thinking")) return "anthropic";
-  if (adapter.transport === "responses" && blockType(message.rawAssistant, t => t === "reasoning")) return "responses";
+  // Whole native assistant arrays can contain vendor-owned IDs, documents and opaque fields even without thinking.
+  if (adapter.transport === "anthropic" && Array.isArray(message.rawAssistant) && message.rawAssistant.length) return "anthropic";
+  if (adapter.transport === "responses" && Array.isArray(message.rawAssistant) && message.rawAssistant.length) return "responses";
   if (adapter.transport === "google-genai" && blockType(message.rawAssistant, t => t === "google_genai_part")) return "google-genai";
   if (adapter.transport === "ollama-native" && typeof message.thinking === "string") return "ollama-native";
 }
