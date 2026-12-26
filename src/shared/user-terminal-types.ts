@@ -65,6 +65,8 @@ export interface TerminalJobItem {
 export interface TerminalJobsResult {
   available: boolean;
   jobs: TerminalJobItem[];
+  /** Capacity-limited metadata; never imply all jobs were enumerated. */
+  truncated?: boolean;
 }
 export interface TerminalStopJobResult {
   jobToken: string;
