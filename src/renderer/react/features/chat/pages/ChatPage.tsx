@@ -175,8 +175,8 @@ export function ChatPage() {
   /** 工作区文件树标签是否打开（ID 固定为 files） */
   const [filesTabOpen, setFilesTabOpen] = useState(false);
   const [pageTabOpen, setPageTabOpen] = useState(false);
-  const [sideChatTabOpen, setSideChatTabOpen] = useState(false);
-  const [terminalTabOpen, setTerminalTabOpen] = useState(false);
+  const [sideChatTabScope, setSideChatTabScope] = useState<{sessionId?: string; mode: ConversationMode}>();
+  const [terminalTabScope, setTerminalTabScope] = useState<{sessionId?: string; mode: ConversationMode}>();
   const [browserTabOpen, setBrowserTabOpen] = useState(false);
   const [browserActivityBySession, setBrowserActivityBySession] = useState<Record<string, AgentBrowserActivity>>({});
   const [agentFocusRequest, setAgentFocusRequest] = useState<string>();
@@ -252,6 +252,10 @@ export function ChatPage() {
   const [activeSessionIds, setActiveSessionIds] = useState<Partial<Record<ConversationMode, string>>>({});
   const [browserOwner, setBrowserOwner] = useState<{ sessionId: string; mode: ConversationMode; accepted: boolean }>();
   const { activeSessionId, scopeKey, activeModeRef, activeSessionIdsRef, activeScopeRef, sessionSelectionGeneration } = useSessionScope(mode, activeSessionIds);
+  // The two interactive panes must disappear in the render that changes ownership,
+  // not in a later effect after a stale pane has already received the new parent.
+  const sideChatTabOpen = !!sideChatTabScope && sideChatTabScope.sessionId === activeSessionId && sideChatTabScope.mode === mode;
+  const terminalTabOpen = !!terminalTabScope && terminalTabScope.sessionId === activeSessionId && terminalTabScope.mode === mode;
 
   const [modelBusyByMode, setModelBusyByMode] = useState<Partial<Record<ConversationMode, boolean>>>({});
   const [runRegistryVersion, setRunRegistryVersion] = useState(0);
@@ -1343,6 +1347,9 @@ export function ChatPage() {
     setOutputsTabOpen(false);
     setFilesTabOpen(false);
     setTasksTabOpen(mode !== "chat");
+    // Permanently forget the previous owner even if the user later selects it again.
+    setSideChatTabScope(current => current?.mode === mode && current.sessionId === activeSessionId ? current : undefined);
+    setTerminalTabScope(current => current?.mode === mode && current.sessionId === activeSessionId ? current : undefined);
     setInspectorHidden(false);
     setAgentFocusRequest(undefined);
     setActiveTabId(current => current === "browser" ? "browser" : mode !== "chat" ? "tasks" : null);
@@ -1485,9 +1492,9 @@ export function ChatPage() {
     } else if (id === "page") {
       setPageTabOpen(false);
     } else if (id === "sidechat") {
-      setSideChatTabOpen(false);
+      setSideChatTabScope(undefined);
     } else if (id === "terminal") {
-      setTerminalTabOpen(false);
+      setTerminalTabScope(undefined);
     } else if (id === "tasks") {
       setTasksTabOpen(false);
     } else if (id === "files") {
@@ -1997,8 +2004,8 @@ export function ChatPage() {
                   ? () => { setTasksTabOpen(true); setInspectorHidden(false); setActiveTabId("tasks"); } : undefined}
                 onOpenOverviewTab={() => setOverviewTabOpen(true)}
                 onOpenPageTab={() => { setPageTabOpen(true); setInspectorHidden(false); setActiveTabId("page"); }}
-                onOpenSideChatTab={() => { setSideChatTabOpen(true); setInspectorHidden(false); setActiveTabId("sidechat"); }}
-                onOpenTerminalTab={() => { setTerminalTabOpen(true); setInspectorHidden(false); setActiveTabId("terminal"); }}
+                onOpenSideChatTab={() => { setSideChatTabScope({sessionId:activeSessionId,mode}); setInspectorHidden(false); setActiveTabId("sidechat"); }}
+                onOpenTerminalTab={() => { setTerminalTabScope({sessionId:activeSessionId,mode}); setInspectorHidden(false); setActiveTabId("terminal"); }}
                 pageTabOpen={pageTabOpen}
                 sideChatTabOpen={sideChatTabOpen}
                 terminalTabOpen={terminalTabOpen}
