@@ -68,6 +68,16 @@ async function fixture() {
     holdAck: () => { holdAck = true; }, failAdmission: () => { failAdmission = true; } };
 }
 describe("Main-owned side chat IPC", () => {
+  it("exposes all five literal handlers to the existing IPC contract scanner", async () => {
+    const { findIpcChannelUses } = await import("../../app/ipc-contract-scanner.test-support");
+    const file = "src/main/features/chat/side-chat-ipc.ts";
+    const uses = findIpcChannelUses(file, fs.readFileSync(new URL("./side-chat-ipc.ts", import.meta.url), "utf8"));
+    expect(uses.filter(use => use.kind === "handle").map(use => use.channel).sort()).toEqual([
+      "SIDE_CHAT_CANCEL", "SIDE_CHAT_CLOSE", "SIDE_CHAT_OPEN", "SIDE_CHAT_SEND", "SIDE_CHAT_STATUS",
+    ]);
+    expect(uses.filter(use => use.kind === "outbound").map(use => use.channel)).toEqual(["SIDE_CHAT_EVENT"]);
+  });
+
   it("uses host intent and turn identities, isolates text/snapshot, and deduplicates only the exact original send", async () => {
     const f = await fixture();
     try {

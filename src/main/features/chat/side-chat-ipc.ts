@@ -88,7 +88,6 @@ type SideIpcOptions = Omit<SideChatOwnerOptions, "targets" | "createTemporary" |
 export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: IpcScope) {
   const routes = suppliedRoutes ?? createIpcScope();
   const registered = new Set<string>();
-  const register = (channel: string, handler: (...args: any[]) => unknown) => { routes.handle(channel, handler); registered.add(channel); };
   let record: RecordState | undefined;
   let disposed = false;
   const owner = createSideChatOwner({
@@ -272,17 +271,20 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     catch { return unavailable(); }
   };
   try {
-    register(IPC.SIDE_CHAT_OPEN, guard((event: IpcMainInvokeEvent, pageKey: string, parentId: unknown) => {
+    routes.handle(IPC.SIDE_CHAT_OPEN, guard((event: IpcMainInvokeEvent, pageKey: string, parentId: unknown) => {
       if (typeof parentId !== "string") return unavailable();
       const lease = owner.open(event, parentId, pageKey);
       if (!record) record = { lease, origin: event.sender, seq: 0, intents: new Map(), nextIntentId: nonce(), truncated: false };
       if (record.lease !== lease) return unavailable();
       return snapshot(record);
     }));
-    register(IPC.SIDE_CHAT_STATUS, guard((event: IpcMainInvokeEvent, pageKey: string, payload: unknown) =>
+    registered.add(IPC.SIDE_CHAT_OPEN);
+    routes.handle(IPC.SIDE_CHAT_STATUS, guard((event: IpcMainInvokeEvent, pageKey: string, payload: unknown) =>
       snapshot(requireRecord(event, pageKey, keyFrom(plain(payload, ["sideId", "generation"]))))));
-    register(IPC.SIDE_CHAT_SEND, guard(send));
-    register(IPC.SIDE_CHAT_CANCEL, (event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
+    registered.add(IPC.SIDE_CHAT_STATUS);
+    routes.handle(IPC.SIDE_CHAT_SEND, guard(send));
+    registered.add(IPC.SIDE_CHAT_SEND);
+    routes.handle(IPC.SIDE_CHAT_CANCEL, (event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
       try {
         const value = plain(payload, ["sideId", "generation", "intentId", "runId"]), intent = intentFrom(value);
         const turn = requireRecord(event, pageKey, intent).active;
@@ -294,10 +296,12 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
         turn.controller.abort(); return { ok: true };
       } catch { return { ok: false }; }
     });
-    register(IPC.SIDE_CHAT_CLOSE, async (event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
+    registered.add(IPC.SIDE_CHAT_CANCEL);
+    routes.handle(IPC.SIDE_CHAT_CLOSE, async (event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
       try { return { ok: await owner.close(event, keyFrom(plain(payload, ["sideId", "generation"])), pageKey) }; }
       catch { return { ok: false }; }
     });
+    registered.add(IPC.SIDE_CHAT_CLOSE);
   } catch (error) {
     disposed = true; void owner.dispose();
     for (const channel of registered) try { routes.removeHandler(channel); } catch { /* fail closed */ }
