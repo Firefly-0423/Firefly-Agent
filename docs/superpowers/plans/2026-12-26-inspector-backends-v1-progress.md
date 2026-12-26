@@ -1,0 +1,11 @@
+# 右侧检查器后端 V1 共享施工进度
+
+状态：施工中（C1 RED 待跑；未验收）
+
+- 真实远端 dev `1ecd26d5ff805e1825687fad7f0406706d898d98`，tree `ddc9edcfe0c9e690509df679ccebe11487bc9952`，两父为已合并 #258 `5575ac8d68f271ea86bdcc361e57fb8548395bbd` 与 #259 `614fd5bb1beee9eb2635a8974faeb2b3b4aa784e`。用户最后提交 UI `fb4118901e0f17ca617236763876bf892bdd0a6d`，tree `3dbb1d8fed446d2ea73d3e79bf97d0d62b355b6f` 干净且继承交接 `294ee45b`；未读取任何未提交内容。
+- `30588ed612af11741839f87bf06a60fdc357af27` 仅本地隔离 merge commit，ordered parents dev/UI；预先内存合并树、真实 Git index 与 commit tree 一致 `a97d9255a590c2d47edc428bc2a07636816fe8b9`，4153 entries；185 dev delta / 104 UI delta / 5 overlap，0 conflict、0 unstaged，新增 staged diff --check exit0。旧 CRLF inherited diff check 警告保留且与原dev一致。
+- 五 overlap: ChatMessageList.test.ts `df178338`、ChatMessageList.tsx `086b8064`、ChatPage.tsx `72d858f7`、en.json `1c6c540f`、zh-CN.json `d800ac03`；i18n 各1612键 0 duplicate/missing；#258 pending selection generation/owner transfer 和#259 observedCodeCaption/activityVisible 逐源核对。只证明源码合并，无测试或实机结论。
+- 六冻结源文件 SHA256保持：browser-request-policy.ts `9ce32fdba4722e49b7c96d27ad7a2058fae3d62a4186d44aac98e49d7e62bdf1`；browser-startup-config.ts `08b61ff4e0f654f1bb236bcf19d6f09d3ddcc8d9b2c21d6052fdb55e800f2701`；electron-browser-guest.ts `07b25a7a1d40e085c4aef4381767e3a89c254c79ed60fd192294bb4825d17a6b`；permission-policy.ts `db2e3e097f656f618275f9de216c89cdf761644238329c74a3231c5ecbd8e3af`；permission.ts `39ee133f4e31de3961c977cfbfb44158e9cd9f883d13ba7ef8104d29da7813f8`；bootstrap.ts `765b21f85aa5f048ebed87c0fb0cf53c7fa3059f34dc3451521d4a58fc523ce1`。
+- 原活动 UI / 旧 dev 保持原HEAD及clean，远端仅原dev1ecd，无新推送。A/B/C 分三独立 D 盘路径推进，禁止实机/全量/安装新依赖，窄 runner 单线程调度。此合成验证不替代后端最终独立和组合验收。
+
+未验证：专属实际后端/真实 IPC、真实 Windows UI/PTY/进程树/侧聊真实 provider wire、组合和全量回归、性能、安装版。
