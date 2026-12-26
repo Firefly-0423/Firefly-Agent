@@ -18,3 +18,10 @@
 - 工具链：已验证原锁定依赖的独立复制，直接 node 启动 Vitest/tsc；隔离工作树不要调用可能进行自动安装的 pnpm exec。未新增依赖、未启动任何真实进程/GUI、未消耗模型。
 - C 线实际 captureAccess 使用中央共享监听，不逐次注册资源，A 只在 owner 生命周期释放自己的 AbortSignal listener（如真实装配无法证明则单独 RED）；六冻结及 P0-2 未触碰。
 - 仍待：真实 native transport/Job proof、Agent job host-owned 元数据、preload/IPC/UI 接线、明确批准 xterm 官方版本与打包兼容、共同基线组合及真实 Windows 全验收。
+
+## A2（17:45）
+- TS protocol/transport 先 RED 缺新 module；首轮 13/13 绿，窄 tsc 一处 TS2367（同步 launcher 回调可改变 phase，编译器窄化遗漏），保留旧实际结果。以 isStopping() 明示真实动态检查并补同步 launcher 撤销负例；最终 14/14 绿、两生产文件 strict/ES2022/commonjs/noEmit 0 diagnostics。提交 cddac96e。
+- Rust std-only 6 tests：先 rustc --test 缺 wire module 退出 1；实现后 compile 0，以单独 scratch 测试可执行运行 6/6（零失败/忽略）。提交 2d793de8。未执行任何真实 native helper。
+- Windows helper +现有 windows 0.62.2 必要 features：root批准仅一次离线静态 cargo check --locked --offline --features user-terminal --bin firefly-user-terminal（独立 target-dir、单 build job）实测 exit 0，35.00s，测试专用 phase() 一处 dead_code warning，Cargo.lock SHA-256 前后相同 6CE974236DC9317E2803F36324018765412269EB9E9240390E86163DF664100F。没有新增 crate、联网、链接或执行真实 helper/PowerShell。静态编译不是 Windows PTY/Job 回收/真实控制fd兼容性或安装验收，均待分别验证。
+- 真实 helper 设计已落源码：原生门内 outer Job 先验证自身、inner 创建态/成员验证、StopGate 线性化 STOP vs Resume、输入/控制物理分流、固定普通用户 PowerShell、实际根/已观察成员句柄+inner active=0+outer仅helper+ConPTY/worker清理后才REAPED。不满足门槛时无凭据，继续保持 unknown/排他锁，不能改用 PATH/spawn 或假停止。
+- A3 已获负责人批准仅真实 run_shell 创建附加 metadata-only 归属观察和最小只读/取消端口；原授权、sandbox、shell_job 输出行为、日志和实际 Job 终止语义保持，真归属失效不得展示。手动 PTY full-only；用户当前可信 Work/Code 同实际账号/绑定任一已有权限档可取消自己的既有 job（降档是收紧），不得读取原日志、命令、路径/PID。未实施 A3。
