@@ -14,18 +14,24 @@ import { buildAgentRunOptions, type BuildOptionsDeps } from "../../agent/runtime
 import { createAgentRuntime, type AgentRuntimeDeps } from "../../agent/runtime/agent-runtime";
 import { FireflyAgent, type FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 import { createSchedulerRunner } from "./scheduler-runner";
+import { buildEnvironmentContext } from "../../agent/runtime/environment";
+import { createWorkspaceBindingOwner, directoryKey } from "../sessions/workspace-binding-owner";
+import { runShellTool } from "../../agent/tools/builtin-tools/run-shell-tool";
 
-const edge = vi.hoisted(() => ({ profile: "", logicalEnvironment: "H1_ENVIRONMENT_SENTINEL" }));
+const edge = vi.hoisted(() => ({ profile: "", logicalEnvironment: "H1_ENVIRONMENT_SENTINEL", realEnvironment: false }));
+vi.mock("os", async original => ({ ...await original<typeof import("os")>(), userInfo: () => ({ username: "H2_WIRE_PRIVATE_USERNAME", homedir: "H2_WIRE_PRIVATE_PATH_home", shell: "H2_WIRE_PRIVATE_PATH_shell", uid: 1, gid: 1 }), release: () => "H2_WIRE_PRIVATE_RELEASE" }));
+vi.mock("../../agent/mcp/mcp-manager", async original => ({ ...await original<typeof import("../../agent/mcp/mcp-manager")>(), listMcpServers: () => [{ name: "H2_WIRE_PRIVATE_MCP", connected: true, toolCount: 42 }] }));
 vi.mock("electron", () => ({
   app: { isPackaged: false, getPath: (key: string) => {
-    if (key !== "userData") throw Error("H1_REAL_USER_PATH_FORBIDDEN");
+    if (key !== "userData") { if (["home", "desktop", "documents", "downloads"].includes(key)) return "H2_WIRE_PRIVATE_PATH_" + key; throw Error("H1_REAL_USER_PATH_FORBIDDEN"); }
     return edge.profile;
   } },
   BrowserWindow: { getAllWindows: () => [] },
 }));
-vi.mock("../../agent/runtime/environment", () => ({
-  buildEnvironmentContext: () => edge.logicalEnvironment,
-}));
+vi.mock("../../agent/runtime/environment", async original => {
+  const real = await original<typeof import("../../agent/runtime/environment")>();
+  return { ...real, buildEnvironmentContext: (...args: Parameters<typeof real.buildEnvironmentContext>) => edge.realEnvironment ? real.buildEnvironmentContext(...args) : edge.logicalEnvironment };
+});
 vi.mock("../../base/prompts/prompt-loader", async original => ({
   ...await original<typeof import("../../base/prompts/prompt-loader")>(),
   loadPromptFile: (name: string) => name === "firefly_harness.md" ? "H1_WORK_HARNESS_ONLY"
@@ -67,7 +73,7 @@ function toolResponse(index: number) {
     type: "function", function: { name: toolId, arguments: JSON.stringify({ row: index }) } }] };
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-h1-prompt-owner-"));
   const isolate = path.join(root, "test-isolate");
   fs.mkdirSync(isolate);
@@ -75,10 +81,13 @@ beforeAll(() => {
     env: {}, isPackaged: false, productionAppData: path.join(root, "unused-production") }));
   edge.profile = storage.dataRoot;
   fs.mkdirSync(edge.profile, { recursive: true });
+  fs.mkdirSync(path.join(root, "H2_WIRE_AUTHORIZED_PARENT", "workspace"), { recursive: true });
+  await import("../../agent/tools/fs-tools");
+  toolRegistry.register(runShellTool);
 });
 beforeEach(() => {
   wire = []; rawBodies = []; blocked = []; sequence = 0; scripted = "three-tool-rounds";
-  edge.logicalEnvironment = "H1_ENVIRONMENT_SENTINEL";
+  edge.logicalEnvironment = "H1_ENVIRONMENT_SENTINEL"; edge.realEnvironment = false;
   toolArgs.mockClear(); toolRegistry.register(tool); toolRegistry.register(otherTool);
   const deny = (description: string): never => { blocked.push(description); throw Error("H1_EXTERNAL_NETWORK_FORBIDDEN"); };
   vi.spyOn(http, "request").mockImplementation((() => deny("http")) as never);
@@ -137,7 +146,7 @@ async function run(options: FireflyRunOptions) {
   return agent.lastResult!.reply;
 }
 function occurrences(text: string, marker: string) { return text.split(marker).length - 1; }
-function assertWire(persona: string, task: string, agentLoop: boolean, workMode: boolean, timeGap: boolean) {
+function assertWire(persona: string, task: string, agentLoop: boolean, workMode: boolean, timeGap: boolean, marker = "H1_ENVIRONMENT_SENTINEL") {
   expect(wire).toHaveLength(3);
   const systems = wire.map(request => request.messages.filter(m => m.role === "system").map(m => m.content).join("\n\n"));
   const tools = wire.map(request => JSON.stringify(request.tools ?? []));
@@ -151,8 +160,8 @@ function assertWire(persona: string, task: string, agentLoop: boolean, workMode:
     expect(request.messages.filter(m => m.role === "system")).toHaveLength(1);
     expect(rawBodies[index]).toContain('"content":' + JSON.stringify(system));
     if (request.tools) expect(rawBodies[index]).toContain('"tools":' + JSON.stringify(request.tools));
-    expect(system).not.toContain("H1_ENVIRONMENT_SENTINEL");
-    expect(occurrences(dynamic, "H1_ENVIRONMENT_SENTINEL")).toBe(1);
+    expect(system).not.toContain(marker);
+    expect(occurrences(dynamic, marker)).toBe(1);
     expect(occurrences(system, "## Internal Context Policy")).toBe(1);
     expect(dynamic).not.toContain("## Internal Context Policy");
     expect(dynamic).toContain(task);
@@ -226,6 +235,135 @@ describe("H1 actual serialized context ownership", () => {
         }
       }
       expect(history).toHaveBeenCalledWith(expect.objectContaining({ status: "success" }));
+    } finally { await runner.close(); }
+  }, 15_000);
+});
+
+const h2Profile = { nickname: "H2_WIRE_UNUSED_NICKNAME", callPreference: "H2_WIRE_EXPLICIT_ADDRESS",
+  birthday: "H2_WIRE_PRIVATE_BIRTHDAY", defaultCity: "H2_WIRE_PRIVATE_CITY", gender: "male", timezone: "Asia/Taipei" };
+const h2Private = ["H2_WIRE_PRIVATE_PATH_", "H2_WIRE_PRIVATE_USERNAME", "H2_WIRE_PRIVATE_RELEASE",
+  "H2_WIRE_PRIVATE_MCP", "H2_WIRE_PRIVATE_BIRTHDAY", "H2_WIRE_PRIVATE_CITY", "H2_WIRE_UNUSED_NICKNAME", "性别："];
+function actualWorkspace(mode: "work" | "code") {
+  const dir = fs.realpathSync.native(path.join(root, "H2_WIRE_AUTHORIZED_PARENT", "workspace"));
+  const owner = createWorkspaceBindingOwner(), id = "h2-" + mode;
+  owner.created(id, mode, false);
+  const transition = owner.begin(id)!;
+  const binding = transition.newBinding({ workspaceRoot: dir, displayName: "H2_WIRE_LOGICAL_PROJECT", boundAt: stamp });
+  expect(transition.publish(binding, { root: dir, key: directoryKey(dir)! })).toBe(true);
+  const original = owner.scope(id)!;
+  const scope = Object.freeze({ binding: original.binding!, directoryCurrent: original.directoryCurrent,
+    observedDirectoryKey: original.observedDirectoryKey });
+  expect(scope.directoryCurrent()).toBe(true);
+  return { owner, scope, dir };
+}
+function h2Dependencies(mode: "work" | "code" | "chat", withTools: boolean, extraTools: ToolDefinition[] = []): BuildOptionsDeps {
+  const deps = optionsFor(mode, withTools);
+  deps.loadUserProfile = () => h2Profile;
+  deps.buildEnvironmentContext = buildEnvironmentContext;
+  deps.toolRegistry.getEnabledToolsForMode = () => withTools ? [tool, otherTool, ...extraTools] : [];
+  deps.toolRegistry.getEnabled = deps.toolRegistry.getEnabledToolsForMode as () => ToolDefinition[];
+  return deps;
+}
+function assertPrivateAbsent() {
+  for (const raw of rawBodies) for (const marker of h2Private) expect(raw).not.toContain(marker);
+}
+function dynamicOf(request: Wire) { return request.messages.filter(m => m.role !== "system").map(m => m.content ?? "").join("\n"); }
+describe("H2 real producer and SDK host-environment projection", () => {
+  it.each(["work", "code", "chat"] as const)("ordinary %s sends only necessary live workspace facts and no private inventory on all 3 actual rounds", async mode => {
+    edge.realEnvironment = true;
+    const workspace = actualWorkspace(mode === "code" ? "code" : "work");
+    const locator = toolRegistry.getById("read_file")!;
+    expect(locator.id).toBe("read_file");
+    const deps = h2Dependencies(mode, true, mode === "code" ? [locator, runShellTool] : [locator]);
+    deps.captureWorkspaceBindingForRun = () => mode === "chat" ? null : workspace.scope;
+    deps.getWorkspaceBinding = () => workspace.scope.binding;
+    try {
+      const built = await buildAgentRunOptions({ sessionId: "h2-ordinary-" + mode, executionMode: mode, mode, messages: initial }, deps);
+      expect(built.options.resolvedWorkspaceRoot).toBe(mode === "chat" ? undefined : workspace.dir);
+      expect(await run({ ...built.options, conversationMode: mode, runId: "h2-run-" + mode, allowDelegation: false })).toContain("H1_SYNTHETIC_ANSWER_2");
+      assertPrivateAbsent();
+      assertWire("H1_PERSONA_" + mode.toUpperCase(), "H1_CURRENT_TASK", true, mode !== "chat", true, "H2_WIRE_EXPLICIT_ADDRESS");
+      for (const request of wire) {
+        const dynamic = dynamicOf(request);
+        const system = request.messages.find(m => m.role === "system")!.content!;
+        expect(system).not.toContain(workspace.dir);
+        expect(occurrences(dynamic, workspace.dir)).toBe(mode === "chat" ? 0 : 1);
+        expect(dynamic.includes("操作系统：Windows")).toBe(mode !== "chat");
+        expect(dynamic.includes("命令解释器：")).toBe(mode === "code");
+        if (mode !== "chat") expect(dynamic).toContain("项目名称：H2_WIRE_LOGICAL_PROJECT");
+        else expect(dynamic).not.toContain("H2_WIRE_LOGICAL_PROJECT");
+        expect(dynamic).not.toContain("- 当前时间：");
+      }
+    } finally { workspace.owner.dispose(); }
+  }, 15_000);
+
+  it("plain Chat only adds its explicit address and a relevant current clock without changing the stable prefix", async () => {
+    edge.realEnvironment = true; scripted = "plain-reply";
+    const history: ChatMessage[] = [{ role: "user", content: "H2_PLAIN_CHAT" }];
+    for (let index = 0; index < 3; index++) {
+      const built = await buildAgentRunOptions({ sessionId: "h2-plain", executionMode: "chat", mode: "chat", messages: history }, h2Dependencies("chat", false));
+      const reply = await run({ ...built.options, conversationMode: "chat", runId: "h2-plain-run-" + index });
+      history.push({ role: "assistant", content: reply }, { role: "user", content: index === 0 ? "现在几点？" : "H2_PLAIN_NEXT" });
+    }
+    assertPrivateAbsent(); assertWire("H1_PERSONA_CHAT", "H2_PLAIN_CHAT", false, false, false, "H2_WIRE_EXPLICIT_ADDRESS");
+    expect(wire.map(request => dynamicOf(request).includes("- 当前时间："))).toEqual([false, true, false]);
+    expect(wire.every(request => !dynamicOf(request).includes("操作系统："))).toBe(true);
+  }, 15_000);
+
+  it("Work without locator tools uses only live logical identity; a retired original cell or display-only legacy binding discloses no root", async () => {
+    edge.realEnvironment = true;
+    const workspace = actualWorkspace("work");
+    try {
+      const deps = h2Dependencies("work", true);
+      deps.captureWorkspaceBindingForRun = () => workspace.scope;
+      const buildOptions = () => buildAgentRunOptions({ sessionId: "h2-logical", executionMode: "work", mode: "work", messages: initial }, deps);
+      const built = await buildOptions();
+      expect((built.options.soulRuntimeContext ?? "") + (built.options.runtimeEnvironmentContext ?? "")).toContain("H2_WIRE_LOGICAL_PROJECT");
+      expect((built.options.soulRuntimeContext ?? "") + (built.options.runtimeEnvironmentContext ?? "")).not.toContain(workspace.dir);
+      await run({ ...built.options, conversationMode: "work", runId: "h2-no-locator", allowDelegation: false });
+      assertPrivateAbsent(); expect(wire).toHaveLength(3);
+      for (const request of wire) { expect(dynamicOf(request)).not.toContain(workspace.dir); expect(dynamicOf(request)).toContain("H2_WIRE_LOGICAL_PROJECT"); }
+      const locator = toolRegistry.getById("read_file")!;
+      const revoked = h2Dependencies("work", true, [locator]);
+      revoked.captureWorkspaceBindingForRun = () => workspace.scope;
+      revoked.buildAlwaysOnContext = async () => { workspace.owner.begin("h2-work"); return ""; };
+      const retired = await buildAgentRunOptions({ sessionId: "h2-retired", executionMode: "work", mode: "work", messages: initial }, revoked);
+      expect(workspace.scope.directoryCurrent()).toBe(false);
+      expect((retired.options.soulRuntimeContext ?? "") + (retired.options.runtimeEnvironmentContext ?? "")).not.toContain(workspace.dir);
+      const legacy = h2Dependencies("work", true, [locator]);
+      legacy.getWorkspaceBinding = () => workspace.scope.binding;
+      const displayOnly = await buildAgentRunOptions({ sessionId: "h2-legacy", executionMode: "work", mode: "work", messages: initial }, legacy);
+      expect(displayOnly.options.resolvedWorkspaceRoot).toBe(workspace.dir);
+      expect((displayOnly.options.soulRuntimeContext ?? "") + (displayOnly.options.runtimeEnvironmentContext ?? "")).not.toContain(workspace.dir);
+    } finally { workspace.owner.dispose(); }
+  }, 15_000);
+
+  it("scheduled Work uses real producer with no desktop binding or private directory, three actual requests", async () => {
+    edge.realEnvironment = true;
+    const runtime = createAgentRuntime({
+      loadModelSettings: savedSettings, loadGeneralSettings: () => ({}), loadUserProfile: () => h2Profile,
+      toolRegistry, skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null },
+      getEmbeddingProvider: () => undefined, getStickerEmbeddingIndex: () => undefined,
+      socialAtomStore: { listActive: () => [] }, socialContextScheduler: { schedule: vi.fn() },
+      chatsStore: { getWorkspaceBinding: () => undefined }, buildPluginPromptContext: async () => "",
+      publishPluginHostEvent: async () => {},
+    } as unknown as AgentRuntimeDeps);
+    const runner = createSchedulerRunner({ buildOptions: runtime.buildSchedulerOptions, recordHistory: vi.fn(),
+      getChatWebContents: () => null, id: () => "h2-scheduled-run", now: () => new Date(stamp) });
+    const task: ScheduledTask = { id: "h2-scheduled", title: "Synthetic H2", prompt: "H2_SCHEDULED_TASK",
+      mode: "work", enabled: true, schedule: { kind: "daily", timeOfDay: "08:00" }, toolMode: "allow-list",
+      allowedToolIds: [tool.id, otherTool.id, "read_file"], nextFireAt: null, createdAt: new Date(stamp).toISOString(),
+      updatedAt: new Date(stamp).toISOString() };
+    try {
+      expect(await runner.runScheduledTask(task, new Date(stamp), true)).toMatchObject({ ok: true });
+      assertPrivateAbsent(); assertWire("H1_PERSONA_WORK", "H2_SCHEDULED_TASK", true, true, false, "H2_WIRE_EXPLICIT_ADDRESS");
+      for (const request of wire) {
+        const dynamic = dynamicOf(request);
+        expect(dynamic).toContain("操作系统：Windows");
+        expect(dynamic).not.toContain("可信根目录：");
+        expect(dynamic).not.toContain("命令解释器：");
+        expect(dynamic).not.toContain("- 当前时间：");
+      }
     } finally { await runner.close(); }
   }, 15_000);
 });

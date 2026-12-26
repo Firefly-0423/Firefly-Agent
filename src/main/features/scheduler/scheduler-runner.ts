@@ -8,6 +8,7 @@ import type { PluginPromptMode, PluginTurnStatus } from "../../../shared/plugin-
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { FireflyAgent, type FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 import type { LifecyclePublisher } from "../../agent/runtime/lifecycle-publisher";
+import type { SchedulerOptionsContext } from "../../agent/runtime/agent-runtime";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { STRICT_WORKSPACE_AUTO_TOOL_IDS, type WorkspaceAutoRunPermit } from "../../tooling/registry/tool-context";
 import { RETIRED_MEMORY_TOOL_IDS } from "../../tooling/registry/retired-memory-tools";
@@ -29,7 +30,7 @@ type RunnerDeps = {
   /** Test-only strict run permit issuer. Production assembly MUST NOT inject this in 1.2.0. */
   issueWorkspaceAutoPermit?: (input: { task: ScheduledTask; runId: string }) => WorkspaceAutoRunPermit | undefined;
   getChatWebContents: () => WebContents | null;
-  buildOptions: (task: ScheduledTask, options?: { strictWorkspaceAuto?: boolean }) => Promise<SchedulerRunOptions>;
+  buildOptions: (task: ScheduledTask, options?: SchedulerOptionsContext) => Promise<SchedulerRunOptions>;
   memoryHost?: BackgroundMemoryHost;
 };
 
@@ -173,8 +174,8 @@ export function createSchedulerRunner(deps: RunnerDeps) {
         validateStrictPermit(strictPermit, task, historyId);
       }
       const builtOptions = strictPermit
-        ? await deps.buildOptions(task, { strictWorkspaceAuto: true })
-        : await deps.buildOptions(task);
+        ? await deps.buildOptions(task, { strictWorkspaceAuto: true, effectiveTools })
+        : await deps.buildOptions(task, { effectiveTools });
       if (deps.memoryHost) {
         if (!builtOptions.modelProfileId) throw Error("MEMORY_RUN_PROFILE_DENIED");
         const key = createHash("sha256").update(task.id).digest("hex");

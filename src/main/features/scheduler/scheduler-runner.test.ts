@@ -199,7 +199,7 @@ it("selects strict workspace-auto branch before buildOptions, strips plugin hook
 
   const ok = await runner.runScheduledTask(task({ mode: "code" }), new Date("2026-10-21T06:00:00Z"), false);
   expect(ok.ok).toBe(true);
-  expect(buildOptions).toHaveBeenCalledWith(expect.objectContaining({ id: "garden-task" }), { strictWorkspaceAuto: true });
+  expect(buildOptions).toHaveBeenCalledWith(expect.objectContaining({ id: "garden-task" }), { strictWorkspaceAuto: true, effectiveTools: reviewedTools });
   expect(agent.options).toMatchObject({
     executionMode: "work",
     conversationMode: "code",

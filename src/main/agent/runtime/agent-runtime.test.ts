@@ -13,7 +13,7 @@ import { exactly } from "../../../shared/testing/error-code.test-support";
 
 const effects = vi.hoisted(() => ({ finish: vi.fn(), legacy: vi.fn(), worldbook: vi.fn(), write: vi.fn(), root: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => effects.root } }));
-vi.mock("./environment", () => ({ buildEnvironmentContext: () => "CALENDAR_ENVIRONMENT" }));
+vi.mock("./environment", async original => ({ ...await original<typeof import("./environment")>(), buildEnvironmentContext: () => "CALENDAR_ENVIRONMENT" }));
 vi.mock("./build-options", async (original) => ({ ...await original<typeof import("./build-options")>(), onAgentRunFinished: effects.finish }));
 vi.mock("./index", async (original) => ({ ...await original<typeof import("./index")>(), buildAlwaysOnContext: effects.legacy, buildWorldbookContext: effects.worldbook, scheduleMemoryWrite: effects.write }));
 const directories: string[] = [];

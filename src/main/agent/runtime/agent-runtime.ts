@@ -21,7 +21,7 @@ import { resolveModelSettingsProfile, getDefaultModelProfile } from "../../model
 import { resolveRunContextCapacity } from "../../model/config/ollama-show";
 import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
-import { buildEnvironmentContext } from "./environment";
+import { buildEnvironmentContext, needsCurrentClock } from "./environment";
 import { buildToneInjection } from "./tone-injector";
 import {createHash as evidenceHash} from "node:crypto";
 const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
@@ -102,6 +102,7 @@ export type AgentRunFinishedContext = {
 
 export type SchedulerOptionsContext = {
   strictWorkspaceAuto?: boolean;
+  effectiveTools?: readonly ToolDefinition[];
 };
 
 export type AgentRuntime = {
@@ -179,7 +180,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       loadModelSettings: (profile?: string) => resolveModelSettingsProfile(rawDeps.loadModelSettings(), profile),
       loadGeneralSettings: () => rawDeps.loadGeneralSettings(),
       loadUserProfile: () => rawDeps.loadUserProfile(),
-      buildEnvironmentContext: ((model, profile) => buildEnvironmentContext(model, profile as Parameters<typeof buildEnvironmentContext>[1])) as BuildOptionsDeps["buildEnvironmentContext"],
+      buildEnvironmentContext,
       buildSkillCatalog: ((entries) => buildSkillCatalog(entries as Parameters<typeof buildSkillCatalog>[0])) as BuildOptionsDeps["buildSkillCatalog"],
       buildAutoInjectedSkillContext: ((entries) => buildAutoInjectedSkillContext(entries as Parameters<typeof buildAutoInjectedSkillContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSkillContext"],
       buildAutoInjectedSoulContext: ((entries) => buildAutoInjectedSoulContext(entries as Parameters<typeof buildAutoInjectedSoulContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSoulContext"],
@@ -350,7 +351,9 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         ? ""
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
       const soulSystemBaseContent = buildModePrompt(mode);
-      const runtimeEnvironmentContext = buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile);
+      const runtimeEnvironmentContext = buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal },
+        { nickname: profile.nickname, callPreference: profile.callPreference, timezone: profile.timezone },
+        { mode, tools: options?.effectiveTools ?? [], includeCurrentTime: needsCurrentClock(task.prompt) });
       const toolSystemContent = strict ? "" : scopedSkillSections(buildSkillCatalog(skills));
       const soulRuntimeContext = [pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
