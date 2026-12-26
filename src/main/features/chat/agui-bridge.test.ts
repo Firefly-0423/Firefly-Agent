@@ -1415,9 +1415,10 @@ it("ordinary AGUI cannot dispatch a known private side session or inspect its pe
     const f = await bridge({ taskRevisionMode: "code" });
     const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
     const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
-    const scope = {};
+    const scope = {}, document = new AbortController();
     session("conversation", "code");
     const owner = createSideChatOwner({
+        getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
         targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
         readParent: () => ({ id: "conversation", mode: "code", modelProfileId: "saved-model", scope, selectionRevision: 0 }),
         createTemporary: modelProfileId => {
@@ -1430,7 +1431,7 @@ it("ordinary AGUI cannot dispatch a known private side session or inspect its pe
         onRevoked() {}, onParentAuthorityChanged: () => () => {},
     });
     try {
-        const lease = owner.open({ sender: f.sender as never, senderFrame: f.sender.mainFrame as never }, "conversation");
+        const lease = owner.open({ sender: f.sender as never, senderFrame: f.sender.mainFrame as never }, "conversation", "test-page-key");
         await expect(f.run(lease.sessionId)).rejects.toThrow(`AGUI_RUN 会话不存在: ${lease.sessionId}`);
         expect(f.adjust({ sessionId: lease.sessionId, messageId: "pending" }))
             .toEqual({ ok: false, error: "session-not-found" });

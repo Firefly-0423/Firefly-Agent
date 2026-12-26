@@ -91,9 +91,10 @@ it("a private side session from the host cannot become primary target or drive p
     const event = { sender: state.sender, senderFrame: state.sender.mainFrame };
     const primary = { sessionId: "primary", mode: "work", rendererTargetId: "renderer-317" };
     expect(state.handlers.get(IPC.CHATS_SET_ACTIVE_SESSION)(event, primary)).toBe(true);
-    const scope = {};
+    const scope = {}, document = new AbortController();
     state.sessions.set("private-side-fixture", { id: "private-side-fixture", mode: "chat", temporary: true, modelProfileId: "reasoning-custom" });
     const owner = createSideChatOwner({
+        getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
         targets, getChatWindow: () => ({ webContents: state.sender as never, isDestroyed: () => false }),
         readParent: () => ({ id: "primary", mode: "work", modelProfileId: "reasoning-custom", scope, selectionRevision: 0 }),
         acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
@@ -101,7 +102,7 @@ it("a private side session from the host cannot become primary target or drive p
         onRevoked() {}, onParentAuthorityChanged: () => () => {},
     });
     try {
-        const lease = owner.open(event as never, "primary");
+        const lease = owner.open(event as never, "primary", "test-page-key");
         expect(state.handlers.get(IPC.CHATS_SET_ACTIVE_SESSION)(event, {
             sessionId: lease.sessionId, mode: "chat", rendererTargetId: "renderer-317",
         })).toBe(false);

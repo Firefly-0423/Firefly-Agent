@@ -470,15 +470,16 @@ describe("private side session cannot enter the ordinary session IPC", () => {
         const sender = Object.assign(new EventEmitter(), { id: 45, mainFrame: {}, isDestroyed: () => false });
         const parent = store.createSession({ mode: "work", modelProfileId: "saved-profile" });
         targets.setActive({ sender: sender as never, sessionId: parent.id, mode: "work", rendererTargetId: "trusted" });
-        const scope = {};
+        const scope = {}, document = new AbortController();
         const owner = createSideChatOwner({
+            getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
             targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
             readParent: () => ({ id: parent.id, mode: parent.mode, modelProfileId: "saved-profile", scope, selectionRevision: 0 }),
             createTemporary: modelProfileId => store.createSession({ mode: "chat", temporary: true, modelProfileId }),
             acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
             onRevoked() {}, onParentAuthorityChanged: () => () => {},
         });
-        const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id);
+        const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id, "test-page-key");
         store.appendMessage(lease.sessionId, { id: "side-private-user", role: "user", content: "SIDE_PRIVATE_FIXTURE_ONLY", at: 12 });
         return { store, parent, lease, owner, sender, targets };
     }
@@ -540,8 +541,9 @@ describe("private side session cannot enter the ordinary session IPC", () => {
         const targets = createActiveChatTargetRegistry();
         const parent = store.createSession({ mode: "work", modelProfileId: "first-model" });
         targets.setActive({ sender: sender as never, sessionId: parent.id, mode: "work", rendererTargetId: "trusted" });
-        const scope = {};
+        const scope = {}, document = new AbortController();
         const owner = createSideChatOwner({
+            getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
             targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
             readParent: id => {
                 const session = store.getSession(id);
@@ -553,7 +555,7 @@ describe("private side session cannot enter the ordinary session IPC", () => {
             onRevoked() {}, onParentAuthorityChanged: store.onSessionModelSelectionChanged,
         });
         try {
-            const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id);
+            const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id, "test-page-key");
             expect(invoke(IPC.CHATS_SET_MODEL_PROFILE, { id: parent.id, modelProfileId: "next-model" }, { sender }))
                 .toMatchObject({ modelProfileId: "next-model" });
             expect(lease.signal.aborted).toBe(true);

@@ -26,6 +26,7 @@ function fixture(cleanup?: () => Promise<void>) {
   let window: { webContents: WebContents; isDestroyed: () => boolean } | null =
     { webContents: page.contents(), isDestroyed: () => page.isDestroyed() };
   const profile = new AbortController();
+  let document = new AbortController(), documentKey = "current-page-key";
   const modelRelease = vi.fn();
   const createTemporary = vi.fn((modelProfileId: string) => ({ id: randomUUID(), mode: "chat" as const, temporary: true as const, modelProfileId }));
   const readParent = vi.fn((id: string) => id === parent.id ? parent : null);
@@ -33,9 +34,16 @@ function fixture(cleanup?: () => Promise<void>) {
   const revoked = vi.fn(async () => { await cleanup?.(); });
   const changes = new Set<() => void>();
   const onParentAuthorityChanged = (callback: () => void) => { changes.add(callback); return () => changes.delete(callback); };
-  const owner = createSideChatOwner({ targets, getChatWindow: () => window, readParent,
+  const rawOwner = createSideChatOwner({ targets, getChatWindow: () => window, readParent,
+    getDocumentSignal: (_caller, key) => key === documentKey ? document.signal : undefined,
     acquireModelLease, createTemporary, onRevoked: revoked, onParentAuthorityChanged });
-  return { owner, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
+  const owner = { ...rawOwner,
+    open: (caller: Parameters<typeof rawOwner.open>[0], parentId: string) => rawOwner.open(caller, parentId, documentKey),
+    require: (caller: Parameters<typeof rawOwner.require>[0], key: Parameters<typeof rawOwner.require>[1]) => rawOwner.require(caller, key, documentKey),
+    close: (caller: Parameters<typeof rawOwner.close>[0], key: Parameters<typeof rawOwner.close>[1]) => rawOwner.close(caller, key, documentKey),
+  };
+  return { owner, rawOwner, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
+    documentAbort: () => document.abort(), replaceDocument: () => { document = new AbortController(); documentKey = "next-page-key"; },
     profile, mutateParent: (patch: Partial<typeof parent>) => { parent = { ...parent, ...patch }; },
     notifyParentChange: () => { for (const change of [...changes]) change(); },
     replaceWindow: () => { window = { webContents: other.contents(), isDestroyed: () => false }; } };
@@ -171,4 +179,51 @@ describe("independent side-chat identity", () => {
     f.owner.dispose();
   });
 
+});
+
+describe("Main document side authority", () => {
+  it("requires the same live trusted document and rejects a stale transport key before creating a session", () => {
+    const f = fixture();
+    try {
+      expect(() => f.rawOwner.open(f.page.invocation(), "parent", "old-page-key")).toThrow("SIDE_CHAT_UNAVAILABLE");
+      expect(f.createTemporary).not.toHaveBeenCalled();
+      const lease = f.owner.open(f.page.invocation(), "parent");
+      expect(() => f.rawOwner.require(f.page.invocation(), lease.key, "old-page-key")).toThrow("SIDE_CHAT_UNAVAILABLE");
+      expect(lease.current()).toBe(true);
+      expect(f.targets.getActive()?.sessionId).toBe("parent");
+    } finally { f.owner.dispose(); }
+  });
+  it("document process loss revokes immediately while the foreground target and frame object still look the same", async () => {
+    const f = fixture();
+    const initialTarget = f.targets.getActive();
+    const lease = f.owner.open(f.page.invocation(), "parent");
+    f.documentAbort();
+    expect(f.targets.getActive()).toEqual(initialTarget);
+    expect(lease.signal.aborted).toBe(true);
+    expect(lease.current()).toBe(false);
+    expect(f.revoked).toHaveBeenCalledExactlyOnceWith(lease);
+    expect(() => f.owner.require(f.page.invocation(), lease.key)).toThrow("SIDE_CHAT_UNAVAILABLE");
+    expect(() => f.owner.open(f.page.invocation(), "parent")).toThrow("SIDE_CHAT_UNAVAILABLE");
+    await f.rawOwner.close(f.page.invocation(), lease.key, "current-page-key");
+    f.replaceDocument();
+    expect(() => f.rawOwner.open(f.page.invocation(), "parent", "current-page-key")).toThrow("SIDE_CHAT_UNAVAILABLE");
+    const next = f.owner.open(f.page.invocation(), "parent");
+    expect(next.sessionId).not.toBe(lease.sessionId);
+    expect(lease.current()).toBe(false);
+    f.owner.dispose();
+  });
+  it("an apparently current structural lease is not Main authority even with the actual side ID", async () => {
+    const f = fixture();
+    const lease = f.owner.open(f.page.invocation(), "parent");
+    const module = await import("./side-chat-owner");
+    const pretend = { ...lease, signal: new AbortController().signal, current: () => true };
+    expect(module.isLiveSideChatLease(lease)).toBe(true);
+    expect(module.isLiveSideChatLease(pretend)).toBe(false);
+    expect(module.isLiveSideChatLease(lease, f.other.invocation(), "current-page-key")).toBe(false);
+    expect(module.isLiveSideChatLease(lease, f.page.invocation(), "old-page-key")).toBe(false);
+    expect(module.isLiveSideChatLease(lease, f.page.invocation(), "current-page-key")).toBe(true);
+    await f.owner.close(f.page.invocation(), lease.key);
+    expect(module.isLiveSideChatLease(lease)).toBe(false);
+    f.owner.dispose();
+  });
 });
