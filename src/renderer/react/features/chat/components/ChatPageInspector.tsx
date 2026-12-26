@@ -1,7 +1,7 @@
 // ChatPageInspector — 把 ChatPage 的标签状态组装成 RightInspector 的标签列表。
 // 标签固定顺序：文件树（files）→ 文件预览（file:<路径>）→ Diff（diff:<run>:<路径>）→ 计划（plan:<会话>）。
 
-import type { ToolFileChange } from "../../../../../shared/chat-types";
+import type { ConversationMode, ToolFileChange } from "../../../../../shared/chat-types";
 import { WorkspaceChangeDiff, WorkspaceChangedFiles, WorkspaceOutputFiles, WorkspaceRunResults, type WorkspaceOutputFile } from "../workspace/WorkspaceRunResults";
 import { workspaceRelativePath, changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -86,6 +86,8 @@ export type ChatPageInspectorFileTab = {
 
 export interface ChatPageInspectorProps {
   sessionId?: string;
+  mode?: ConversationMode;
+  workspaceBindingKey?: string;
   visible?: boolean;
   refreshRevision?: number | string;
   resultTabs?: WorkspaceRunOutput[];
@@ -140,6 +142,8 @@ export interface ChatPageInspectorProps {
 
 export function ChatPageInspector({
   sessionId,
+  mode,
+  workspaceBindingKey,
   visible = true,
   refreshRevision,
   resultTabs = [],
@@ -231,19 +235,24 @@ export function ChatPageInspector({
     };
   }, [onOpenResultDiff, onOpenTask, onOpenTasksTab, workspaceOutputs]);
   const tabs: InspectorTab[] = [];
+  // Existing Main active-target acknowledgement is shared by the document-bound backends.
+  const hostedSessionId = browserOwnerStatus === "ready" ? sessionId : undefined;
+  const terminalMode = mode === "work" || mode === "code" ? mode : undefined;
+  const terminalSessionId = terminalMode && workspaceBindingKey ? hostedSessionId : undefined;
+  const terminalRoot = terminalSessionId ? workspaceRoot : undefined;
 
   if (pageTabOpen) {
     tabs.push({ id: "page", kind: "page", label: t("scratchPage.tab"), content: <ScratchPagePanel sessionId={sessionId} /> });
   }
   if (sideChatTabOpen) {
-    tabs.push({ id: "sidechat", kind: "sidechat", label: t("sideChat.tab"), content: <SideChatPanel sessionId={sessionId} /> });
+    tabs.push({ id: "sidechat", kind: "sidechat", label: t("sideChat.tab"), content: <SideChatPanel key={JSON.stringify([sessionId, mode])} sessionId={hostedSessionId} /> });
   }
   if (terminalTabOpen) {
     tabs.push({
       id: "terminal",
       kind: "terminal",
       label: t("terminalPanel.tab"),
-      content: <TerminalWorkspacePanel sessionId={sessionId} workspaceRoot={workspaceRoot} outputs={workspaceOutputs} onOpenTask={onOpenTask} />,
+      content: <TerminalWorkspacePanel key={JSON.stringify([sessionId, mode, workspaceBindingKey])} sessionId={terminalSessionId} workspaceRoot={terminalRoot} mode={terminalMode} />,
     });
   }
 

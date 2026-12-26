@@ -1982,6 +1982,8 @@ export function ChatPage() {
             <Panel id="inspector" panelRef={inspectorPanelRef} collapsible collapsedSize={0} defaultSize={compactDock ? "30%" : "40%"} minSize={compactDock ? "15%" : INSPECTOR_MIN_WIDTH} maxSize={compactDock ? "40%" : "70%"} className="ff-dock-body">
               <ChatPageInspector
                 sessionId={activeSessionId}
+                mode={mode}
+                workspaceBindingKey={activeSession?.id === activeSessionId ? activeSession?.workspaceBinding?.bindingId : undefined}
                 visible={inspectorVisible}
                 refreshRevision={refreshRevision}
                 resultTabs={resultTabs}
