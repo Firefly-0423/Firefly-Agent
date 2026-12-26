@@ -1,6 +1,6 @@
 # 右侧检查器后端 V1 共享施工进度
 
-状态：施工中（C1 RED 待跑；未验收）
+状态：施工中（C1/C2 已过，C3 主文档/权限捕获待定向 GREEN；未验收）
 
 - 真实远端 dev `1ecd26d5ff805e1825687fad7f0406706d898d98`，tree `ddc9edcfe0c9e690509df679ccebe11487bc9952`，两父为已合并 #258 `5575ac8d68f271ea86bdcc361e57fb8548395bbd` 与 #259 `614fd5bb1beee9eb2635a8974faeb2b3b4aa784e`。用户最后提交 UI `fb4118901e0f17ca617236763876bf892bdd0a6d`，tree `3dbb1d8fed446d2ea73d3e79bf97d0d62b355b6f` 干净且继承交接 `294ee45b`；未读取任何未提交内容。
 - `30588ed612af11741839f87bf06a60fdc357af27` 仅本地隔离 merge commit，ordered parents dev/UI；预先内存合并树、真实 Git index 与 commit tree 一致 `a97d9255a590c2d47edc428bc2a07636816fe8b9`，4153 entries；185 dev delta / 104 UI delta / 5 overlap，0 conflict、0 unstaged，新增 staged diff --check exit0。旧 CRLF inherited diff check 警告保留且与原dev一致。
@@ -9,3 +9,12 @@
 - 原活动 UI / 旧 dev 保持原HEAD及clean，远端仅原dev1ecd，无新推送。A/B/C 分三独立 D 盘路径推进，禁止实机/全量/安装新依赖，窄 runner 单线程调度。此合成验证不替代后端最终独立和组合验收。
 
 未验证：专属实际后端/真实 IPC、真实 Windows UI/PTY/进程树/侧聊真实 provider wire、组合和全量回归、性能、安装版。
+
+## C1 证据
+- 2026-12-26 独立直接 Node/Vitest4.1.11（Node26.13.1）RED：精确 registry inspector test 因缺14通道预期失败，原 React handshake 3 tests pass，exit1。新增常量后同列表 GREEN 4/4，2 files、exit0、300ms。commit `9ca5c209232c471d81ffcb39a02ffc8378155e65`，未注册假 handler/未暴露新桥。
+- 依赖副本原始复制三份：75,756 regular files、各1.431 GiB、0 mismatch/failure/extra，锁文件及关键bin一致。B 使用 pnpm exec 意外触发自动跨盘安装尝试，立即中止，未运行 Vitest；旧 B node_modules 仅余一状态文件。该 STOP 证据独立保留，不删除或操作其他 store。此后所有窄 runner 直接 Node 调用既有 Vitest，不再使用 pnpm exec，不改变锁/包声明，不宣称 STOP 是产品测试结果。B 异常目录单独可逆保留（仅一状态文件 SHA256 E6D442341C8FFF6331E122F745753131639BD5F03D18F0F8F84C1A56B264314F），再从同可信源复制 75,756 文件，0 mismatch/failed/extras，8 项关键 hash 与源一致，tracked 依赖声明和锁不变；恢复后 B 直接 Node 预期 owner RED、再 GREEN 23/23。
+
+## C2 宿主互斥与许可代次
+- RED：实际 desktop-owner 5 新行为违反排他（终端占位仍真实 fixture observe；异步许可/未回收/在飞观察未占位）；2 新许可通知缺失；新 lease module 缺失；原 34 断言通过。不触冻结权限源。
+- GREEN：7 个受影响文件（shared lease、许可代次、真实 desktop-owner、既有 adapter / runtime / OTel / approval）137/137 通过，exit0，9.38s。既有 OTel suite 自带前台 fixture p95 输出，不是本次性能验收；没有新正式性能实验、真实桌面或付费模型请求。颗粒 `152933b02a13fe4710ed0b45612da6a2981a5395` 仅实际 setter 结果变化同步通知；`3d185e352aef951a23c2c4dc46b66eb5a5c20182` 只共享宿主排他、唯一实际 CUA 装配和受影响测试。旧 CUA 动作/许可/模式与六冻结文件未改。
+- C3 初 RED：主文档与工作区捕获测试缺新真实 module，非产品验收；后续以真实 Main-frame 生命周期注入 A/B，现无新 preload 或 fake handler。

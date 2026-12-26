@@ -29,7 +29,7 @@
 
 ## Task C1 — 固定 IPC wire 字符串（不注册任何新 handler）
 - Files: `src/shared/ipc-channels-inspector.test.ts` (new); `src/shared/ipc-channels.ts`.
-- [ ] RED: filter registry exact 14 names and assert global wire name uniqueness; `pnpm exec vitest run src/shared/ipc-channels-inspector.test.ts src/shared/ipc-channels-react-window.test.ts --maxWorkers=1` expects inspector group absent and original tests still pass.
+- [ ] RED: filter registry exact 14 names and assert global wire name uniqueness; `node node_modules/vitest/vitest.mjs run src/shared/ipc-channels-inspector.test.ts src/shared/ipc-channels-react-window.test.ts --maxWorkers=1` expects inspector group absent and original tests still pass.
 - [ ] GREEN: add only SIDE_CHAT_CANCEL/CLOSE/EVENT/OPEN/SEND/STATUS; USER_TERMINAL_CHANGED/CLOSE/LIST_JOBS/OPEN/READ/RESIZE/STOP_JOB/WRITE at sorted registry groups. Existing names unchanged; no generic invoke/exec.
 - [ ] Re-run identical tests; commit `feat(ipc): 冻结终端与侧聊专属通道`. A/B consume this one shared commit as needed without editing registry.
 
@@ -57,4 +57,4 @@
 
 ## Dependency/runner scheduling
 - Prior accepted local P3-4 combination dependency snapshot exact package.json blob `2a145306a20a050806d48f3c58d3fce100c1879b` and lock blob `409e17abacec41004fd0fe4102a5bb7faa0a275d` on all three worktrees. Windows lstat enumerated 75,756 real files, 1,537,311,677 bytes, 0 reparse points; no active process matched source. Copies may use verified identical regular files only, not junctions/hardlinks, no package installs/network/new deps, exclude generated Vite cache; verified lock/critical binaries. Preserve source/workspace and isolate all output.
-- C coordinates one dependency copy/test runner at a time, narrow explicit file list, `--maxWorkers=1`, no retries until evidence classified, no background app start, original user's desktop not operated. A/B send slot request, exact path/command and finish result. No full regression until coordinator approval.
+- C coordinates one dependency copy/test runner at a time. Never use pnpm exec in a copied dependency tree: invoke node_modules/vitest/vitest.mjs directly with Node. Narrow explicit file list, `--maxWorkers=1`, no retries until evidence classified, no background app start, original user's desktop not operated. A/B send slot request, exact path/command and finish result. No full regression until coordinator approval.
