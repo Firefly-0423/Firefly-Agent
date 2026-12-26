@@ -1082,7 +1082,8 @@
   },
   "terminalPanel": {
     "backendPending": "终端后端不可用。",
-    "backgroundTasks": "后台任务",
+    "backgroundTasks": "后台任务（快照）",
+    "refreshJobs": "刷新任务",
     "inputPlaceholder": "输入命令并回车执行…",
     "sidebarAria": "终端与后台任务",
     "tab": "终端",

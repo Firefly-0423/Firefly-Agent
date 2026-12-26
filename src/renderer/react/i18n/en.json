@@ -1082,7 +1082,8 @@
   },
   "terminalPanel": {
     "backendPending": "Terminal backend unavailable.",
-    "backgroundTasks": "Background tasks",
+    "backgroundTasks": "Background tasks (snapshot)",
+    "refreshJobs": "Refresh tasks",
     "inputPlaceholder": "Run a command…",
     "sidebarAria": "Terminals and background tasks",
     "tab": "Terminal",
