@@ -20,6 +20,8 @@ history-read = ["windows/Wdk_Foundation", "windows/Wdk_Storage_FileSystem", "win
 workspace-handle = ["history-read"]
 # Trusted per-execution helper for the command sandbox; loads the pinned mxc_ffi.dll at run time, so no MXC crate is linked.
 command-host = ["history-read", "windows/Win32_System_LibraryLoader", "windows/Win32_Foundation", "windows/Win32_System_Threading"]
+# User-only ConPTY: no extra crate and no command sandbox feature changes.
+user-terminal = ["windows/Win32_System_Console", "windows/Win32_System_JobObjects", "windows/Win32_System_Pipes", "windows/Win32_System_IO", "windows/Win32_System_SystemInformation"]
 
 [[bin]]
 name = "firefly-history-read"
@@ -40,3 +42,8 @@ required-features = ["history-read"]
 name = "firefly-command-host"
 path = "src/bin/firefly-command-host.rs"
 required-features = ["command-host"]
+
+[[bin]]
+name = "firefly-user-terminal"
+path = "src/bin/firefly-user-terminal.rs"
+required-features = ["user-terminal"]
