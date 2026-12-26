@@ -47,6 +47,12 @@ export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode}:TerminalWo
   const jobActions=useRef<{stop(jobToken:string):void;refresh():void}|undefined>(undefined);
   const bridge=terminalBridge();
   const scoped=Boolean(sessionId && workspaceRoot && (mode==="work"||mode==="code"));
+  // Presentation only. A path/session prop is not a host permission grant.
+  const standbyHint=!bridge?"terminalPanel.backendPending"
+    : mode!=="work"&&mode!=="code"?"terminalPanel.workCodeRequired"
+    : !sessionId?"terminalPanel.sessionWorkspaceRequired"
+    : !workspaceRoot?"terminalPanel.workspaceRequired"
+    : "terminalPanel.manualNotice";
 
   useEffect(()=>{
     setView(initialView);setError(undefined);
@@ -136,7 +142,7 @@ export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode}:TerminalWo
         </header>
         <div className="ff-terminal-workspace__canvas">
           {view.phase!=="running" && <div className="ff-terminal-workspace__standby" role="status">
-            <p className="ff-terminal-workspace__hint">{!bridge||!scoped?t("terminalPanel.backendPending"):t("terminalPanel.manualNotice")}</p>
+            <p className="ff-terminal-workspace__hint">{t(standbyHint)}</p>
             {view.canStart ? <button type="button" className="ff-terminal-workspace__action is-start" disabled={!bridge||!scoped}
               onClick={start}>{t("terminalPanel.start")}</button> : <span className="ff-terminal-workspace__hint">{t(`terminalPanel.${view.phase}`)}</span>}
           </div>}

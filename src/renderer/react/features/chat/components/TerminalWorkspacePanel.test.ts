@@ -63,7 +63,7 @@ beforeEach(()=>{
 });
 afterEach(async()=>{await React.act(async()=>root.unmount());host.remove();vi.restoreAllMocks();vi.unstubAllGlobals();});
 function button(text:string){return [...host.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent?.trim()===text||b.getAttribute("aria-label")===text)!;}
-async function mount(){await React.act(async()=>{root.render(React.createElement(TerminalWorkspacePanel,{sessionId:"fixture",workspaceRoot:"D:\\fixture",mode:"code"}));await flush();});}
+async function mount(patch:Partial<React.ComponentProps<typeof TerminalWorkspacePanel>>={}){await React.act(async()=>{root.render(React.createElement(TerminalWorkspacePanel,{sessionId:"fixture",workspaceRoot:"D:\\fixture",mode:"code",...patch}));await flush();});}
 describe("terminal workspace real surface and job list",()=>{
   it("preserves header/sidebar, never creates a fake prompt or opens a shell until explicit Start",async()=>{
     await mount();
@@ -122,5 +122,46 @@ describe("terminal workspace real surface and job list",()=>{
     await React.act(async()=>{button("terminalPanel.stopJob").click();await flush();});
     expect(api.stopJob).toHaveBeenCalledWith({sessionId:"fixture",jobToken});
     expect(api.open).not.toHaveBeenCalled();
+  });
+});
+
+describe("terminal startup hint uses only known readiness facts",()=>{
+  it("reports backend unavailable only when the bridge is actually missing",async()=>{
+    vi.stubGlobal("workspaceTerminal",undefined);
+    await mount();
+    expect(host.textContent).toContain("terminalPanel.backendPending");
+    expect(button("terminalPanel.start").disabled).toBe(true);
+    expect(button("terminalPanel.refreshJobs").disabled).toBe(true);
+    expect(api.open).not.toHaveBeenCalled();
+  });
+  it.each([
+    [{mode:undefined,sessionId:undefined,workspaceRoot:undefined},"terminalPanel.workCodeRequired"],
+    [{mode:"code" as const,sessionId:undefined,workspaceRoot:undefined},"terminalPanel.sessionWorkspaceRequired"],
+    [{mode:"work" as const,workspaceRoot:undefined},"terminalPanel.workspaceRequired"],
+  ] as const)("describes the unmet visible prerequisites without a false backend error (%j)",async(patch,key)=>{
+    await mount(patch);
+    expect(host.textContent).toContain(key);
+    expect(host.textContent).not.toContain("terminalPanel.backendPending");
+    expect(host.textContent).not.toContain("terminalPanel.denied");
+    expect(button("terminalPanel.start").disabled).toBe(true);
+    expect(button("terminalPanel.refreshJobs").disabled).toBe(true);
+    expect(api.open).not.toHaveBeenCalled();
+    expect(api.listJobs).not.toHaveBeenCalled();
+    expect(emulator.construct).not.toHaveBeenCalled();
+  });
+  it("does not infer permission from a workspace path; displays denial only after the real bridge refuses",async()=>{
+    await mount();
+    expect(host.textContent).toContain("terminalPanel.manualNotice");
+    expect(host.textContent).not.toContain("terminalPanel.denied");
+    expect(button("terminalPanel.start").disabled).toBe(false);
+    expect(api.open).not.toHaveBeenCalled();
+    api.open.mockResolvedValueOnce({ok:false,code:"unauthorized"});
+    api.close.mockResolvedValueOnce({ok:false,code:"closed"});
+    await React.act(async()=>{button("terminalPanel.start").click();await flush();});
+    expect(host.textContent).toContain("terminalPanel.denied");
+    expect(host.textContent).not.toContain("terminalPanel.backendPending");
+    expect(emulator.construct).not.toHaveBeenCalled();
+    expect(api.read).not.toHaveBeenCalled();
+    expect(api.write).not.toHaveBeenCalled();
   });
 });
