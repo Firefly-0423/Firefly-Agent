@@ -1,3 +1,4 @@
+import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
 import * as telemetry from "../../base/telemetry/otel-tracer";
 import OpenAI from "openai";
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
@@ -439,8 +440,13 @@ describe("prepared dispatch boundary", () => {
 
   it("rejects unsupported content classes and accessors without invoking them", () => {
     const f = fixture("anthropic"), getter = vi.fn(() => "unsafe");
-    f.request.messages.push({ role: "assistant", rawAssistant: [{ type: "document", source: { type: "url", url: "https://synthetic.invalid/doc" } }] });
-    expect(() => prepareModelCall(f.adapter, f.request, f.config, f.identity)).toThrow("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
+    const response=f.adapter.parseResponse({content:[{type:"text",text:"visible"},{type:"document",source:{type:"url",url:"https://synthetic.invalid/doc"}}]});
+    const origin=nativeFixture(f.adapter,f.config,response);
+    f.request.messages.push(origin.message);
+    const foreign=prepareModelCall(f.adapter,f.request,f.config,f.identity);
+    expect(foreign.serializedBody).not.toContain("https://synthetic.invalid/doc");
+    expect(foreign.serializedBody).toContain("visible");
+    expect(() => prepareModelCall(f.adapter, f.request, f.config, f.identity,origin.options)).toThrow("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
     Object.defineProperty(f.request, "model", { get: getter });
     expect(() => prepareModelCall(f.adapter, f.request, f.config, f.identity)).toThrow("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
     expect(getter).not.toHaveBeenCalled();
@@ -524,15 +530,20 @@ describe("prepared tool and reasoning fidelity", () => {
       { type: "thinking", thinking: "需要检索", signature: "synthetic-envelope" },
       { type: "tool_use", id: "call-1", name: "lookup", input: { query: "中文" } },
     ];
-    f.request.messages.push({ role: "assistant", rawAssistant: raw, toolCalls: [{ id: "call-1", name: "lookup", arguments: '{"query":"中文"}' }] },
+    const response=f.adapter.parseResponse(transport==="responses"?{status:"completed",output:raw}:{stop_reason:"tool_use",content:raw});
+    const origin=nativeFixture(f.adapter,f.config,response);
+    f.request.messages.push(origin.message,
       { role: "tool", toolCallId: "call-1", content: "查到了" }, { role: "user", content: "继续" });
     let actual: string | undefined;
     vi.stubGlobal("fetch", vi.fn(async (source: RequestInfo | URL, init?: RequestInit) => {
       actual = await new Request(source, init).text(); return sse(transport);
     }));
-    const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
+    const foreign=prepareModelCall(f.adapter,f.request,f.config,f.identity);
+    expect(foreign.serializedBody).not.toContain("synthetic-envelope");
+    build.mockClear();
+    const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity,origin.options);
     expect(prepared.serializedBody).toContain("synthetic-envelope");
-    raw.length = 0;
+    (origin.message.rawAssistant as unknown[]).length = 0;
     await dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 1000 });
     expect(actual).toBe(prepared.serializedBody); expect(build).toHaveBeenCalledTimes(1);
   });
