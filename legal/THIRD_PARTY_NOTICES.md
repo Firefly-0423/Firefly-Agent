@@ -1,5 +1,9 @@
 # Third-party notices
 
+## xterm.js terminal renderer
+
+Firefly uses the unmodified npm package [`@xterm/xterm` 5.5.0](https://www.npmjs.com/package/@xterm/xterm/v/5.5.0) from [xterm.js](https://github.com/xtermjs/xterm.js) (MIT) for the manual terminal renderer. The Windows package includes the original upstream license at `licenses/Xterm-LICENSE`. The dependency adds no runtime packages or installation scripts. It renders terminal text only; it is not a process launcher, shell, or security boundary.
+
 ## node-forge signature regression inputs
 
 `node-forge` is a Digital Bazaar dependency under its BSD/GPL dual license;

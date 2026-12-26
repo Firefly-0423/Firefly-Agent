@@ -53,6 +53,8 @@ extraFiles:
     to: legal/disclaimer.en.md
   - from: node_modules/katex/LICENSE
     to: licenses/KaTeX-LICENSE
+  - from: node_modules/@xterm/xterm/LICENSE
+    to: licenses/Xterm-LICENSE
   - from: node_modules/@fontsource-variable/noto-sans-sc/LICENSE
     to: licenses/NotoSansSC-OFL.txt
   - from: node_modules/@fontsource-variable/jetbrains-mono/LICENSE
@@ -72,6 +74,10 @@ extraResources:
     to: bin/firefly-workspace.exe
   - from: native/target/release/firefly-cua-supervisor.exe
     to: bin/firefly-cua-supervisor.exe
+  - from: native/target/release/firefly-user-terminal.exe
+    to: bin/firefly-user-terminal.exe
+  - from: native/target/release/firefly-user-terminal-manifest.json
+    to: bin/firefly-user-terminal-manifest.json
   - from: native/.cache/mxc/stage/firefly-command-host.exe
     to: bin/command-sandbox/firefly-command-host.exe
   - from: native/.cache/mxc/stage/mxc_ffi.dll
