@@ -28,7 +28,7 @@ const response = {
   text: "visible answer",
   thinking: "private reasoning",
   toolCalls: [{ id: "call-1" }],
-  usage: { input_tokens: 3 },
+  usage: { input: 3, output: 1 },
   raw: { id: "msg-1" },
 };
 
@@ -90,7 +90,7 @@ describe("dumpRequest policy and failure handling", () => {
     expect(fsMock.writeFile).not.toHaveBeenCalled();
   });
 
-  it("writes a structured request payload under the day folder when enabled", async () => {
+  it("writes request metadata without raw endpoint or prompt under the day folder when enabled", async () => {
     process.env.FIREFLY_PROMPT_DUMP = "1";
     const { dumpRequest } = await loadModule();
 
@@ -105,8 +105,10 @@ describe("dumpRequest policy and failure handling", () => {
       traceId,
       phase: "request",
       transport: "openai",
-      endpoint: request.endpoint,
-      body: request.body,
+      endpointClass: "remote",
+      model: "demo",
+      messageCount: 1,
+      toolCount: 0,
     });
     expect(typeof JSON.parse(data).ts).toBe("string");
   });
@@ -190,7 +192,7 @@ describe("dumpResponse payloads and guards", () => {
     expect(fsMock.writeFile).not.toHaveBeenCalled();
   });
 
-  it("writes the extracted and raw response payload when enabled", async () => {
+  it("writes only response status and usage metadata when enabled", async () => {
     process.env.FIREFLY_PROMPT_DUMP = "1";
     const { dumpResponse } = await loadModule();
 
@@ -205,15 +207,12 @@ describe("dumpResponse payloads and guards", () => {
       phase: "response",
       transport: "anthropic",
       ok: true,
-      text: "visible answer",
-      thinking: "private reasoning",
-      toolCalls: [{ id: "call-1" }],
-      usage: { input_tokens: 3 },
-      raw: { id: "msg-1" },
+      toolCallCount: 1,
+      usage: { input: 3, output: 1 },
     });
   });
 
-  it("includes error details for failed responses", async () => {
+  it("records a failed response without untrusted error text or raw payload", async () => {
     process.env.FIREFLY_PROMPT_DUMP = "1";
     const { dumpResponse } = await loadModule();
 
@@ -223,9 +222,10 @@ describe("dumpResponse payloads and guards", () => {
     expect(JSON.parse(data)).toMatchObject({
       traceId: "trace-2",
       ok: false,
-      raw: null,
-      error: "rate limited",
+      toolCallCount: 0,
     });
+    expect(data).not.toContain("rate limited");
+    expect(JSON.parse(data)).not.toHaveProperty("raw");
   });
 
   it("stops when the folder cannot be created or a temporary conversation exists", async () => {

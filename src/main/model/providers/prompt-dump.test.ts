@@ -63,3 +63,24 @@ describe("prompt dump and temporary chats", () => {
     expect(dumpRequest(request)).toMatch(/_openai_/);
   });
 });
+it("keeps actual opt-in dump files metadata-only for every transport and never mutates protocol objects", async()=>{
+  const {dumpRequest,dumpResponse}=await loadDump();
+  const requestBody={model:"fixture-model",messages:[{role:"assistant",reasoning_content:"PRIVATE_DUMP_THINK",content:[{type:"redacted_thinking",data:"PRIVATE_DUMP_REDACTED"},{type:"thinking",thinking:"PRIVATE_DUMP_NATIVE",signature:"PRIVATE_DUMP_SIGNATURE"}]}],input:[{type:"reasoning",encrypted_content:"PRIVATE_DUMP_ENCRYPTED"}],contents:[{parts:[{thought:true,text:"PRIVATE_DUMP_GOOGLE"}]}],tools:[{name:"fixture-read"}]};
+  const raw={choices:[{message:{reasoning_content:"PRIVATE_DUMP_RAW"}}]};
+  const before=structuredClone({requestBody,raw});
+  for(const transport of ["openai","anthropic","responses","google-genai","ollama-native"] as const){
+    const id=dumpRequest({transport,endpoint:"https://PRIVATE_DUMP_USER:PRIVATE_DUMP_PASSWORD@private.invalid/v1?token=PRIVATE_DUMP_QUERY",body:requestBody});
+    dumpResponse(id,{transport,ok:true,text:"PRIVATE_DUMP_VISIBLE",thinking:"PRIVATE_DUMP_REASON",toolCalls:[{name:"fixture-read",arguments:"PRIVATE_DUMP_ARGS"}],usage:{input:5,output:2},raw});
+  }
+  await settle();
+  const root=path.join(home,".firefly","prompt-dumps");
+  expect(dumped()).toHaveLength(10);
+  for(const f of dumped()){
+    const text=fs.readFileSync(path.join(root,String(f)),"utf8");
+    const entry=JSON.parse(text);
+    expect(text).not.toContain("PRIVATE_DUMP_");
+    if(entry.phase==="request")expect(entry).toMatchObject({endpointClass:"remote",model:"fixture-model",messageCount:1,toolCount:1});
+    else expect(entry).toMatchObject({ok:true,toolCallCount:1,usage:{input:5,output:2}});
+  }
+  expect({requestBody,raw}).toEqual(before);
+});

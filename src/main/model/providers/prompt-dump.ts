@@ -60,6 +60,24 @@ function queueDump(directory: string, filename: string, data: unknown): void {
     console.warn(`[prompt-dump] queue failed: ${destination}`, (failure as Error).message);
   }
 }
+function endpointClass(endpoint: string): "loopback" | "remote" | "unknown" {
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "unknown";
+    return ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname) ? "loopback" : "remote";
+  } catch { return "unknown"; }
+}
+function usageMetadata(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== "object") return;
+  const result: Record<string, number> = {};
+  const source = value as Record<string, unknown>;
+  for (const key of ["input", "output", "cachedInput", "cacheCreation"]) {
+    const count = source[key];
+    if (typeof count === "number" && Number.isFinite(count) && count >= 0) result[key] = count;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 export function dumpRequest(meta: DumpRequestMeta, persistDiagnostics = true): string | null {
   if (!persistDiagnostics) return null;
   const identity = `${timePart()}_${meta.transport}_${nextPart()}`;
@@ -68,7 +86,12 @@ export function dumpRequest(meta: DumpRequestMeta, persistDiagnostics = true): s
   if (ensureDirectory(directory)) {
     queueDump(directory, `${identity}_req.json`, {
       traceId: identity, ts: new Date().toISOString(), phase: "request",
-      transport: meta.transport, endpoint: meta.endpoint, body: meta.body,
+      transport: meta.transport, endpointClass: endpointClass(meta.endpoint),
+      ...(typeof meta.body.model === "string" ? { model: meta.body.model } : {}),
+      messageCount: Array.isArray(meta.body.messages) ? meta.body.messages.length
+        : Array.isArray(meta.body.input) ? meta.body.input.length
+        : Array.isArray(meta.body.contents) ? meta.body.contents.length : 0,
+      toolCount: Array.isArray(meta.body.tools) ? meta.body.tools.length : 0,
     });
   }
   return identity;
@@ -79,7 +102,7 @@ export function dumpResponse(traceId: string | null, meta: DumpResponseMeta): vo
   if (!ensureDirectory(directory)) return;
   queueDump(directory, `${traceId}_res.json`, {
     traceId, ts: new Date().toISOString(), phase: "response", transport: meta.transport,
-    ok: meta.ok, text: meta.text, thinking: meta.thinking, toolCalls: meta.toolCalls,
-    usage: meta.usage, raw: meta.raw, error: meta.error,
+    ok: meta.ok, toolCallCount: Array.isArray(meta.toolCalls) ? meta.toolCalls.length : 0,
+    usage: usageMetadata(meta.usage),
   });
 }
