@@ -29,12 +29,15 @@ function fixture() {
   const invalid = new AbortController();
   const gone = new AbortController();
   let current = true;
+  let directoryCurrent = true;
+  const startupDirectoryCurrent=vi.fn(()=>directoryCurrent);
   let occupied = false;
   const released = vi.fn(() => { occupied = false; });
   const emitChanged = vi.fn((_sender: TerminalRequester, _event: TerminalChanged) => {});
   const access: TerminalAccess = {
     sessionId, root: "D:\\authorized-project", signal: invalid.signal, documentGone: gone.signal,
     current: () => current && !invalid.signal.aborted && !gone.signal.aborted,
+    startupDirectoryCurrent,
   };
   let callbacks: TerminalTransportOptions | undefined;
   const written: Buffer[] = [];
@@ -59,7 +62,8 @@ function fixture() {
   };
   const owner = createTerminalOwner(deps);
   return {
-    owner, requester, stranger, access, deps, transport, written, confirmUser, createTransport, tryAcquireExclusive, emitChanged, released,
+    owner, requester, stranger, access, deps, transport, written, confirmUser, createTransport, tryAcquireExclusive, emitChanged, released,startupDirectoryCurrent,
+    setDirectoryCurrent: (next:boolean)=>{directoryCurrent=next;},
     invalidate: () => invalid.abort(), documentGone: () => gone.abort(), setCurrent: (next: boolean) => { current = next; },
     occupy: () => { occupied = true; },
     output(data: Uint8Array) { if (!callbacks) throw new Error("transport not attached"); callbacks.onData(data); },
@@ -98,7 +102,7 @@ describe("manual user terminal owner", () => {
     expect(f.released).toHaveBeenCalledTimes(1);
   });
 
-  it("reserves exclusively before the modal and retires forever when permission changes during consent", async () => {
+  it("reserves exclusively before the modal and retires forever when the host scope changes during consent", async () => {
     const f = fixture();
     const consent = deferred<boolean>();
     f.confirmUser.mockImplementationOnce(() => consent.promise);
@@ -406,5 +410,95 @@ describe("opaque open-attempt correlation", () => {
     expect(await f.owner.open(f.requester,{...openArgs,openRequestToken:another})).toMatchObject({ok:false});
     expect(await f.owner.open(f.requester,{...openArgs,openRequestToken:"d3d9a773-0705-475a-92ab-000000000000"})).toMatchObject({ok:false});
     expect(f.confirmUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("manual terminal startup-only original directory proof with real confirmation port preserved",()=>{
+  it("rejects an invalid initial directory before native consent or helper creation",async()=>{
+    const f=fixture();f.setDirectoryCurrent(false);
+    expect(await f.owner.open(f.requester,openArgs)).toEqual({ok:false,code:"unauthorized"});
+    expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(1);
+    expect(f.confirmUser).not.toHaveBeenCalled();
+    expect(f.createTransport).not.toHaveBeenCalled();
+    expect(f.released).toHaveBeenCalledTimes(1);
+  });
+  it("rechecks the directory after actual confirmation and before any helper prepare",async()=>{
+    const f=fixture(),consent=deferred<boolean>();
+    f.confirmUser.mockImplementationOnce(()=>consent.promise);
+    const opening=f.owner.open(f.requester,openArgs);await microtasks();
+    expect(f.confirmUser).toHaveBeenCalledTimes(1);
+    expect(f.createTransport).not.toHaveBeenCalled();
+    f.setDirectoryCurrent(false);
+    consent.resolve(true);
+    expect(await opening).toEqual({ok:false,code:"unauthorized"});
+    expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(2);
+    expect(f.createTransport).not.toHaveBeenCalled();
+    expect(f.released).toHaveBeenCalledTimes(1);
+  });
+  it("rejects replaced original directory after prepare and before the sole shell commit, waits for independent reap",async()=>{
+    const f=fixture(),prepared=deferred<boolean>(),reaped=deferred<{settled:boolean;exitCode:number|null}>();
+    f.transport.prepare.mockImplementationOnce(()=>prepared.promise);
+    f.transport.stop.mockImplementationOnce(()=>reaped.promise);
+    const opening=f.owner.open(f.requester,openArgs);await microtasks();
+    expect(f.transport.prepare).toHaveBeenCalledTimes(1);
+    f.setDirectoryCurrent(false);prepared.resolve(true);
+    expect(await opening).toEqual({ok:false,code:"unauthorized"});
+    expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(3);
+    expect(f.transport.start).not.toHaveBeenCalled();
+    expect(f.transport.stop).toHaveBeenCalledTimes(1);
+    expect(f.released).not.toHaveBeenCalled();
+    reaped.resolve({settled:true,exitCode:null});await microtasks();
+    expect(f.released).toHaveBeenCalledTimes(1);
+  });
+  it("after native start, a replaced directory prevents running publication or any buffered output delivery",async()=>{
+    const f=fixture(),started=deferred<boolean>(),reaped=deferred<{settled:boolean;exitCode:number|null}>();
+    f.transport.start.mockImplementationOnce(()=>started.promise);
+    f.transport.stop.mockImplementationOnce(()=>reaped.promise);
+    const opening=f.owner.open(f.requester,openArgs);await microtasks();
+    expect(f.transport.start).toHaveBeenCalledTimes(1);
+    const terminalId=f.emitChanged.mock.calls.find(([,event])=>event.phase==="starting")![1].terminalId;
+    f.output(Buffer.from("buffered-before-publication"));
+    f.setDirectoryCurrent(false);started.resolve(true);
+    expect(await opening).toEqual({ok:false,code:"unauthorized"});
+    expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(4);
+    expect(f.emitChanged.mock.calls.some(([,event])=>event.phase==="running")).toBe(false);
+    expect(f.owner.read(f.requester,{terminalId,afterSeq:0})).toEqual({ok:false,code:"closed"});
+    expect(f.transport.stop).toHaveBeenCalledTimes(1);expect(f.released).not.toHaveBeenCalled();
+    reaped.resolve({settled:true,exitCode:null});await microtasks();
+    expect(f.released).toHaveBeenCalledTimes(1);
+  });
+  it("four startup proofs, no directory probes on running read/write/resize/data, and observed logical revoke immediately stops",async()=>{
+    const f=fixture(),state=await f.open();
+    expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(4);
+    expect(f.confirmUser).toHaveBeenCalledTimes(1);
+    f.setDirectoryCurrent(false); // Simulate an unobserved outside directory replacement.
+    for(let i=0;i<8;i++) {
+      f.output(Buffer.from("valid"));
+      expect(valueOf(f.owner.read(f.requester,{terminalId:state.terminalId,afterSeq:i})).chunks).toHaveLength(1);
+      expect(f.owner.write(f.requester,{terminalId:state.terminalId,dataBase64:"YQ=="}).ok).toBe(true);
+      expect(f.owner.resize(f.requester,{terminalId:state.terminalId,cols:90,rows:25}).ok).toBe(true);
+    }
+    expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(4);
+    expect(f.transport.stop).not.toHaveBeenCalled();
+    f.setCurrent(false);
+    f.output(Buffer.from("must-not-be-observed"));
+    expect(f.transport.stop).toHaveBeenCalledTimes(1); // No next read needed to observe logical loss.
+    f.setCurrent(true);
+    expect(f.owner.read(f.requester,{terminalId:state.terminalId,afterSeq:0})).toEqual({ok:false,code:"closed"});
+    expect(f.owner.write(f.requester,{terminalId:state.terminalId,dataBase64:"YQ=="})).toEqual({ok:false,code:"closed"});
+    expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(4);
+    await microtasks();expect(f.released).not.toHaveBeenCalled(); // Old screen still visible.
+    f.documentGone();await microtasks();expect(f.released).toHaveBeenCalledTimes(1);
+  });
+  it("confirmation rejection or error never prepares a helper or consumes further directory checks",async()=>{
+    for(const deny of [true,false]) {
+      const f=fixture();
+      if(deny)f.confirmUser.mockResolvedValueOnce(false);else f.confirmUser.mockRejectedValueOnce(Error("fixture confirmation failure"));
+      expect((await f.owner.open(f.requester,openArgs)).ok).toBe(false);
+      expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(1);
+      expect(f.confirmUser).toHaveBeenCalledTimes(1);
+      expect(f.createTransport).not.toHaveBeenCalled();
+      expect(f.released).toHaveBeenCalledTimes(1);
+    }
   });
 });

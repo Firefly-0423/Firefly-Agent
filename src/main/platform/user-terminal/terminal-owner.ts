@@ -13,12 +13,14 @@ export interface TerminalRequester { readonly document: object }
 export interface TerminalAccess {
   readonly sessionId: string;
   readonly root: string;
-  /** Synchronous, sticky loss of permission, foreground, binding, account or mode. */
+  /** Synchronous, sticky loss of document, foreground, binding, account or mode. */
   readonly signal: AbortSignal;
   /** Only when the originating document can no longer display its old output. */
   readonly documentGone: AbortSignal;
-  /** Re-evaluate the original live authority, including the current directory. */
+  /** Re-evaluate the original logical lease without probing the filesystem. */
   current(): boolean;
+  /** Main-only physical directory proof, called only at startup boundaries. */
+  startupDirectoryCurrent(): boolean;
 }
 export interface TerminalTransportOptions {
   readonly root: string;
@@ -129,6 +131,12 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
     active === e && !disposed && !e.retired && capturedCurrent(e.access)
     && active === e && !e.retired && !disposed;
 
+  function startupCurrent(e: Entry): boolean {
+    if (!live(e)) return false;
+    try { return e.access.startupDirectoryCurrent() === true && live(e); }
+    catch { return false; }
+  }
+
   function emit(e: Entry): void {
     if (e.notifyTimer) { clearTimeout(e.notifyTimer); e.notifyTimer = undefined; }
     if (active !== e || e.access.documentGone.aborted) return;
@@ -224,9 +232,9 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
 
   function receive(e: Entry, bytes: Uint8Array): void {
     if (active !== e || e.retired) return;
-    if (disposed || e.access.signal.aborted || e.access.documentGone.aborted) { retireIfGone(e); return; }
-    // Native output is private until read(). Expensive authority checks belong
-    // at the bounded read/disclosure boundary, not each output fragment.
+    if (!live(e)) { retireIfGone(e); return; }
+    // Native output remains private until read(). Running I/O observes only
+    // the original logical lease; physical directory proofs belong to startup.
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > TERMINAL_LIMITS.chunkBytes
       || e.lastSeq >= Number.MAX_SAFE_INTEGER || !e.startRequested) {
       // Out-of-contract native frames are not forwarded or treated as legitimate output.
@@ -303,13 +311,14 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
     }
     try {
       if (!openingCurrent()) return refuse("closed");
-      if (!live(e)) return refuse("unauthorized");
+      if (!startupCurrent(e)) return refuse("unauthorized");
       emit(e);
       // emitChanged and other injected trusted callbacks are still stage boundaries.
       if (!live(e)) return refuse("unauthorized");
       const consent = await deps.confirmUser(e.requester, access, e.controller.signal);
       if (!live(e)) return refuse("unauthorized");
       if (consent !== true) return refuse("permission_required");
+      if (!startupCurrent(e)) return refuse("unauthorized");
 
       e.transport = deps.createTransport({
         root: access.root, cols: parsed.cols, rows: parsed.rows, signal: e.controller.signal,
@@ -322,11 +331,13 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
       const prepared = await e.transport.prepare();
       if (!live(e)) return refuse("unauthorized");
       if (prepared !== true) return refuse("unavailable");
+      if (!startupCurrent(e)) return refuse("unauthorized");
 
       e.startRequested = true;
       const started = await e.transport.start();
       if (!live(e)) return refuse("unauthorized");
       if (started !== true) return refuse("unavailable");
+      if (!startupCurrent(e)) return refuse("unauthorized");
       e.phase = "running";
       emit(e);
       if (!live(e)) return refuse("unauthorized");

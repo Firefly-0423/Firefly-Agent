@@ -256,10 +256,8 @@ export function createInspectorTerminalAuthority(options: Options) {
         try { if (capturedWorkspace.directoryCurrent() && logicalCurrent()) return true; } catch { /* Fail closed. */ }
         invalidate.abort();return false;
       }
-      if (!startupDirectoryCurrent()) return null;
-      // Interim: retain the old physical gate until the owner gains explicit
-      // startup-only checks in the next independently tested commit.
-      return Object.freeze({sessionId,root,signal,documentGone:document.gone.signal,current:startupDirectoryCurrent,startupDirectoryCurrent});
+      if (!logicalCurrent()) return null;
+      return Object.freeze({sessionId,root,signal,documentGone:document.gone.signal,current:logicalCurrent,startupDirectoryCurrent});
     } catch { return null; }
   }
 

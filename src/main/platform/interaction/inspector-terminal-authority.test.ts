@@ -345,3 +345,20 @@ it("terminal-only requester refuses foreign, subframe, stale page and wrong entr
   expect(live.authority.captureTerminalRequester(live.contents.requester(),"real-page")).toBeNull();
   live.authority.dispose();
 });
+
+it("manual scope has distinct startup directory verifier and runtime logical lease; observed startup loss sticks but plain I/O does not probe",()=>{
+  const f=fixture();
+  const request=f.authority.captureTerminalRequester(f.contents.requester(),"real-page")!;
+  const access=f.authority.captureAccess(request,"parent")!;
+  expect(f.startupDirectoryCurrent).not.toHaveBeenCalled();
+  f.setDirectoryCurrent(false);
+  for(let i=0;i<100;i++)expect(access.current()).toBe(true);
+  expect(f.startupDirectoryCurrent).not.toHaveBeenCalled();
+  expect(access.startupDirectoryCurrent()).toBe(false);
+  expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(1);
+  expect(access.signal.aborted).toBe(true);
+  f.setDirectoryCurrent(true);
+  expect(access.current()).toBe(false);expect(access.startupDirectoryCurrent()).toBe(false);
+  expect(f.startupDirectoryCurrent).toHaveBeenCalledTimes(1);
+  f.authority.dispose();
+});
