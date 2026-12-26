@@ -740,6 +740,37 @@ async function adjustment(f: Awaited<ReturnType<typeof fixture>>, options: { ses
  },{appendUser:async ({turnId,text})=>{await f.store.append(sessionId,{id:`user:v1:${turnId}:r1`,kind:'user',turnId,revision:1,at:1001,payload:{text}});return {text}}});
  return {poller,queue,recover(){failure=undefined},get commits(){return commits},history:()=>f.sessions.get(sessionId).messages.filter((message:any)=>message.id==='adjust-user')};
 }
+it("H1-3B: replays the exact DeepSeek native field on the counted same-profile tool continuation", async () => {
+  const f = await fixture("code", { reopenedSqlite: true });
+  const ds = (await import("../../model/providers/capabilities")).PROVIDER_CAPABILITIES.find(cap => cap.id === "deepseek")!;
+  const target = { provider: ds.displayName, model: ds.defaultModel, baseUrl: ds.baseUrl, reasoning: { mode: "on" as const } };
+  Object.assign(f.config, target); Object.assign(f.settings, target); Object.assign(f.settings.modelProfiles![0], target);
+  await f.user("session-a", "Read the synthetic calendar", "continuity-user");
+  const admission = f.memory.authorizeRun(f.event, "session-a"), input = f.input("session-a", "continuity-run");
+  const run = await f.memory.openRun(input), sink = run.bindSink(input.transcriptSink!);
+  const request = () => {
+    const base = f.call();
+    return { ...base, request: { ...base.request, tools: [{ name: "lookup", description: "Synthetic calendar", parameters: { type: "object" } }] } };
+  };
+  try {
+    f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Looking.", reasoning_content: "fixture-native-only",
+      thinking: "fixture-generic-only", tool_calls: [{ id: "calendar-fixture", type: "function", function: { name: "lookup", arguments: "{}" } }] }, finish_reason: "tool_calls" }] }));
+    const reply = await run.call(request());
+    const assistantEntryId = await sink.appendAssistant({ roundId: "round-1", message: reply.assistantMessage });
+    await sink.appendToolResult({ assistantEntryId, roundId: "round-1", outcome: "success",
+      message: { role: "tool", toolCallId: "calendar-fixture", name: "lookup", content: "Tuesday" } });
+    f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Tuesday is free.", reasoning_content: "fixture-final" }, finish_reason: "stop" }] }));
+    await run.call(request());
+    expect(f.sent).toHaveLength(2);
+    const body = JSON.parse(f.sent[1]);
+    expect(body.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: "assistant", reasoning_content: "fixture-native-only", tool_calls: [expect.objectContaining({ id: "calendar-fixture" })] }),
+      expect.objectContaining({ role: "tool", tool_call_id: "calendar-fixture", content: "Tuesday" }),
+    ]));
+    expect(f.sent[1]).not.toContain("fixture-generic-only");
+  } finally { await run.close(); admission.release(); }
+});
+
 async function completeToolRound(f: Awaited<ReturnType<typeof fixture>>,run: Awaited<ReturnType<typeof f.memory.openRun>>,input:FireflyRunOptions){
  const sink=run.bindSink(input.transcriptSink!);await run.call(f.call());
  const assistantEntryId=await sink.appendAssistant({roundId:'r1',message:{role:'assistant',content:'checking',toolCalls:[{id:'tool-one',name:'lookup',arguments:'{}'}]}});
