@@ -3,16 +3,32 @@ import { IPC } from "../../../shared/ipc-channels";
 import type { IpcScope } from "../ipc/ipc-scope";
 
 type Generation = Readonly<{id:string}>;
-let current:{owner:object;generation:Generation}|undefined;
+type PermissionObservation = {owner:object;generation:Generation};
+let current:PermissionObservation|undefined;
+const observers = new Set<(next: Generation|undefined)=>void>();
+
+function publish(next: PermissionObservation|undefined):void {
+  const previous = current?.generation;
+  current = next;
+  const generation = current?.generation;
+  if (previous === generation) return;
+  for (const observer of [...observers]) {
+    try { observer(generation); } catch {/* A revocation observer cannot block the actual setter. */}
+  }
+}
+export function onPermissionGenerationChange(observer:(next:Generation|undefined)=>void):()=>void {
+  observers.add(observer);
+  return ()=>{observers.delete(observer);};
+}
 const knownLevel = (v:unknown):v is string => v==="full" || v==="per-action" || v==="read-only";
 export const readPermissionGeneration = ():Generation|undefined => current?.generation;
 
 /** Observe the existing, synchronous Main setter. Never interpret requested arguments as permission. */
 export function observePermissionRegistration(scope:IpcScope, readLevel:()=>unknown):IpcScope {
   const owner={};
-  function forget(){if(current?.owner===owner)current=undefined}
+  function forget(){if(current?.owner===owner)publish(undefined)}
   function capture(){try {return readLevel()}catch {return undefined}}
-  function rotate(){try {current={owner,generation:Object.freeze({id:randomUUID()})}}catch{forget()}}
+  function rotate(){try {publish({owner,generation:Object.freeze({id:randomUUID()})})}catch{forget()}}
   return {
     on:(channel,listener)=>scope.on(channel,listener),
     dispose(){try {scope.dispose()}finally{forget()}},
@@ -32,7 +48,7 @@ export function observePermissionRegistration(scope:IpcScope, readLevel:()=>unkn
         }
         return result;
       });
-      if(knownLevel(capture()))rotate();else {current=undefined}
+      if(knownLevel(capture()))rotate();else publish(undefined)
     },
   };
 }
