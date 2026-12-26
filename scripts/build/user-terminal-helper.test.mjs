@@ -3,8 +3,8 @@ import test from "node:test";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, writeFile, link, symlink, rm, realpath } from "node:fs/promises";
-import { existsSync, writeFileSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, writeFile, link, symlink, rm, realpath, lstat } from "node:fs/promises";
+import { existsSync, writeFileSync, mkdirSync, linkSync, symlinkSync, renameSync } from "node:fs";
 import YAML from "yaml";
 import { syntheticHistoryHelper } from "../verify/history-helpers-fixture.mjs";
 
@@ -27,7 +27,20 @@ async function fixture(t) {
 }
 
 const options = (f, run) => ({ repoRoot: f.root, platform: "win32", arch: "x64", run });
-const emit = f => () => { writeFileSync(f.binary, syntheticHistoryHelper()); return { status: 0 }; };
+const cargoBinary = options => path.join(options.env.CARGO_TARGET_DIR, "release", binaryName);
+function emitCargo(options, bytes = syntheticHistoryHelper()) {
+  const source = cargoBinary(options);
+  mkdirSync(path.dirname(source), { recursive: true });
+  writeFileSync(source, bytes);
+  return source;
+}
+function addCargoDepsAlias(source) {
+  const alias = path.join(path.dirname(source), "deps", "firefly_user_terminal.exe");
+  mkdirSync(path.dirname(alias), { recursive: true });
+  linkSync(source, alias);
+  return alias;
+}
+const emit = () => (_cmd, _args, options) => { emitCargo(options); return { status: 0 }; };
 
 test("manual terminal build removes old artifacts, calls exact locked offline Cargo and proves new x64 PE bytes", async t => {
   const { buildUserTerminalHelper, verifyUserTerminalHelper } = await import(modulePath);
@@ -37,16 +50,76 @@ test("manual terminal build removes old artifacts, calls exact locked offline Ca
   const result = await buildUserTerminalHelper(options(f, (cmd, args, opts) => {
     actual = { cmd, args, opts };
     assert.equal(existsSync(f.binary), false); assert.equal(existsSync(f.manifest), false);
-    writeFileSync(f.binary, bytes); return { status: 0 };
+    emitCargo(opts, bytes); return { status: 0 };
   }));
   assert.equal(actual.cmd, "cargo");
   assert.deepEqual(actual.args, ["build", "--release", "--locked", "--offline", "--manifest-path", "native/Cargo.toml", "--features", "user-terminal", "--bin", "firefly-user-terminal"]);
   assert.equal(actual.opts.cwd, f.root); assert.equal(actual.opts.shell, false);
-  assert.equal(actual.opts.env.CARGO_TARGET_DIR, path.join(f.root, "native", "target"));
+  assert.equal(path.dirname(actual.opts.env.CARGO_TARGET_DIR), path.join(f.root, "native", "target"));
+  assert.match(path.basename(actual.opts.env.CARGO_TARGET_DIR), /^user-terminal-cargo-[a-zA-Z0-9]+$/);
   const expected = { schemaVersion: 1, binaryName, platform: "win32", arch: "x64", size: bytes.length, sha256: sha(bytes) };
   assert.deepEqual(JSON.parse(await readFile(f.manifest, "utf8")), expected);
   assert.deepEqual(result, { helperPath: f.binary, manifestPath: f.manifest, ...expected });
   assert.deepEqual(await verifyUserTerminalHelper(f.release), result);
+});
+
+test("Cargo hardlink output is copied to a distinct single-link final executable before the manifest", async t => {
+  const { buildUserTerminalHelper, verifyUserTerminalHelper } = await import(modulePath);
+  const f = await fixture(t);
+  const bytes = syntheticHistoryHelper(); let source, alias;
+  const result = await buildUserTerminalHelper(options(f, (_cmd, _args, opts) => {
+    source = emitCargo(opts, bytes); alias = addCargoDepsAlias(source);
+    assert.equal(existsSync(f.manifest), false);
+    return { status: 0 };
+  }));
+  const compiler = await lstat(source, { bigint: true }), deps = await lstat(alias, { bigint: true });
+  const final = await lstat(f.binary, { bigint: true });
+  assert.equal(compiler.nlink, 2n); assert.equal(deps.nlink, 2n);
+  assert.equal(compiler.dev, deps.dev); assert.equal(compiler.ino, deps.ino);
+  assert.equal(final.nlink, 1n); assert.ok(final.isFile() && !final.isSymbolicLink());
+  assert.ok(final.dev !== compiler.dev || final.ino !== compiler.ino, "publication must not be a hard link");
+  assert.deepEqual(await readFile(f.binary), bytes);
+  assert.deepEqual(await readFile(source), bytes);
+  assert.equal(result.sha256, sha(bytes));
+  assert.deepEqual(await verifyUserTerminalHelper(f.release), result);
+});
+
+test("Cargo staging rejects extra hardlinks, the wrong deps alias, and a replaced directory without a manifest", async t => {
+  const { buildUserTerminalHelper } = await import(modulePath);
+  const f = await fixture(t);
+  for (const layout of ["three-links", "false-alias", "directory-replaced"]) {
+    await assert.rejects(buildUserTerminalHelper(options(f, (_cmd, _args, opts) => {
+      const source = emitCargo(opts);
+      if (layout === "three-links") {
+        addCargoDepsAlias(source); linkSync(source, path.join(path.dirname(source), "unexpected-third.exe"));
+      } else if (layout === "false-alias") {
+        linkSync(source, path.join(path.dirname(source), "unexpected-second.exe"));
+        const deps = path.join(path.dirname(source), "deps");
+        mkdirSync(deps); writeFileSync(path.join(deps, "firefly_user_terminal.exe"), syntheticHistoryHelper());
+      } else {
+        const moved = path.join(opts.env.CARGO_TARGET_DIR, "saved-original-release");
+        // A known fixture-local directory is replaced by a junction/symlink after the compiler emits it.
+        renameSync(path.dirname(source), moved);
+        symlinkSync(moved, path.dirname(source), process.platform === "win32" ? "junction" : "dir");
+      }
+      return { status: 0 };
+    })), /link|canonical|identity|directory/i, layout);
+    assert.equal(existsSync(f.manifest), false, layout);
+    assert.equal(existsSync(f.binary), false, layout);
+  }
+});
+
+test("exclusive publication does not overwrite a competing final file or produce a manifest", async t => {
+  const { buildUserTerminalHelper } = await import(modulePath);
+  const f = await fixture(t);
+  const competing = Buffer.from("untrusted competing output");
+  await assert.rejects(buildUserTerminalHelper(options(f, (_cmd, _args, opts) => {
+    const source = emitCargo(opts); addCargoDepsAlias(source);
+    writeFileSync(f.binary, competing, { flag: "wx" });
+    return { status: 0 };
+  })), /EEXIST|already exists/i);
+  assert.deepEqual(await readFile(f.binary), competing);
+  assert.equal(existsSync(f.manifest), false);
 });
 
 test("Cargo nonzero, launch failure and success without an emitted binary cannot retain a previous manifest", async t => {
@@ -64,7 +137,7 @@ test("wrong architecture and invalid executable bytes fail before manifest publi
   const f = await fixture(t);
   const arm = syntheticHistoryHelper(); arm.writeUInt16LE(0xaa64, 132);
   for (const bytes of [syntheticHistoryHelper({ pe32: true }), arm, Buffer.from("not a PE")]) {
-    await assert.rejects(buildUserTerminalHelper(options(f, () => { writeFileSync(f.binary, bytes); return { status: 0 }; })), /(?:x64|PE|executable)/i);
+    await assert.rejects(buildUserTerminalHelper(options(f, (_cmd, _args, opts) => { emitCargo(opts, bytes); return { status: 0 }; })), /(?:x64|PE|executable)/i);
     assert.equal(existsSync(f.manifest), false);
   }
   for (const [platform, arch] of [["linux", "x64"], ["win32", "arm64"]]) {
@@ -75,7 +148,7 @@ test("wrong architecture and invalid executable bytes fail before manifest publi
 test("post-package verification rejects changed bytes, noncanonical manifest and mismatched sizes", async t => {
   const { buildUserTerminalHelper, verifyUserTerminalHelper } = await import(modulePath);
   const f = await fixture(t);
-  await buildUserTerminalHelper(options(f, emit(f)));
+  await buildUserTerminalHelper(options(f, emit()));
   const original = JSON.parse(await readFile(f.manifest, "utf8"));
   const changed = syntheticHistoryHelper(); changed[500] = 1;
   await writeFile(f.binary, changed);
@@ -90,7 +163,7 @@ test("post-package verification rejects changed bytes, noncanonical manifest and
 test("Windows hard-link and reparse directory aliases do not qualify as a trusted helper", async t => {
   const { buildUserTerminalHelper, verifyUserTerminalHelper } = await import(modulePath);
   const f = await fixture(t);
-  await buildUserTerminalHelper(options(f, emit(f)));
+  await buildUserTerminalHelper(options(f, emit()));
   const binaryAlias = path.join(f.release, "alias.exe");
   await link(f.binary, binaryAlias);
   await assert.rejects(verifyUserTerminalHelper(f.release), /regular|link|identity/i);

@@ -1,7 +1,7 @@
 // Build and attest only the fixed Windows x64 terminal helper; verification never executes it.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, realpath, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, realpath, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,6 +68,47 @@ async function readArtifact(filename, limit) {
   } finally { await handle.close(); }
 }
 
+// Cargo's compiler output may have one exact alias in the compiler-only deps directory.
+// This exception is never used by the final artifact or manifest verification.
+async function compilerFile(release) {
+  const filename = path.join(await ensureDirectory(release), binaryName);
+  const item = await lstat(filename, { bigint: true });
+  const invalid = () => new Error("Terminal helper compiler output has an invalid link or file identity");
+  if (!item.isFile() || item.isSymbolicLink() || !samePath(await realpath(filename), filename)
+    || (item.nlink !== 1n && item.nlink !== 2n)) throw invalid();
+  if (item.nlink === 2n) {
+    const deps = await ensureDirectory(path.join(release, "deps"));
+    const alias = path.join(deps, "firefly_user_terminal.exe");
+    const linked = await lstat(alias, { bigint: true });
+    if (!linked.isFile() || linked.isSymbolicLink() || !samePath(await realpath(alias), alias)
+      || !sameFile(item, linked)) throw invalid();
+  }
+  return item;
+}
+
+async function readCompilerArtifact(release) {
+  const filename = path.join(release, binaryName);
+  const prior = await compilerFile(release);
+  if (prior.size <= 0n || prior.size > BigInt(binaryLimit)) throw new Error("Terminal helper compiler output size is invalid");
+  const handle = await open(filename, "r");
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || !sameFile(prior, opened)) throw new Error("Terminal helper compiler output identity changed");
+    const bytes = Buffer.alloc(Number(opened.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) throw new Error("Terminal helper compiler output changed while reading");
+      offset += bytesRead;
+    }
+    if ((await handle.read(Buffer.alloc(1), 0, 1, bytes.length)).bytesRead !== 0
+      || !sameFile(opened, await handle.stat({ bigint: true }))
+      || !sameFile(opened, await compilerFile(release))) {
+      throw new Error("Terminal helper compiler output changed while reading");
+    }
+    return { bytes, identity: opened };
+  } finally { await handle.close(); }
+}
+
 function verifyX64Executable(bytes) {
   const invalid = () => new Error("Terminal helper is not a Windows x64 PE executable");
   if (bytes.length < 64 || bytes.toString("ascii", 0, 2) !== "MZ") throw invalid();
@@ -122,12 +163,15 @@ export async function buildUserTerminalHelper({ repoRoot = repoRootDefault, plat
   const manifestPath = path.join(release, manifestName);
   await removePrevious(manifestPath);
   await removePrevious(helperPath);
-  // Do not attest previous bytes. Only this fresh locked/offline production target may emit the helper.
+  // Give this compiler invocation a fresh, canonical directory outside the publication directory.
+  // Cargo's normal deps hardlink is an intermediate build artifact, never the launchable helper.
+  const compilerTarget = await ensureDirectory(await mkdtemp(path.join(targetDir, "user-terminal-cargo-")));
+  const compilerRelease = path.join(compilerTarget, "release");
   let result;
   try {
     result = run("cargo", ["build", "--release", "--locked", "--offline", "--manifest-path", "native/Cargo.toml",
       "--features", "user-terminal", "--bin", "firefly-user-terminal"], {
-      cwd: root, shell: false, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: targetDir, CARGO_NET_OFFLINE: "true" },
+      cwd: root, shell: false, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: compilerTarget, CARGO_NET_OFFLINE: "true" },
     });
   } finally {
     // Cargo is never authorized to supply or reuse the integrity record.
@@ -135,7 +179,22 @@ export async function buildUserTerminalHelper({ repoRoot = repoRootDefault, plat
   }
   if (result.error) throw new Error(`Terminal helper Cargo launch failed: ${result.error.message}`, { cause: result.error });
   if (result.status !== 0) throw new Error(`Terminal helper Cargo build failed (${result.signal ?? result.status ?? "unknown exit"})`);
+  const source = await readCompilerArtifact(compilerRelease);
+  verifyX64Executable(source.bytes);
+  const expectedHash = createHash("sha256").update(source.bytes).digest("hex");
+  // No copy-by-path or hardlink: publish only the exact bounded bytes measured from an open
+  // compiler file. A competing final path is not ours and must never be overwritten.
+  await writeFile(helperPath, source.bytes, { flag: "wx" });
+  const finalIdentity = await ordinaryFile(helperPath);
+  if (finalIdentity.dev === source.identity.dev && finalIdentity.ino === source.identity.ino)
+    throw new Error("Terminal helper publication must have an independent single-link identity");
   const manifest = await measureBinary(helperPath);
+  const compilerAfter = await readCompilerArtifact(compilerRelease);
+  if (!sameFile(source.identity, compilerAfter.identity) || !source.bytes.equals(compilerAfter.bytes)
+    || manifest.size !== source.bytes.length || manifest.sha256 !== expectedHash
+    || !sameFile(finalIdentity, await ordinaryFile(helperPath))) {
+    throw new Error("Terminal helper changed during publication");
+  }
   let published = false;
   try {
     await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`, { encoding: "utf8", flag: "wx" });
