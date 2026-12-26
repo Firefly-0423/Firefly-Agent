@@ -5,13 +5,14 @@ import type { ToolFileChange } from "../../../../../shared/chat-types";
 import { WorkspaceChangeDiff, WorkspaceChangedFiles, WorkspaceOutputFiles, WorkspaceRunResults, type WorkspaceOutputFile } from "../workspace/WorkspaceRunResults";
 import { changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FolderTree, LayoutList, SquareTerminal } from "lucide-react";
+import { FileText, FolderTree, LayoutList, SquareTerminal } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { FileTreePanel, FileTreeUnboundState, FilePreviewContent } from "./FileTreePanel";
 import { requestWorkspaceEditorClose, workspaceEditorKey, useWorkspaceEditorState } from "./WorkspaceTextEditor";
 import { PlanContent, planTabDotClass, planTabLabel, type PlanReviewPhase } from "./PlanReviewPanel";
 import { ReviewDiffContent } from "./ReviewInspector";
 import { RightInspector, type InspectorTab } from "./RightInspector";
+import { ScratchPagePanel } from "./ScratchPagePanel";
 import type { ManualBrowserTabHandle } from "../workspace/ManualBrowserTab";
 import { BrowserWorkspaceTabs, type BrowserSessionOwnerStatus } from "../workspace/BrowserWorkspaceTabs";
 import type { AgentBrowserActivity } from "../workspace/agent-browser-activity";
@@ -109,6 +110,8 @@ export interface ChatPageInspectorProps {
   onOpenFilesTab?: () => void;
   onOpenTasksTab?: () => void;
   onOpenOverviewTab?: () => void;
+  onOpenPageTab?: () => void;
+  pageTabOpen?: boolean;
   overviewOpen?: boolean;
   workspaceOutputs?: readonly WorkspaceRunOutput[];
   onOpenTask?: (output: WorkspaceRunOutput, taskId: string) => void;
@@ -151,6 +154,8 @@ export function ChatPageInspector({
   onOpenFilesTab,
   onOpenTasksTab,
   onOpenOverviewTab,
+  onOpenPageTab,
+  pageTabOpen = false,
   overviewOpen = false,
   workspaceOutputs = [],
   onOpenTask,
@@ -176,10 +181,11 @@ export function ChatPageInspector({
   }, [browserCloseRequest]); // eslint-disable-line react-hooks/exhaustive-deps
   const moving = useInspectorMotion(visible);
   const newTabTools = useMemo<BrowserNewTabTool[]>(() => [
-    ...(onOpenOverviewTab ? [{ id: "overview", label: t("sessionOverview.tab"), icon: <LayoutList size={16} strokeWidth={1.8} />, active: overviewOpen, onSelect: onOpenOverviewTab }] : []),
+    ...(onOpenPageTab ? [{ id: "page", label: t("scratchPage.tab"), icon: <FileText size={16} strokeWidth={1.8} />, active: pageTabOpen, onSelect: onOpenPageTab }] : []),
     ...(onOpenFilesTab ? [{ id: "files", label: t("fileTree.title"), icon: <FolderTree size={16} strokeWidth={1.8} />, active: filesTabOpen, onSelect: onOpenFilesTab }] : []),
+    ...(onOpenOverviewTab ? [{ id: "overview", label: t("sessionOverview.tab"), icon: <LayoutList size={16} strokeWidth={1.8} />, active: overviewOpen, onSelect: onOpenOverviewTab }] : []),
     ...(onOpenTasksTab ? [{ id: "tasks", label: t("workspace.tasks"), icon: <SquareTerminal size={16} strokeWidth={1.8} />, active: tasksTabOpen, onSelect: onOpenTasksTab }] : []),
-  ], [filesTabOpen, onOpenFilesTab, onOpenOverviewTab, onOpenTasksTab, overviewOpen, t, tasksTabOpen]);
+  ], [filesTabOpen, onOpenFilesTab, onOpenOverviewTab, onOpenPageTab, onOpenTasksTab, overviewOpen, pageTabOpen, t, tasksTabOpen]);
 
   const newTabActivity = useMemo<BrowserNewTabActivity>(() => {
     const taskItems = workspaceOutputs.flatMap(output =>
@@ -208,20 +214,17 @@ export function ChatPageInspector({
         });
       }
     }
-    const runItems = workspaceOutputs.map((output, index) => ({
-      id: output.id,
-      label: t("workspace.runResult", { index: runNumberOf?.(output) ?? index + 1 }),
-      meta: t("workspace.resultCounts", { files: output.files.length, tools: output.tools.length }),
-      onSelect: onOpenTasksTab,
-    })).reverse();
     return {
       tasks: taskItems,
       changes: changeItems,
-      runs: runItems,
       onViewAllTasks: onOpenTasksTab,
     };
-  }, [onOpenResultDiff, onOpenTask, onOpenTasksTab, runNumberOf, t, workspaceOutputs]);
+  }, [onOpenResultDiff, onOpenTask, onOpenTasksTab, workspaceOutputs]);
   const tabs: InspectorTab[] = [];
+
+  if (pageTabOpen) {
+    tabs.push({ id: "page", kind: "page", label: t("scratchPage.tab"), content: <ScratchPagePanel sessionId={sessionId} /> });
+  }
 
   if (tasksTabOpen) {
     tabs.push({ id: "tasks", kind: "tasks", label: t("workspace.tasks"), content: taskPanel });

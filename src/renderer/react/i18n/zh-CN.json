@@ -1033,6 +1033,27 @@
     "restorePartial": "恢复 {{restored}} 个，跳过 {{skipped}} 个，失败 {{failed}} 个",
     "restoreRunning": "正在恢复…"
   },
+  "scratchPage": {
+    "bodyLabel": "页面正文",
+    "bodyPlaceholder": "开始记录想法、任务或文档…",
+    "clear": "清空页面",
+    "copy": "复制 Markdown",
+    "editMode": "返回编辑",
+    "emptyPreview": "还没有内容，切回编辑或选择一个模板开始。",
+    "insertChecklist": "插入待办项",
+    "insertHeading": "插入标题",
+    "insertTable": "插入表格",
+    "previewMode": "预览渲染效果",
+    "tab": "页面",
+    "templatesAria": "页面模板",
+    "titleLabel": "页面标题",
+    "toolbarAria": "页面编辑工具栏",
+    "tplFeedback": "反馈跟踪表",
+    "tplProject": "项目跟踪表",
+    "tplTodo": "待办事项清单",
+    "tplWeekly": "周报",
+    "untitled": "无标题页"
+  },
   "rightInspector": {
     "closeTab": "关闭 {{name}}（在标签上按 Delete）",
     "expand": "放大",

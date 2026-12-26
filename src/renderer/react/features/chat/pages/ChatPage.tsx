@@ -172,6 +172,7 @@ export function ChatPage() {
   const [fileTabs, setFileTabs] = useState<FilePreview[]>([]);
   /** 工作区文件树标签是否打开（ID 固定为 files） */
   const [filesTabOpen, setFilesTabOpen] = useState(false);
+  const [pageTabOpen, setPageTabOpen] = useState(false);
   const [browserTabOpen, setBrowserTabOpen] = useState(false);
   const [browserActivityBySession, setBrowserActivityBySession] = useState<Record<string, AgentBrowserActivity>>({});
   const [agentFocusRequest, setAgentFocusRequest] = useState<string>();
@@ -1436,8 +1437,9 @@ export function ChatPage() {
   /** 计划标签 ID：会话内唯一（计划内容始终跟随当前会话） */
   const planTabId = `plan:${activeSessionId ?? "session"}`;
 
-  /** 右侧面板标签的固定顺序：文件树 → 文件预览 → Diff → 计划 */
+  /** 右侧面板标签的固定顺序：页面 → 任务 → 文件树 → 文件预览 → Diff → 计划 */
   const inspectorTabIds = [
+    ...(pageTabOpen ? ["page"] : []),
     ...(tasksTabOpen ? ["tasks"] : []),
     ...(filesTabOpen ? ["files"] : []),
     ...(outputsTabOpen ? ["outputs"] : []),
@@ -1457,6 +1459,8 @@ export function ChatPage() {
     if (id === "browser") {
       setBrowserTabOpen(false);
       setAgentFocusRequest(undefined);
+    } else if (id === "page") {
+      setPageTabOpen(false);
     } else if (id === "tasks") {
       setTasksTabOpen(false);
     } else if (id === "files") {
@@ -1964,6 +1968,8 @@ export function ChatPage() {
                 onOpenTasksTab={mode !== "chat" || workspaceOutputs.length > 0
                   ? () => { setTasksTabOpen(true); setInspectorHidden(false); setActiveTabId("tasks"); } : undefined}
                 onOpenOverviewTab={() => setOverviewTabOpen(true)}
+                onOpenPageTab={() => { setPageTabOpen(true); setInspectorHidden(false); setActiveTabId("page"); }}
+                pageTabOpen={pageTabOpen}
                 overviewOpen={overviewTabOpen}
                 workspaceOutputs={workspaceOutputs}
                 onOpenTask={openTaskInRun}

@@ -69,7 +69,7 @@ describe("browser new-tab hub", () => {
     expect(openFiles).not.toHaveBeenCalled();
   });
 
-  it("lists real session subagents, changed files, and runs with count badges and view-all action", () => {
+  it("lists real session subagents and changed files with count badges and view-all action (without run records)", () => {
     const openTask = vi.fn();
     const openAll = vi.fn();
     render({
@@ -81,7 +81,6 @@ describe("browser new-tab hub", () => {
           onSelect: () => openTask(i),
         })),
         changes: [{ id: "c1", name: "app.ts", path: "src/app.ts", insertions: 10, deletions: 2 }],
-        runs: [{ id: "r1", label: "Run 1", meta: "1 file · 2 tools" }],
         onViewAllTasks: openAll,
       },
     });
@@ -89,8 +88,8 @@ describe("browser new-tab hub", () => {
     expect(headings).toEqual([
       "browserWorkspace.newTabSubagents",
       "browserWorkspace.newTabChanges",
-      "browserWorkspace.newTabRuns",
     ]);
+    expect(host.querySelector('[aria-label="browserWorkspace.newTabRuns"]')).toBeNull();
     expect(host.querySelector(".ff-browser-newtab__pulse")).not.toBeNull();
     const more = host.querySelector<HTMLButtonElement>(".ff-browser-newtab__more")!;
     expect(more.textContent).toBe("browserWorkspace.newTabViewAll");

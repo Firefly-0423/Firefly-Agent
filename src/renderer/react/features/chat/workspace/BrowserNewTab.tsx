@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import { AlertCircle, CheckCircle2, FileDiff, Globe, Terminal } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileDiff, Globe } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import "./BrowserNewTab.css";
 
@@ -20,11 +20,10 @@ export interface BrowserNewTabTaskItem {
   onSelect?: () => void;
 }
 
-export interface BrowserNewTabRunItem {
-  id: string;
-  label: string;
-  meta?: string;
-  onSelect?: () => void;
+export interface BrowserNewTabActivity {
+  tasks?: readonly BrowserNewTabTaskItem[];
+  changes?: readonly BrowserNewTabChangeItem[];
+  onViewAllTasks?: () => void;
 }
 
 export interface BrowserNewTabChangeItem {
@@ -34,13 +33,6 @@ export interface BrowserNewTabChangeItem {
   insertions: number;
   deletions: number;
   onSelect?: () => void;
-}
-
-export interface BrowserNewTabActivity {
-  tasks?: readonly BrowserNewTabTaskItem[];
-  runs?: readonly BrowserNewTabRunItem[];
-  changes?: readonly BrowserNewTabChangeItem[];
-  onViewAllTasks?: () => void;
 }
 
 /** Provided by the inspector that hosts the browser, so the page needs no prop chain through the tab components. */
@@ -79,7 +71,6 @@ export function BrowserNewTab({ onOpen, available = true }: { onOpen(url: string
   const activity = useContext(BrowserNewTabActivityContext);
   const tasks = activity.tasks ?? [];
   const changes = activity.changes ?? [];
-  const runs = activity.runs ?? [];
 
   return <div className="ff-browser-newtab" data-browser-newtab data-disabled={!available || undefined}>
     <div className="ff-browser-newtab__inner">
@@ -136,27 +127,6 @@ export function BrowserNewTab({ onOpen, available = true }: { onOpen(url: string
             </button>
           </li>)}
         </ul>
-      </section>}
-
-      {runs.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--list" aria-label={t("browserWorkspace.newTabRuns")}>
-        <div className="ff-browser-newtab__head">
-          <h3>{t("browserWorkspace.newTabRuns")}</h3>
-          <span className="ff-browser-newtab__count">{runs.length}</span>
-        </div>
-        <ul className="ff-browser-newtab__list">
-          {runs.slice(0, MAX_PREVIEW_ROWS).map(item => <li key={item.id}>
-            <button type="button" className="ff-browser-newtab__list-row" disabled={!item.onSelect} onClick={item.onSelect} title={item.label}>
-              <Terminal size={14} className="ff-browser-newtab__row-icon" aria-hidden="true" />
-              <span className="ff-browser-newtab__list-label">{item.label}</span>
-              {item.meta && <span className="ff-browser-newtab__list-meta">{item.meta}</span>}
-            </button>
-          </li>)}
-        </ul>
-        {runs.length > MAX_PREVIEW_ROWS && activity.onViewAllTasks && (
-          <button type="button" className="ff-browser-newtab__more" onClick={activity.onViewAllTasks}>
-            {t("browserWorkspace.newTabViewAll")}
-          </button>
-        )}
       </section>}
 
       {recent.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--list" aria-label={t("browserWorkspace.newTabRecent")}>

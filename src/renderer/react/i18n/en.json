@@ -1033,6 +1033,27 @@
     "restorePartial": "Restored {{restored}}, skipped {{skipped}}, failed {{failed}}",
     "restoreRunning": "Restoring…"
   },
+  "scratchPage": {
+    "bodyLabel": "Page body",
+    "bodyPlaceholder": "Write notes, tasks, or documentation…",
+    "clear": "Clear page",
+    "copy": "Copy Markdown",
+    "editMode": "Edit",
+    "emptyPreview": "Nothing to preview yet. Switch back to edit or choose a template.",
+    "insertChecklist": "Insert checklist",
+    "insertHeading": "Insert heading",
+    "insertTable": "Insert table",
+    "previewMode": "Preview Markdown",
+    "tab": "Page",
+    "templatesAria": "Page templates",
+    "titleLabel": "Page title",
+    "toolbarAria": "Page toolbar",
+    "tplFeedback": "Feedback tracker",
+    "tplProject": "Project tracker",
+    "tplTodo": "To-do list",
+    "tplWeekly": "Weekly report",
+    "untitled": "Untitled page"
+  },
   "rightInspector": {
     "closeTab": "Close {{name}} (Delete on its tab)",
     "expand": "Enlarge",
