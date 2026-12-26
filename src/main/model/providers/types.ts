@@ -41,6 +41,8 @@ export type ChatMessage = {
     kind: "run_start" | "state_delta" | "recovery" | "plan_state" | "effort_policy";
   };
   visibility?: "user" | "internal";
+  /** Inert Main-only provenance; never copied into a provider request. */
+  continuationOrigin?: { v: 1; row: string; seal: string };
   rawAssistant?: unknown;
   thinking?: string;
   name?: string;

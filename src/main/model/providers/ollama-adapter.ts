@@ -1,3 +1,4 @@
+import { nativeContinuationAuthorized } from "./native-continuation";
 import { projectSkillRequest } from "../prompt/skill-budget";
 import { randomUUID } from "node:crypto";
 import { normalizeOllamaNativeOptions, resolveOllamaNativeEndpoint } from "../../../shared/api-endpoint";
@@ -118,7 +119,7 @@ function messageFor(message: ChatMessage): Record<string,unknown> {
     if (!message.name?.trim()) invalid("OLLAMA_INVALID_TOOL");
     wire.tool_name=message.name;
   }
-  if (message.role === "assistant" && message.thinking) wire.thinking=message.thinking;
+  if (message.role === "assistant" && nativeContinuationAuthorized(message) && message.thinking) wire.thinking=message.thinking;
   if (message.role === "assistant" && message.toolCalls?.length) wire.tool_calls=message.toolCalls.map((call,index) => {
     let args: unknown; try { args=JSON.parse(call.arguments); } catch { invalid("OLLAMA_INVALID_TOOL"); }
     if (!obj(args) || !call.name.trim()) invalid("OLLAMA_INVALID_TOOL");

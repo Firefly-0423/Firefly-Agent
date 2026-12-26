@@ -1,3 +1,4 @@
+import { nativeContinuationAuthorized } from "./native-continuation";
 import { projectSkillRequest } from "../prompt/skill-budget";
 import { isDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import type {
@@ -69,7 +70,7 @@ function toAnthropicContent(content: ChatMessageContent): string | ContentBlock[
 }
 function assistantBlocks(message: ChatMessage): ContentBlock[] {
   const converted: ContentBlock[] = [];
-  if (message.thinking) converted.push({ type: "thinking", thinking: message.thinking });
+  // Display text is not a provider-authentic signed continuation block.
   if (message.content) converted.push({ type: "text", text: message.content });
   if (message.toolCalls) {
     for (const call of message.toolCalls) {
@@ -92,6 +93,10 @@ function isReplayableAssistantContent(message: ChatMessage, allowCompaction = fa
       || allowCompaction && block.type === "compaction" && (typeof block.content === "string" || block.content === null));
   })) return false;
   const blocks = raw as ContentBlock[];
+  const privateBlocks=blocks.filter(b => b.type==="thinking" || b.type==="redacted_thinking");
+  if (privateBlocks.length && (!nativeContinuationAuthorized(message) || privateBlocks.some(b =>
+    b.type==="thinking" ? typeof b.signature!=="string" || !b.signature.length : typeof b.data!=="string" || !b.data.length)))
+    return false;
   const declared = new Set(blocks.filter((block) => block.type === "tool_use").map((block) => String(block.id ?? "")));
   if ((message.toolCalls ?? []).some((call) => !declared.has(call.id))) return false;
   return typeof message.content !== "string" || message.content.length === 0 || blocks.some((block) => block.type === "text");

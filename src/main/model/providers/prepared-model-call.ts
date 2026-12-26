@@ -1,3 +1,4 @@
+import { authorizeDetachedContinuations } from "./native-continuation";
 import { markSent, noteHttpStatus } from "./wire-attempt";
 import { recordLlmSpan } from "../../base/telemetry";
 import { createDynamicRequestTail } from "../prompt/dynamic-request-tail";
@@ -18,7 +19,7 @@ import { readManagedGoogleCache } from "./google-managed-cache";
 import { capTaskModelOutput, reserveTaskWire, settleTaskWire } from "./task-budget-wire";
 import { isTaskModelBudgetError } from "../context/task-model-budget";
 import type { UnifiedStreamDelta } from "./sdk-stream/types";
-import type { ChatRequest, ChatResponse, ChatVendorAdapter, Transport, VendorConfig } from "./types";
+import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, Transport, VendorConfig } from "./types";
 
 /** Main-only counting view. Authentication headers and credentials never enter this object. */
 export type PreparedModelCall = Readonly<{
@@ -62,6 +63,7 @@ export function resolveModelIdleDefaults(config: Pick<VendorConfig, "provider" |
 }
 const IDLE_REASON = "Model stream idle";
 export interface PreparedModelCallOptions {
+  authorizeContinuation?: (message: ChatMessage) => boolean;
   /** Only the composition owner can attach evidence. Not a ChatRequest or vendor parameter. */
   evidence?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
   /** Main-only ephemeral content, not a caller chat field. */
@@ -219,6 +221,7 @@ export function prepareModelCall(
 ): PreparedModelCall {
   options.validateCurrent?.();
   const detached = capTaskModelOutput(copy(request), adapter.transport), detachedConfig = copy(config), detachedIdentity = copy(identity);
+  authorizeDetachedContinuations(detached.messages, options.authorizeContinuation);
   if (detached.model !== detachedConfig.model || detachedIdentity.model !== detached.model
     || (detachedIdentity.providerId !== adapter.id && detachedIdentity.providerId !== requestProviderIdentity(detachedConfig.baseUrl)) || detachedIdentity.transport !== adapter.transport
     || Object.keys(detachedIdentity).some(key => !["providerId", "model", "transport", "framingVersion"].includes(key))

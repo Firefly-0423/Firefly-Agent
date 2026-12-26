@@ -389,7 +389,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           return actor.scopeKey === SCOPE && actor.actorKey === ACTOR && (target.sessionId === SETTINGS_SESSION || owned(target.sessionId));
         },
       });
-      const runtime = createMainMemoryRuntime({ actorAuthority, registry, transport: backend.transport, runAuthority, clock,
+      const runtime = createMainMemoryRuntime({ transcriptLineage: id => options.store.continuationLineage(id), actorAuthority, registry, transport: backend.transport, runAuthority, clock,
         resolveModel: (grant, localRunWindow, ollamaRunCapacity, target) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow, ollamaRunCapacity, target),
         desktopMeterOptions: identity => {
           const profile = options.settings().modelProfiles?.find(item => item.id === identity.modelProfileId);
@@ -404,7 +404,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           return createTemporaryRunCapture({ ...target, scopedRetrieval:true, store: options.store, runReader: options.runReader,
             onClose: () => { state.active = false; captureTargets.delete(run); grantsByContext.delete(run); } });
         },
-        createCapture: ({ context, run, modelBudget, policy, runOptions }) => {
+        createCapture: ({ context, run, modelBudget, policy, runOptions, verifyContinuation }) => {
           const id = run.identity.sessionId, state = records.get(id), target = captureTargets.get(run);
           const channelEntry = run.identity.entry === "channel" ? channelRunEntries.get(channelKey(id, run.identity.runId)) : undefined;
           const backgroundEntry = backgroundRunEntries.get(channelKey(id, run.identity.runId));
@@ -462,7 +462,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                       const ceiling = Math.min(modelBudget.maxContextTokens ?? 0, 1_000_000);
                       if (Buffer.byteLength(body) > 6 * 1024 * 1024 || estimateTokens(body) + 512 > ceiling)
                         fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
-                    }, usage => { compactUsage = usage; });
+                    }, usage => { compactUsage = usage; }, verifyContinuation);
                   if (dispatched) {
                     recordLlmSpan({
                       kind: "compaction",

@@ -1,3 +1,4 @@
+import { nativeContinuationAuthorized } from "./native-continuation";
 import { projectSkillRequest } from "../prompt/skill-budget";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
@@ -77,8 +78,10 @@ function messagesFor(messages: ChatMessage[], cfg: VendorConfig): { system: Reco
           }
           outstanding.set(call.id, { name: call.name, ...(typeof native.id === "string" ? { nativeId: native.id } : {}) });
         }
-        contents.push({ role: "model", parts: hydrated });
-        continue;
+        if (nativeContinuationAuthorized(message)) {
+          contents.push({ role: "model", parts: hydrated });
+          continue;
+        }
       }
       for (const call of message.toolCalls ?? []) {
         const args = record(JSON.parse(call.arguments));

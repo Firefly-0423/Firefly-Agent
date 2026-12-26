@@ -1,3 +1,4 @@
+import { captureDeepSeekField } from "../native-continuation";
 import { markSent, noteHttpStatus } from "../wire-attempt";
 import Anthropic from "@anthropic-ai/sdk";
 export { getOllamaDirectDispatcher } from "../ollama-native-guard";
@@ -260,19 +261,26 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
           ...(transportFetch ? { fetch: transportFetch, logLevel: "off" as const } : {}) },
         body: payload.body, signal: cancellation.signal,
       });
-      let lastChunk: unknown = null;
+      let lastChunk: unknown = null, deepSeekParts:string[]|undefined;
       let terminal: Record<string, unknown> | undefined;
       for await (const frame of events) {
         if (isResponses) {
           const completed = responsesTerminalResponse(frame);
           if (completed) terminal = completed;
-        } else lastChunk = frame;
+        } else {
+          lastChunk = frame;
+          if (input.adapter.id === "deepseek") {
+            const choice=(frame as {choices?:{index?:number;delta?:{reasoning_content?:unknown}}[]})?.choices?.[0];
+            if ((choice?.index??0)===0 && typeof choice?.delta?.reasoning_content==="string")
+              (deepSeekParts??=[]).push(choice.delta.reasoning_content);
+          }
+        }
         for (const patch of (isResponses ? normalizeResponsesEvent : normalizeOpenAIChunk)(frame)) dispatch(patch);
       }
       active();
       flush();
       const response = collected.finalize(isResponses ? terminal : lastChunk);
-      if (!isResponses) return success("openai", response);
+      if (!isResponses) return success("openai", deepSeekParts ? captureDeepSeekField(response, deepSeekParts.join("")) : response);
       const outputs = terminal !== undefined && Array.isArray(terminal.output) ? terminal.output : undefined;
       const replayable = outputs !== undefined ? {
         ...response, assistantMessage: { ...response.assistantMessage, rawAssistant: outputs },
