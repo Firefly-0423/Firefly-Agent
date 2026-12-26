@@ -9,9 +9,11 @@
 
 .ff-review-inspector__file-title {
   flex-shrink: 0;
-  background: var(--ff-bg-page);
-  border-bottom: 1px solid var(--ff-border, var(--ff-border));
-  padding: 8px 14px;
+  height: 40px;
+  box-sizing: border-box;
+  background: var(--ff-bg-workspace);
+  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 62%, transparent);
+  padding: 0 14px;
   min-width: 0;
   gap: 8px;
   align-items: center;

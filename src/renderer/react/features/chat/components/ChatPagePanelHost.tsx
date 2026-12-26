@@ -6,9 +6,9 @@ import { SkillModePanel } from "./SkillModePanel";
 import { ToolModePanel } from "./ToolModePanel";
 
 export function ChatPagePanelHost({ panel: selection }: { panel: ChatPagePanel }) {
-  if (selection === "model") return <ModelModePanel />;
-  if (selection === "plugin") return <PluginModePanel />;
-  if (selection === "scheduled") return <ScheduledTaskPanel />;
-  if (selection === "skill") return <SkillModePanel />;
-  if (selection === "tool") return <ToolModePanel />;
+  if (selection === "model") return <ModelModePanel key="model" />;
+  if (selection === "plugin") return <PluginModePanel key="plugin" />;
+  if (selection === "scheduled") return <ScheduledTaskPanel key="scheduled" />;
+  if (selection === "skill") return <SkillModePanel key="skill" />;
+  if (selection === "tool") return <ToolModePanel key="tool" />;
 }
