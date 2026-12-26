@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({ exposed: new Map<string, any>(), handlers: new Map
   dangerous: { mcpAdd: vi.fn(), connectorCreate: vi.fn(), channelRegister: vi.fn(), permissionSet: vi.fn(), browserGrant: vi.fn() },
   invoke: vi.fn(async (channel: string, payload: unknown): Promise<any> => { const handler = m.handlers.get(channel); if (!handler) throw Error("UNREGISTERED_TEST_IPC:" + channel); return handler(m.event, payload); }),
   storage: null as any, chat: null as any, core: null as CoreDependencies | null, shell: null as ShellDependencies | null, windowOptions: null as any,
+  enableFailure: null as null | ((error: unknown) => void),
   events: [] as string[], reviews: [] as ExternalSkillReview[], hosts: [] as ExternalHostSession[], resources: new Map<string, { phase: string; dispose: () => Promise<void> | void }>(),
   app: { once: vi.fn(), on: vi.fn(), removeListener: vi.fn(), quit: vi.fn(), commandLine: { hasSwitch: () => false, appendSwitch: vi.fn() }, isPackaged: false,
     requestSingleInstanceLock: vi.fn(() => true), hasSingleInstanceLock:vi.fn(():boolean=>m.app.requestSingleInstanceLock.mock.results.at(-1)?.value===true), getPath: vi.fn((name: string): string => name === "exe" ? "/tmp/firefly-test/app.exe" : "/tmp/firefly-test"), setPath: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), setAppLogsPath: vi.fn(), getAppPath: () => "/tmp/firefly-test", getVersion: () => "0.0.0-test" },
@@ -27,7 +28,7 @@ vi.mock("electron-updater", () => ({ autoUpdater: {} }));
 vi.mock("../../base/storage/storage-context", async load => ({ ...await load<typeof import("../../base/storage/storage-context")>(), getStorageContext: () => m.storage }));
 vi.mock("../../platform/windows/window-state", () => ({ get reactChatWindow() { return m.chat; }, sidebarWindow: null, settingsWindow: null, setGetCurrentAppIconPath: vi.fn(), getCurrentAppIconPath: () => "", markStartupPhaseReady: vi.fn() }));
 vi.mock("./external-reviews", () => ({ EXTERNAL_SKILL_REVIEWS: m.reviews }));
-vi.mock("./", async load => { const real = await load<typeof import("./")>(); return { ...real, initSkills: vi.fn(async (storage, host) => { m.events.push("scan"); m.hosts.push(host); return real.initSkills(storage, host); }) }; });
+vi.mock("./", async load => { const real = await load<typeof import("./")>(); return { ...real, initSkills: vi.fn(async (storage, host) => { m.events.push("scan"); m.hosts.push(host); return real.initSkills(storage, host); }), setSkillEnabled: (...args: Parameters<typeof real.setSkillEnabled>) => { try { return real.setSkillEnabled(...args); } catch (error) { try { m.enableFailure?.(error); } catch { /* observation only */ } throw error; } } }; });
 vi.mock("../../base/storage/external-content-paths", async load => ({ ...await load<typeof import("../../base/storage/external-content-paths")>(), getExternalContentPaths: () => ({ installRoot: path.join(m.storage.profile.isolationRoot, "app"), builtinSkillDirectory: path.join(m.storage.profile.isolationRoot, "builtin"), userSkillDirectories: [path.join(m.storage.dataRoot, "skills")], promptDirectories: [] }) }));
 vi.mock("../../base/logging/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }, LogTag: { Skills: "skills", Runtime: "runtime" } }));
 vi.mock("./skill-tools", () => ({ registerSkillTools: vi.fn() }));
@@ -259,6 +260,178 @@ async function fixture(sourceId: ExternalSkillSourceId = "anthropic", options: {
   };
 }
 
+/** Temporary CI diagnosis. Observe existing synthetic operations only; never re-read a file or change an assertion. */
+function observeSkillCi(f: Awaited<ReturnType<typeof fixture>>, scenario: "bridge" | "retry", before?: Buffer) {
+  type Phase = "restart" | "first-enable" | "expected-injected-failure" | "explicit-retry";
+  type Identity = { dev: number; ino: number; nlink: number; size: number; mtimeMs: number; kind: "file" | "directory" | "other" };
+  let phase: Phase = scenario === "bridge" ? "restart" : "expected-injected-failure";
+  const events: unknown[] = [], failures: unknown[] = [], seenErrors = new Set<string>(), restorers: Array<() => void> = [];
+  let observerErrors = 0, dropped = 0, droppedFailures = 0, sequence = 0, installed = false, finished = false;
+  const safe = (fn: () => void) => { try { fn(); } catch { observerErrors++; } };
+  const phaseCounts = new Map<Phase, number>();
+  const note = (event: string, details: unknown) => { const count = phaseCounts.get(phase) ?? 0; phaseCounts.set(phase, count + 1); const seq = ++sequence; if (count < 240) events.push({ seq, phase, event, details }); else dropped++; };
+  const codes = new Set(["STATE_INVALID", "STORAGE_FAILED", "TARGET_EXISTS", "ROLLBACK_FAILED", "PATH_INVALID", "DIGEST_MISMATCH", "LIMIT_EXCEEDED", "DEPENDENCY_BLOCKED",
+    "SKILL_EXTERNAL_UNAVAILABLE", "SKILL_STORAGE_NOT_INITIALIZED", "SKILL_ENABLE_ARGUMENT_INVALID", "SKILL_DIRECTORY_LINK", "ATOMIC_JSON_WRITE_FAILED",
+    "ATOMIC_JSON_READ_FAILED", "ATOMIC_JSON_EXISTING_INVALID", "ATOMIC_JSON_SHAPE_INVALID", "EACCES", "EPERM", "EBUSY", "ENOENT", "EEXIST", "EINVAL", "ENOSPC",
+    "EMFILE", "ENFILE", "EIO", "ELOOP", "ENOTDIR", "EISDIR", "EROFS", "ENOTEMPTY", "ETIMEDOUT"]);
+  const allowed = (value: unknown) => typeof value === "string" && codes.has(value) ? value : undefined;
+  const errorInfo = (error: unknown, depth = 0): unknown => {
+    const e = error as NodeJS.ErrnoException;
+    return { name: ["Error", "ExternalStorageError", "TypeError", "AggregateError", "AssertionError"].includes(e?.name) ? e.name : "other",
+      code: allowed(e?.code), reason: typeof e?.message === "string" && e.message.startsWith("INJECTED_ENABLE_FAILURE:") ? "expected-injected-enable-failure" : allowed(e?.message),
+      errno: typeof e?.errno === "number" && Number.isFinite(e.errno) ? e.errno : undefined,
+      frames: [...String(e?.stack ?? "").replaceAll("\\", "/").matchAll(/(src\/main\/(?:knowledge\/skills\/(?:external-state|external-scan|index|skill-path-safety|external-integration\.test)|base\/storage\/atomic-json-store|features\/memory\/memory-user-ipc)\.ts:\d+:\d+)/g)].map(x => x[1]).slice(0, 8),
+      ...(depth < 2 && e?.cause ? { cause: errorInfo(e.cause, depth + 1) } : {}),
+      ...(depth < 2 && error instanceof AggregateError ? { causes: [...error.errors].slice(0, 3).map(child => errorInfo(child, depth + 1)) } : {}) };
+  };
+  const firstError = (operation: string, error: unknown, target?: string) => {
+    const key = JSON.stringify([phase, operation, target, allowed((error as NodeJS.ErrnoException)?.code), allowed((error as Error)?.message)]);
+    if (seenErrors.has(key)) return;
+    seenErrors.add(key); if (failures.length < 80) failures.push({ seq: ++sequence, phase, operation, target, error: errorInfo(error) }); else droppedFailures++;
+  };
+  const canonical = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
+  const state = canonical(f.stateFile), directory = canonical(path.dirname(f.stateFile));
+  const profile = canonical(f.storage.stateRoot), formal = canonical(f.formal);
+  const expected = new Map(f.files.map(file => [canonical(path.join(f.formal, "content", file.path.slice(f.prefix.length + 1))), file.sha256]));
+  const descriptors = new Map<number, { key: string; label: string; writer: boolean }>();
+  const identify = (value: unknown) => {
+    if (typeof value === "number") return descriptors.get(value);
+    if (typeof value !== "string") return undefined;
+    const key = canonical(value), label =
+      key === state ? "state" : key === state + ".lock" ? "lock" : key === state + ".bak" ? "backup" :
+      key === directory ? "state-directory" : key === profile ? "profile-directory" :
+      key.startsWith(directory + path.sep + "." + path.basename(state)) ? "state-temp" :
+      key === formal || key.startsWith(formal + path.sep) ? "installed-content" : undefined;
+    return label ? { key, label, writer: false } : undefined;
+  };
+  const status = (value: any) => ({ present: !!value, enabled: typeof value?.enabled === "boolean" ? value.enabled : undefined,
+    status: ["ready", "reimport-required", "committed", "prepared"].includes(value?.external?.status ?? value?.status) ? value.external?.status ?? value.status : undefined });
+  const identity = (info: fs.Stats): Identity => ({ dev: info.dev, ino: info.ino, nlink: info.nlink, size: info.size, mtimeMs: info.mtimeMs,
+    kind: info.isFile() ? "file" : info.isDirectory() ? "directory" : "other" });
+  const equal = (a: Identity, b: Identity) => ({ dev: a.dev === b.dev, ino: a.ino === b.ino, nlink: a.nlink === b.nlink,
+    size: a.size === b.size, mtime: a.mtimeMs === b.mtimeMs, kind: a.kind === b.kind });
+  let initialStateDigest: string | undefined, lockDigest: string | undefined, acquired: Identity | undefined, written: Identity | undefined, lockPath: Identity | undefined, closed = false;
+  safe(() => { if (before) initialStateDigest = sha256(before); });
+  const present: Record<string, boolean> = {}, rootIdentity = new Map<string, Identity>();
+  const observeExistence = (label: string, exists: boolean) => {
+    if (!["state", "backup", "lock"].includes(label) || present[label] === exists) return;
+    present[label] = exists; note("existence", { label, exists });
+  };
+  const restore = () => { while (restorers.length) safe(restorers.pop()!); };
+  const method = (owner: any, name: string, relevant: (self: any, args: any[]) => boolean, shape?: (value: any) => unknown) => {
+    const original = owner[name];
+    if (typeof original !== "function" || vi.isMockFunction(original)) throw Error("DIAGNOSTIC_METHOD_UNAVAILABLE");
+    const spy = vi.spyOn(owner, name).mockImplementation(function (this: any, ...args: any[]) {
+      let active = false; safe(() => { active = relevant(this, args); if (active) note(name + ":enter", null); });
+      try {
+        const value = Reflect.apply(original, this, args);
+        if (active) safe(() => note(name + ":return", shape?.(value) ?? null));
+        return value;
+      } catch (error) { if (active) safe(() => firstError(name, error)); throw error; }
+    });
+    restorers.push(() => spy.mockRestore());
+  };
+  // In this fixture mutationAudit owns open/write/rename/unlink spies. Keep their original implementations in the chain.
+  const io = (name: string, success: (value: any, args: any[], selected: NonNullable<ReturnType<typeof identify>>) => void, at = 0) => {
+    const owner = fs as any, current = owner[name], existing = vi.isMockFunction(current);
+    const original = existing ? current.getMockImplementation() : current;
+    if (typeof original !== "function") throw Error("DIAGNOSTIC_IO_UNAVAILABLE");
+    const spy = existing ? current : vi.spyOn(owner, name);
+    spy.mockImplementation(function (this: any, ...args: any[]) {
+      let selected: ReturnType<typeof identify>;
+      safe(() => { selected = identify(args[at]); });
+      try {
+        const value = Reflect.apply(original, this, args);
+        if (name === "openSync") safe(() => { descriptors.delete(value as number); });
+        if (name === "closeSync") safe(() => { descriptors.delete(args[0]); });
+        if (selected) safe(() => success(value, args, selected!));
+        return value;
+      } catch (error) {
+        if (selected) safe(() => {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (name === "lstatSync" && code === "ENOENT" && ["state", "backup", "lock"].includes(selected!.label)) observeExistence(selected!.label, false);
+          else firstError(name, error, selected!.label);
+        });
+        throw error;
+      }
+    });
+    restorers.push(() => { if (existing) spy.mockImplementation(original); else spy.mockRestore(); });
+  };
+  const targetId = (_: unknown, args: any[]) => args[0] === f.id;
+  const watchWrite = () => { if (installed) safe(() => method(AtomicJsonStore.prototype, "write", self => identify(self.file)?.label === "state")); };
+  try {
+    m.enableFailure = error => safe(() => firstError("setSkillEnabled:original", error));
+    restorers.push(() => { m.enableFailure = null; });
+    method(skills.skillRegistry, "getById", targetId, status);
+    const targetStore = (self: any) => typeof self?.storage?.stateRoot === "string" && canonical(self.storage.stateRoot) === profile;
+    method(ExternalSkillStateStore.prototype, "assertRoot", targetStore);
+    method(ExternalSkillStateStore.prototype, "assertWritable", targetStore);
+    method(ExternalSkillStateStore.prototype, "read", targetId, status);
+    method(ExternalSkillStateStore.prototype, "unlockedRecord", targetId, value => status(value?.record));
+    method(ExternalSkillStateStore.prototype, "hasLock", (_, args) => identify(args[0])?.label === "state", value => { observeExistence("lock", value === true); return { exists: value === true }; });
+    method(ExternalSkillStateStore.prototype, "setEnabledOwned", targetId);
+    method(ExternalSkillStateStore.prototype, "mutate", targetId);
+    io("openSync", (fd, args, target) => {
+      const writer = target.label === "lock" && args[1] === "wx";
+      descriptors.set(fd, { ...target, writer });
+      if (writer) { acquired = written = lockPath = undefined; lockDigest = undefined; closed = false; observeExistence("lock", true); note("lock-acquired", null); }
+    });
+    io("lstatSync", (info, _, target) => {
+      observeExistence(target.label, true);
+      if (target.label === "lock") {
+        lockPath = identity(info);
+        if (written) note("lock-path-vs-write", { afterClose: closed, same: equal(written, lockPath) });
+      } else if (target.label === "state-directory" || target.label === "profile-directory") {
+        const current = identity(info), previous = rootIdentity.get(target.label);
+        if (!previous) note("directory-observed", { target: target.label });
+        if (previous) { const same = equal(previous, current); if (Object.values(same).some(value => !value)) note("directory-identity-changed", { target: target.label, same }); }
+        rootIdentity.set(target.label, current);
+      }
+    });
+    io("fstatSync", (info, _, target) => {
+      if (target.label !== "lock") return;
+      const current = identity(info);
+      if (target.writer) { if (lockDigest) { written = current; if (acquired) note("lock-written-vs-acquired", { same: equal(acquired, current) }); } else acquired = current; }
+      else if (lockPath) note("lock-reader-vs-path", { afterClose: closed, same: equal(lockPath, current) });
+    });
+    io("closeSync", (_, __, target) => { if (target.writer) { closed = true; note("lock-writer-closed", null); } });
+    io("writeFileSync", (_, args, target) => {
+      if (target.writer && (typeof args[1] === "string" || Buffer.isBuffer(args[1]))) { lockDigest = sha256(args[1]); note("lock-bytes-written", null); }
+    });
+    io("fsyncSync", (_, __, target) => { if (target.writer) note("lock-writer-fsync", null); });
+    io("readFileSync", (value, _, target) => {
+      if (typeof value !== "string" && !Buffer.isBuffer(value)) return;
+      if (target.label === "lock") note("lock-bytes-vs-write", { afterClose: closed, equal: lockDigest === undefined ? "unknown" : sha256(value) === lockDigest });
+      else if (target.label === "state" || target.label === "backup") {
+        if (target.label === "state" && initialStateDigest === undefined) initialStateDigest = sha256(value);
+        let enabled: boolean | "unknown" = "unknown";
+        try { const parsed = JSON.parse(typeof value === "string" ? value : value.toString("utf8")); if (typeof parsed?.enabled === "boolean") enabled = parsed.enabled; } catch { /* shape not observed */ }
+        note("state-bytes", { target: target.label, enabled, equalToBefore: initialStateDigest === undefined ? "unknown" : sha256(value) === initialStateDigest });
+      } else if (expected.has(target.key)) note("installed-content-version", { equal: sha256(value) === expected.get(target.key) });
+    });
+    io("renameSync", (_, __, target) => { observeExistence(target.label, true); note("rename-to", { target: target.label }); }, 1);
+    io("unlinkSync", (_, __, target) => { observeExistence(target.label, false); note("unlink", { target: target.label }); });
+    io("readdirSync", () => {});
+    installed = true;
+    if (scenario === "bridge") watchWrite();
+  } catch (error) { observerErrors++; safe(() => firstError("observer-setup", error)); restore(); }
+  return {
+    next(value: Phase) { phase = value; if (value === "explicit-retry") watchWrite(); },
+    injectionCalls(count: number) { safe(() => note("expected-injection-call-count", count)); },
+    finish() {
+      if (finished) return;
+      finished = true; restore();
+      safe(() => console.log("FF_SKILL_CI_DIAG " + JSON.stringify({ scenario, source: f.sourceId === "anthropic" ? "anthropic" : "other", installed, observerErrors, dropped, droppedFailures, events, failures })));
+    },
+  };
+}
+
+
+function beginSkillCi(f: Awaited<ReturnType<typeof fixture>>, scenario: "bridge" | "retry", before?: Buffer) {
+  try { return observeSkillCi(f, scenario, before); }
+  catch { try { console.log("FF_SKILL_CI_DIAG " + JSON.stringify({ scenario, installed: false, observerErrors: 1 })); } catch { /* original test continues */ } return undefined; }
+}
+
 it.each(["openai", "anthropic"] as const)("no_execution_or_permission_expansion: end_to_end_isolated %s bridge through real Main assembly/fs/registry stays disabled until explicit enable and persists restart", async sourceId => {
   const f = await fixture(sourceId); const checkDangerous = dangerousSpies();
   // Real Main uses the injected global mock transport; unknown routes throw locally.
@@ -272,9 +445,13 @@ it.each(["openai", "anthropic"] as const)("no_execution_or_permission_expansion:
   expect(skills.skillRegistry.getBody(f.id)).toBeNull(); expect(skills.skillRegistry.getReference(f.id, "guide.md")).toBeNull();
   for (const mode of ["work", "code"] as const) expect(skills.skillRegistry.getEnabledForMode(mode).map(skill => skill.id)).not.toContain(f.id);
   const restartStorage = createStorageContext(f.storage.profile), restartHost = { runId: randomUUID(), isPrimaryProcess: () => true };
-  await skills.initSkills(restartStorage, restartHost); expect(skills.skillRegistry.getById(f.id)?.enabled).toBe(false); expect(skills.skillRegistry.getBody(f.id)).toBeNull();
-  expect(await f.settings.setSkillEnabled!(f.id, true)).toEqual({ ok: true });
-  expect(new ExternalSkillStateStore(restartStorage, restartHost).read(f.id)?.enabled).toBe(true);
+  const diagnosis = sourceId === "anthropic" ? beginSkillCi(f, "bridge") : undefined;
+  try {
+    await skills.initSkills(restartStorage, restartHost); expect(skills.skillRegistry.getById(f.id)?.enabled).toBe(false); expect(skills.skillRegistry.getBody(f.id)).toBeNull();
+    diagnosis?.next("first-enable");
+    expect(await f.settings.setSkillEnabled!(f.id, true)).toEqual({ ok: true });
+    expect(new ExternalSkillStateStore(restartStorage, restartHost).read(f.id)?.enabled).toBe(true);
+  } finally { diagnosis?.finish(); }
   for (const mode of ["work", "code"] as const) expect(skills.skillRegistry.getEnabledForMode(mode).map(skill => skill.id)).toContain(f.id);
   expect(skills.skillRegistry.getBody(f.id)).toContain("Synthetic text"); expect(skills.skillRegistry.getReference(f.id, "guide.md")).toContain("Synthetic guide");
   await skills.initSkills(createStorageContext(f.storage.profile), { ...restartHost, runId: randomUUID() }); expect(skills.skillRegistry.getBody(f.id)).toContain("Synthetic text");
@@ -318,9 +495,15 @@ it.each(["publish-rename", "state-persist"] as const)("end_to_end_isolated %s fa
 it("end_to_end_isolated enable write failure leaves disabled bytes and registry, then explicit retry succeeds", async () => {
   const f = await fixture(); const check = dangerousSpies(); const ready = value(await f.api.prepare("anthropic", f.id)); value(await f.api.commit(ready.token)); const before = fs.readFileSync(f.stateFile);
   const failing = vi.spyOn(AtomicJsonStore.prototype, "write").mockImplementation(() => { throw Error("INJECTED_ENABLE_FAILURE:" + f.root); });
-  const result = await f.settings.setSkillEnabled!(f.id, true); expect(result).toMatchObject({ ok: false }); expect(JSON.stringify(result)).not.toContain(f.root); expect(fs.readFileSync(f.stateFile)).toEqual(before); expect(skills.skillRegistry.getBody(f.id)).toBeNull();
-  for (const mode of ["work", "code"] as const) expect(skills.skillRegistry.getEnabledForMode(mode).map(skill => skill.id)).not.toContain(f.id);
-  failing.mockRestore(); expect(await f.settings.setSkillEnabled!(f.id, true)).toEqual({ ok: true }); expect(skills.skillRegistry.getBody(f.id)).toContain("Synthetic text"); check(); f.preserved();
+  const diagnosis = beginSkillCi(f, "retry", before);
+  try {
+    try {
+      const result = await f.settings.setSkillEnabled!(f.id, true); expect(result).toMatchObject({ ok: false }); expect(JSON.stringify(result)).not.toContain(f.root); expect(fs.readFileSync(f.stateFile)).toEqual(before); expect(skills.skillRegistry.getBody(f.id)).toBeNull();
+      for (const mode of ["work", "code"] as const) expect(skills.skillRegistry.getEnabledForMode(mode).map(skill => skill.id)).not.toContain(f.id);
+    } finally { diagnosis?.injectionCalls(failing.mock.calls.length); }
+    failing.mockRestore(); diagnosis?.next("explicit-retry"); expect(await f.settings.setSkillEnabled!(f.id, true)).toEqual({ ok: true }); expect(skills.skillRegistry.getBody(f.id)).toContain("Synthetic text");
+  } finally { diagnosis?.finish(); }
+  check(); f.preserved();
 });
 it("end_to_end_isolated target collision preserves unowned content and never enables it", async () => {
   const f = await fixture(); const check = dangerousSpies(); fs.mkdirSync(f.formal, { recursive: true }); fs.writeFileSync(path.join(f.formal, "keep.txt"), "unowned sentinel"); const before = treeSnapshot(f.formal);
