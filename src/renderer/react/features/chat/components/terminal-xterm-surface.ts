@@ -1,4 +1,4 @@
-import { Terminal, type IDisposable } from "@xterm/xterm";
+import { Terminal, type IDisposable, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { TERMINAL_LIMITS } from "../../../../../shared/user-terminal-types";
 import type { TerminalPanelSurface, TerminalViewport } from "./terminal-panel-controller";
@@ -6,6 +6,35 @@ import type { TerminalPanelSurface, TerminalViewport } from "./terminal-panel-co
 const FONT_SIZE=13;
 const LINE_HEIGHT=1.2;
 const SANS_FALLBACK='"Cascadia Mono", Consolas, monospace';
+const LIGHT_ANSI:ITheme={
+  black:"#1f2430",red:"#c9372c",green:"#0c8570",yellow:"#9a6700",
+  blue:"#1d5bbf",magenta:"#8250df",cyan:"#0e7490",white:"#3b4352",
+  brightBlack:"#646e82",brightRed:"#b42318",brightGreen:"#0a7360",brightYellow:"#a16207",
+  brightBlue:"#2563eb",brightMagenta:"#7c3aed",brightCyan:"#0891b2",brightWhite:"#1f2430",
+  selectionBackground:"rgba(12, 133, 112, 0.18)",selectionInactiveBackground:"rgba(12, 133, 112, 0.10)",
+  cursorAccent:"#ffffff",
+};
+const DARK_ANSI:ITheme={
+  black:"#1c1e24",red:"#f87171",green:"#2eb89b",yellow:"#eab308",
+  blue:"#60a5fa",magenta:"#c084fc",cyan:"#22d3ee",white:"#d4d8e2",
+  brightBlack:"#6b7280",brightRed:"#fca5a5",brightGreen:"#63dfc5",brightYellow:"#facc15",
+  brightBlue:"#93c5fd",brightMagenta:"#d8b4fe",brightCyan:"#67e8f9",brightWhite:"#f3f5f8",
+  selectionBackground:"rgba(99, 223, 197, 0.24)",selectionInactiveBackground:"rgba(99, 223, 197, 0.12)",
+  cursorAccent:"#111216",
+};
+function isDarkTheme():boolean {
+  return document.documentElement.getAttribute("data-ui-theme")==="firefly-dark";
+}
+function buildXtermTheme(host:HTMLElement):ITheme {
+  const style=getComputedStyle(host);
+  const dark=isDarkTheme();
+  return {
+    ...(dark?DARK_ANSI:LIGHT_ANSI),
+    background:color(style.backgroundColor,dark?"#16181d":"#f6f7fa"),
+    foreground:color(style.color,dark?"#e4e7ee":"#1f2430"),
+    cursor:color(style.getPropertyValue("--ff-action")||style.getPropertyValue("--ff-firefly-dot"),dark?"#63dfc5":"#0c8570"),
+  };
+}
 function fontFamily(element: HTMLElement): string {
   return getComputedStyle(element).fontFamily || SANS_FALLBACK;
 }
@@ -61,7 +90,6 @@ export function createXtermSurface(host:HTMLElement,size:TerminalViewport,send:(
   const node=document.createElement("div");
   node.className="ff-terminal-workspace__emulator";
   host.appendChild(node);
-  const style=getComputedStyle(host);
   let terminal:Terminal|undefined;
   const disposables:IDisposable[]=[];
   let disposed=false;
@@ -71,15 +99,19 @@ export function createXtermSurface(host:HTMLElement,size:TerminalViewport,send:(
     terminal=new Terminal({
       cols:size.cols,rows:size.rows,fontFamily:fontFamily(host),fontSize:FONT_SIZE,lineHeight:LINE_HEIGHT,
       scrollback:1000,cursorBlink:true,cursorStyle:"block",allowProposedApi:false,
-      theme:{
-        background:color(style.backgroundColor,"#161d22"),
-        foreground:color(style.color,"#e1e8e4"),
-        cursor:color(style.getPropertyValue("--ff-firefly-dot"),"#91c7af"),
-      },
+      minimumContrastRatio:4.5,
+      theme:buildXtermTheme(host),
       // No clipboard sequences, clickable URIs, add-ons or terminal window control.
       linkHandler:{activate:()=>{},hover:()=>{},allowNonHttpProtocols:false},
       windowOptions:{},
     });
+    if (typeof MutationObserver!=="undefined") {
+      const themeObserver=new MutationObserver(()=>{
+        if (!disposed && terminal) terminal.options.theme=buildXtermTheme(host);
+      });
+      themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:["data-ui-theme"]});
+      disposables.push({dispose:()=>themeObserver.disconnect()});
+    }
     disposables.push(terminal.parser.registerOscHandler(52,()=>true),terminal.parser.registerOscHandler(8,()=>true));
     disposables.push(terminal.onData(data=>{
       if(disposed)return;

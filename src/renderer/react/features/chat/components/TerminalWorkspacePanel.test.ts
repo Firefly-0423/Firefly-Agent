@@ -72,7 +72,12 @@ describe("terminal workspace real surface and job list",()=>{
       React.createElement(TerminalWorkspacePanel,{sessionId:"fixture",workspaceRoot:"D:\\fixture",mode:"code",claimOpen})));await flush();});
     expect(api.open).toHaveBeenCalledTimes(1);
     expect(button("terminalPanel.start")).toBeUndefined();
+    expect(button("terminalPanel.stop")).toBeUndefined();
     expect(host.textContent).not.toContain("terminalPanel.manualNotice");
+    expect(emulator.construct).toHaveBeenCalledWith(expect.objectContaining({
+      minimumContrastRatio:4.5,
+      theme:expect.objectContaining({brightYellow:"#a16207",white:"#3b4352",green:"#0c8570"}),
+    }));
     expect(emulator.write).toHaveBeenCalledWith([228,184,173]);
   });
   it("consumes an unavailable click without retrying on a later ready workspace",async()=>{

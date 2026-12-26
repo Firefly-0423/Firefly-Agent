@@ -150,8 +150,6 @@ export function TerminalWorkspacePanel({sessionId,workspaceRoot,mode,claimOpen}:
           <span className="ff-terminal-workspace__shell" title={workspaceRoot??"PowerShell"}>
             {workspaceRoot?`PowerShell · ${workspaceRoot}`:"PowerShell"}
           </span>
-          {!view.canStart && <button type="button" className="ff-terminal-workspace__action" onClick={()=>controller.current?.stop()}
-            disabled={view.phase==="closing"||view.phase==="closed"||view.phase==="failed"}>{t("terminalPanel.stop")}</button>}
           <button type="button" className={`ff-terminal-workspace__toggle${sidebarOpen?" is-active":""}`} aria-pressed={sidebarOpen}
             aria-label={t("terminalPanel.toggleSidebar")} title={t("terminalPanel.toggleSidebar")} onClick={()=>setSidebarOpen(v=>!v)}>
             <PanelRight size={14} aria-hidden="true"/>
