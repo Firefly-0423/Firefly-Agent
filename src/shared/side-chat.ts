@@ -1,0 +1,41 @@
+/** Narrow renderer/preload contract: the real temporary ChatSession.id never crosses this wire. */
+export interface SideChatKey {
+  readonly sideId: string;
+  readonly generation: number;
+}
+export interface SideIntent extends SideChatKey { readonly intentId: string }
+export interface SideRunIdentity extends SideIntent {
+  readonly runId: string;
+  readonly assistantTurnId: string;
+}
+export type SideTerminal = "success" | "cancelled" | "timeout" | "runtime_error";
+export interface SideEvent extends SideRunIdentity {
+  readonly seq: number;
+  readonly type: "started" | "text-delta" | "finished" | "error";
+  readonly text?: string;
+  readonly terminal?: SideTerminal;
+  readonly safeCode?: string;
+}
+export interface SideChatMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+}
+export interface SideSnapshot extends SideChatKey {
+  readonly phase: "idle" | "running" | "terminal" | "unavailable";
+  readonly seq: number;
+  readonly messages: readonly SideChatMessage[];
+  readonly intentId?: string;
+  readonly runId?: string;
+  readonly assistantTurnId?: string;
+  readonly terminal?: SideTerminal;
+  readonly safeCode?: string;
+}
+export interface SideChatApi {
+  open(parentSessionId: string): Promise<SideSnapshot>;
+  send(request: SideIntent & { text: string }): Promise<SideRunIdentity>;
+  status(request: SideChatKey): Promise<SideSnapshot>;
+  cancel(request: SideIntent & { runId?: string }): Promise<{ ok: boolean }>;
+  close(request: SideChatKey): Promise<{ ok: boolean }>;
+  onEvent(listener: (event: SideEvent) => void): () => void;
+}
