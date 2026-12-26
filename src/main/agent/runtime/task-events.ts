@@ -20,7 +20,7 @@ export function projectTaskTraceEvent(
     case "reasoning_start": case "reasoning_end":
       return { id: newTraceId(), at: timestamp, kind: "reasoning", phase: category === "reasoning_start" ? "start" : "end", label: observation.messageId };
     case "reasoning_delta":
-      return { id: newTraceId(), at: timestamp, kind: "reasoning", phase: "delta", label: observation.messageId, content: clipTrace(observation.delta) };
+      return undefined;
     case "tool_start":
       return { id: newTraceId(), at: timestamp, kind: "tool", phase: "start", label: observation.toolName };
     case "tool_end":

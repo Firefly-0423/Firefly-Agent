@@ -22,6 +22,7 @@ import { randomUUID } from "crypto";
 import { IPC } from "../../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import type { ChatMessage, ChatSession, ConversationMode, ConversationWorkspaceBinding, PendingChatMessage } from "../../../shared/chat-types";
+import { withoutPrivateReasoning } from "../../../shared/run-display";
 import * as chatsStore from "./chats-store";
 import type { WorkspaceBindingOwner } from "./workspace-binding-owner";
 import { createWorkspaceFolderChoices } from "./workspace-folder-choices";
@@ -59,7 +60,7 @@ let unwatchRecoveredRuns: (() => void) | undefined;
 /** Messages as the user sees them: the formal transcript overrides the cached text and settlement of each reply. */
 export async function projectSettledMessages(id: string, messages: readonly ChatMessage[]): Promise<ChatMessage[]> {
   const transcripts = getConversationTranscriptStore(getStorageContext().dataRoot);
-  return transcripts.withReadLease(id, async (read) => projectSSettlementMessages(messages, (await read()).entries));
+  return transcripts.withReadLease(id, async (read) => projectSSettlementMessages(messages, (await read()).entries).map(withoutPrivateReasoning));
 }
 
 function broadcastChanged(skip?: WebContents | null): void {
@@ -251,7 +252,8 @@ async function compactSession(sessionId: string, memory: ChatsIpcOptions["memory
 /** Internal run records and frozen pending messages stay in Main. */
 function publicSession<T extends object>(value: T | null): T | null {
   if (!value) return value;
-  const result = { ...value } as T & { runPresentations?: ChatSession["runPresentations"]; activeRunTurnIds?: string[] };
+  const result = { ...value } as T & { runPresentations?: ChatSession["runPresentations"]; activeRunTurnIds?: string[]; messages?: ChatMessage[] };
+  if (Array.isArray(result.messages)) result.messages = result.messages.map(withoutPrivateReasoning);
   // A reply whose text is already projected as terminal can still be settling in Main; the page must keep asking.
   const mode = (value as Partial<ChatSession>).mode;
   const active = mode === "work" || mode === "code" ? chatsStore.protectedRunTurnIds(result)

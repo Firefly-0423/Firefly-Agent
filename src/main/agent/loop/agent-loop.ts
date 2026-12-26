@@ -579,9 +579,8 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
       if(scoped.checks.some(check=>!check(frame?.budget)))throw new ContextError("MEMORY_CONTEXT_TRANSCRIPT_STALE");
     }:undefined;
     return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
-      (delta) => {
+      () => {
         if (!thinking) { thinking = true; run.input.onEvent?.({ type: "reasoning_start", messageId: reasoningId }); }
-        run.input.onEvent?.({ type: "reasoning_delta", messageId: reasoningId, delta });
       },
       (delta) => {
         const shown = prefix.push(delta);

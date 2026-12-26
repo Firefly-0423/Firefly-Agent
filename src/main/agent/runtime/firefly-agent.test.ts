@@ -41,7 +41,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("Public AG-UI event translation", () => {
   it("preserves reasoning lifecycle and incremental tool argument payloads", () => {
     expect(toAguiEvent({ type: "reasoning_message_start", messageId: "calendar-reason", role: "reasoning" })).toMatchObject({ type: "REASONING_MESSAGE_START", messageId: "calendar-reason", role: "reasoning" });
-    expect(toAguiEvent({ type: "reasoning_message_content", messageId: "calendar-reason", delta: "Inspecting dates" })).toMatchObject({ type: "REASONING_MESSAGE_CONTENT", messageId: "calendar-reason", delta: "Inspecting dates" });
+    expect(toAguiEvent({ type: "reasoning_message_content", messageId: "calendar-reason", delta: "Inspecting dates" })).toBeUndefined();
     expect(toAguiEvent({ type: "reasoning_message_end", messageId: "calendar-reason" })).toMatchObject({ type: "REASONING_MESSAGE_END", messageId: "calendar-reason" });
     expect(toAguiEvent({ type: "tool_call_args", toolCallId: "calendar-call", delta: '{"day":' })).toMatchObject({ type: "TOOL_CALL_ARGS", toolCallId: "calendar-call", delta: '{"day":' });
   });

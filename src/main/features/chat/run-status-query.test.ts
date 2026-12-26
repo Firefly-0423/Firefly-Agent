@@ -38,3 +38,13 @@ describe("trusted batch run status query", () => {
     expect(f.context.getSession).not.toHaveBeenCalled();
   });
 });
+it("projects a recovered finished message without changing the original saved history", () => {
+  const f=fixture();
+  const stored={id:"assistant",role:"model",content:"Visible answer",at:1,reasoning:"PRIVATE_RECOVERY_FIXTURE",reasoningBlocks:[{id:"t",content:"PRIVATE_RECOVERY_BLOCK",afterToolCount:0}],runActivity:{startedAt:1,reasoningMs:3,completedAt:5}};
+  f.context.getStatus.mockReturnValue({...status,phase:"finished",message:stored} as any);
+  const [result]=queryRunStatus(f.event as any,request,f.context as any);
+  expect(result).toMatchObject({...status,phase:"finished",message:{content:"Visible answer",runActivity:stored.runActivity}});
+  expect(JSON.stringify(result)).not.toContain("PRIVATE_RECOVERY");
+  expect(stored.reasoning).toBe("PRIVATE_RECOVERY_FIXTURE");
+  expect(stored.reasoningBlocks[0].content).toBe("PRIVATE_RECOVERY_BLOCK");
+});

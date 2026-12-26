@@ -85,7 +85,7 @@ describe("Adapter facade public event stream", () => {
     sendAgentLoopEventAsAgui(input, "answer-coral", stamp.threadId, stamp.runId, value => sent.push(value));
     return sent as unknown as Record<string, unknown>[];
   }
-  it("projects process text, round boundaries and public reasoning with canonical run identity", () => {
+  it("projects process text, round boundaries and only public reasoning state with canonical run identity", () => {
     expect(events({ type: "progress_text", content: "核对中" })).toEqual([{ ...stamp, type: "CUSTOM", name: "firefly.process_text", value: { content: "核对中" } }]);
     for (const [type, action] of [["round_end", "end"], ["round_start", "start"]] as const) {
       expect(events({ type, roundId: "iteration-coral" })).toEqual([{ ...stamp, type: "CUSTOM", name: "firefly.round", value: { action, roundId: "iteration-coral" } }]);
@@ -97,7 +97,6 @@ describe("Adapter facade public event stream", () => {
     ] as AgentLoopEvent[]).flatMap(events);
     expect(reasoning).toEqual([
       { ...stamp, type: "REASONING_MESSAGE_START", messageId: "thought-coral", role: "assistant" },
-      { ...stamp, type: "REASONING_MESSAGE_CONTENT", messageId: "thought-coral", delta: "验证顺序" },
       { ...stamp, type: "REASONING_MESSAGE_END", messageId: "thought-coral" },
     ]);
   });

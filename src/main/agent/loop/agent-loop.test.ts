@@ -90,7 +90,7 @@ describe("Provider request and public streaming behavior", () => {
     expect(provider.usage).toHaveBeenCalledExactlyOnceWith(31, 9, 1, 14, "contract-model", undefined);
   });
 
-  it("preserves reasoning start, delta order and end using the current round identity", async () => {
+  it("preserves public reasoning start and end without provider text using the current round identity", async () => {
     provider.stream.mockImplementationOnce(async ({ onDelta }) => {
       onDelta({ type: "reasoning_delta", delta: "核对声明" });
       onDelta({ type: "reasoning_delta", delta: "再核对结果" });
@@ -100,8 +100,6 @@ describe("Provider request and public streaming behavior", () => {
     await job.result;
     expect(job.events.filter(event => event.type.startsWith("reasoning_"))).toEqual([
       { type: "reasoning_start", messageId: "reasoning-0" },
-      { type: "reasoning_delta", messageId: "reasoning-0", delta: "核对声明" },
-      { type: "reasoning_delta", messageId: "reasoning-0", delta: "再核对结果" },
       { type: "reasoning_end", messageId: "reasoning-0" },
     ]);
   });

@@ -259,7 +259,6 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       if (delta.type !== "usage" && (!("delta" in delta) || delta.delta.length > 0)) { partial = true; firstContentAt ??= performance.now(); }
       if (delta.type === "reasoning_delta" && delta.delta) {
         beginThought();
-        options.onEvent?.({ type: "reasoning_message_content", messageId: thoughtId, delta: delta.delta });
       } else if (delta.type === "text_delta" && delta.delta) publishText(timeFilter.push(delta.delta));
     };
     try {
@@ -350,7 +349,6 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     if (response.safety?.blockReason) throw new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求");
     if (completed.needsReveal && response.thinking) {
       beginThought();
-      options.onEvent?.({ type: "reasoning_message_content", messageId: thoughtId, delta: response.thinking });
       finishThought();
     }
     const ended = performance.now();

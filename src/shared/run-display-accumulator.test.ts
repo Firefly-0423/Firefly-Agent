@@ -58,3 +58,19 @@ it.each([
  expect(final.processMessages?.filter(entry=>entry.interrupted).map(entry=>entry.content)).toEqual([answer]);
  expect(final.processMessages?.map(entry=>entry.content)).toEqual([answer,"E_HARNESS_FAILURE"]);
 });
+it("retains real reasoning timing in checkpoint and final without private provider text",()=>{
+  const view=new RunDisplayAccumulator({id:"a",role:"model",content:"",at:1},"r");
+  view.accept({type:"RUN_STARTED"},1);
+  view.accept({type:"REASONING_MESSAGE_START",messageId:"state"},2);
+  view.accept({type:"REASONING_MESSAGE_CONTENT",messageId:"state",delta:"PRIVATE_THOUGHT_FIXTURE"},3);
+  const checkpoint=view.checkpoint(4,false);
+  expect(checkpoint.runActivity).toMatchObject({reasoningMs:0,activeReasoningStartedAt:2});
+  expect(JSON.stringify(checkpoint)).not.toContain("PRIVATE_THOUGHT_FIXTURE");
+  view.accept({type:"REASONING_MESSAGE_END",messageId:"state"},5);
+  view.accept({type:"TEXT_MESSAGE_CONTENT",delta:"safe visible"},6);
+  view.accept({type:"TEXT_MESSAGE_END"},7);
+  const result=view.freeze({status:"success",externalEffectsMayContinue:false},8);
+  expect(result.runActivity).toMatchObject({reasoningMs:3,completedAt:8,activeReasoningStartedAt:undefined});
+  expect(result.content).toBe("safe visible");
+  expect(JSON.stringify(result)).not.toContain("PRIVATE_THOUGHT_FIXTURE");
+});

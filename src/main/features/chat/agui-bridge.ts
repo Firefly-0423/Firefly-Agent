@@ -366,20 +366,27 @@ export function registerAgUiIpc(
       ? (realCodeEnd ? codeReport?.display() : undefined) ?? unavailableCodeStatus() : undefined;
     let recordDisplayProgress: ((event: unknown) => void) | undefined;
     const emit = (packet: unknown): void => {
-      const stamped = packet && typeof packet === "object"
+      let stamped = packet && typeof packet === "object"
         ? { ...(packet as Record<string, unknown>), runId: (packet as { runId?: unknown }).runId ?? executionId }
         : packet;
       if (stamped && typeof stamped === "object") {
         // Only Main may add host status, and only to its registered terminal. Never forward a supplier-provided field.
-        const frame=stamped as Record<string,unknown>;
+        let frame=stamped as Record<string,unknown>;
+        if (typeof frame.type === "string" && frame.type.startsWith("REASONING_")) {
+          if (frame.type !== "REASONING_MESSAGE_START" && frame.type !== "REASONING_MESSAGE_END") return;
+          // Reasoning is private continuation; only Main-run lifecycle identity crosses to display or IPC.
+          frame = { type: frame.type, runId: executionId, threadId: threadKey, messageId: frame.messageId,
+            ...(frame.type === "REASONING_MESSAGE_START" ? { role: frame.role === "reasoning" ? "reasoning" : "assistant" } : {}) };
+          stamped = frame;
+        }
         if(Object.hasOwn(frame,"observedCode"))delete frame.observedCode;
         // In particular, loss of observation must never fall back to publishing a plan-success event.
         if(codeTurn && frame.type==="CUSTOM" && frame.name==="firefly.plan.completed")return;
         if(frame.type==="RUN_FINISHED" && frame.runId===executionId && codeTurn){
           frame.observedCode={runId:executionId,sessionId:conversationId,assistantTurnId:request.assistantTurnId,observation:codeFacts()};
         }
-        display?.accept(stamped);
-        recordDisplayProgress?.(stamped);
+        display?.accept(frame);
+        recordDisplayProgress?.(frame);
       }
       for (const recipient of runRecipients()) {
         try {
@@ -1029,10 +1036,6 @@ export function registerAgUiIpc(
           threadId: threadKey, runId: executionId,
         });
       }
-      emit({
-        type: "REASONING_MESSAGE_CONTENT", messageId: reasoningId, delta: piece,
-        threadId: threadKey, runId: executionId,
-      });
     };
     const endEmbeddedReasoning = (): void => {
       if (!reasoningOpen) return;

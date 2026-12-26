@@ -152,11 +152,11 @@ describe("Plain chat request and event contract", () => {
   it("finishes reasoning before opening visible text for real streams and for fallback reveal", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(streamResponse({ deltaThinking: "Inspect calendar" }, { deltaThinking: " dates" }, { deltaText: "Tuesday is free" }, "[DONE]"));
     const streamed = scenario(); await streamed.run();
-    expect(streamed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_content", "reasoning_message_content", "reasoning_message_end", "text_message_start", "text_message_content", "context_usage", "text_message_end", "step_finished"]);
-    expect(streamed.emit.mock.calls.map(([event]) => event).filter(({ type }) => type === "reasoning_message_content").map(({ delta }) => delta).join("")).toEqual("Inspect calendar dates");
+    expect(streamed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_end", "text_message_start", "text_message_content", "context_usage", "text_message_end", "step_finished"]);
+    expect(JSON.stringify(streamed.emit.mock.calls)).not.toContain("Inspect calendar");
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ answer: "OK", reason: "Inspect calendar dates" }), { headers: { "content-type": "application/json" } }));
     const revealed = scenario(); await revealed.run();
-    expect(revealed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_content", "reasoning_message_end", "context_usage", "text_message_start", "text_message_content", "text_message_end", "step_finished"]);
+    expect(revealed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_end", "context_usage", "text_message_start", "text_message_content", "text_message_end", "step_finished"]);
   });
 });
 
