@@ -407,8 +407,15 @@ export function registerAgUiIpc(
         if(frame.type==="RUN_FINISHED" && frame.runId===executionId && codeTurn){
           frame.observedCode={runId:executionId,sessionId:conversationId,assistantTurnId:request.assistantTurnId,observation:codeFacts()};
         }
-        display?.accept(stamped);
-        recordDisplayProgress?.(stamped);
+        // The private F0 display is text-only. Keep protocol-native events in their
+        // existing execution/transcript path, but never retain hidden reasoning, tool
+        // metadata or arbitrary process/custom data in the temporary display message.
+        if (!side || frame.type === "RUN_STARTED" || frame.type === "TEXT_MESSAGE_START"
+            || frame.type === "TEXT_MESSAGE_CONTENT" || frame.type === "TEXT_MESSAGE_END"
+            || frame.type === "RUN_FINISHED" || frame.type === "RUN_ERROR") {
+          display?.accept(stamped);
+          recordDisplayProgress?.(stamped);
+        }
       }
       if (side) {
         const frame = stamped as { type?: unknown; delta?: unknown } | null;
