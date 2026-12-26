@@ -5,7 +5,7 @@ import type { ToolFileChange } from "../../../../../shared/chat-types";
 import { WorkspaceChangeDiff, WorkspaceChangedFiles, WorkspaceOutputFiles, WorkspaceRunResults, type WorkspaceOutputFile } from "../workspace/WorkspaceRunResults";
 import { workspaceRelativePath, changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FileText, FolderTree, LayoutList, SquareTerminal } from "lucide-react";
+import { FileText, FolderTree, MessageSquarePlus, SquareTerminal } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { FileTreePanel, FileTreeUnboundState, FilePreviewContent, type FileTreeChangedItem } from "./FileTreePanel";
 import { requestWorkspaceEditorClose, workspaceEditorKey, useWorkspaceEditorState } from "./WorkspaceTextEditor";
@@ -13,6 +13,8 @@ import { PlanContent, planTabDotClass, planTabLabel, type PlanReviewPhase } from
 import { ReviewDiffContent } from "./ReviewInspector";
 import { RightInspector, type InspectorTab } from "./RightInspector";
 import { ScratchPagePanel } from "./ScratchPagePanel";
+import { SideChatPanel } from "./SideChatPanel";
+import { TerminalWorkspacePanel } from "./TerminalWorkspacePanel";
 import type { ManualBrowserTabHandle } from "../workspace/ManualBrowserTab";
 import { BrowserWorkspaceTabs, type BrowserSessionOwnerStatus } from "../workspace/BrowserWorkspaceTabs";
 import type { AgentBrowserActivity } from "../workspace/agent-browser-activity";
@@ -111,7 +113,11 @@ export interface ChatPageInspectorProps {
   onOpenTasksTab?: () => void;
   onOpenOverviewTab?: () => void;
   onOpenPageTab?: () => void;
+  onOpenSideChatTab?: () => void;
+  onOpenTerminalTab?: () => void;
   pageTabOpen?: boolean;
+  sideChatTabOpen?: boolean;
+  terminalTabOpen?: boolean;
   overviewOpen?: boolean;
   workspaceOutputs?: readonly WorkspaceRunOutput[];
   onOpenTask?: (output: WorkspaceRunOutput, taskId: string) => void;
@@ -153,10 +159,14 @@ export function ChatPageInspector({
   taskPanel,
   onOpenFilesTab,
   onOpenTasksTab,
-  onOpenOverviewTab,
+  onOpenOverviewTab: _onOpenOverviewTab,
   onOpenPageTab,
+  onOpenSideChatTab,
+  onOpenTerminalTab,
   pageTabOpen = false,
-  overviewOpen = false,
+  sideChatTabOpen = false,
+  terminalTabOpen = false,
+  overviewOpen: _overviewOpen = false,
   workspaceOutputs = [],
   onOpenTask,
   pendingWorkspaceName,
@@ -182,10 +192,10 @@ export function ChatPageInspector({
   const moving = useInspectorMotion(visible);
   const newTabTools = useMemo<BrowserNewTabTool[]>(() => [
     ...(onOpenPageTab ? [{ id: "page", label: t("scratchPage.tab"), icon: <FileText size={16} strokeWidth={1.8} />, active: pageTabOpen, onSelect: onOpenPageTab }] : []),
+    ...(onOpenSideChatTab ? [{ id: "sidechat", label: t("sideChat.tab"), icon: <MessageSquarePlus size={16} strokeWidth={1.8} />, active: sideChatTabOpen, onSelect: onOpenSideChatTab }] : []),
+    ...(onOpenTerminalTab ? [{ id: "terminal", label: t("terminalPanel.tab"), icon: <SquareTerminal size={16} strokeWidth={1.8} />, active: terminalTabOpen, onSelect: onOpenTerminalTab }] : []),
     ...(onOpenFilesTab ? [{ id: "files", label: t("fileTree.title"), icon: <FolderTree size={16} strokeWidth={1.8} />, active: filesTabOpen, onSelect: onOpenFilesTab }] : []),
-    ...(onOpenOverviewTab ? [{ id: "overview", label: t("sessionOverview.tab"), icon: <LayoutList size={16} strokeWidth={1.8} />, active: overviewOpen, onSelect: onOpenOverviewTab }] : []),
-    ...(onOpenTasksTab ? [{ id: "tasks", label: t("workspace.tasks"), icon: <SquareTerminal size={16} strokeWidth={1.8} />, active: tasksTabOpen, onSelect: onOpenTasksTab }] : []),
-  ], [filesTabOpen, onOpenFilesTab, onOpenOverviewTab, onOpenPageTab, onOpenTasksTab, overviewOpen, pageTabOpen, t, tasksTabOpen]);
+  ], [filesTabOpen, onOpenFilesTab, onOpenPageTab, onOpenSideChatTab, onOpenTerminalTab, pageTabOpen, sideChatTabOpen, t, terminalTabOpen]);
 
   const newTabActivity = useMemo<BrowserNewTabActivity>(() => {
     const taskItems = workspaceOutputs.flatMap(output =>
@@ -224,6 +234,17 @@ export function ChatPageInspector({
 
   if (pageTabOpen) {
     tabs.push({ id: "page", kind: "page", label: t("scratchPage.tab"), content: <ScratchPagePanel sessionId={sessionId} /> });
+  }
+  if (sideChatTabOpen) {
+    tabs.push({ id: "sidechat", kind: "sidechat", label: t("sideChat.tab"), content: <SideChatPanel sessionId={sessionId} /> });
+  }
+  if (terminalTabOpen) {
+    tabs.push({
+      id: "terminal",
+      kind: "terminal",
+      label: t("terminalPanel.tab"),
+      content: <TerminalWorkspacePanel sessionId={sessionId} workspaceRoot={workspaceRoot} outputs={workspaceOutputs} onOpenTask={onOpenTask} />,
+    });
   }
 
   if (tasksTabOpen) {

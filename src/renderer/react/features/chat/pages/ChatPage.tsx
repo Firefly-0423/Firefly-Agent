@@ -173,6 +173,8 @@ export function ChatPage() {
   /** 工作区文件树标签是否打开（ID 固定为 files） */
   const [filesTabOpen, setFilesTabOpen] = useState(false);
   const [pageTabOpen, setPageTabOpen] = useState(false);
+  const [sideChatTabOpen, setSideChatTabOpen] = useState(false);
+  const [terminalTabOpen, setTerminalTabOpen] = useState(false);
   const [browserTabOpen, setBrowserTabOpen] = useState(false);
   const [browserActivityBySession, setBrowserActivityBySession] = useState<Record<string, AgentBrowserActivity>>({});
   const [agentFocusRequest, setAgentFocusRequest] = useState<string>();
@@ -1437,9 +1439,11 @@ export function ChatPage() {
   /** 计划标签 ID：会话内唯一（计划内容始终跟随当前会话） */
   const planTabId = `plan:${activeSessionId ?? "session"}`;
 
-  /** 右侧面板标签的固定顺序：页面 → 任务 → 文件树 → 文件预览 → Diff → 计划 */
+  /** 右侧面板标签的固定顺序：页面 → 侧边聊天 → 终端 → 任务 → 文件树 → 文件预览 → Diff → 计划 */
   const inspectorTabIds = [
     ...(pageTabOpen ? ["page"] : []),
+    ...(sideChatTabOpen ? ["sidechat"] : []),
+    ...(terminalTabOpen ? ["terminal"] : []),
     ...(tasksTabOpen ? ["tasks"] : []),
     ...(filesTabOpen ? ["files"] : []),
     ...(outputsTabOpen ? ["outputs"] : []),
@@ -1461,6 +1465,10 @@ export function ChatPage() {
       setAgentFocusRequest(undefined);
     } else if (id === "page") {
       setPageTabOpen(false);
+    } else if (id === "sidechat") {
+      setSideChatTabOpen(false);
+    } else if (id === "terminal") {
+      setTerminalTabOpen(false);
     } else if (id === "tasks") {
       setTasksTabOpen(false);
     } else if (id === "files") {
@@ -1969,7 +1977,11 @@ export function ChatPage() {
                   ? () => { setTasksTabOpen(true); setInspectorHidden(false); setActiveTabId("tasks"); } : undefined}
                 onOpenOverviewTab={() => setOverviewTabOpen(true)}
                 onOpenPageTab={() => { setPageTabOpen(true); setInspectorHidden(false); setActiveTabId("page"); }}
+                onOpenSideChatTab={() => { setSideChatTabOpen(true); setInspectorHidden(false); setActiveTabId("sidechat"); }}
+                onOpenTerminalTab={() => { setTerminalTabOpen(true); setInspectorHidden(false); setActiveTabId("terminal"); }}
                 pageTabOpen={pageTabOpen}
+                sideChatTabOpen={sideChatTabOpen}
+                terminalTabOpen={terminalTabOpen}
                 overviewOpen={overviewTabOpen}
                 workspaceOutputs={workspaceOutputs}
                 onOpenTask={openTaskInRun}

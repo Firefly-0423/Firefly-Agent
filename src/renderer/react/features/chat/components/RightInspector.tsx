@@ -5,7 +5,7 @@
 // - 拖动标签或分屏分隔条期间通过 data-shielded 收起已加载网页的原生视口，防止原生视图吃掉指针事件。
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ArrowLeftRight, Columns2, File, FileDiff, FileOutput, Files, FileText, FolderTree, GitCompareArrows, Globe, ListChecks, Maximize2, Rows2, SquareTerminal, X } from "lucide-react";
+import { ArrowLeftRight, Columns2, File, FileDiff, FileOutput, Files, FileText, FolderTree, GitCompareArrows, Globe, ListChecks, Maximize2, MessageSquarePlus, Rows2, SquareTerminal, X } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { DRAG_DEAD_ZONE, moveId, reconcileOrder } from "./reorder-list";
 import { dropZoneAt, MIN_COLUMN_WIDTH, MIN_PANE_HEIGHT, type DropZone } from "./panel-layout";
@@ -16,7 +16,7 @@ export interface InspectorTab {
   label: string;
   /** Full path/context for tabs that share the same visible basename. */
   title?: string;
-  kind?: "files" | "file" | "diff" | "browser" | "tasks" | "plan" | "result" | "changes" | "outputs" | "page";
+  kind?: "files" | "file" | "diff" | "browser" | "tasks" | "plan" | "result" | "changes" | "outputs" | "page" | "terminal" | "sidechat";
   status?: ReactNode;
   /** 阶段色点 class（如 is-review / is-executing / is-completed），不传则不显示 */
   dotClass?: string;
@@ -36,6 +36,8 @@ const tabIcons = {
   changes: FileDiff,
   outputs: FileOutput,
   page: FileText,
+  terminal: SquareTerminal,
+  sidechat: MessageSquarePlus,
 };
 
 type SplitDirection = "horizontal" | "vertical";

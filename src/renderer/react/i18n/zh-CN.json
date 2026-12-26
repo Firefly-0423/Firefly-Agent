@@ -1063,6 +1063,25 @@
     "tplWeekly": "周报",
     "untitled": "无标题页"
   },
+  "sideChat": {
+    "backendPending": "后端独立侧边会话接口（window.sideChat）尚未接入，前端面板已就绪。",
+    "clear": "清空侧边聊天",
+    "emptyHint": "在这里发起支线提问，不影响左侧主任务上下文。",
+    "emptyTitle": "侧边支线提问",
+    "placeholder": "输入支线问题，Enter 发送…",
+    "send": "发送",
+    "sendFailed": "发送失败，请稍后重试。",
+    "subtitle": "支线提问，不打断主对话",
+    "tab": "侧边聊天"
+  },
+  "terminalPanel": {
+    "backendPending": "后端交互式终端接口（window.workspaceTerminal）尚未接入，前端面板与右侧后台任务栏已就绪。",
+    "backgroundTasks": "后台任务",
+    "inputPlaceholder": "输入命令并回车执行…",
+    "sidebarAria": "终端与后台任务",
+    "tab": "终端",
+    "toggleSidebar": "展开/收起侧栏"
+  },
   "rightInspector": {
     "closeTab": "关闭 {{name}}（在标签上按 Delete）",
     "expand": "放大",

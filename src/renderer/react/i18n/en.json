@@ -1063,6 +1063,25 @@
     "tplWeekly": "Weekly report",
     "untitled": "Untitled page"
   },
+  "sideChat": {
+    "backendPending": "Side-chat backend bridge (window.sideChat) is not connected yet. The UI panel is ready.",
+    "clear": "Clear side chat",
+    "emptyHint": "Ask quick side questions without interrupting your main conversation.",
+    "emptyTitle": "Side chat",
+    "placeholder": "Ask a quick question, Enter to send…",
+    "send": "Send",
+    "sendFailed": "Failed to send message.",
+    "subtitle": "Quick side thread",
+    "tab": "Side chat"
+  },
+  "terminalPanel": {
+    "backendPending": "Interactive terminal bridge (window.workspaceTerminal) is not connected yet. The UI shell and live background tasks are ready.",
+    "backgroundTasks": "Background tasks",
+    "inputPlaceholder": "Run a command…",
+    "sidebarAria": "Terminals and background tasks",
+    "tab": "Terminal",
+    "toggleSidebar": "Toggle sidebar"
+  },
   "rightInspector": {
     "closeTab": "Close {{name}} (Delete on its tab)",
     "expand": "Enlarge",
