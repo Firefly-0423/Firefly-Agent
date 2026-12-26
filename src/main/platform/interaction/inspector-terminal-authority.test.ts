@@ -6,7 +6,7 @@ import type { ActiveChatTarget } from "./active-chat-target";
 
 class Contents extends EventEmitter {
   constructor(readonly id: number) { super(); }
-  mainFrame = {} as WebFrameMain;
+  mainFrame = {url:"http://localhost:5173/react/"} as WebFrameMain;
   gone = false;
   send = vi.fn();
   isDestroyed() { return this.gone; }
@@ -26,6 +26,7 @@ function fixture() {
   let level: unknown = "full";
   let ready = true;
   let workspaceCurrent = true;
+  let directoryCurrent = true;
   let root = "D:/authorized";
   let bindingId = "host-grant";
   let bindingRevision = 0;
@@ -35,21 +36,25 @@ function fixture() {
   const captureWorkspace = vi.fn((id:string, selectedMode:"work"|"code") =>
     id === target?.sessionId && selectedMode === mode
       ? {root,bindingId,current:()=>workspaceCurrent} : null);
+  const startupDirectoryCurrent=vi.fn(()=>directoryCurrent);
+  const captureTerminalWorkspace=vi.fn((id:string,selectedMode:"work"|"code") =>
+    id===target?.sessionId&&selectedMode===mode ? {root,bindingId,current:()=>workspaceCurrent,directoryCurrent:startupDirectoryCurrent}:null);
+  const getPermissionGeneration=vi.fn(()=>permission),getPermissionLevel=vi.fn(()=>level);
   const authority = createInspectorTerminalAuthority({
     getChatContents:()=>host?.asContents(),
     getActiveTarget:()=>target,
     captureActiveSignal:()=>active.signal,
     getSessionKind:id=>id===target?.sessionId ? {mode,temporary}:null,
     getStorageIdentity:()=>scope,
-    getPermissionGeneration:()=>permission,
-    getPermissionLevel:()=>level,
+    getPermissionGeneration,getPermissionLevel,
     onPermissionGenerationChange(fn){permissionChanges.add(fn);return()=>{permissionChanges.delete(fn);};},
-    captureWorkspace,
+    captureWorkspace,captureTerminalWorkspace,
+    isTerminalPage:url=>url==="http://localhost:5173/react/"||url==="http://localhost:5173/react/?session=parent#terminal",
     onWorkspaceBindingChanged(fn){workspaceChanges.add(fn);return()=>{workspaceChanges.delete(fn);};},
     isReady:()=>ready,
   });
   return {
-    authority,contents,other,captureWorkspace, permissionChanges,workspaceChanges,
+    authority,contents,other,captureWorkspace,captureTerminalWorkspace,startupDirectoryCurrent,getPermissionGeneration,getPermissionLevel,permissionChanges,workspaceChanges,
     setPermission(next: unknown) {level=next;permission={};for(const fn of permissionChanges)fn(permission);},
     forgetPermission() {permission=undefined;for(const fn of permissionChanges)fn(undefined);},
     setMode(v: typeof mode) {mode=v;active.abort();active=new AbortController();if(target)target={...target,mode};},
@@ -57,6 +62,8 @@ function fixture() {
     setHost(next:Contents) {host=next;},
     setRendererTargetId(id:string) {active.abort();active=new AbortController();if(target)target={...target,rendererTargetId:id};},
     setWorkspaceCurrent(v:boolean) {workspaceCurrent=v;},
+    setDirectoryCurrent(v:boolean) {directoryCurrent=v;},
+    setURL(url:string) {Object.assign(contents.mainFrame,{url});},
     changeWorkspace(id:string,nextRoot:string) {
       if(id===target?.sessionId){root=nextRoot;bindingId=`host-grant-${++bindingRevision}`;}
       for(const fn of workspaceChanges)fn(id);
@@ -82,11 +89,12 @@ it("rejects a foreign window/subframe before probing workspace; captures only th
   expect(access.current()).toBe(true);
   expect(access.signal.aborted).toBe(false);
   expect(access.documentGone.aborted).toBe(false);
-  expect(f.captureWorkspace).toHaveBeenCalledExactlyOnceWith("parent","code");
+  expect(f.captureWorkspace).not.toHaveBeenCalled();
+  expect(f.captureTerminalWorkspace).toHaveBeenCalledExactlyOnceWith("parent","code");
   f.authority.dispose();
 });
 
-it("refuses chat, temporary, incomplete startup and absent generation without resolving a grant", () => {
+it("refuses chat, temporary and incomplete startup; a ready manual scope does not require AI permission initialization", () => {
   const f=fixture();
   const requester=f.authority.captureRequester(f.contents.requester(),"real-page")!;
   f.setMode("chat");
@@ -96,20 +104,26 @@ it("refuses chat, temporary, incomplete startup and absent generation without re
   expect(f.authority.captureAccess(requester,"parent")).toBeNull();
   f.setTemporary(false);f.setReady(false);
   expect(f.authority.captureAccess(requester,"parent")).toBeNull();
+  expect(f.captureTerminalWorkspace).not.toHaveBeenCalled();
   f.setReady(true);f.forgetPermission();
-  expect(f.authority.captureAccess(requester,"parent")).toBeNull();
+  expect(f.authority.captureAccess(requester,"parent")?.current()).toBe(true);
+  expect(f.getPermissionGeneration).not.toHaveBeenCalled();
+  expect(f.getPermissionLevel).not.toHaveBeenCalled();
+  expect(f.authority.captureJobScope(requester,"parent")).toBeNull();
   expect(f.captureWorkspace).not.toHaveBeenCalled();
   f.authority.dispose();
 });
 
-it("permission ABA and selected workspace change abort a live terminal synchronously without allowing its old scope to revive", () => {
+it("AI permission ABA does not control an ordinary terminal; selected workspace change retires it synchronously", () => {
   const f=fixture();
   const requester=f.authority.captureRequester(f.contents.requester(),"real-page")!;
   const first=f.authority.captureAccess(requester,"parent")!;
   f.setPermission("read-only");
-  expect(first.signal.aborted).toBe(true);
+  expect(first.signal.aborted).toBe(false);
+  f.forgetPermission();
+  expect(first.current()).toBe(true);
   f.setPermission("full");
-  expect(first.current()).toBe(false);
+  expect(first.current()).toBe(true);
   const next=f.authority.captureAccess(requester,"parent")!;
   f.changeWorkspace("other","D:/authorized");
   expect(next.signal.aborted).toBe(false);
@@ -121,7 +135,7 @@ it("permission ABA and selected workspace change abort a live terminal synchrono
   f.authority.dispose();
 });
 
-it("keeps an observed invalid directory or replaced profile retired even when subsequent reads look valid", () => {
+it("keeps an observed invalid host cell or replaced profile retired even when subsequent reads look valid", () => {
   const f=fixture();
   const requester=f.authority.captureRequester(f.contents.requester(),"real-page")!;
   const first=f.authority.captureAccess(requester,"parent")!;
@@ -240,7 +254,7 @@ it("cleans a partially attached document watcher on registration failure before 
 });
 
 
-it.each(["read-only","per-action","full"])("admits own existing job metadata/stop scope at %s without granting a manual terminal", level=>{
+it.each(["read-only","per-action","full"])("admits own existing job metadata/stop and independently confirms manual terminal scope at %s", level=>{
   const f=fixture();
   const requester=f.authority.captureRequester(f.contents.requester(),"real-page")!;
   f.setPermission(level);
@@ -248,7 +262,7 @@ it.each(["read-only","per-action","full"])("admits own existing job metadata/sto
   expect(job).toMatchObject({sessionId:"parent",root:"D:/authorized",bindingId:"host-grant"});
   expect(job?.current()).toBe(true);
   expect(job?.storageIdentity).toBeTruthy();
-  expect(f.authority.captureAccess(requester,"parent")!==null).toBe(level==="full");
+  expect(f.authority.captureAccess(requester,"parent")?.current()).toBe(true);
   f.authority.dispose();
 });
 
@@ -290,4 +304,44 @@ it("rejects unrelated, temporary, Chat and retired-profile job scope without wor
   expect(valid.current()).toBe(false);
   expect(valid.signal.aborted).toBe(true);
   f.authority.dispose();
+});
+
+it("terminal-only requester refuses foreign, subframe, stale page and wrong entry while shared job/Side requester remains unchanged",()=>{
+  const f=fixture();
+  expect(typeof f.authority.captureTerminalRequester).toBe("function");
+  expect(f.authority.captureTerminalRequester(f.other.requester(),"real-page")).toBeNull();
+  expect(f.authority.captureTerminalRequester(f.contents.requester({url:"http://localhost:5173/react/"} as WebFrameMain),"real-page")).toBeNull();
+  f.setURL("http://localhost:5173/settings/");
+  expect(f.authority.captureTerminalRequester(f.contents.requester(),"real-page")).toBeNull();
+  const shared=f.authority.captureRequester(f.contents.requester(),"real-page")!;
+  expect(shared).toBeTruthy();
+  expect(f.authority.captureAccess(shared,"parent")).toBeNull();
+  expect(f.captureTerminalWorkspace).not.toHaveBeenCalled();
+  expect(f.authority.captureJobScope(shared,"parent")?.current()).toBe(true);
+  // A document first observed at another entry cannot claim terminal identity
+  // by moving its same-document URL back to the expected string.
+  f.setURL("http://localhost:5173/react/?session=parent#terminal");
+  expect(f.authority.captureTerminalRequester(f.contents.requester(),"real-page")).toBeNull();
+  f.authority.dispose();
+
+  const live=fixture();
+  live.setURL("http://localhost:5173/react/?session=parent#terminal");
+  expect(live.authority.captureTerminalRequester(live.contents.requester(),"stale-page")).toBeNull();
+  const request=live.authority.captureTerminalRequester(live.contents.requester(),"real-page")!;
+  const access=live.authority.captureAccess(request,"parent")!;
+  expect(access.current()).toBe(true);
+  live.setURL("http://localhost:5173/react/");
+  expect(live.authority.captureTerminalRequester(live.other.requester(),"real-page")).toBeNull();
+  expect(live.authority.captureTerminalRequester(live.contents.requester({url:"https://example.invalid/"} as WebFrameMain),"real-page")).toBeNull();
+  expect(live.authority.captureTerminalRequester(live.contents.requester(),"wrong-key")).toBeNull();
+  expect(access.signal.aborted).toBe(false);expect(access.current()).toBe(true);
+  live.setURL("https://example.invalid/react/");
+  expect(live.authority.captureTerminalRequester(live.contents.requester(),"real-page")).toBeNull();
+  expect(access.signal.aborted).toBe(true);
+  expect(live.authority.terminalContentsFor(request)).toBeUndefined();
+  expect(live.authority.contentsFor(request)).toBe(live.contents.asContents());
+  live.setURL("http://localhost:5173/react/");
+  expect(access.current()).toBe(false);
+  expect(live.authority.captureTerminalRequester(live.contents.requester(),"real-page")).toBeNull();
+  live.authority.dispose();
 });

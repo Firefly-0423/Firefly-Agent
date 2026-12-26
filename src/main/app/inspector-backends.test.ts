@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { join, relative } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IPC } from "../../shared/ipc-channels";
 
@@ -85,4 +86,23 @@ it("actual composed private side receives metadata-only retirement on same-docum
     await expect(invoke(IPC.SIDE_CHAT_OPEN,primary.id)).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
     expect(sideIngress.startSide).not.toHaveBeenCalled();expect(fixtureState.modal).not.toHaveBeenCalled();
   } finally {fixtureState.redirect=undefined;await installed.dispose();ipc.dispose();targets.dispose();}
+});
+
+it("uses only the exact Main loaded Chat entry for ordinary terminal, not lookalike origin/path",async()=>{
+  const {createTerminalChatPageMatcher}=await import("./inspector-backends");
+  expect(typeof createTerminalChatPageMatcher).toBe("function");
+  const appPath=fixtureState.root;
+  const file=pathToFileURL(join(appPath,"dist","renderer","react","index.html")).href;
+  const packaged=createTerminalChatPageMatcher({appPath,isPackaged:true,isDev:false});
+  expect(packaged(file)).toBe(true);
+  expect(packaged(file+"?sessionId=fixture#terminal")).toBe(true);
+  expect(packaged(file+".bak")).toBe(false);
+  expect(packaged(pathToFileURL(join(appPath,"dist","renderer","settings","index.html")).href)).toBe(false);
+  expect(packaged("http://localhost:5173/react/")).toBe(false);
+  expect(createTerminalChatPageMatcher({appPath,isPackaged:true,isDev:true})("http://localhost:5173/react/")).toBe(false);
+  const dev=createTerminalChatPageMatcher({appPath,isPackaged:false,isDev:true});
+  expect(dev("http://localhost:5173/react/")).toBe(true);
+  expect(dev("http://localhost:5173/react/?sessionId=fixture#terminal")).toBe(true);
+  for(const url of ["http://localhost:5174/react/","https://localhost:5173/react/","http://localhost:5173/react/evil","http://localhost:5173/react","http://127.0.0.1:5173/react/","http://evil@localhost:5173/react/","http://localhost:5173/react/../react/","http://localhost:5173/react/%2e/","",null,file]) expect(dev(url)).toBe(false);
+  expect(createTerminalChatPageMatcher({appPath,isPackaged:false,isDev:false})(file)).toBe(true);
 });

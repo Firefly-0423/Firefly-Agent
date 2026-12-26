@@ -10,6 +10,7 @@ import type { TerminalJobsOwner } from "./user-terminal-jobs";
 
 interface UserTerminalIpcDependencies {
   captureRequester(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">, pageTargetKey: unknown): TerminalRequester | null;
+  captureTerminalRequester(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">, pageTargetKey: unknown): TerminalRequester | null;
   owner: TerminalOwner;
   jobs: TerminalJobsOwner;
 }
@@ -18,6 +19,7 @@ interface UserTerminalIpcDependencies {
  * can name a pre-existing owner, and scope is recaptured by the actual owner. */
 export function registerUserTerminalIpc(scope: Pick<IpcScope, "handle">, deps: UserTerminalIpcDependencies): void {
   function guarded<T, R>(
+    capture: UserTerminalIpcDependencies["captureRequester"],
     parse: (input: unknown) => T | null,
     action: (requester: TerminalRequester, input: T) => TerminalReply<R> | Promise<TerminalReply<R>>,
   ) {
@@ -25,7 +27,7 @@ export function registerUserTerminalIpc(scope: Pick<IpcScope, "handle">, deps: U
       const request = extra.length === 0 ? parse(input) : null;
       if (!request) return { ok: false, code: "invalid_request" };
       let requester: TerminalRequester | null;
-      try { requester = deps.captureRequester(event, pageTargetKey); }
+      try { requester = capture(event, pageTargetKey); }
       catch { requester = null; }
       if (!requester) return { ok: false, code: "unauthorized" };
       try {
@@ -38,11 +40,11 @@ export function registerUserTerminalIpc(scope: Pick<IpcScope, "handle">, deps: U
       } catch { return { ok: false, code: "unavailable" }; }
     };
   }
-  scope.handle(IPC.USER_TERMINAL_OPEN, guarded(parseTerminalOpen, deps.owner.open));
-  scope.handle(IPC.USER_TERMINAL_WRITE, guarded(parseTerminalWrite, deps.owner.write));
-  scope.handle(IPC.USER_TERMINAL_RESIZE, guarded(parseTerminalResize, deps.owner.resize));
-  scope.handle(IPC.USER_TERMINAL_READ, guarded(parseTerminalRead, deps.owner.read));
-  scope.handle(IPC.USER_TERMINAL_CLOSE, guarded(parseTerminalClose, deps.owner.close));
-  scope.handle(IPC.USER_TERMINAL_LIST_JOBS, guarded(parseTerminalListJobs, deps.jobs.list));
-  scope.handle(IPC.USER_TERMINAL_STOP_JOB, guarded(parseTerminalStopJob, deps.jobs.stop));
+  scope.handle(IPC.USER_TERMINAL_OPEN, guarded(deps.captureTerminalRequester, parseTerminalOpen, deps.owner.open));
+  scope.handle(IPC.USER_TERMINAL_WRITE, guarded(deps.captureTerminalRequester, parseTerminalWrite, deps.owner.write));
+  scope.handle(IPC.USER_TERMINAL_RESIZE, guarded(deps.captureTerminalRequester, parseTerminalResize, deps.owner.resize));
+  scope.handle(IPC.USER_TERMINAL_READ, guarded(deps.captureTerminalRequester, parseTerminalRead, deps.owner.read));
+  scope.handle(IPC.USER_TERMINAL_CLOSE, guarded(deps.captureTerminalRequester, parseTerminalClose, deps.owner.close));
+  scope.handle(IPC.USER_TERMINAL_LIST_JOBS, guarded(deps.captureRequester, parseTerminalListJobs, deps.jobs.list));
+  scope.handle(IPC.USER_TERMINAL_STOP_JOB, guarded(deps.captureRequester, parseTerminalStopJob, deps.jobs.stop));
 }

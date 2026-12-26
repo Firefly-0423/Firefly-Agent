@@ -1,4 +1,7 @@
 import { app, dialog, type BrowserWindow } from "electron";
+import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isDev } from "../base/identity/env";
 import { IPC } from "../../shared/ipc-channels";
 import type { IpcScope } from "../base/ipc/ipc-scope";
 import type { InteractiveExecutionLease } from "../base/lifecycle/interactive-execution-exclusion";
@@ -30,6 +33,27 @@ interface InspectorBackendOptions {
   sideIngress: SideAguiIngress;
 }
 
+/** Exact terminal-only entry from the Main Chat window load rule. A packaged
+ * app never admits the dev origin, even if a dev flag is unexpectedly present. */
+export function createTerminalChatPageMatcher(options:{appPath:string;isPackaged:boolean;isDev:boolean}) {
+  let expected: string;
+  try {
+    if (options.isDev && !options.isPackaged) expected="http://localhost:5173/react/";
+    else {
+      if (!isAbsolute(options.appPath)) return (_url:unknown)=>false;
+      expected=pathToFileURL(join(options.appPath,"dist","renderer","react","index.html")).href;
+    }
+  } catch { return (_url:unknown)=>false; }
+  return (url:unknown):boolean => {
+    if(typeof url!=="string")return false;
+    // Compare the actual entry string (rather than normalizing an alternate
+    // path into it); only query/fragment may differ.
+    const boundary=url.search(/[?#]/);
+    if ((boundary<0?url:url.slice(0,boundary))!==expected) return false;
+    try { const parsed=new URL(url);parsed.search="";parsed.hash="";return parsed.href===expected; } catch {return false;}
+  };
+}
+
 /** Compose the two independent owners on the actual desktop authority and existing Chat ingress. */
 export function registerInspectorBackends(options: InspectorBackendOptions) {
   const targets = activeChatTargetRegistry;
@@ -47,6 +71,12 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
       if (!proof?.binding.bindingId) return null;
       return { root: proof.binding.workspaceRoot, bindingId: proof.binding.bindingId, current: proof.directoryCurrent };
     },
+    captureTerminalWorkspace: (id,mode) => {
+      const proof=chatsStore.captureWorkspaceBindingForTerminal(id,mode);
+      if (!proof?.binding.bindingId) return null;
+      return {root:proof.binding.workspaceRoot,bindingId:proof.binding.bindingId,current:proof.current,directoryCurrent:proof.directoryCurrent};
+    },
+    isTerminalPage: createTerminalChatPageMatcher({appPath:app.getAppPath(),isPackaged:app.isPackaged,isDev}),
     onWorkspaceBindingChanged: chatsStore.onWorkspaceBindingChanged,
     isReady: options.isReady,
   });
@@ -66,7 +96,7 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
     captureAccess: authority.captureAccess,
     tryAcquireExclusive: options.tryAcquireTerminalExclusion,
     confirmUser: createUserTerminalConfirmation({
-      getWindow: options.getChatWindow, contentsFor: authority.contentsFor,
+      getWindow: options.getChatWindow, contentsFor: authority.terminalContentsFor,
       showMessage: (window, request) => dialog.showMessageBox(window, request),
     }),
     createTransport: createWindowsTerminalTransportFactory({
@@ -74,7 +104,7 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
     }),
     emitChanged(requester, event) {
       // The owner holds display cleanup exclusion if this old frame cannot acknowledge.
-      try { authority.contentsFor(requester)?.send(IPC.USER_TERMINAL_CHANGED, event); } catch { /* neutral */ }
+      try { authority.terminalContentsFor(requester)?.send(IPC.USER_TERMINAL_CHANGED, event); } catch { /* neutral */ }
     },
   });
   const jobs = createTerminalJobsOwner({
@@ -90,7 +120,7 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
   try {
     // Retire the original managed transcript even after authority/path changes. Never re-resolve a root on cleanup.
     const transcript = getConversationTranscriptStore(getStorageContext().dataRoot);
-    registerUserTerminalIpc(options.ipc, { captureRequester: authority.captureRequester, owner: terminal, jobs });
+    registerUserTerminalIpc(options.ipc, { captureRequester: authority.captureRequester, captureTerminalRequester: authority.captureTerminalRequester, owner: terminal, jobs });
     side = registerSideChatIpc({
       targets,
       getChatWindow: options.getChatWindow,

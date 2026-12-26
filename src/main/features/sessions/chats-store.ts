@@ -538,6 +538,15 @@ export function captureWorkspaceBindingForRun(sessionId:string,mode:Conversation
   const scope=processWorkspace.scope(sessionId);
   return scope?.binding && scope.mode===mode && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,observedDirectoryKey:scope.observedDirectoryKey,directoryCurrent:scope.directoryCurrent}) : null;
 }
+/** Manual terminal: capture an existing host cell, not a history projection.
+ * Logical lifetime and original directory verification are separate; no filesystem
+ * probe happens at this capture or when the caller checks logical current. */
+export function captureWorkspaceBindingForTerminal(sessionId:string,mode:ConversationMode) {
+  if(!ready || unreadable || !processWorkspace || (mode!=="work" && mode!=="code"))return null;
+  const scope=processWorkspace.scope(sessionId);
+  return scope?.binding?.bindingId && scope.binding.workspaceRoot && scope.mode===mode && scope.current()
+    ? Object.freeze({binding:scope.binding,current:scope.current,directoryCurrent:scope.directoryCurrent}) : null;
+}
 /** A consumer captures the actual live cell once, never a replacement grant at the same path.
  * undefined preserves the legacy composition; null is an isolated owner denial. */
 export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>boolean) {

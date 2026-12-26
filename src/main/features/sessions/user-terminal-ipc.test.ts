@@ -26,10 +26,11 @@ function fixture() {
   };
   const jobs = { list: vi.fn(() => output), stop: vi.fn(() => output), dispose: vi.fn() };
   const captureRequester = vi.fn((e: unknown, k: unknown) => e === allowed && k === key ? requester : null);
-  registerUserTerminalIpc(scope, { captureRequester, owner: owner as unknown as TerminalOwner, jobs: jobs as unknown as TerminalJobsOwner });
+  const captureTerminalRequester=vi.fn((e:unknown,k:unknown)=>e===allowed&&k===key?requester:null);
+  registerUserTerminalIpc(scope, { captureRequester,captureTerminalRequester, owner: owner as unknown as TerminalOwner, jobs: jobs as unknown as TerminalJobsOwner });
   const invoke = (channel: string, payload: unknown, event: unknown = allowed, pageTargetKey: unknown = key) =>
     calls.get(channel)!(event, pageTargetKey, payload);
-  return { calls, owner, jobs, captureRequester, output, invoke };
+  return { calls, owner, jobs, captureRequester,captureTerminalRequester, output, invoke };
 }
 describe("Main-only user terminal IPC", () => {
   it("exposes all seven exact registrations to the existing production IPC wiring scanner", () => {
@@ -80,11 +81,32 @@ describe("Main-only user terminal IPC", () => {
   });
   it("does not report synchronous or rejected async internal error details", async () => {
     const f=fixture();
-    f.captureRequester.mockImplementationOnce(()=>{throw Error("private path");});
+    f.captureTerminalRequester.mockImplementationOnce(()=>{throw Error("private path");});
     expect(f.invoke(IPC.USER_TERMINAL_READ,{terminalId:id,afterSeq:0})).toEqual({ok:false,code:"unauthorized"});
     f.owner.open.mockRejectedValueOnce(Error("private path"));
     expect(await f.invoke(IPC.USER_TERMINAL_OPEN,{sessionId,cols:80,rows:24})).toEqual({ok:false,code:"unavailable"});
     f.owner.read.mockImplementationOnce(()=>{throw Error("private bytes");});
     expect(f.invoke(IPC.USER_TERMINAL_READ,{terminalId:id,afterSeq:0})).toEqual({ok:false,code:"unavailable"});
   });
+});
+
+it("uses terminal-only requester for five PTY channels, old requester only for both existing job channels",async()=>{
+  const f=fixture();
+  f.captureTerminalRequester.mockReturnValue(null);
+  for(const [channel,payload,handler] of [
+    [IPC.USER_TERMINAL_OPEN,{sessionId,cols:80,rows:24},f.owner.open],
+    [IPC.USER_TERMINAL_WRITE,{terminalId:id,dataBase64:"YQ=="},f.owner.write],
+    [IPC.USER_TERMINAL_RESIZE,{terminalId:id,cols:80,rows:24},f.owner.resize],
+    [IPC.USER_TERMINAL_READ,{terminalId:id,afterSeq:0},f.owner.read],
+    [IPC.USER_TERMINAL_CLOSE,{terminalId:id},f.owner.close],
+  ] as const) {
+    expect(await f.invoke(channel,payload)).toEqual({ok:false,code:"unauthorized"});
+    expect(handler).not.toHaveBeenCalled();
+  }
+  expect(f.captureTerminalRequester).toHaveBeenCalledTimes(5);
+  expect(f.captureRequester).not.toHaveBeenCalled();
+  expect(f.invoke(IPC.USER_TERMINAL_LIST_JOBS,{sessionId})).toBe(f.output);
+  expect(f.invoke(IPC.USER_TERMINAL_STOP_JOB,{sessionId,jobToken:id})).toBe(f.output);
+  expect(f.captureRequester).toHaveBeenCalledTimes(2);
+  expect(f.captureTerminalRequester).toHaveBeenCalledTimes(5);
 });

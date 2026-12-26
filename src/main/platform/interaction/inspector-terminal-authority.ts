@@ -10,6 +10,9 @@ interface CapturedWorkspace {
   readonly bindingId: string;
   current(): boolean;
 }
+interface TerminalWorkspace extends CapturedWorkspace {
+  directoryCurrent(): boolean;
+}
 interface Options {
   getChatContents(): WebContents | undefined;
   getActiveTarget(): ActiveChatTarget | null;
@@ -20,6 +23,8 @@ interface Options {
   getPermissionLevel(): unknown;
   onPermissionGenerationChange(listener: (next: object | undefined) => void): () => void;
   captureWorkspace(id: string, mode: TerminalMode): CapturedWorkspace | null;
+  captureTerminalWorkspace(id: string, mode: TerminalMode): TerminalWorkspace | null;
+  isTerminalPage(url: unknown): boolean;
   onWorkspaceBindingChanged(listener: (id: string) => void): () => void;
   isReady(): boolean;
 }
@@ -29,6 +34,8 @@ interface Document {
   readonly frame: WebFrameMain;
   readonly pageTargetKey: string;
   readonly navigation: AbortController;
+  /** A wrong observed Main URL retires only manual terminal authority. */
+  readonly terminalNavigation: AbortController;
   readonly gone: AbortController;
   replacementCommitted: boolean;
   detach(): void;
@@ -71,11 +78,21 @@ export function createInspectorTerminalAuthority(options: Options) {
     } catch { return false; }
   }
 
+  function allowedTerminalPage(frame: WebFrameMain): boolean {
+    try { return options.isTerminalPage(frame.url) === true; } catch { return false; }
+  }
+  function terminalPageCurrent(document: Document): boolean {
+    if (document.terminalNavigation.signal.aborted) return false;
+    if (allowedTerminalPage(document.frame)) return true;
+    document.terminalNavigation.abort();
+    return false;
+  }
+
   function newDocument(sender: WebContents, frame: WebFrameMain, pageTargetKey: string): Document {
-    const navigation = new AbortController(), gone = new AbortController();
+    const navigation = new AbortController(), gone = new AbortController(), terminalNavigation = new AbortController();
     const requester = Object.freeze({document:Object.freeze({})});
     const record: Document = {
-      requester, sender, frame, pageTargetKey, navigation, gone, replacementCommitted:false,
+      requester, sender, frame, pageTargetKey, navigation, terminalNavigation, gone, replacementCommitted:false,
       detach(){
         sender.removeListener("did-start-navigation", start);
         sender.removeListener("did-frame-navigate", commit);
@@ -121,6 +138,9 @@ export function createInspectorTerminalAuthority(options: Options) {
       record.detach();
       throw cause;
     }
+    // A document first observed at another entry cannot grant a terminal by
+    // using same-document URL mutation. Side/Jobs keep their own old policy.
+    terminalPageCurrent(record);
     records.set(sender,record);
     byToken.set(requester.document,record);
     return record;
@@ -151,9 +171,22 @@ export function createInspectorTerminalAuthority(options: Options) {
     } catch { return null; }
   }
 
-  function captureScope(requester: Requester, sessionId: string, purpose: "terminal" | "existing-job") {
-    const allowedLevel = (level:unknown) => level === "full" ||
-      (purpose === "existing-job" && (level === "per-action" || level === "read-only"));
+  function terminalDocumentFor(requester: Requester): Document | null {
+    const document = documentFor(requester);
+    return document && terminalPageCurrent(document) ? document : null;
+  }
+  function captureTerminalRequester(caller: Caller, pageTargetKey: unknown): Requester | null {
+    if (!trusted(caller)) return null;
+    const existing = records.get(caller.sender);
+    if (existing?.frame === caller.senderFrame) {
+      if (!terminalPageCurrent(existing)) return null;
+    } else if (!allowedTerminalPage(caller.senderFrame)) return null;
+    const requester = captureRequester(caller,pageTargetKey);
+    return requester && terminalDocumentFor(requester) ? requester : null;
+  }
+
+  function captureExistingJobScope(requester: Requester, sessionId: string) {
+    const allowedLevel = (level:unknown) => level === "full" || level === "per-action" || level === "read-only";
     const document = documentFor(requester);
     if (!document || document.navigation.signal.aborted) return null;
     try {
@@ -190,17 +223,52 @@ export function createInspectorTerminalAuthority(options: Options) {
     } catch { return null; }
   }
 
+  function captureAccess(requester: Requester, sessionId: string) {
+    const document = terminalDocumentFor(requester);
+    if (!document || document.navigation.signal.aborted) return null;
+    try {
+      const target = options.getActiveTarget(), foreground = options.captureActiveSignal();
+      if (!target || !foreground || foreground.aborted || target.sessionId !== sessionId ||
+          target.webContentsId !== document.sender.id || target.rendererTargetId !== document.pageTargetKey ||
+          (target.mode !== "work" && target.mode !== "code") || !options.isReady()) return null;
+      const selected=Object.freeze({...target,mode:target.mode});
+      const identity=options.getStorageIdentity(),kind=options.getSessionKind(sessionId);
+      if (!identity || !kind || kind.mode!==selected.mode || kind.temporary) return null;
+      const invalidate=new AbortController();
+      const signal=AbortSignal.any([invalidate.signal,document.navigation.signal,document.terminalNavigation.signal,foreground,workspaceEpoch.signal]);
+      const workspace=options.captureTerminalWorkspace(sessionId,selected.mode);
+      if (!workspace?.bindingId || !workspace.root) return null;
+      const capturedWorkspace=workspace;
+      const root=capturedWorkspace.root;
+      function logicalCurrent():boolean {
+        if (signal.aborted) return false;
+        try {
+          const liveKind=options.getSessionKind(sessionId);
+          if (terminalDocumentFor(requester)===document && options.isReady() &&
+              options.getStorageIdentity()===identity && sameTarget(selected,options.getActiveTarget()) &&
+              options.captureActiveSignal()===foreground && liveKind?.mode===selected.mode && !liveKind?.temporary &&
+              capturedWorkspace.current() && !signal.aborted) return true;
+        } catch { /* An observed loss is irreversible. */ }
+        invalidate.abort();return false;
+      }
+      function startupDirectoryCurrent():boolean {
+        if (!logicalCurrent()) return false;
+        try { if (capturedWorkspace.directoryCurrent() && logicalCurrent()) return true; } catch { /* Fail closed. */ }
+        invalidate.abort();return false;
+      }
+      if (!startupDirectoryCurrent()) return null;
+      // Interim: retain the old physical gate until the owner gains explicit
+      // startup-only checks in the next independently tested commit.
+      return Object.freeze({sessionId,root,signal,documentGone:document.gone.signal,current:startupDirectoryCurrent,startupDirectoryCurrent});
+    } catch { return null; }
+  }
+
   return Object.freeze({
-    captureRequester,
-    captureAccess(requester:Requester, sessionId:string) {
-      const scope=captureScope(requester,sessionId,"terminal");
-      if (!scope) return null;
-      const {root,signal,documentGone,current}=scope;
-      return Object.freeze({sessionId,root,signal,documentGone,current});
-    },
-    /** Only for metadata/cancellation of an already proven job; the full-only PTY uses captureAccess. */
+    captureRequester,captureTerminalRequester,captureAccess,
+    terminalContentsFor(requester:Requester): WebContents|undefined { return terminalDocumentFor(requester)?.sender; },
+    /** Only metadata/cancellation of an already proven Agent job, still AI-generation bound. */
     captureJobScope(requester:Requester, sessionId:string) {
-      const scope=captureScope(requester,sessionId,"existing-job");
+      const scope=captureExistingJobScope(requester,sessionId);
       if (!scope) return null;
       const {mode,root,bindingId,storageIdentity,signal,current}=scope;
       return Object.freeze({sessionId,mode,root,bindingId,storageIdentity,signal,current});
