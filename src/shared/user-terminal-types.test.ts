@@ -76,3 +76,13 @@ describe("user terminal request boundary", () => {
     expect(parseTerminalStopJob({ sessionId, jobId: "job", pid: 42 })).toBeNull();
   });
 });
+
+it("strictly validates the optional open correlation and cancellation-only union", () => {
+  const opening = {sessionId,cols:80,rows:24,openRequestToken:token};
+  expect(parseTerminalOpen(opening)).toEqual(opening);
+  expect(parseTerminalOpen({...opening,openRequestToken:"not-uuid"})).toBeNull();
+  expect(parseTerminalClose({openRequestToken:token})).toEqual({openRequestToken:token});
+  expect(parseTerminalClose({openRequestToken:token,terminalId:id})).toBeNull();
+  expect(parseTerminalClose({openRequestToken:token,displayClearedToken:id})).toBeNull();
+  expect(parseTerminalClose({openRequestToken:token,permission:"full"})).toBeNull();
+});

@@ -23,6 +23,8 @@ export type TerminalReply<T> = { ok: true; value: T } | { ok: false; code: Termi
 export type TerminalPhase = "starting" | "running" | "closing" | "closed" | "failed";
 export interface TerminalState {
   terminalId: string;
+  /** Correlation for a single explicit renderer opening, never authority. */
+  openRequestToken?: string;
   phase: TerminalPhase;
   settled: boolean;
   lastSeq: number;
@@ -33,11 +35,12 @@ export interface TerminalState {
 /** Main -> the originating document only. Output is retrieved separately. */
 export type TerminalChanged = TerminalState;
 
-export interface TerminalOpenRequest { sessionId: string; cols: number; rows: number }
+export interface TerminalOpenRequest { sessionId: string; cols: number; rows: number; openRequestToken?: string }
 export interface TerminalWriteRequest { terminalId: string; dataBase64: string }
 export interface TerminalResizeRequest { terminalId: string; cols: number; rows: number }
 export interface TerminalReadRequest { terminalId: string; afterSeq: number }
-export interface TerminalCloseRequest { terminalId: string; displayClearedToken?: string }
+/** Either the established terminal ID (optional display ACK), OR cancel one pending opening. */
+export type TerminalCloseRequest = { terminalId: string; displayClearedToken?: string } | { openRequestToken: string };
 export interface TerminalListJobsRequest { sessionId: string }
 export interface TerminalStopJobRequest { sessionId: string; jobToken: string }
 export interface TerminalChunk { seq: number; dataBase64: string }
@@ -132,9 +135,11 @@ function canonicalInput(value: unknown): value is string {
 }
 
 export function parseTerminalOpen(input: unknown): TerminalOpenRequest | null {
-  const x = exact(input, ["sessionId", "cols", "rows"]);
-  return x && session(x.sessionId) && cols(x.cols) && rows(x.rows)
-    ? { sessionId: x.sessionId, cols: x.cols, rows: x.rows } : null;
+  const x = exact(input, ["sessionId", "cols", "rows"], ["openRequestToken"]);
+  if (!x || !session(x.sessionId) || !cols(x.cols) || !rows(x.rows)) return null;
+  const opening = { sessionId: x.sessionId, cols: x.cols, rows: x.rows };
+  if (!Object.hasOwn(x, "openRequestToken")) return opening;
+  return uuidV4(x.openRequestToken) ? { ...opening, openRequestToken: x.openRequestToken } : null;
 }
 export function parseTerminalWrite(input: unknown): TerminalWriteRequest | null {
   const x = exact(input, ["terminalId", "dataBase64"]);
@@ -152,6 +157,8 @@ export function parseTerminalRead(input: unknown): TerminalReadRequest | null {
     ? { terminalId: x.terminalId, afterSeq: x.afterSeq } : null;
 }
 export function parseTerminalClose(input: unknown): TerminalCloseRequest | null {
+  const cancel = exact(input, ["openRequestToken"]);
+  if (cancel) return uuidV4(cancel.openRequestToken) ? { openRequestToken: cancel.openRequestToken } : null;
   const x = exact(input, ["terminalId"], ["displayClearedToken"]);
   if (!x || !uuidV4(x.terminalId)) return null;
   if (!Object.hasOwn(x, "displayClearedToken")) return { terminalId: x.terminalId };

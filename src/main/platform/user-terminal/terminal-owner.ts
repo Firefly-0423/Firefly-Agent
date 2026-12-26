@@ -58,6 +58,7 @@ interface Entry {
   access: TerminalAccess;
   lease: { release(): void };
   id: string;
+  openRequestToken?: string;
   controller: AbortController;
   phase: TerminalState["phase"];
   retired: boolean;
@@ -93,7 +94,8 @@ function capturedCurrent(access: TerminalAccess): boolean {
 }
 function snapshot(e: Entry): TerminalState {
   return {
-    terminalId: e.id, phase: e.phase, settled: e.settled, lastSeq: e.lastSeq,
+    terminalId: e.id, ...(e.openRequestToken ? { openRequestToken: e.openRequestToken } : {}),
+    phase: e.phase, settled: e.settled, lastSeq: e.lastSeq,
     exitCode: e.exitCode, ...(e.clearToken ? { clearToken: e.clearToken } : {}),
   };
 }
@@ -112,6 +114,16 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
   // Bounded metadata tombstone for idempotent close. Never retains output or a grant.
   let previous: { document: object; id: string; state: TerminalState } | undefined;
   let disposed = false;
+  const MAX_DOCUMENT_ATTEMPTS = 256;
+  // This is a bounded one-time *cancel/open correlation* ledger, never an
+  // authorization cache. A preordered cancel is sticky for the real doc.
+  // No eviction can make an old token valid again; reload creates a new doc.
+  const attempts = new WeakMap<object, Map<string, boolean>>();
+  function ledger(document: object): Map<string, boolean> {
+    let result = attempts.get(document);
+    if (!result) { result = new Map(); attempts.set(document, result); }
+    return result;
+  }
 
   const live = (e: Entry): boolean =>
     active === e && !disposed && !e.retired && capturedCurrent(e.access)
@@ -248,10 +260,17 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
     if (!parsed) return no("invalid_request");
     if (disposed) return no("unavailable");
     if (active) return no("busy");
+    const token = parsed.openRequestToken;
+    const attempt = token ? ledger(requester.document) : undefined;
+    if (token && attempt) {
+      if (attempt.has(token) || attempt.size >= MAX_DOCUMENT_ATTEMPTS) return no("closed");
+      attempt.set(token, false);
+    }
+    const openingCurrent = () => !token || attempt?.get(token) === false;
     let access: TerminalAccess | null;
     try { access = deps.captureAccess(requester, parsed.sessionId); }
     catch { return no("unauthorized"); }
-    if (!access || access.sessionId !== parsed.sessionId || !access.root || !capturedCurrent(access)) return no("unauthorized");
+    if (!access || access.sessionId !== parsed.sessionId || !access.root || !capturedCurrent(access) || !openingCurrent()) return no("unauthorized");
 
     let lease: ReturnType<TerminalOwnerDependencies["tryAcquireExclusive"]>;
     try { lease = deps.tryAcquireExclusive(); }
@@ -261,7 +280,7 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
     let finishAdmission!: () => void;
     const admissionDone = new Promise<void>(resolve => { finishAdmission = resolve; });
     const e: Entry = {
-      requester: { document: requester.document }, access, lease, id: randomUUID(),
+      requester: { document: requester.document }, access, lease, id: randomUUID(), openRequestToken: token,
       controller: new AbortController(), phase: "starting", retired: false, settled: false, exitCode: null,
       startRequested: false, admissionPending: true, admissionDone, finishAdmission,
       stopStarted: false, chunks: [], bytes: 0, lastSeq: 0, exposed: false,
@@ -283,6 +302,7 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
       return no(code);
     }
     try {
+      if (!openingCurrent()) return refuse("closed");
       if (!live(e)) return refuse("unauthorized");
       emit(e);
       // emitChanged and other injected trusted callbacks are still stage boundaries.
@@ -378,6 +398,17 @@ export function createTerminalOwner(deps: TerminalOwnerDependencies) {
   function close(requester: TerminalRequester, request: TerminalCloseRequest): TerminalReply<{ state: TerminalState }> {
     const parsed = parseTerminalClose(request);
     if (!parsed) return no("invalid_request");
+    if ("openRequestToken" in parsed) {
+      const token = parsed.openRequestToken;
+      const attempt = ledger(requester.document);
+      // Record only this real document. At capacity every new opening is
+      // refused, so an unknown cancellation cannot later revive an attempt.
+      if (attempt.has(token) || attempt.size < MAX_DOCUMENT_ATTEMPTS) attempt.set(token, true);
+      const e = active;
+      if (!e || e.requester.document !== requester.document || e.openRequestToken !== token) return no("closed");
+      retire(e);
+      return ok({ state: snapshot(e) });
+    }
     const e = activeFor(requester, parsed.terminalId);
     if (!e) {
       if (!parsed.displayClearedToken && previous?.id === parsed.terminalId && previous.document === requester.document) {

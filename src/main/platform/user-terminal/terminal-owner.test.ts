@@ -341,3 +341,70 @@ describe("manual user terminal owner", () => {
     expect(f.released).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("opaque open-attempt correlation", () => {
+  const attempt = "d3d9a773-0705-475a-92ab-4a9d97cb94b9";
+  const another = "8d9be0ab-1c46-4fb6-b020-e188aaf6ab56";
+
+  it("binds opening event and cancellation to the exact document and attempt before consent", async () => {
+    const f=fixture();
+    const consent=deferred<boolean>();
+    f.confirmUser.mockImplementationOnce(()=>consent.promise);
+    const opening=f.owner.open(f.requester,{...openArgs,openRequestToken:attempt});
+    expect(f.emitChanged.mock.calls[0][1]).toMatchObject({phase:"starting",openRequestToken:attempt});
+    expect(f.owner.close(f.stranger,{openRequestToken:attempt})).toMatchObject({ok:false});
+    expect(f.createTransport).not.toHaveBeenCalled();
+    expect(f.owner.close(f.requester,{openRequestToken:attempt})).toMatchObject({ok:true,value:{state:{phase:"closing",openRequestToken:attempt}}});
+    consent.resolve(true);
+    expect(await opening).toMatchObject({ok:false});
+    expect(f.createTransport).not.toHaveBeenCalled();
+    expect(f.released).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a preordered cancel, never allows its attempt to start, and isolates documents", async () => {
+    const f=fixture();
+    expect(f.owner.close(f.requester,{openRequestToken:attempt})).toMatchObject({ok:false});
+    expect(await f.owner.open(f.requester,{...openArgs,openRequestToken:attempt})).toMatchObject({ok:false});
+    expect(f.confirmUser).not.toHaveBeenCalled();
+    f.owner.close(f.stranger,{openRequestToken:another});
+    const active=valueOf(await f.owner.open(f.requester,{...openArgs,openRequestToken:another}));
+    expect(active).toMatchObject({phase:"running",openRequestToken:another});
+    f.owner.close(f.requester,{openRequestToken:attempt});
+    expect(f.owner.read(f.requester,{terminalId:active.terminalId,afterSeq:0})).toMatchObject({ok:true});
+    f.owner.close(f.requester,{terminalId:active.terminalId});
+    await microtasks();
+    expect(await f.owner.open(f.requester,{...openArgs,openRequestToken:another})).toMatchObject({ok:false});
+    expect(f.confirmUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks a reentrant cancellation even during access capture/exclusive reservation", async () => {
+    for(const boundary of ["access","lease"] as const) {
+      const f=fixture();
+      if(boundary==="access")
+        f.deps.captureAccess=vi.fn((who,wanted)=>{
+          f.owner.close(who,{openRequestToken:attempt});
+          return wanted===sessionId?f.access:null;
+        });
+      else
+        f.deps.tryAcquireExclusive=vi.fn(()=>{
+          f.owner.close(f.requester,{openRequestToken:attempt});
+          return {release:f.released};
+        });
+      expect(await f.owner.open(f.requester,{...openArgs,openRequestToken:attempt})).toMatchObject({ok:false});
+      expect(f.confirmUser).not.toHaveBeenCalled();
+      expect(f.createTransport).not.toHaveBeenCalled();
+      if(boundary==="lease") expect(f.released).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("fails closed at the document attempt ledger cap rather than evicting a cancellation", async () => {
+    const f=fixture();
+    for(let i=0;i<256;i++) {
+      const token="d3d9a773-0705-475a-92ab-"+i.toString(16).padStart(12,"0");
+      f.owner.close(f.requester,{openRequestToken:token});
+    }
+    expect(await f.owner.open(f.requester,{...openArgs,openRequestToken:another})).toMatchObject({ok:false});
+    expect(await f.owner.open(f.requester,{...openArgs,openRequestToken:"d3d9a773-0705-475a-92ab-000000000000"})).toMatchObject({ok:false});
+    expect(f.confirmUser).not.toHaveBeenCalled();
+  });
+});
