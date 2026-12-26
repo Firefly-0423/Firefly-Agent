@@ -68,3 +68,4 @@
 - P3-1 A： [exact attachment version pair](../../../docs/superpowers/plans/2026-12-24-p31-exact-attachment-version-pair.md)。
 - FireflyHarness H1：[施工计划](../../../docs/superpowers/plans/harness-h1-prompt-owner.md) · [进度](../../../docs/superpowers/plans/harness-h1-prompt-owner-progress.md)。
 - FireflyHarness H1： [最小环境披露施工计划](../../../docs/superpowers/plans/harness-h1-environment-minimization.md)。
+- FireflyHarness H1-3A：[公开推理状态隔离施工计划](../../../docs/superpowers/plans/harness-h1-public-reasoning.md)。

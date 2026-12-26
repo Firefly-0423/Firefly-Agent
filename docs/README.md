@@ -34,3 +34,4 @@
 - [P1-3A 上下文预算与整理](superpowers/plans/p1-3a-context-policy-progress.md)
 - [FireflyHarness H1 唯一上下文装配](superpowers/plans/harness-h1-prompt-owner.md) · [施工进度](superpowers/plans/harness-h1-prompt-owner-progress.md)
 - [FireflyHarness H1 最小环境披露](superpowers/plans/harness-h1-environment-minimization.md) · [施工进度](superpowers/plans/harness-h1-environment-minimization-progress.md)
+- [FireflyHarness H1 公开推理状态隔离](superpowers/plans/harness-h1-public-reasoning.md) · [施工进度](superpowers/plans/harness-h1-public-reasoning-progress.md)

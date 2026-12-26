@@ -41,3 +41,4 @@
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
 - P1-1 Ollama 可选本地原生协议：[施工计划](../../../docs/superpowers/plans/p1-1-ollama-native.md)。
 - FireflyHarness H1：[施工计划](../../../docs/superpowers/plans/harness-h1-prompt-owner.md) · [进度](../../../docs/superpowers/plans/harness-h1-prompt-owner-progress.md)。
+- FireflyHarness H1-3A：[公开推理状态隔离施工计划](../../../docs/superpowers/plans/harness-h1-public-reasoning.md)。
