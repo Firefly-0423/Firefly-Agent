@@ -81,6 +81,26 @@ describe("Side chat panel host lifecycle", () => {
     expect(f.api.cancel).toHaveBeenCalledExactlyOnceWith({ sideId: "side-one", generation: 1, intentId: running.intentId!, runId: running.runId! });
   });
 
+  it("uses the real returned ACK run ID for Stop even while status is still waiting", async () => {
+    const f = apiFixture();
+    const pendingStatus = deferred<SideSnapshot>();
+    const running: SideSnapshot = { ...empty("side-one", 1), phase: "running", seq: 1, nextIntentId: undefined,
+      intentId: "side-intent-side-one", runId: "side-run-1", assistantTurnId: "answer-1",
+      messages: [{ id: "question-1", role: "user", text: "another question" }, { id: "answer-1", role: "assistant", text: "" }] };
+    f.api.status.mockImplementationOnce(() => pendingStatus.promise);
+    try {
+      await render();
+      await type("another question");
+      await submit();
+      await tick(); // the actual send ACK has arrived, the status projection has not
+      expect(f.api.send).toHaveBeenCalledTimes(1);
+      await click("sideChat.stop");
+      expect(f.api.cancel).toHaveBeenCalledExactlyOnceWith({ sideId: "side-one", generation: 1, intentId: "side-intent-side-one", runId: "side-run-1" });
+    } finally {
+      f.status(running); pendingStatus.resolve(running); await tick();
+    }
+  });
+
   it("a late open from a disposed mount is closed before another mount can open; no old side text appears", async () => {
     const f = apiFixture();
     const opening = deferred<SideSnapshot>(), closing = deferred<{ ok: boolean }>();

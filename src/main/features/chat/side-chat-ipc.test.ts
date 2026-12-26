@@ -170,6 +170,37 @@ describe("Main-owned side chat IPC", () => {
     } finally { f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
   });
 
+  it("allows intent-only cancellation strictly before ACK and requires the current exact run after ACK", async () => {
+    const f = await fixture();
+    try {
+      const opened = await f.open(), key = f.keyOf(opened);
+      f.holdAck();
+      const firstIntent = opened.nextIntentId!;
+      const first = f.invoke(IPC.SIDE_CHAT_SEND, { ...key, intentId: firstIntent, text: "first" });
+      await vi.waitFor(() => expect(f.runs).toHaveLength(1));
+      const firstRun = f.runs[0];
+      expect(await f.invoke(IPC.SIDE_CHAT_CANCEL, { ...key, intentId: firstIntent })).toEqual({ ok: true });
+      expect(firstRun.request.signal.aborted).toBe(true);
+      firstRun.finishAck(); await first;
+      await f.finish(0, "cancelled", "");
+      const next = await f.invoke(IPC.SIDE_CHAT_STATUS, key) as SideSnapshot;
+      const secondIntent = next.nextIntentId!;
+      expect(secondIntent).not.toBe(firstIntent);
+      const second = f.invoke(IPC.SIDE_CHAT_SEND, { ...key, intentId: secondIntent, text: "second" });
+      await vi.waitFor(() => expect(f.runs).toHaveLength(2));
+      const secondRun = f.runs[1]; secondRun.finishAck();
+      const ack = await second;
+      expect(await f.invoke(IPC.SIDE_CHAT_CANCEL, { ...key, intentId: firstIntent, runId: firstRun.runId })).toEqual({ ok: false });
+      expect(await f.invoke(IPC.SIDE_CHAT_CANCEL, { ...key, intentId: secondIntent })).toEqual({ ok: false });
+      expect(await f.invoke(IPC.SIDE_CHAT_CANCEL, { ...key, intentId: secondIntent, runId: firstRun.runId })).toEqual({ ok: false });
+      expect(secondRun.request.signal.aborted).toBe(false);
+      expect(await f.invoke(IPC.SIDE_CHAT_CANCEL, { ...key, intentId: secondIntent, runId: ack.runId })).toEqual({ ok: true });
+      expect(secondRun.request.signal.aborted).toBe(true);
+      await f.finish(1, "cancelled", "");
+      await f.invoke(IPC.SIDE_CHAT_CLOSE, key);
+    } finally { f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
+
   it("sanitizes admission failure and never replays a failed intent", async () => {
     const f = await fixture();
     try {

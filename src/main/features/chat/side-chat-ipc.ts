@@ -286,7 +286,11 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
       try {
         const value = plain(payload, ["sideId", "generation", "intentId", "runId"]), intent = intentFrom(value);
         const turn = requireRecord(event, pageKey, intent).active;
-        if (!turn || turn.intentId !== intent.intentId || (value.runId !== undefined && value.runId !== turn.runId)) return { ok: false };
+        if (!turn || turn.intentId !== intent.intentId) return { ok: false };
+        // Before ACK the original Main intent is enough, because the run ID may not exist yet.
+        // After ACK the current run identity is mandatory; a prior intent/run or omitted ID cannot stop it.
+        if (turn.acknowledged ? !turn.runId || value.runId !== turn.runId
+            : value.runId !== undefined && value.runId !== turn.runId) return { ok: false };
         turn.controller.abort(); return { ok: true };
       } catch { return { ok: false }; }
     });

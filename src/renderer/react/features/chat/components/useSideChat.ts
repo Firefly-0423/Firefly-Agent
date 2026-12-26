@@ -20,6 +20,7 @@ interface Scope extends View {
   mounted: boolean;
   key?: SideChatKey;
   refreshing?: Refresh;
+  pendingRunId?: string;
   blocked?: boolean;
 }
 const keyOf = (snapshot: SideChatKey): SideChatKey => ({ sideId: snapshot.sideId, generation: snapshot.generation });
@@ -99,7 +100,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
           if (valid(scope, key) && scope.refreshing === control) {
             scope.connection = "unavailable";
             scope.snapshot = undefined; // never keep a view after host authority is no longer confirmed
-            scope.pendingIntent = undefined;
+            scope.pendingIntent = undefined; scope.pendingRunId = undefined;
             publish(scope);
           }
           return;
@@ -154,20 +155,22 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     if (!text.trim() || new TextEncoder().encode(text).length > 16 * 1024) {
       scope.notice = "sideChat.limitReached"; publish(scope); return false;
     }
-    scope.pendingIntent = intentId; scope.notice = undefined; publish(scope);
+    scope.pendingIntent = intentId; scope.pendingRunId = undefined; scope.notice = undefined; publish(scope);
     void (async () => {
       try {
         const sent = scope.api.send({ ...key, intentId, text });
         void refresh(scope);
         const identity = await sent;
         if (!valid(scope, key)) return;
-        if (!sameKey(identity, key) || identity.intentId !== intentId) return unavailable();
+        if (!sameKey(identity, key) || identity.intentId !== intentId || !identity.runId) return unavailable();
+        // The host has acknowledged its exact run even if the view status is still in transit.
+        scope.pendingRunId = identity.runId;
         await refresh(scope);
       } catch {
         if (valid(scope, key)) { scope.notice = "sideChat.sendFailed"; await refresh(scope); }
       } finally {
         if (valid(scope, key) && scope.pendingIntent === intentId) {
-          scope.pendingIntent = undefined; publish(scope);
+          scope.pendingIntent = undefined; scope.pendingRunId = undefined; publish(scope);
         }
       }
     })();
@@ -179,11 +182,12 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     const run = scope.snapshot?.phase === "running" ? scope.snapshot : undefined;
     const intentId = scope.pendingIntent ?? run?.intentId;
     if (!intentId) return;
+    const runId = (scope.pendingIntent === intentId ? scope.pendingRunId : undefined)
+      ?? (run?.intentId === intentId ? run.runId : undefined);
     scope.stopping = true; publish(scope);
     void (async () => {
       try {
-        const result = await scope.api.cancel({ ...key, intentId,
-          ...(run?.intentId === intentId && run.runId ? { runId: run.runId } : {}) });
+        const result = await scope.api.cancel({ ...key, intentId, ...(runId ? { runId } : {}) });
         if (!valid(scope, key)) return;
         if (!result.ok) scope.notice = "sideChat.sendFailed";
         await refresh(scope);
@@ -194,7 +198,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
   const clear = () => {
     const scope = active.current;
     if (!scope || scope.parent !== parent || !current(scope) || scope.connection === "closing" || scope.blocked) return;
-    scope.connection = "closing"; scope.snapshot = undefined; scope.pendingIntent = undefined;
+    scope.connection = "closing"; scope.snapshot = undefined; scope.pendingIntent = undefined; scope.pendingRunId = undefined;
     scope.stopping = false; scope.notice = undefined; scope.refreshing = undefined;
     publish(scope);
     queue(async () => {
