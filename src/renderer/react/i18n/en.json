@@ -1065,7 +1065,7 @@
     "untitled": "Untitled page"
   },
   "sideChat": {
-    "backendPending": "Side-chat backend bridge (window.sideChat) is not connected yet. The UI panel is ready.",
+    "backendPending": "Side-chat backend unavailable.",
     "clear": "Clear side chat",
     "emptyHint": "Ask quick side questions without interrupting your main conversation.",
     "emptyTitle": "Side chat",
@@ -1073,15 +1073,40 @@
     "send": "Send",
     "sendFailed": "Failed to send message.",
     "subtitle": "Quick side thread",
-    "tab": "Side chat"
+    "tab": "Side chat",
+    "stop": "Stop",
+    "connecting": "Connecting side conversation…",
+    "unavailable": "Side conversation unavailable. Reopen it to continue.",
+    "limitReached": "Side conversation limit reached. Clear it to continue.",
+    "closing": "Closing side conversation…"
   },
   "terminalPanel": {
-    "backendPending": "Interactive terminal bridge (window.workspaceTerminal) is not connected yet. The UI shell and live background tasks are ready.",
+    "backendPending": "Terminal backend unavailable.",
     "backgroundTasks": "Background tasks",
     "inputPlaceholder": "Run a command…",
     "sidebarAria": "Terminals and background tasks",
     "tab": "Terminal",
-    "toggleSidebar": "Toggle sidebar"
+    "toggleSidebar": "Toggle sidebar",
+    "start": "Start PowerShell",
+    "stop": "Close terminal",
+    "manualNotice": "Manual system terminal requires full access and an authorized workspace. The workspace is the starting directory only; commands use the local user account and are not Agent-sandboxed.",
+    "unavailable": "Terminal unavailable",
+    "starting": "Waiting for host confirmation…",
+    "running": "Running",
+    "closing": "Closing…",
+    "closed": "Closed",
+    "failed": "Cleanup unconfirmed",
+    "queueLimit": "Input or resize was not accepted. Try again later.",
+    "outputLost": "Older output was discarded.",
+    "jobsUnavailable": "Background task list unavailable",
+    "jobsTruncated": "Only some background tasks are shown",
+    "stopJob": "Stop task",
+    "jobRunning": "Running",
+    "jobStopping": "Stopping…",
+    "jobSettled": "Ended",
+    "jobUnknown": "Exit unconfirmed",
+    "denied": "Terminal access or workspace requirements were not met.",
+    "busy": "Terminal or desktop control is busy. Await cleanup."
   },
   "rightInspector": {
     "closeTab": "Close {{name}} (Delete on its tab)",
