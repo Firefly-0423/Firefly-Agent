@@ -3509,3 +3509,63 @@ it("governed lifecycle isolates selected desktop sessions and authentic channel 
  expect(firstSession).not.toBe(secondSession);expect(firstSession).not.toBe("session-a");expect(secondSession).not.toBe("session-b");
  console.info("[governed-owners]",JSON.stringify({desktopSearches:2,distinctChannelAccounts:2,desktopSearchInChannel:false}));
 });
+
+it("private side F0 sends only its own transcript over the real synthetic memory-model wire while the primary admission remains live", async () => {
+  const f = await fixture();
+  const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+  const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+  const id = "private-f0-" + randomBytes(6).toString("hex"), doc = new AbortController(), scope = {};
+  const owner = createSideChatOwner({
+    targets: f.targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+    readParent: () => ({ id: "session-a", mode: "chat", modelProfileId: "luna", scope, selectionRevision: 0 }),
+    getDocumentSignal: (_caller, key) => key === "page-key" ? doc.signal : undefined,
+    createTemporary: modelProfileId => {
+      ephemeralConversations.mark(id); marked.push(id);
+      const session = { id, mode: "chat" as const, temporary: true as const, modelProfileId, messages: [] };
+      f.sessions.set(id, session);
+      return session;
+    },
+    acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+    onRevoked() {}, onParentAuthorityChanged: () => () => {},
+  });
+  await f.user("session-a", "PRIMARY_ONLY_F0_SECRET", "primary-user");
+  const primary = f.memory.authorizeRun(f.event, "session-a");
+  const parentRun = await f.memory.openRun(f.input("session-a", "primary-run"));
+  try {
+    await parentRun.call(f.call());
+    const lease = owner.open(f.event, "session-a", "page-key");
+    expect(() => f.memory.authorizeRun(f.event, lease.sessionId)).toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+    expect(() => f.memory.authorizeSideRun({ ...lease, current: () => true })).toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+    const commandCount = f.commands.length, historyCount = f.historyCommands.length, sentCount = f.sent.length;
+    async function turn(userId: string, runId: string, text: string, answer: string) {
+      f.sessions.get(id).messages.push({ id: userId, role: "user", content: text, at: 1000 });
+      await f.store.append(id, { id: userId, kind: "user", turnId: userId, revision: 1, at: 1000, payload: { text } });
+      const admission = f.memory.authorizeSideRun(lease), input = f.input(id, runId);
+      const run = await f.memory.openRun(input);
+      try { await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: answer } }); }
+      finally { await run.close(); admission.release(); }
+      return f.sent.at(-1)!;
+    }
+    const first = await turn("side-u1", "side-r1", "SIDE_OWN_FIRST_ONLY", "SIDE_OWN_ANSWER");
+    expect(first).toContain("SIDE_OWN_FIRST_ONLY");
+    expect(first).not.toContain("PRIMARY_ONLY_F0_SECRET");
+    expect(first).not.toContain("caller history is not authority");
+    const second = await turn("side-u2", "side-r2", "SIDE_OWN_SECOND_ONLY", "SIDE_OWN_SECOND_ANSWER");
+    expect(second).toContain("SIDE_OWN_FIRST_ONLY");
+    expect(second).toContain("SIDE_OWN_ANSWER");
+    expect(second).toContain("SIDE_OWN_SECOND_ONLY");
+    expect(second).not.toContain("PRIMARY_ONLY_F0_SECRET");
+    expect(f.commands).toHaveLength(commandCount);
+    expect(f.historyCommands).toHaveLength(historyCount);
+    expect(f.sent).toHaveLength(sentCount + 2);
+    expect(fs.existsSync(path.join(storage.dataRoot, "transcripts", id))).toBe(false);
+    expect(f.memory.getHistoryCoverage(id)).toMatchObject({ status: "not-checked", selected: 0 });
+    expect(f.targets.getActive()?.sessionId).toBe("session-a");
+    const pending = f.memory.authorizeSideRun(lease);
+    doc.abort();
+    expect(pending.signal.aborted).toBe(true);
+    expect(primary.signal.aborted).toBe(false);
+    expect(() => f.memory.authorizeSideRun(lease)).toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+    pending.release();
+  } finally { owner.dispose(); await parentRun.close(); primary.release(); }
+});

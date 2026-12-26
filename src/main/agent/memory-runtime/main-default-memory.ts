@@ -52,6 +52,7 @@ import { createTranscriptSink, readTranscriptSinkBinding } from "../loop/transcr
 import type { ModelSettings } from "../../model/config/model-settings";
 import { resolveDefaultModelProfile } from "../../model/config/model-catalog";
 import { createMainDesktopSessionAuthority } from "../../memory/sources/main-desktop-session-authority";
+import { isLiveSideChatLease, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 import { createMemorySessionModes } from "../../memory/context/memory-session-modes";
 import { createMemoryRunAuthority, type MemoryRunGrant, type MemoryRunContext } from "../../memory/context/main-memory-contracts";
 import { createMainAttachmentProjectionAuthority, mainAttachmentReferences, type MainAttachmentGrant } from "../../memory/context/main-attachment-projection";
@@ -1478,6 +1479,23 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const state = admission; state.users++; let released = false;
       const handle = Object.freeze({ signal: state.signal, release() { if (released) return; released = true; runHandles.delete(handle); if (--state.users === 0 && admissions.get(id) === state) revokeAdmission(id); } });
       runHandles.set(handle, state); return handle;
+    },
+    /** Private side admission uses only the independently issued temporary Chat lease. */
+    authorizeSideRun(lease: SideChatLease) {
+      if (!isLiveSideChatLease(lease)) return fail("MEMORY_DESKTOP_SESSION_DENIED");
+      const id = lease.sessionId;
+      if (closing || !owned(id) || !isTemporary(id) || admissions.has(id)) return fail("MEMORY_DESKTOP_SESSION_DENIED");
+      const grant = authority.bindSideRun(lease);
+      try {
+        const binding = authority.require(grant, id);
+        source.attachSession(grant, id);
+        const controller = new AbortController();
+        const state = { grant, users: 1, revision: ++revision, controller, signal: AbortSignal.any([binding.signal, controller.signal]) };
+        admissions.set(id, state);
+        let released = false;
+        const handle = Object.freeze({ signal: state.signal, release() { if (released) return; released = true; runHandles.delete(handle); if (--state.users === 0 && admissions.get(id) === state) revokeAdmission(id); } });
+        runHandles.set(handle, state); return handle;
+      } catch (error) { authority.releaseRun(grant); throw error; }
     },
     afterTranscript(id: string, input: { userTurnId?: string; transcriptRewind?: { disposition: string } }) {
       return serialized(async () => {
