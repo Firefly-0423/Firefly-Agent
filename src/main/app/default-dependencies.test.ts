@@ -1,4 +1,5 @@
 import path from "node:path";
+import { IPC } from "../../shared/ipc-channels";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { exactly } from "../../shared/testing/error-code.test-support";
@@ -57,6 +58,7 @@ const m = vi.hoisted(() => {
     register: vi.fn((resource: any) => state.resources.set(resource.id, resource)),
     registerEmergencyFlush: vi.fn(),
     requestControlledShutdown: vi.fn(),
+    isStopping: vi.fn(() => false),
   };
   state.ipcScope = { handle: vi.fn(), on: vi.fn(), removeHandler: vi.fn(), dispose: vi.fn() };
   state.lifecyclePublisher = { publishToolFinished: vi.fn(async () => {}) };
@@ -74,6 +76,7 @@ const m = vi.hoisted(() => {
     proactiveConversationLifecycle: { kind: "proactive-lifecycle" },
   };
   state.agentRuntime = { kind: "agent-runtime", buildOptions: vi.fn(), onRunFinished: vi.fn() };
+  state.sideIngress = { startSide: vi.fn() };
   state.pluginManager = { kind: "plugin-manager", publishHostEvent: vi.fn(), isRunning: vi.fn(), stop: vi.fn(async () => {}) };
   state.pluginV2 = {
     collectTurnPluginContext: vi.fn(async () => "[v2 context]"),
@@ -114,7 +117,7 @@ vi.mock("electron", () => ({
 vi.mock("electron-updater", () => ({ autoUpdater: m.autoUpdater }));
 
 // --- storage / memory ---
-vi.mock("../base/storage/storage-context", () => ({ getStorageContext: () => m.storage }));
+vi.mock("../base/storage/storage-context", () => ({ getStorageContext: () => m.storage, installedStorageContext: () => m.storage }));
 vi.mock("../agent/memory-runtime/main-default-memory", () => ({
   createMainDefaultMemory: vi.fn((options: unknown) => {
     m.defaultMemoryOptions = options;
@@ -185,6 +188,7 @@ vi.mock("../model/config/model-settings", () => ({
   getDefaultModelProfile: vi.fn(() => undefined),
   getCachedSavedModelProfile: vi.fn(),
   listCachedSavedModelProfileIds: vi.fn(() => []),
+  acquireSavedModelProfileLease: vi.fn(),
   loadModelSettings: vi.fn(() => m.modelSettings),
   saveModelSettings: vi.fn(),
   onModelConnectionChanged: vi.fn((callback: unknown) => {
@@ -363,7 +367,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
 vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn(), broadcastChatsChanged: vi.fn() }));
-vi.mock("../features/sessions/chats-store", () => ({ initialize: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), captureWorkspaceBindingForAccess: vi.fn(), getWorkspaceBinding: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()) }));
+vi.mock("../features/sessions/chats-store", () => ({ initialize: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), captureWorkspaceBindingForAccess: vi.fn(), getWorkspaceBinding: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()), onSessionModelSelectionChanged: vi.fn(() => vi.fn()) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
@@ -389,7 +393,8 @@ vi.mock("../platform/speech/asr/desktop-asr-ipc", () => ({ registerDesktopAsrIpc
 vi.mock("../features/chat/agui-bridge", () => ({
   hasActiveConversationRun: vi.fn(() => false),
   isActiveConversationRun: vi.fn(() => false),
-  registerAgUiIpc: vi.fn(),
+  registerAgUiIpc: vi.fn(() => m.sideIngress),
+  findActiveConversationForRun: vi.fn(() => undefined),
 }));
 
 import { createDefaultApplicationDependencies } from "./default-dependencies";
@@ -460,7 +465,8 @@ beforeEach(() => {
   m.settingsWindow.webContents = { send: vi.fn(), isDestroyed: () => false };
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await m.resources.get("inspector-backends")?.dispose();
   m.resources.get("project-repair-observer")?.dispose();
   vi.restoreAllMocks();
 });
@@ -1104,4 +1110,34 @@ describe("actual registered PLAN_SET_MODE IPC",()=>{
       rmSync(root,{recursive:true,force:true});
     }
   });
+});
+
+
+it("composes exactly the real terminal and private side IPC owners in the desktop startup, never admitting a foreign frame", async () => {
+  const f = await preparedTranscriptStartup(true);
+  try {
+    f.deps.startPersistence?.();
+    await f.deps.startShell(); await f.deps.startCore(m.shellResult);
+    m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, runtime: m.agentRuntime, services: m.coreResult.services });
+    const terminalChannels = [IPC.USER_TERMINAL_OPEN, IPC.USER_TERMINAL_WRITE, IPC.USER_TERMINAL_RESIZE, IPC.USER_TERMINAL_READ,
+      IPC.USER_TERMINAL_CLOSE, IPC.USER_TERMINAL_LIST_JOBS, IPC.USER_TERMINAL_STOP_JOB];
+    const sideChannels = [IPC.SIDE_CHAT_OPEN, IPC.SIDE_CHAT_SEND, IPC.SIDE_CHAT_STATUS, IPC.SIDE_CHAT_CANCEL, IPC.SIDE_CHAT_CLOSE];
+    const calls = m.ipcScope.handle.mock.calls as Array<[string, (...args: unknown[]) => unknown]>;
+    for (const channel of [...terminalChannels, ...sideChannels]) expect(calls.filter(([value]) => value === channel), channel).toHaveLength(1);
+    expect(calls.some(([channel]) => channel === IPC.USER_TERMINAL_CHANGED || channel === IPC.SIDE_CHAT_EVENT)).toBe(false);
+    const get = (channel: string) => calls.find(([key]) => key === channel)![1];
+    const otherFrame = { sender: { id: 777 }, senderFrame: {} };
+    const modalCalls = m.dialog.showMessageBox.mock.calls.length;
+    expect(await get(IPC.USER_TERMINAL_OPEN)(otherFrame, "foreign-page", { sessionId: "parent", cols: 80, rows: 24 })).toEqual({ ok: false, code: "unauthorized" });
+    await expect(get(IPC.SIDE_CHAT_OPEN)(otherFrame, "foreign-page", "parent")).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+    expect(m.dialog.showMessageBox.mock.calls).toHaveLength(modalCalls);
+    expect(m.sideIngress.startSide).not.toHaveBeenCalled();
+    const inspector = m.resources.get("inspector-backends");
+    expect(inspector?.phase).toBe("quiesce");
+    const registrations = [...m.resources.values()];
+    expect(registrations.find((resource: { phase: string }) => resource.phase === "quiesce")?.id).toBe("workspace-binding-owner");
+    await inspector.dispose();
+    for (const channel of sideChannels) expect(m.ipcScope.removeHandler).toHaveBeenCalledWith(channel);
+    expect(await get(IPC.USER_TERMINAL_OPEN)(otherFrame, "foreign-page", { sessionId: "parent", cols: 80, rows: 24 })).toEqual({ ok: false, code: "unauthorized" });
+  } finally { f.close(); }
 });

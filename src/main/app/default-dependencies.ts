@@ -180,6 +180,9 @@ import { bootstrapConfigGetters } from "./bootstrap-config";
 import { bootstrapPermission } from "../platform/permission/bootstrap";
 import { observePermissionRegistration } from "../base/status/observed-permission-generation";
 import { createInteractiveExecutionExclusion } from "../base/lifecycle/interactive-execution-exclusion";
+import { registerInspectorBackends } from "./inspector-backends";
+import { listOrdinarySessions, readOrdinarySession, readOrdinaryWorkspaceSession } from "./ordinary-session-reads";
+import { isPrivateSideSession } from "../platform/interaction/side-chat-owner";
 import { registerPopQuizIpc, registerPopQuizTool } from "../agent/runtime/pop-quiz";
 import { createIpcScope } from "../base/ipc/ipc-scope";
 import type { IpcScope } from "../base/ipc/ipc-scope";
@@ -331,7 +334,7 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
     gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
     return gitExecutable;
   };
-  const git = createGitService({ getSession: chatsStore.getSessionForWorkspaceAccess, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
+  const git = createGitService({ getSession: readOrdinaryWorkspaceSession, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
 
   const lsp = new LspManager({ getServerOverrides: () => loadGeneralSettings().lspServerOverrides });
 
@@ -385,7 +388,7 @@ function wireToasts(
     review: createApprovalReview({
       getPendingApproval,
       findActiveSessionForRun: findActiveConversationForRun,
-      getSessionTitle: (sessionId) => chatsStore.getSession(sessionId)?.title,
+      getSessionTitle: (sessionId) => readOrdinarySession(sessionId)?.title,
       answerApproval,
     }),
   });
@@ -841,8 +844,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         enabled: true,
         getChatWindow: () => reactChatWindow,
         targets: activeChatTargetRegistry,
-        getSession: chatsStore.getSession,
-        listSessionIds: () => chatsStore.listSessions({ mode: "chat" }).map((session) => session.id),
+        getSession: readOrdinarySession,
+        listSessionIds: () => listOrdinarySessions({ mode: "chat" }).map((session) => session.id),
         isControlledSession: (session) => session.modelProfileId === memoryProfileId(),
         store: getConversationTranscriptStore(getStorageContext().dataRoot),
         openBackend: () =>
@@ -868,9 +871,9 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         captureWorkspaceBindingForRun: chatsStore.captureWorkspaceBindingForRun,
         getSessionKind: chatsStore.getSessionKind,
         lookupSessionTitles: chatsStore.lookupSessionTitles,
-        listSessionIds: () => chatsStore.listSessions().map((session) => session.id),
+        listSessionIds: () => listOrdinarySessions().map((session) => session.id),
         listProjectBindings: () =>
-          chatsStore.listSessions().map((session) => ({
+          listOrdinarySessions().map((session) => ({
             workspaceRoot: session.workspaceRoot,
             displayName: session.workspaceDisplayName,
           })),
@@ -1033,8 +1036,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       profile: getStorageContext().profile,
       targets: activeChatTargetRegistry,
       service: getBrowserService(),
-      readSession: chatsStore.getSession,
-      validateSession: (id) => chatsStore.getSession(id) !== null,
+      readSession: readOrdinarySession,
+      validateSession: (id) => readOrdinarySession(id) !== null,
       isRunActive: isActiveConversationRun,
     });
     const manualBinding = registerManualBrowserHostOwner({
@@ -1155,7 +1158,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getSettings: loadTtsSettings,
       getEngine: (engineId) => ttsEngines[engineId],
       getSession: async (sessionId) => {
-        const session = chatsStore.getSession(sessionId);
+        const session = readOrdinarySession(sessionId);
         return session ? { ...session, messages: await projectSettledMessages(sessionId, session.messages) } : null;
       },
       cache: ttsAudioCache,
@@ -1231,7 +1234,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       isPrimaryModelBusy: hasActiveConversationRun,
     });
     registerSidebarLayoutIpc(ipc, {
-      store: createSidebarLayoutStore(getStorageContext(), () => chatsStore.listSessions()),
+      store: createSidebarLayoutStore(getStorageContext(), () => listOrdinarySessions()),
       getChatContents: () => reactChatWindow?.webContents,
       onChanged: () => {
         if (reactChatWindow && !reactChatWindow.isDestroyed()) {
@@ -1247,7 +1250,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getLocalModelProfiles: () => loadModelSettings().modelProfiles ?? [],
       acquireLocalModelLease: id => acquireSavedModelProfileLease(id),
       binding: id => {
-        const session = chatsStore.getSessionForWorkspaceAccess(id);
+        const session = readOrdinaryWorkspaceSession(id);
         return session?.mode === "code" ? session.workspaceBinding ?? undefined : undefined;
       },
     });
@@ -1276,6 +1279,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     registerCodeWritePilotIpc({ ipc, pilot: codeWritePilot, available: pilotAvailable, getWindow: () => reactChatWindow,
       getTarget: () => activeChatTargetRegistry.getActive(),
       getCodeBinding: id => {
+        if (isPrivateSideSession(id)) return undefined;
         const kind = chatsStore.getSessionKind(id);
         return kind?.mode === "code" && !kind.temporary ? chatsStore.getWorkspaceBinding(id) : undefined;
       },
@@ -1305,7 +1309,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     registerOpenInAppIpc(ipc,{getChatContents:()=>reactChatWindow?.webContents});
 
     // AG-UI 事件桥：渲染端 invoke(AGUI_RUN) 后由 FireflyAgent 跑 Agent 循环并透传事件
-    registerAgUiIpc(
+    const sideIngress = registerAgUiIpc(
       runtime.buildOptions,
       (result, latestUserText, context) => runtime.onRunFinished(result, latestUserText, context),
       () => reactChatWindow,
@@ -1344,6 +1348,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
     // 权限模块：从磁盘加载并注册权限/选择卡片 IPC（要在 createWindow 之后、任何工具调用之前）
     bootstrapPermission(observePermissionRegistration(ipc,getCurrentLevel));
+    const inspectorBackends = registerInspectorBackends({
+      ipc, sideIngress, getChatWindow: () => reactChatWindow,
+      isReady: () => primaryProcess && app.hasSingleInstanceLock() && !!workspaceBindingOwner?.isLive() && !shutdown.isStopping(),
+      tryAcquireTerminalExclusion: () => interactiveExecution.tryAcquire("terminal"),
+    });
+    shutdown.register({ id: "inspector-backends", phase: "quiesce", dispose: () => inspectorBackends.dispose() });
     // pop_quiz 抽查：提交/跳过的 IPC，以及仅 Work 模式可见的工具
     registerPopQuizIpc(ipc);
     registerPopQuizTool();
