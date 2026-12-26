@@ -1029,14 +1029,20 @@
     "restoreRunning": "Restoring…"
   },
   "rightInspector": {
-    "closeTab": "Close {{name}} (Delete on its header)",
+    "closeTab": "Close {{name}} (Delete on its tab)",
     "expand": "Enlarge",
+    "merge": "Merge to single column",
     "panelAria": "Inspector panel",
     "reorder": "Move “{{name}}”",
-    "reorderHint": "Drag to move, or press ↑ ↓",
-    "resize": "Resize panels (Left/Right arrow keys)",
-    "resizeRows": "Resize stacked panels (Up/Down arrow keys)",
+    "reorderHint": "Drag to reorder, or drag into pane to split",
+    "resize": "Resize split width (Left/Right arrow keys)",
+    "resizeRows": "Resize split height (Up/Down arrow keys)",
     "restore": "Restore",
+    "split": "Split view (Shift+click a tab to split)",
+    "splitHorizontal": "Switch to side-by-side split",
+    "splitVertical": "Switch to top-bottom split",
+    "swapPanes": "Swap split panes",
+    "tabListAria": "Inspector tabs",
     "toggle": "Toggle right panel"
   },
   "runActivity": {

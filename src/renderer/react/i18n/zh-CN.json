@@ -1029,14 +1029,20 @@
     "restoreRunning": "正在恢复…"
   },
   "rightInspector": {
-    "closeTab": "关闭 {{name}}（在面板标题上按 Delete）",
+    "closeTab": "关闭 {{name}}（在标签上按 Delete）",
     "expand": "放大",
+    "merge": "合并为单列标签",
     "panelAria": "右侧检查面板",
     "reorder": "调整“{{name}}”的位置",
-    "reorderHint": "拖动调整位置，或按 ↑ ↓",
-    "resize": "调整面板宽度（左右方向键）",
-    "resizeRows": "调整上下面板高度（上下方向键）",
+    "reorderHint": "拖动排序，或拖入下方分屏",
+    "resize": "调整分屏宽度（左右方向键）",
+    "resizeRows": "调整分屏高度（上下方向键）",
     "restore": "还原",
+    "split": "分屏对比（Shift+点击标签可直接分屏）",
+    "splitHorizontal": "切换为左右分屏",
+    "splitVertical": "切换为上下分屏",
+    "swapPanes": "交换主副分屏",
+    "tabListAria": "右侧面板标签",
     "toggle": "展开/收起右侧面板"
   },
   "runActivity": {

@@ -42,6 +42,10 @@
   /* Docking guide while a right-side panel is dragged: a light, clear blue on the pale ground, with a soft halo. */
   --ff-drop-guide: #3474e6;
   --ff-drop-guide-glow: rgba(52, 116, 230, 0.30);
+  /* Firefly 3-color signature accent (mint -> aqua -> sky), restrained for active hairlines and status glints. */
+  --ff-firefly-accent-line: linear-gradient(90deg, #43ce92 0%, #2ec7ba 53%, #3aa8e8 100%);
+  --ff-firefly-dot: #2eb89b;
+  --ff-firefly-dot-glow: 0 0 6px rgba(46, 199, 186, 0.42);
   --ff-git-branch: #8b5cf6;
 
   /* Diagrams (Mermaid): ink text on a soft teal node tint, teal arrows, on the same card surface as tables. */
@@ -128,6 +132,9 @@
   /* Firefly gold: a warm highlight against the night, so mint stays reserved for the accent. */
   --ff-drop-guide: #f3c969;
   --ff-drop-guide-glow: rgba(243, 201, 105, 0.34);
+  --ff-firefly-accent-line: linear-gradient(90deg, #acffbe 0%, #6af1da 53%, #65c9f6 100%);
+  --ff-firefly-dot: #6af1da;
+  --ff-firefly-dot-glow: 0 0 8px rgba(106, 241, 218, 0.55);
   --ff-git-branch: #b9a4ff;
   --ff-accent-solid: #059669;
   /* Primary buttons are emerald with a near-black label (white on #10b981 is under 3:1). */
@@ -392,6 +399,7 @@ body {
   z-index: 2;
   display: flex;
   flex: 0 0 var(--ff-workspace-header-height);
+  box-sizing: border-box;
   app-region: drag;
   align-items: center;
   gap: 12px;
@@ -459,11 +467,12 @@ body {
   min-height: 0;
 }
 
-/* 细分隔线；拖拽命中区由 Panel Group 单独提供，不占用粗色带。 */
+/* 细分隔线；拖拽命中区由 Panel Group 单独提供，无多余外边距缝隙。 */
 .ff-dock-separator {
   position: relative;
-  width: 4px;
-  background: transparent;
+  width: 1px;
+  background: var(--ff-layer-line);
+  transition: background-color 140ms ease;
 }
 
 .ff-dock-separator::after {
@@ -472,16 +481,16 @@ body {
   top: 0;
   bottom: 0;
   left: 50%;
-  width: 1px;
+  width: 2px;
   transform: translateX(-50%);
   border-radius: 1px;
-  background: var(--ff-border);
-  transition: background 0.12s ease;
+  background: transparent;
+  transition: background 140ms ease, opacity 140ms ease;
 }
 
 .ff-dock-separator:hover::after,
 .ff-dock-separator:active::after {
-  background: var(--ff-accent);
+  background: var(--ff-firefly-accent-line, var(--ff-accent));
 }
 
 /* Claude Desktop style "+ 新建" primary pill: soft flat neutral fill (no white box, no border, no bounce). */

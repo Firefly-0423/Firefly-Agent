@@ -1,15 +1,14 @@
-// RightInspector — 右侧面板，参照 Claude 桌面版：
-// - 打开的项（浏览器、文件、文件预览、改动、任务……）是大面板，默认横向并列，中间的分隔条可以拖动调宽（或用方向键）；
-// - 按住面板标题栏，整块面板跟着鼠标走，其余面板实时滑到放下后的位置（左右并列或上下叠放）；Alt+方向键也能挪；
-// - 打开/关闭由主区标题行的图标开关负责，这里没有标签条。标题行：图标、名称、状态 ··· 放大、关闭。
-// 放大时其余大面板隐藏（保持挂载，浏览器等状态不丢）；关闭后的焦点回退仍由上层 ChatPage 决定。
-// 浏览器面板里是原生视图，会盖住页面：拖动期间先把它的内容区收起（它自己遇到零尺寸就会隐藏原生视图），松手后复原。
+// RightInspector — 单列标签页为主、按需分屏的右侧工作区检查器：
+// - 默认所有打开的面板（浏览器、文件、任务与项目、文件预览、Diff、计划……）共用一列，通过顶部与主标题栏齐平的标签条切换，不挤压对话区；
+// - 点击顶栏「分屏」按钮、Shift+点击标签、或把标签拖入面板边缘，即可切出左右/上下双栏对照，中间分隔条可拖动或方向键调比例；
+// - 所有面板始终以扁平列表挂载在同一网格中，仅通过 hidden 与网格轨道切换显隐与位置，切换标签或分屏绝不卸载编辑器草稿或原生浏览器视图；
+// - 拖动标签或分屏分隔条期间通过 data-shielded 收起已加载网页的原生视口，防止原生视图吃掉指针事件。
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { File, FileDiff, FileOutput, Files, FolderTree, GitCompareArrows, Globe, ListChecks, Maximize2, Minimize2, SquareTerminal, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { ArrowLeftRight, Columns2, File, FileDiff, FileOutput, Files, FolderTree, GitCompareArrows, Globe, ListChecks, Maximize2, Rows2, SquareTerminal, X } from "lucide-react";
 import { useTranslation } from "../../../i18n";
-import { DRAG_DEAD_ZONE } from "./reorder-list";
-import { dropZoneAt, movePanel, reconcileColumns, gridPlacement, MIN_COLUMN_WIDTH, resizeColumns, resizeRows, shiftPanel, type DropZone, type PanelColumn, dockEdge, edgeGuideBox } from "./panel-layout";
+import { DRAG_DEAD_ZONE, moveId, reconcileOrder } from "./reorder-list";
+import { dropZoneAt, MIN_COLUMN_WIDTH, MIN_PANE_HEIGHT, type DropZone } from "./panel-layout";
 import "./RightInspector.css";
 
 export interface InspectorTab {
@@ -26,15 +25,49 @@ export interface InspectorTab {
   content: ReactNode;
 }
 
-const tabIcons = { files: FolderTree, file: File, diff: GitCompareArrows, browser: Globe, tasks: SquareTerminal, plan: ListChecks, result: Files, changes: FileDiff, outputs: FileOutput };
+const tabIcons = {
+  files: FolderTree,
+  file: File,
+  diff: GitCompareArrows,
+  browser: Globe,
+  tasks: SquareTerminal,
+  plan: ListChecks,
+  result: Files,
+  changes: FileDiff,
+  outputs: FileOutput,
+};
 
-type Box = { left: number; top: number; width: number; height: number };
-/** A lifted panel: where it was grabbed, where the pointer is, and the panel and edge it currently sits beside. */
-interface PanelDrag { id: string; startX: number; startY: number; grabX: number; grabY: number; active: boolean; x: number; y: number; drop: { id: string; zone: DropZone } | null }
-const SLIDE = { duration: 200, easing: "cubic-bezier(.32, .72, 0, 1)" };
-const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-type Direction = "left" | "right" | "up" | "down";
-const ARROW_DIRECTION: Record<string, Direction | undefined> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+type SplitDirection = "horizontal" | "vertical";
+type SplitSlot = "primary" | "secondary";
+interface SplitState {
+  primaryId: string;
+  secondaryId: string;
+  direction: SplitDirection;
+  ratio: number;
+  focusedSlot: SplitSlot;
+}
+
+interface TabDragState {
+  id: string;
+  startX: number;
+  startY: number;
+  active: boolean;
+  /** Outer pane edge when dragging a tab downward into the body to split. */
+  splitZone: DropZone | null;
+}
+
+const MIN_SPLIT_RATIO = 0.22;
+const MAX_SPLIT_RATIO = 0.78;
+const clampRatio = (value: number) => Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, value));
+
+function guideBoxForZone(zone: DropZone, rect: DOMRect, origin: DOMRect) {
+  const left = rect.left - origin.left;
+  const top = rect.top - origin.top;
+  if (zone === "left") return { left: left + 3, top: top + 3, width: 3, height: Math.max(0, rect.height - 6) };
+  if (zone === "right") return { left: left + rect.width - 6, top: top + 3, width: 3, height: Math.max(0, rect.height - 6) };
+  if (zone === "top") return { left: left + 3, top: top + 3, width: Math.max(0, rect.width - 6), height: 3 };
+  return { left: left + 3, top: top + rect.height - 6, width: Math.max(0, rect.width - 6), height: 3 };
+}
 
 export function RightInspector({
   tabs,
@@ -52,126 +85,166 @@ export function RightInspector({
   onCloseTab: (id: string) => void;
 }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [saved, setSaved] = useState<PanelColumn[]>([]);
-  const [drag, setDrag] = useState<PanelDrag | null>(null);
+  const [savedOrder, setSavedOrder] = useState<string[]>([]);
+  const [split, setSplit] = useState<SplitState | null>(null);
   const [resizing, setResizing] = useState(false);
-  const asideRef = useRef<HTMLElement>(null);
-  /** The blue line along an outer side of the panel area where a lifted panel would dock; positioned in the layout effect, never by React state. */
-  const guideRef = useRef<HTMLDivElement>(null);
-  const paneRefs = useRef(new Map<string, HTMLElement>());
-  const stopRef = useRef<(() => void) | null>(null);
-  const columnsRef = useRef<PanelColumn[]>([]);
-  /** Resting rectangles of every panel in the current layout (no drag offset, no slide), for hit tests and slides. */
-  const restingRef = useRef(new Map<string, Box>());
-  const layoutKeyRef = useRef("");
-  /** The grid placement this render produced; a change in it is what makes panels slide. */
-  const currentLayoutRef = useRef("");
-  /** The offset currently applied to the lifted panel, so its resting place can be read back from its rectangle. */
-  const liftRef = useRef<{ id: string; x: number; y: number } | null>(null);
-  useEffect(() => () => stopRef.current?.(), []);
-  const measure = () => {
-    const rects = new Map<string, Box>();
-    for (const [id, node] of paneRefs.current) {
-      const rect = node.getBoundingClientRect();
-      const lift = liftRef.current?.id === id ? liftRef.current : null;
-      rects.set(id, { left: rect.left - (lift?.x ?? 0), top: rect.top - (lift?.y ?? 0), width: rect.width, height: rect.height });
-    }
-    return rects;
-  };
-  // Panels slide to their new places (FLIP) whenever the layout changes, and the lifted panel follows the pointer.
-  // A browser panel never slides once the drag is over: its native view is placed from the panel's rectangle.
-  useLayoutEffect(() => {
-    const key = currentLayoutRef.current;
-    if (key !== layoutKeyRef.current) {
-      for (const node of paneRefs.current.values()) node.getAnimations?.().forEach(animation => animation.finish());
-      const before = restingRef.current;
-      const after = measure();
-      const moving = drag?.active ?? false;
-      if (!reducedMotion()) {
-        for (const [id, rect] of after) {
-          const node = paneRefs.current.get(id), was = before.get(id);
-          if (!node || !was || id === liftRef.current?.id || typeof node.animate !== "function") continue;
-          if (!moving && node.dataset.inspectorKind === "browser") continue;
-          const dx = was.left - rect.left, dy = was.top - rect.top;
-          if (Math.abs(dx) + Math.abs(dy) < 1) continue;
-          node.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], SLIDE);
-        }
-      }
-      restingRef.current = after;
-      layoutKeyRef.current = key;
-    }
-    // The drop guide only marks the outer sides of the panel area: it shows when the lifted panel would dock to one of them.
-    const guide = guideRef.current;
-    if (guide) {
-      const drop = drag?.active ? drag.drop : null;
-      const edge = drop && drag ? dockEdge(columnsRef.current, drag.id, drop.id, drop.zone) : null;
-      const beside = drop ? restingRef.current.get(drop.id) : undefined;
-      const origin = asideRef.current?.getBoundingClientRect();
-      if (edge && beside && origin) {
-        const box = edgeGuideBox(edge, { left: 0, top: 0, width: origin.width, height: origin.height }, { left: beside.left - origin.left, width: beside.width });
-        guide.hidden = false;
-        guide.dataset.edge = edge;
-        guide.style.left = `${box.left}px`;
-        guide.style.top = `${box.top}px`;
-        guide.style.width = `${box.width}px`;
-        guide.style.height = `${box.height}px`;
-      } else {
-        guide.hidden = true;
-        delete guide.dataset.edge;
-      }
-    }
-    const lifted = drag?.active ? paneRefs.current.get(drag.id) : undefined;
-    const rest = drag?.active ? restingRef.current.get(drag.id) : undefined;
-    if (drag?.active && lifted && rest) {
-      const x = drag.x - drag.grabX - rest.left, y = drag.y - drag.grabY - rest.top;
-      lifted.style.transform = `translate(${x}px, ${y}px)`;
-      liftRef.current = { id: drag.id, x, y };
-    } else if (liftRef.current) {
-      const { id, x, y } = liftRef.current;
-      const node = paneRefs.current.get(id);
-      liftRef.current = null;
-      if (node) {
-        node.style.transform = "";
-        // The dropped panel settles from where it was let go into its place.
-        if (!reducedMotion() && typeof node.animate === "function" && node.dataset.inspectorKind !== "browser") {
-          node.animate([{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], SLIDE);
-        }
-      }
-    }
-  });
-  // A newly opened or focused panel may sit past the edge when several share a narrow dock: bring it into view.
-  useEffect(() => {
-    if (!activeTabId) return;
-    paneRefs.current.get(activeTabId)?.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
-  }, [activeTabId]);
-  if (tabs.length === 0) return null;
-  const active = tabs.find(tab => tab.id === activeTabId) ?? tabs[0];
-  const panels = tabs;
-  const columns = reconcileColumns(saved, panels.map(tab => tab.id));
-  columnsRef.current = columns;
-  const byId = new Map(panels.map(tab => [tab.id, tab]));
-  const expandedId = expanded !== null && panels.length > 1 && panels.some(tab => tab.id === expanded) ? expanded : null;
-  const focus = (id: string) => { if (id !== active.id) onTabChange(id); };
-  const activeDrag = drag?.active ? drag : null;
-  // While a panel is lifted the others already take the places they would have if it were dropped now.
-  const live = activeDrag?.drop ? movePanel(columns, activeDrag.id, activeDrag.drop.id, activeDrag.drop.zone) : columns;
-  // Expanding one panel lays it out alone; the others stay mounted, just hidden.
-  const placed = expandedId === null ? live : [{ ids: [expandedId], weight: 1 }];
-  const { tracks, byId: placement } = gridPlacement(placed);
-  currentLayoutRef.current = JSON.stringify([expandedId, [...placement]]);
+  const [tabDrag, setTabDrag] = useState<TabDragState | null>(null);
 
-  /** The resting panel under the pointer and which edge of it the pointer is nearest. */
-  const dropAt = (id: string, x: number, y: number): PanelDrag["drop"] => {
-    for (const [targetId, rect] of restingRef.current) {
-      const node = paneRefs.current.get(targetId);
-      if (targetId === id || !node || node.hidden || x < rect.left || x > rect.left + rect.width || y < rect.top || y > rect.top + rect.height) continue;
-      return { id: targetId, zone: dropZoneAt(rect, x, y) };
+  const asideRef = useRef<HTMLElement>(null);
+  const tabbarRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const guideRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const stopRef = useRef<(() => void) | null>(null);
+  const lastNonActiveRef = useRef<string | null>(null);
+  const prevActiveRef = useRef<string | null>(null);
+  const suppressClickRef = useRef(false);
+
+  useEffect(() => () => stopRef.current?.(), []);
+
+  const rawIds = tabs.map(tab => tab.id);
+  const orderedIds = reconcileOrder(savedOrder, rawIds);
+  const byId = new Map(tabs.map(tab => [tab.id, tab]));
+  const orderedTabs = orderedIds.map(id => byId.get(id)!).filter(Boolean);
+  const active = orderedTabs.find(tab => tab.id === activeTabId) ?? orderedTabs[0];
+
+  useEffect(() => {
+    if (!active) return;
+    if (prevActiveRef.current && prevActiveRef.current !== active.id) {
+      lastNonActiveRef.current = prevActiveRef.current;
     }
-    return null;
+    prevActiveRef.current = active.id;
+  }, [active?.id]);
+
+  // Resolve valid split state against current tabs and external activeTabId updates.
+  const effectiveSplit: SplitState | null = (() => {
+    if (!split || orderedTabs.length < 2) return null;
+    const hasPrimary = byId.has(split.primaryId);
+    const hasSecondary = byId.has(split.secondaryId);
+    if (!hasPrimary || !hasSecondary || split.primaryId === split.secondaryId) return null;
+    if (!active) return split;
+    if (active.id === split.primaryId) return { ...split, focusedSlot: "primary" };
+    if (active.id === split.secondaryId) return { ...split, focusedSlot: "secondary" };
+    // A third tab was activated externally (e.g. clicking a file link in chat): open it in the focused slot.
+    return split.focusedSlot === "secondary"
+      ? { ...split, secondaryId: active.id }
+      : { ...split, primaryId: active.id };
+  })();
+
+  // Keep saved split state synchronized when a split tab closes or a third tab replaces a slot.
+  useEffect(() => {
+    if (!split) return;
+    if (!effectiveSplit) {
+      setSplit(null);
+      return;
+    }
+    if (
+      effectiveSplit.primaryId !== split.primaryId
+      || effectiveSplit.secondaryId !== split.secondaryId
+      || effectiveSplit.focusedSlot !== split.focusedSlot
+    ) {
+      setSplit(effectiveSplit);
+    }
+  }, [split, effectiveSplit]);
+
+  // Keep active tab scrolled into view inside the horizontal tab strip.
+  useEffect(() => {
+    if (!active) return;
+    tabRefs.current.get(active.id)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active?.id]);
+
+  // Position outer split-drop guide while dragging a tab into the panel body.
+  useLayoutEffect(() => {
+    const guide = guideRef.current;
+    if (!guide) return;
+    const zone = tabDrag?.active ? tabDrag.splitZone : null;
+    const gridRect = gridRef.current?.getBoundingClientRect();
+    const origin = asideRef.current?.getBoundingClientRect();
+    if (zone && gridRect && origin) {
+      const box = guideBoxForZone(zone, gridRect, origin);
+      guide.hidden = false;
+      guide.dataset.edge = zone;
+      guide.style.left = `${box.left}px`;
+      guide.style.top = `${box.top}px`;
+      guide.style.width = `${box.width}px`;
+      guide.style.height = `${box.height}px`;
+    } else {
+      guide.hidden = true;
+      delete guide.dataset.edge;
+    }
+  }, [tabDrag]);
+
+  if (orderedTabs.length === 0 || !active) return null;
+
+  const pickCompanionId = (excludeId: string): string | null => {
+    const remembered = lastNonActiveRef.current;
+    if (remembered && remembered !== excludeId && byId.has(remembered)) return remembered;
+    return orderedTabs.find(tab => tab.id !== excludeId)?.id ?? null;
   };
-  // Drags listen on the window, so they follow the pointer wherever it goes and never depend on pointer capture.
-  const listen = (handlers: { move(event: PointerEvent): void; up(): void; cancel(): void; key?(event: globalThis.KeyboardEvent): void }) => {
+
+  const defaultSplitDirection = (): SplitDirection => {
+    const width = asideRef.current?.getBoundingClientRect().width ?? 0;
+    return width > 0 && width < 520 ? "vertical" : "horizontal";
+  };
+
+  const openSplitWith = (primaryId: string, secondaryId: string, direction: SplitDirection = defaultSplitDirection(), focusedSlot: SplitSlot = "primary") => {
+    if (primaryId === secondaryId) return;
+    setSplit({ primaryId, secondaryId, direction, ratio: 0.5, focusedSlot });
+  };
+
+  const toggleSplit = () => {
+    if (effectiveSplit) {
+      setSplit(null);
+      return;
+    }
+    const companion = pickCompanionId(active.id);
+    if (!companion) return;
+    openSplitWith(active.id, companion, defaultSplitDirection(), "primary");
+  };
+
+  const toggleSplitDirection = () => {
+    if (!effectiveSplit) return;
+    setSplit({
+      ...effectiveSplit,
+      direction: effectiveSplit.direction === "horizontal" ? "vertical" : "horizontal",
+    });
+  };
+
+  const swapSplitPanes = () => {
+    if (!effectiveSplit) return;
+    setSplit({
+      ...effectiveSplit,
+      primaryId: effectiveSplit.secondaryId,
+      secondaryId: effectiveSplit.primaryId,
+      focusedSlot: effectiveSplit.focusedSlot === "primary" ? "secondary" : "primary",
+    });
+  };
+
+  const focusTab = (id: string, event?: ReactMouseEvent<HTMLButtonElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (event?.shiftKey && orderedTabs.length >= 2 && id !== active.id) {
+      openSplitWith(active.id, id, effectiveSplit?.direction ?? defaultSplitDirection(), "secondary");
+      onTabChange(id);
+      return;
+    }
+    if (effectiveSplit) {
+      if (id === effectiveSplit.primaryId) {
+        setSplit({ ...effectiveSplit, focusedSlot: "primary" });
+      } else if (id === effectiveSplit.secondaryId) {
+        setSplit({ ...effectiveSplit, focusedSlot: "secondary" });
+      } else if (effectiveSplit.focusedSlot === "secondary") {
+        setSplit({ ...effectiveSplit, secondaryId: id });
+      } else {
+        setSplit({ ...effectiveSplit, primaryId: id });
+      }
+    }
+    if (id !== active.id) onTabChange(id);
+  };
+
+  const listenWindow = (handlers: { move(event: PointerEvent): void; up(): void; cancel(): void; key?(event: globalThis.KeyboardEvent): void }) => {
     const stop = () => {
       window.removeEventListener("pointermove", handlers.move);
       window.removeEventListener("pointerup", end);
@@ -188,135 +261,348 @@ export function RightInspector({
     stopRef.current = stop;
     return abort;
   };
-  const beginPanelDrag = (tab: InspectorTab, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button") || panels.length < 2 || expandedId !== null) return;
+
+  const beginTabDrag = (tab: InspectorTab, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || orderedTabs.length < 2) return;
     stopRef.current?.();
-    restingRef.current = measure();
-    const home = restingRef.current.get(tab.id);
-    let state: PanelDrag = { id: tab.id, startX: event.clientX, startY: event.clientY, grabX: event.clientX - (home?.left ?? 0), grabY: event.clientY - (home?.top ?? 0), active: false, x: event.clientX, y: event.clientY, drop: null };
-    setDrag(state);
-    const abort = listen({
+    let state: TabDragState = { id: tab.id, startX: event.clientX, startY: event.clientY, active: false, splitZone: null };
+    const abort = listenWindow({
       move: next => {
         if (!state.active && Math.hypot(next.clientX - state.startX, next.clientY - state.startY) <= DRAG_DEAD_ZONE) return;
-        // Over a gap or over its own empty slot the panel keeps the last place it was offered.
-        state = { ...state, active: true, x: next.clientX, y: next.clientY, drop: dropAt(tab.id, next.clientX, next.clientY) ?? state.drop };
-        setDrag(state);
+        const barRect = tabbarRef.current?.getBoundingClientRect();
+        const gridRect = gridRef.current?.getBoundingClientRect();
+        let splitZone: DropZone | null = null;
+        if (barRect && gridRect && next.clientY > barRect.bottom + 12) {
+          splitZone = dropZoneAt(gridRect, next.clientX, next.clientY);
+        } else if (barRect) {
+          // Reorder inside the horizontal tab strip based on pointer X against sibling midpoints.
+          const current = reconcileOrder(savedOrder, rawIds);
+          const currentIndex = current.indexOf(tab.id);
+          let targetIndex = currentIndex;
+          for (let i = 0; i < current.length; i++) {
+            const siblingId = current[i]!;
+            if (siblingId === tab.id) continue;
+            const rect = tabRefs.current.get(siblingId)?.getBoundingClientRect();
+            if (!rect) continue;
+            const mid = rect.left + rect.width / 2;
+            if (i < currentIndex && next.clientX < mid) { targetIndex = i; break; }
+            if (i > currentIndex && next.clientX > mid) { targetIndex = i; }
+          }
+          if (targetIndex !== currentIndex) {
+            setSavedOrder(prev => moveId(reconcileOrder(prev, rawIds), tab.id, targetIndex - currentIndex));
+          }
+        }
+        state = { ...state, active: true, splitZone };
+        setTabDrag(state);
       },
       up: () => {
-        if (state.active && state.drop) setSaved(movePanel(columnsRef.current, state.id, state.drop.id, state.drop.zone));
-        setDrag(null);
+        if (state.active) {
+          suppressClickRef.current = true;
+          window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+        }
+        if (state.active && state.splitZone) {
+          const companion = active.id !== state.id ? active.id : pickCompanionId(state.id);
+          if (companion) {
+            const direction: SplitDirection = state.splitZone === "left" || state.splitZone === "right" ? "horizontal" : "vertical";
+            const isFirst = state.splitZone === "left" || state.splitZone === "top";
+            openSplitWith(
+              isFirst ? state.id : companion,
+              isFirst ? companion : state.id,
+              direction,
+              isFirst ? "primary" : "secondary",
+            );
+            onTabChange(state.id);
+          }
+        }
+        setTabDrag(null);
       },
-      cancel: () => setDrag(null),
-      // Escape puts a lifted panel back.
+      cancel: () => setTabDrag(null),
       key: next => { if (next.key === "Escape") abort(); },
     });
   };
-  const columnWidths = () => columns.map(column => paneRefs.current.get(column.ids[0]!)?.getBoundingClientRect().width ?? 0);
-  const startResize = (index: number, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button !== 0) return;
+
+  const startSplitResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !effectiveSplit) return;
     stopRef.current?.();
-    const widths = columnWidths();
-    const startX = event.clientX;
+    const gridRect = gridRef.current?.getBoundingClientRect();
+    if (!gridRect) return;
+    const isHorizontal = effectiveSplit.direction === "horizontal";
+    const total = isHorizontal ? gridRect.width : gridRect.height;
+    if (total <= 0) return;
+    const minPx = isHorizontal ? MIN_COLUMN_WIDTH : MIN_PANE_HEIGHT;
+    const startPos = isHorizontal ? event.clientX : event.clientY;
+    const startRatio = effectiveSplit.ratio;
     setResizing(true);
-    listen({
-      move: next => setSaved(resizeColumns(columnsRef.current, index, widths, (widths[index] ?? 0) + next.clientX - startX)),
+    listenWindow({
+      move: next => {
+        const delta = (isHorizontal ? next.clientX : next.clientY) - startPos;
+        const nextPx = Math.max(minPx, Math.min(total - minPx, startRatio * total + delta));
+        const nextRatio = clampRatio(nextPx / total);
+        setSplit(current => current ? { ...current, ratio: nextRatio } : current);
+      },
       up: () => setResizing(false),
       cancel: () => setResizing(false),
     });
-  };
-  const paneHeights = (column: PanelColumn) => column.ids.map(id => paneRefs.current.get(id)?.getBoundingClientRect().height ?? 0);
-  const startRowResize = (columnIndex: number, index: number, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button !== 0) return;
-    stopRef.current?.();
-    const heights = paneHeights(columns[columnIndex]!);
-    const startY = event.clientY;
-    setResizing(true);
-    listen({
-      move: next => setSaved(resizeRows(columnsRef.current, columnIndex, index, heights, (heights[index] ?? 0) + next.clientY - startY)),
-      up: () => setResizing(false),
-      cancel: () => setResizing(false),
-    });
-  };
-  const resizeRowByKey = (columnIndex: number, index: number, event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-    event.preventDefault();
-    const heights = paneHeights(columns[columnIndex]!);
-    setSaved(resizeRows(columns, columnIndex, index, heights, (heights[index] ?? 0) + (event.key === "ArrowDown" ? 16 : -16)));
-  };
-  const resizeByKey = (index: number, event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const widths = columnWidths();
-    setSaved(resizeColumns(columns, index, widths, (widths[index] ?? 0) + (event.key === "ArrowRight" ? 16 : -16)));
   };
 
+  const resizeSplitByKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!effectiveSplit) return;
+    const isHorizontal = effectiveSplit.direction === "horizontal";
+    const step = isHorizontal
+      ? (event.key === "ArrowRight" ? 0.04 : event.key === "ArrowLeft" ? -0.04 : 0)
+      : (event.key === "ArrowDown" ? 0.04 : event.key === "ArrowUp" ? -0.04 : 0);
+    if (!step) return;
+    event.preventDefault();
+    setSplit(current => current ? { ...current, ratio: clampRatio(current.ratio + step) } : current);
+  };
+
+  const handleTabKeyDown = (tab: InspectorTab, index: number, event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.target !== event.currentTarget) return;
+    const closable = tab.closable !== false;
+    if (event.key === "Delete" && closable) {
+      event.preventDefault();
+      onCloseTab(tab.id);
+      return;
+    }
+    if (event.key === "Escape" && tabDrag?.active) {
+      event.preventDefault();
+      setTabDrag(null);
+      return;
+    }
+    if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      const delta = event.key === "ArrowRight" ? 1 : -1;
+      setSavedOrder(prev => moveId(reconcileOrder(prev, rawIds), tab.id, delta));
+      return;
+    }
+    if (!event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      const nextIndex = (index + (event.key === "ArrowRight" ? 1 : -1) + orderedTabs.length) % orderedTabs.length;
+      const target = orderedTabs[nextIndex];
+      if (target) {
+        tabRefs.current.get(target.id)?.focus();
+        focusTab(target.id);
+      }
+    }
+  };
+
+  const isHorizontalSplit = effectiveSplit?.direction === "horizontal";
+  const ratioPct = effectiveSplit ? Math.round(effectiveSplit.ratio * 1000) / 10 : 100;
+  const secondPct = effectiveSplit ? Math.round((1 - effectiveSplit.ratio) * 1000) / 10 : 0;
+
+  const gridStyle = effectiveSplit
+    ? isHorizontalSplit
+      ? { gridTemplateColumns: `minmax(${MIN_COLUMN_WIDTH}px, ${ratioPct}fr) 1px minmax(${MIN_COLUMN_WIDTH}px, ${secondPct}fr)`, gridTemplateRows: "minmax(0, 1fr)" }
+      : { gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: `minmax(${MIN_PANE_HEIGHT}px, ${ratioPct}fr) 1px minmax(${MIN_PANE_HEIGHT}px, ${secondPct}fr)` }
+    : { gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "minmax(0, 1fr)" };
+
+  const shielded = Boolean(tabDrag?.active || resizing);
+
   return (
-    <aside ref={asideRef} className="ff-right-inspector" hidden={!visible} inert={!visible} aria-label={t("rightInspector.panelAria")}
-      data-has-panels={panels.length > 0 || undefined} data-shielded={activeDrag || resizing ? true : undefined} data-moving={activeDrag ? true : undefined}>
-      <div className="ff-inspector-grid" style={{
-        gridTemplateColumns: placed.flatMap((column, index) => [...(index > 0 ? ["8px"] : []), `minmax(${MIN_COLUMN_WIDTH}px, ${column.weight}fr)`]).join(" "),
-        gridTemplateRows: tracks.map(track => `minmax(0, ${track}fr)`).join(" "),
-      }}>
-        {expandedId === null && live.slice(1).map((column, index) => (
-          <div key={`resizer:${column.ids[0]}`} className="ff-inspector-resizer" role="separator" aria-orientation="vertical" tabIndex={0}
-            aria-label={t("rightInspector.resize")} style={{ gridColumn: (index + 1) * 2, gridRow: "1 / -1" }}
-            onPointerDown={event => startResize(index, event)} onKeyDown={event => resizeByKey(index, event)} />
-        ))}
-        {expandedId === null && live.flatMap((column, columnIndex) => column.ids.slice(1).map((id, index) => {
-          const spot = placement.get(id);
-          return spot && (
-            <div key={`row-resizer:${id}`} className="ff-inspector-row-resizer" role="separator" aria-orientation="horizontal" tabIndex={0}
-              aria-label={t("rightInspector.resizeRows")} style={{ gridColumn: spot.column, gridRow: `${spot.row} / span 1` }}
-              onPointerDown={event => startRowResize(columnIndex, index, event)} onKeyDown={event => resizeRowByKey(columnIndex, index, event)} />
-          );
-        }))}
-        {panels.map(tab => {
+    <aside
+      ref={asideRef}
+      className="ff-right-inspector"
+      hidden={!visible}
+      inert={!visible}
+      aria-label={t("rightInspector.panelAria")}
+      data-has-panels={orderedTabs.length > 0 || undefined}
+      data-split={effectiveSplit ? effectiveSplit.direction : undefined}
+      data-shielded={shielded || undefined}
+      data-moving={tabDrag?.active || undefined}
+    >
+      <div ref={tabbarRef} className="ff-inspector-tabbar">
+        <div className="ff-inspector-tabs" role="tablist" aria-label={t("rightInspector.tabListAria")}>
+          {orderedTabs.map((tab, index) => {
+            const Icon = tab.kind ? tabIcons[tab.kind] : undefined;
+            const closable = tab.closable !== false;
+            const isSelected = effectiveSplit
+              ? (effectiveSplit.focusedSlot === "primary" ? tab.id === effectiveSplit.primaryId : tab.id === effectiveSplit.secondaryId)
+              : tab.id === active.id;
+            const splitSlot: SplitSlot | undefined = effectiveSplit
+              ? (tab.id === effectiveSplit.primaryId ? "primary" : tab.id === effectiveSplit.secondaryId ? "secondary" : undefined)
+              : undefined;
+            return (
+              <div
+                key={tab.id}
+                className="ff-inspector-tab"
+                data-inspector-tab={tab.id}
+                data-active={isSelected || undefined}
+                data-split-slot={splitSlot}
+                data-dragging={tabDrag?.active && tabDrag.id === tab.id ? true : undefined}
+              >
+                <button
+                  ref={node => { if (node) tabRefs.current.set(tab.id, node); else tabRefs.current.delete(tab.id); }}
+                  type="button"
+                  role="tab"
+                  className="ff-inspector-tab__trigger"
+                  aria-selected={isSelected}
+                  title={tab.title ?? tab.label}
+                  onPointerDown={event => beginTabDrag(tab, event)}
+                  onClick={event => focusTab(tab.id, event)}
+                  onKeyDown={event => handleTabKeyDown(tab, index, event)}
+                >
+                  {Icon && <Icon size={14} className="ff-inspector-tab__icon" aria-hidden="true" />}
+                  {tab.dotClass && <span className={`ff-right-inspector__dot ${tab.dotClass}`} aria-hidden="true" />}
+                  <span className="ff-inspector-tab__label">{tab.label}</span>
+                  {tab.status}
+                  {splitSlot && (
+                    <span className="ff-inspector-tab__slot" aria-hidden="true">
+                      {splitSlot === "primary" ? "1" : "2"}
+                    </span>
+                  )}
+                </button>
+                {closable && (
+                  <button
+                    type="button"
+                    className="ff-inspector-tab__close ff-right-inspector__close"
+                    aria-label={`${t("common.close")} ${tab.label}`}
+                    title={t("rightInspector.closeTab", { name: tab.title ?? tab.label })}
+                    onClick={event => { event.stopPropagation(); onCloseTab(tab.id); }}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {orderedTabs.length >= 2 && (
+          <div className="ff-inspector-tabbar__actions">
+            {effectiveSplit && (
+              <>
+                <button
+                  type="button"
+                  className="ff-inspector-pane__action"
+                  aria-label={effectiveSplit.direction === "horizontal" ? t("rightInspector.splitVertical") : t("rightInspector.splitHorizontal")}
+                  title={effectiveSplit.direction === "horizontal" ? t("rightInspector.splitVertical") : t("rightInspector.splitHorizontal")}
+                  onClick={toggleSplitDirection}
+                >
+                  {effectiveSplit.direction === "horizontal" ? <Rows2 size={14} aria-hidden="true" /> : <Columns2 size={14} aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  className="ff-inspector-pane__action"
+                  aria-label={t("rightInspector.swapPanes")}
+                  title={t("rightInspector.swapPanes")}
+                  onClick={swapSplitPanes}
+                >
+                  <ArrowLeftRight size={13} aria-hidden="true" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="ff-inspector-pane__action ff-inspector-tabbar__split"
+              aria-pressed={Boolean(effectiveSplit)}
+              aria-label={effectiveSplit ? t("rightInspector.merge") : t("rightInspector.split")}
+              title={effectiveSplit ? t("rightInspector.merge") : t("rightInspector.split")}
+              onClick={toggleSplit}
+            >
+              <Columns2 size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div ref={gridRef} className="ff-inspector-grid" style={gridStyle}>
+        {effectiveSplit && (
+          <div
+            className={isHorizontalSplit ? "ff-inspector-resizer" : "ff-inspector-row-resizer"}
+            role="separator"
+            aria-orientation={isHorizontalSplit ? "vertical" : "horizontal"}
+            tabIndex={0}
+            aria-label={isHorizontalSplit ? t("rightInspector.resize") : t("rightInspector.resizeRows")}
+            style={isHorizontalSplit ? { gridColumn: 2, gridRow: 1 } : { gridColumn: 1, gridRow: 2 }}
+            onPointerDown={startSplitResize}
+            onKeyDown={resizeSplitByKey}
+          />
+        )}
+        {/* Render in stable prop order so reordering tabs or toggling split never remounts mounted panes/views. */}
+        {tabs.map(tab => {
           const Icon = tab.kind ? tabIcons[tab.kind] : undefined;
           const closable = tab.closable !== false;
-          const isExpanded = expandedId === tab.id;
-          const spot = placement.get(tab.id);
+          const slot: SplitSlot | null = effectiveSplit
+            ? (tab.id === effectiveSplit.primaryId ? "primary" : tab.id === effectiveSplit.secondaryId ? "secondary" : null)
+            : (tab.id === active.id ? "primary" : null);
+          const isVisiblePane = slot !== null;
+          const isFocusedPane = effectiveSplit
+            ? slot === effectiveSplit.focusedSlot
+            : tab.id === active.id;
+          const paneGridStyle = effectiveSplit && slot
+            ? (isHorizontalSplit
+                ? { gridColumn: slot === "primary" ? 1 : 3, gridRow: 1 }
+                : { gridColumn: 1, gridRow: slot === "primary" ? 1 : 3 })
+            : { gridColumn: 1, gridRow: 1 };
+
           return (
-            <section key={tab.id} ref={node => { if (node) paneRefs.current.set(tab.id, node); else paneRefs.current.delete(tab.id); }}
-              className="ff-inspector-pane" data-inspector-pane={tab.id} data-inspector-kind={tab.kind}
-              data-active={tab.id === active.id || undefined} data-lifted={activeDrag?.id === tab.id || undefined}
-              hidden={expandedId !== null && !isExpanded}
+            <section
+              key={tab.id}
+              className="ff-inspector-pane"
+              data-inspector-pane={tab.id}
+              data-inspector-kind={tab.kind}
+              data-split-slot={effectiveSplit && slot ? slot : undefined}
+              data-active={isFocusedPane || undefined}
+              hidden={!isVisiblePane}
               aria-label={tab.title ?? tab.label}
-              style={spot ? { gridColumn: spot.column, gridRow: `${spot.row} / span ${spot.span}` } : undefined}
-              onFocusCapture={() => focus(tab.id)} onPointerDownCapture={() => focus(tab.id)}>
-              <header className="ff-inspector-pane__head" tabIndex={0} aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown"
-                onPointerDown={event => beginPanelDrag(tab, event)}
-                onKeyDown={event => {
-                  if (event.target !== event.currentTarget) return;
-                  // Delete on a focused header closes that panel, like its close button.
-                  if (event.key === "Delete" && closable) { event.preventDefault(); onCloseTab(tab.id); return; }
-                  if (event.key === "Escape" && activeDrag) { event.preventDefault(); setDrag(null); return; }
-                  const direction = event.altKey ? ARROW_DIRECTION[event.key] : undefined;
-                  if (direction && expandedId === null) { event.preventDefault(); setSaved(shiftPanel(columns, tab.id, direction)); }
-                }}
-                onDoubleClick={event => {
-                  if (!(event.target as HTMLElement).closest("button") && panels.length > 1) setExpanded(isExpanded ? null : tab.id);
-                }}>
-                {Icon && <Icon size={14} className="ff-inspector-pane__icon" aria-hidden="true" />}
-                {tab.dotClass && <span className={`ff-right-inspector__dot ${tab.dotClass}`} aria-hidden="true" />}
-                <span className="ff-inspector-pane__title" title={tab.title ?? tab.label}>{tab.label}</span>
-                {tab.status}
-                <span className="ff-inspector-pane__spacer" />
-                {panels.length > 1 && (
-                  <button type="button" className="ff-inspector-pane__action" aria-pressed={isExpanded}
-                    aria-label={isExpanded ? t("rightInspector.restore") : t("rightInspector.expand")}
-                    title={isExpanded ? t("rightInspector.restore") : t("rightInspector.expand")}
-                    onClick={() => setExpanded(isExpanded ? null : tab.id)}>
-                    {isExpanded ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+              style={paneGridStyle}
+              onFocusCapture={() => {
+                if (effectiveSplit && slot && effectiveSplit.focusedSlot !== slot) {
+                  setSplit({ ...effectiveSplit, focusedSlot: slot });
+                }
+                if (tab.id !== active.id) onTabChange(tab.id);
+              }}
+              onPointerDownCapture={() => {
+                if (effectiveSplit && slot && effectiveSplit.focusedSlot !== slot) {
+                  setSplit({ ...effectiveSplit, focusedSlot: slot });
+                }
+                if (tab.id !== active.id) onTabChange(tab.id);
+              }}
+            >
+              {effectiveSplit && (
+                <header
+                  className="ff-inspector-pane__head"
+                  tabIndex={0}
+                  onKeyDown={event => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === "Delete" && closable) { event.preventDefault(); onCloseTab(tab.id); }
+                  }}
+                  onDoubleClick={event => {
+                    if (!(event.target as HTMLElement).closest("button")) {
+                      setSplit(null);
+                      onTabChange(tab.id);
+                    }
+                  }}
+                >
+                  {Icon && <Icon size={13} className="ff-inspector-pane__icon" aria-hidden="true" />}
+                  {tab.dotClass && <span className={`ff-right-inspector__dot ${tab.dotClass}`} aria-hidden="true" />}
+                  <span className="ff-inspector-pane__title" title={tab.title ?? tab.label}>{tab.label}</span>
+                  {tab.status}
+                  <span className="ff-inspector-pane__spacer" />
+                  <button
+                    type="button"
+                    className="ff-inspector-pane__action"
+                    aria-label={t("rightInspector.expand")}
+                    title={t("rightInspector.expand")}
+                    onClick={() => { setSplit(null); onTabChange(tab.id); }}
+                  >
+                    <Maximize2 size={12} aria-hidden="true" />
                   </button>
-                )}
-                {closable && (
-                  <button type="button" className="ff-inspector-pane__action ff-right-inspector__close" onClick={() => onCloseTab(tab.id)}
-                    aria-label={`${t("common.close")} ${tab.label}`} title={t("rightInspector.closeTab", { name: tab.title ?? tab.label })}>
-                    <X size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </header>
-              <div className="ff-inspector-pane__body" role="region" aria-label={tab.label}>{tab.content}</div>
+                  {closable && (
+                    <button
+                      type="button"
+                      className="ff-inspector-pane__action"
+                      aria-label={`${t("common.close")} ${tab.label}`}
+                      title={t("rightInspector.closeTab", { name: tab.title ?? tab.label })}
+                      onClick={() => onCloseTab(tab.id)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </header>
+              )}
+              <div className="ff-inspector-pane__body" role="region" aria-label={tab.label}>
+                {tab.content}
+              </div>
             </section>
           );
         })}
