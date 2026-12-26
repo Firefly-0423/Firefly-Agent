@@ -50,7 +50,7 @@ describe("shared controls", () => {
   it("keeps the chat window's primary background equal to the action colour in both themes", () => {
     expect(token(block(rootCss, ":root"), "--ff-primary-bg")).toBe(token(block(controls, ":root"), "--ff-action"));
     expect(token(block(rootCss, ':root[data-ui-theme="firefly-dark"]'), "--ff-primary-bg")).toBe(token(block(controls, ':root[data-ui-theme="firefly-dark"]'), "--ff-action"));
-    expect(providers).toContain('"firefly-white": { colorPrimary: "#2d7a5f"');
+    expect(providers).toContain('"firefly-white": { colorPrimary: "#0c8570"');
   });
 
   it("paints the send button and the approval button with the same action colour in the light theme", () => {

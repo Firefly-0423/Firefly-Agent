@@ -108,9 +108,30 @@
 
 .ff-file-tree .ant-tree .ant-tree-node-selected,
 .ff-file-tree .ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
-  background: var(--ff-bg-active);
+  background: transparent;
   color: var(--ff-text);
   font-weight: 500;
+}
+
+/* Override AntD DirectoryTree full-row dark colorPrimary fill with a soft, luminous Firefly mint tint. */
+.ff-file-tree .ant-tree.ant-tree-directory .ant-tree-treenode::before {
+  border-radius: 8px;
+  transition: background-color 120ms ease;
+}
+.ff-file-tree .ant-tree.ant-tree-directory .ant-tree-treenode:hover::before {
+  background: var(--ff-bg-hover) !important;
+}
+.ff-file-tree .ant-tree.ant-tree-directory .ant-tree-treenode-selected::before,
+.ff-file-tree .ant-tree.ant-tree-directory .ant-tree-treenode-selected:hover::before {
+  background: color-mix(in srgb, var(--ff-firefly-dot, #2eb89b) 15%, var(--ff-bg-active)) !important;
+}
+.ff-file-tree .ant-tree.ant-tree-directory .ant-tree-treenode-selected .ant-tree-switcher,
+.ff-file-tree .ant-tree.ant-tree-directory .ant-tree-treenode-selected .ant-tree-node-content-wrapper {
+  color: var(--ff-text) !important;
+  background: transparent !important;
+}
+.ff-file-tree .ant-tree.ant-tree-directory .ant-tree-treenode-selected .ant-tree-iconEle {
+  color: var(--ff-firefly-dot, var(--ff-accent)) !important;
 }
 
 .ff-file-tree .ant-tree .ant-tree-iconEle {

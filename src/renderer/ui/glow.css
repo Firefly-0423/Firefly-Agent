@@ -3,9 +3,9 @@
    rain's ripple). Buttons, text and links keep the ink accent. Under the dark theme the glow is simply the accent,
    so nothing there changes; custom colours override --ff-glow along with the accent. */
 :root {
-  --ff-glow: #3b9a76;
-  --ff-glow-soft: #5cc49b;
-  --ff-glow-rgb: 59, 154, 118;
+  --ff-glow: #2eb89b;
+  --ff-glow-soft: #63dfc5;
+  --ff-glow-rgb: 46, 184, 155;
 }
 :root[data-ui-theme="firefly-dark"] {
   --ff-glow: var(--ff-accent, #10b981);

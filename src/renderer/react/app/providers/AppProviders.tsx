@@ -11,7 +11,7 @@ interface AppProvidersProps {
 
 /** antd draws its own surfaces (inputs, popovers, menus), so it needs to know which theme is active. */
 const ANTD_TOKENS = {
-  "firefly-white": { colorPrimary: "#2d7a5f", colorBgBase: "#f6f7fa", colorTextBase: "#1f2233", colorBgContainer: "#fcfdfe", colorBorder: "#dfe3ec", colorError: "#b42338" },
+  "firefly-white": { colorPrimary: "#0c8570", colorBgBase: "#f6f7fa", colorTextBase: "#1f2233", colorBgContainer: "#fcfdfe", colorBorder: "#dfe3ec", colorError: "#b42338" },
   "firefly-dark": { colorPrimary: "#10b981", colorBgBase: "#1c1e24", colorTextBase: "#eef0f5", colorBgContainer: "#24272f", colorBorder: "rgba(255, 255, 255, 0.12)", colorError: "#f28b82" },
 } as const;
 

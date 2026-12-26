@@ -17,8 +17,8 @@
   --ff-ctl-disabled-opacity: 0.5;
   --ff-ctl-error: var(--rb-danger, #b42338);
 
-  /* The action colour: deep green on the light theme (white label, 5:1), emerald with a near-black label on the dark one. */
-  --ff-action: #2d7a5f;
+  /* The action colour: luminous Firefly aqua-teal on the light theme (white label, 4.56:1), emerald with a near-black label on the dark one. */
+  --ff-action: #0c8570;
   --ff-action-fg: #ffffff;
   --ff-action-hover: color-mix(in srgb, var(--ff-action) 88%, black);
   --ff-action-active: color-mix(in srgb, var(--ff-action) 78%, black);
