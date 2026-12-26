@@ -3,7 +3,8 @@ import test from "node:test";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, writeFile, link, symlink, rm, realpath, lstat } from "node:fs/promises";
+import fsPromises, { mkdtemp, mkdir, readFile, writeFile, link, symlink, rm, realpath, lstat } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { existsSync, writeFileSync, mkdirSync, linkSync, symlinkSync, renameSync } from "node:fs";
 import YAML from "yaml";
 import { syntheticHistoryHelper } from "../verify/history-helpers-fixture.mjs";
@@ -107,6 +108,56 @@ test("Cargo staging rejects extra hardlinks, the wrong deps alias, and a replace
     assert.equal(existsSync(f.manifest), false, layout);
     assert.equal(existsSync(f.binary), false, layout);
   }
+});
+
+for (const replacement of ["junction", "ordinary-directory"]) test(`publication rechecks a late replacement of the final directory before writing outside it (${replacement})`, async t => {
+  const { buildUserTerminalHelper } = await import(modulePath);
+  const f = await fixture(t);
+  const redirected = path.join(f.root, "unexpected-destination");
+  await mkdir(redirected);
+  let compilerPath, replaced = false;
+  const originalOpen = fsPromises.open;
+  // Replace the test-only directory at the compiler read boundary, AFTER the post-Cargo
+  // manifest cleanup. This is deterministic (no sleeps/race) and never touches a real build.
+  try {
+    fsPromises.open = async (filename, ...args) => {
+      if (!replaced && typeof filename === "string" && filename === compilerPath) {
+        const moved = path.join(path.dirname(f.release), "saved-published-release");
+        renameSync(f.release, moved);
+        if (replacement === "junction") symlinkSync(redirected, f.release, process.platform === "win32" ? "junction" : "dir");
+        else mkdirSync(f.release);
+        replaced = true;
+      }
+      return originalOpen(filename, ...args);
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(buildUserTerminalHelper(options(f, (_cmd, _args, opts) => {
+      compilerPath = emitCargo(opts); addCargoDepsAlias(compilerPath);
+      return { status: 0 };
+    })), /link|canonical|directory/i);
+    assert.equal(replaced, true);
+    const changedDestination = replacement === "junction" ? redirected : f.release;
+    assert.equal(existsSync(path.join(changedDestination, binaryName)), false, "must not write into the replaced directory");
+    assert.equal(existsSync(path.join(changedDestination, manifestName)), false);
+  } finally {
+    fsPromises.open = originalOpen;
+    syncBuiltinESMExports();
+  }
+});
+
+test("post-Cargo cleanup does not remove a manifest-shaped file in a different directory", async t => {
+  const { buildUserTerminalHelper } = await import(modulePath);
+  const f = await fixture(t);
+  const marker = Buffer.from("not the original publication directory");
+  await assert.rejects(buildUserTerminalHelper(options(f, (_cmd, _args, opts) => {
+    emitCargo(opts);
+    renameSync(f.release, path.join(path.dirname(f.release), "prior-release"));
+    mkdirSync(f.release); writeFileSync(f.manifest, marker);
+    return { status: 0 };
+  })), /directory identity/i);
+  assert.equal(existsSync(f.manifest), true, "do not remove another directory's unrelated file");
+  assert.deepEqual(await readFile(f.manifest), marker);
+  assert.equal(existsSync(f.binary), false);
 });
 
 test("exclusive publication does not overwrite a competing final file or produce a manifest", async t => {

@@ -161,7 +161,18 @@ export async function buildUserTerminalHelper({ repoRoot = repoRootDefault, plat
   const release = await ensureDirectory(path.join(targetDir, "release"), true);
   const helperPath = path.join(release, binaryName);
   const manifestPath = path.join(release, manifestName);
+  const releaseIdentity = await lstat(release, { bigint: true });
+  const verifyPublicationDirectory = async () => {
+    await ensureDirectory(release);
+    const current = await lstat(release, { bigint: true });
+    if (!current.isDirectory() || current.isSymbolicLink()
+      || current.dev !== releaseIdentity.dev || current.ino !== releaseIdentity.ino) {
+      throw new Error("Terminal helper publication directory identity changed");
+    }
+  };
+  await verifyPublicationDirectory();
   await removePrevious(manifestPath);
+  await verifyPublicationDirectory();
   await removePrevious(helperPath);
   // Give this compiler invocation a fresh, canonical directory outside the publication directory.
   // Cargo's normal deps hardlink is an intermediate build artifact, never the launchable helper.
@@ -174,7 +185,8 @@ export async function buildUserTerminalHelper({ repoRoot = repoRootDefault, plat
       cwd: root, shell: false, stdio: "inherit", env: { ...process.env, CARGO_TARGET_DIR: compilerTarget, CARGO_NET_OFFLINE: "true" },
     });
   } finally {
-    // Cargo is never authorized to supply or reuse the integrity record.
+    // Cargo is never authorized to supply or reuse the integrity record. Never clean a replaced directory.
+    await verifyPublicationDirectory();
     await removePrevious(manifestPath);
   }
   if (result.error) throw new Error(`Terminal helper Cargo launch failed: ${result.error.message}`, { cause: result.error });
@@ -184,6 +196,7 @@ export async function buildUserTerminalHelper({ repoRoot = repoRootDefault, plat
   const expectedHash = createHash("sha256").update(source.bytes).digest("hex");
   // No copy-by-path or hardlink: publish only the exact bounded bytes measured from an open
   // compiler file. A competing final path is not ours and must never be overwritten.
+  await verifyPublicationDirectory();
   await writeFile(helperPath, source.bytes, { flag: "wx" });
   const finalIdentity = await ordinaryFile(helperPath);
   if (finalIdentity.dev === source.identity.dev && finalIdentity.ino === source.identity.ino)
@@ -197,11 +210,15 @@ export async function buildUserTerminalHelper({ repoRoot = repoRootDefault, plat
   }
   let published = false;
   try {
+    await verifyPublicationDirectory();
     await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`, { encoding: "utf8", flag: "wx" });
     published = true;
     return await verifyUserTerminalHelper(release);
   } catch (error) {
-    if (published) await removePrevious(manifestPath);
+    if (published) {
+      await verifyPublicationDirectory();
+      await removePrevious(manifestPath);
+    }
     throw error;
   }
 }
