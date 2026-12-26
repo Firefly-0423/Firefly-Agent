@@ -12,8 +12,10 @@
 **定时：** 真实 runner 将已选 effectiveTools 传回 duration 不变的 scheduler builder，普通定时无 desktop live binding，不能注入泛机器目录/伪根；strictPermit 原 gate、任务、tool IDs 不变。仅已有明确授权来源才允许根，不新增 strict workspace 权限。
 
 ## 施工（单包）
-- [ ] RED：真实环境 producer 合成 OS/目录/MCP/人口信息哨兵，Chat 无工具/工具、Work/Code 的活根/无定位工具/无根/撤权/同名插件/拒绝工具；只保留显式选定称呼一项、任务时间相关时钟，当前实际工具/天气契约不变。
-- [ ] RED：真实 build-options→FireflyAgent/现有 SDK 和 createAgentRuntime→scheduler runner 实际三轮离线序列化（在 H1-1 夹具复用现有严格 fake transport）：系统/工具字节稳定、唯一动态环境、哨兵缺失、活授权根在必要模式出现一次、无根/撤权/旧投影不披露。既有 H1-1 5组 wire 不降低；无真实网络/账号数据。
-- [ ] GREEN：只改 environment.ts、build-options.ts、agent-runtime.ts 与 scheduler runner 的字段接缝；仍用 H1-1 typed 动态 owner，无新 loop/ledger/tool。移除旧 workspaceContext 独立重复 producer；保留 resolvedWorkspaceRoot 内部事实，不变更授权。迁移旧 test 对默认生日/城市/性别/无关时钟/legacy 根的期待（用户已确认隐私与工具口径）。
-- [ ] 单runner 同一真实 wire + environment/build-options/agent-runtime/scheduler runner/prompt近邻，Main noEmit 与 layering，冻结/lock/Golden 对齐，diff check。无全量/真实 provider/实机/新依赖。
-- [ ] 颗粒 commit（canonical noreply，无 Co-authored-by），保存 RED/GREEN exact 证据，Max review 后再做 H1-3。
+- [x] RED：真实环境 producer 合成 OS/目录/MCP/人口信息哨兵，Chat 无工具/工具、Work/Code 的活根/无定位工具/无根/撤权/同名插件/拒绝工具；只保留显式选定称呼一项、任务时间相关时钟，当前实际工具/天气契约不变。
+- [x] RED：真实 build-options→FireflyAgent/现有 SDK 和 createAgentRuntime→scheduler runner 实际三轮离线序列化（在 H1-1 夹具复用现有严格 fake transport）：系统/工具字节稳定、唯一动态环境、哨兵缺失、活授权根在必要模式出现一次、无根/撤权/旧投影不披露。既有 H1-1 5组 wire 不降低；无真实网络/账号数据。
+- [x] GREEN：只改 environment.ts、build-options.ts、agent-runtime.ts 与 scheduler runner 的字段接缝；仍用 H1-1 typed 动态 owner，无新 loop/ledger/tool。移除旧 workspaceContext 独立重复 producer；保留 resolvedWorkspaceRoot 内部事实，不变更授权。迁移旧 test 对默认生日/城市/性别/无关时钟/legacy 根的期待（用户已确认隐私与工具口径）。
+- [x] 单runner 同一真实 wire + environment/build-options/agent-runtime/scheduler runner/prompt近邻，Main noEmit 与 layering，冻结/lock/Golden 对齐，diff check。无全量/真实 provider/实机/新依赖。
+- [x] 颗粒 commit（canonical noreply，无 Co-authored-by），保存 RED/GREEN exact 证据，Max review（待独立复核） 后再做 H1-3。
+
+本颗粒源码、定向证据与独立颗粒提交已完成，独立 Max 复核待执行；H1-3 尚未开始。
