@@ -80,7 +80,21 @@ describe("Encrypted reasoning endpoint boundary", () => {
     expect(items[2]).toMatchObject({ type: "message", id: "calendar-message" });
     expect(items[3]).toMatchObject({ type: "function_call", call_id: "calendar-call" });
   });
-  it("filters third-party reasoning, unsigned official reasoning and unknown types while preferring raw items", () => {
+  it("preserves an actual same-origin message and function even with no private reasoning item", () => {
+    const selected={...config,baseUrl:"https://api.openai.com/v1"};
+    const adapter=new ResponsesAdapter("chatgpt",{...provider,id:"chatgpt",responsesEncryptedReasoning:true});
+    const parsed=adapter.parseResponse({status:"completed",output:[message,call]});
+    const origin=nativeFixture(adapter,selected,parsed);
+    const history=adapter.appendToolResults([question,origin.message],[{toolCall:parsed.toolCalls[0],output:"free"}]);
+    const items=JSON.parse(prepareModelCall(adapter,{model:selected.model,messages:history},selected,
+      {providerId:adapter.id,model:selected.model,transport:adapter.transport,framingVersion:"fixture"},origin.options).serializedBody).input;
+    expect(items.slice(1)).toEqual([
+      expect.objectContaining({type:"message",id:message.id}),
+      expect.objectContaining({type:"function_call",call_id:call.call_id}),
+      {type:"function_call_output",call_id:call.call_id,output:"free"},
+    ]);
+  });
+  it("rebuilds unknown-origin items from canonical history regardless of raw item shape", () => {
     const { encrypted_content: _encrypted, ...unsigned } = reasoning;
     for (const [raw, endpoint, patch] of [
       [[reasoning, message], "https://api.deepseek.com", {}],
@@ -88,8 +102,8 @@ describe("Encrypted reasoning endpoint boundary", () => {
       [[{ type: "unknown-calendar-item" }, message], "https://api.deepseek.com", {}],
       [[message], "https://api.deepseek.com", {}],
     ] as const) {
-      const items = build([{ role: "assistant", content: "Fallback must not be replayed", rawAssistant: [...raw] }], {}, { baseUrl: endpoint }, patch).body.input;
-      expect(items).toHaveLength(1); expect(items[0]).toMatchObject({ type: "message", id: "calendar-message" });
+      const items = build([{ role: "assistant", content: "Canonical text", rawAssistant: [...raw] }], {}, { baseUrl: endpoint }, patch).body.input;
+      expect(items).toEqual([{ role:"assistant", content:[{type:"input_text",text:"Canonical text"}] }]);
     }
   });
 });

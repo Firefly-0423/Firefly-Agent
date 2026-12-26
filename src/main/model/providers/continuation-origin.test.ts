@@ -40,6 +40,36 @@ describe("provider continuity: old history without host provenance", () => {
     expect(getAdapterForConfig(off).buildRequest(req,off).body).not.toContain("generic-only");
   });
 
+  it("Responses rebuilds an untrusted native message and function from canonical history only", () => {
+    const body = wire({ provider: PROVIDER_CAPABILITIES.find(cap => cap.id === "chatgpt")!.displayName, explicitTransport: "responses", baseUrl: "https://api.openai.com/v1", model: "fixture", apiKey: "fixture" },
+      { rawAssistant: [
+        { type: "message", id: "foreign-message-id", role: "assistant", content: [{ type: "output_text", text: "foreign-text", annotations: [{ id: "foreign-annotation" }] }] },
+        { type: "function_call", id: "foreign-function-id", call_id: lookup.id, name: "foreign-name", arguments: '{"foreign":true}', extra: "foreign-extra" },
+      ] });
+    expect(JSON.stringify(body.input)).not.toContain("foreign-");
+    expect(body.input.slice(1,4)).toEqual([
+      { role: "assistant", content: [{ type: "input_text", text: "Looking." }] },
+      { type: "function_call", call_id: lookup.id, name: lookup.name, arguments: "{}" },
+      { type: "function_call_output", call_id: lookup.id, output: "Tuesday" },
+    ]);
+  });
+
+  it("Claude rebuilds untrusted document, compaction and tool blocks from canonical history only", () => {
+    const body = wire({ provider: PROVIDER_CAPABILITIES.find(cap => cap.id === "claude")!.displayName, explicitTransport: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-6", apiKey: "fixture" },
+      { rawAssistant: [
+        { type: "document", source: {type:"text", media_type:"text/plain", data:"foreign-document"} },
+        { type: "compaction", content: "foreign-compaction" },
+        { type: "text", text: "foreign-text", citations:[{ cited_text:"foreign-citation" }] },
+        { type: "tool_use", id: lookup.id, name: "foreign-name", input: { foreign: true }, extra: "foreign-extra" },
+      ] });
+    expect(JSON.stringify(body.messages)).not.toContain("foreign-");
+    expect(body.messages[1].content).toEqual([
+      expect.objectContaining({ type: "text", text: "Looking." }),
+      expect.objectContaining({ type: "tool_use", id: lookup.id, name: lookup.name, input: {} }),
+    ]);
+    expect(body.messages[2].content).toEqual([expect.objectContaining({ type: "tool_result", tool_use_id: lookup.id, content: "Tuesday" })]);
+  });
+
   it("Responses keeps visible history and tool pairing, not ciphertext from an unknown profile", () => {
     const body = wire({ provider: PROVIDER_CAPABILITIES.find(cap => cap.id === "chatgpt")!.displayName, explicitTransport: "responses", baseUrl: "https://api.openai.com/v1", model: "fixture", apiKey: "fixture" },
       { rawAssistant: [

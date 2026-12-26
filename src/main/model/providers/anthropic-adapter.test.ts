@@ -1,6 +1,6 @@
 import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
 import { prepareModelCall } from "./prepared-model-call";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { AnthropicAdapter } from "./anthropic-adapter";
 import { copyResponseJson } from "./response-request-snapshot";
 import type { ChatRequest, ProviderCapability, VendorConfig } from "./types";
@@ -144,12 +144,17 @@ describe("Anthropic explicit prefix caching", () => {
     expect(body.messages[2].content).toEqual([{ type: "text", text: "Read Tuesday", cache_control: { type: "ephemeral" } }]);
   });
   it("marks tool results and copied assistant blocks without mutating persisted raw content", () => {
-    const adapter = create({ id: "claude" }), rawAssistant: Array<Record<string, unknown>> = [{ type: "text", text: "Reading calendar" }, { type: "tool_use", id: "calendar-call", name: "calendar_read", input: { day: "Tuesday" } }];
-    const messages = adapter.appendToolResults([{ role: "user", content: "Read Tuesday" }, { role: "assistant", rawAssistant }], [{ toolCall: { id: "calendar-call", name: "calendar_read", arguments: "{}" }, output: "09:30 dentist" }]);
-    const body = JSON.parse(adapter.buildRequest({ ...request, model: "claude-sonnet-4-6", messages }, { ...selected, model: "claude-sonnet-4-6" }).body);
+    const adapter = create({ id: "claude" }), cfg={...selected,model:"claude-sonnet-4-6"};
+    const rawAssistant = [{ type: "text", text: "Reading calendar" }, { type: "tool_use", id: "calendar-call", name: "calendar_read", input: { day: "Tuesday" } }];
+    const parsed = adapter.parseResponse({content:rawAssistant,stop_reason:"tool_use"});
+    const origin=nativeFixture(adapter,cfg,parsed);
+    const messages = adapter.appendToolResults([{ role: "user", content: "Read Tuesday" }, origin.message], [{ toolCall: parsed.toolCalls[0], output: "09:30 dentist" }]);
+    const body = JSON.parse(prepareModelCall(adapter,{...request,model:cfg.model,messages},cfg,
+      {providerId:adapter.id,model:cfg.model,transport:adapter.transport,framingVersion:"fixture"},origin.options).serializedBody);
+    expect(body.messages[1].content[1]).toMatchObject(rawAssistant[1]);
     expect(body.messages[2].content).toEqual([{ type: "tool_result", tool_use_id: "calendar-call", content: "09:30 dentist", cache_control: { type: "ephemeral" } }]);
     expect(body.messages[1].content.at(-1).cache_control).toEqual({ type: "ephemeral" });
-    expect(rawAssistant[1].cache_control).toBeUndefined();
+    expect((origin.message.rawAssistant as Record<string,unknown>[])[1].cache_control).toBeUndefined();
   });
   it("uses explicit message breakpoints for MiniMax M2.7 and leaves M3 messages unchanged", () => {
     expect(wire({ model: "MiniMax-M2.7" }, { model: "MiniMax-M2.7" }, { id: "minimax" }).messages[0].content).toEqual([{ type: "text", text: "Read Tuesday's calendar", cache_control: { type: "ephemeral" } }]);
@@ -195,15 +200,22 @@ describe("native Claude context controls", () => {
   it("round-trips opaque compaction without rendering it as response text or mutating history", () => {
     const blocks = [{ type: "compaction", content: "internal summary", encrypted_content: "opaque" }, { type: "text", text: "visible" }];
     const response = claude.parseResponse({ content: blocks, stop_reason: "end_turn" });
-    const messages = [{ role: "user" as const, content: "prior" }, copyResponseJson(response.assistantMessage) as typeof response.assistantMessage, { role: "user" as const, content: "next" }];
     const cfg = { ...official, anthropicNative: { contextEdit: "compact" as const } };
-    const value = JSON.parse(claude.buildRequest({ model: official.model, messages }, cfg).body);
+    const origin=nativeFixture(claude,cfg,response);
+    const messages = [{ role: "user" as const, content: "prior" }, copyResponseJson(origin.message) as typeof origin.message, { role: "user" as const, content: "next" }];
+    const identity={providerId:claude.id,model:official.model,transport:claude.transport,framingVersion:"fixture"};
+    const value = JSON.parse(prepareModelCall(claude,{model:official.model,messages,stream:false},cfg,identity,origin.options).serializedBody);
     expect(response.text).toBe("visible");
     expect(value.messages[1].content[0]).toEqual(blocks[0]);
     expect(response.assistantMessage.rawAssistant).toEqual(blocks);
-    const continued = claude.buildRequest({ model: official.model, messages }, official);
-    expect(continued.headers["anthropic-beta"]).toBe("compact-2026-01-12");
-    expect(JSON.parse(continued.body).context_management).toBeUndefined();
+    const sameProfile=nativeFixture(claude,official,response);
+    const sent=vi.spyOn(claude,"buildRequest");
+    try {
+      const continued=prepareModelCall(claude,{model:official.model,messages:[messages[0],sameProfile.message,messages[2]],stream:false},
+        official,identity,sameProfile.options);
+      expect(sent.mock.results[0].value.headers["anthropic-beta"]).toBe("compact-2026-01-12");
+      expect(JSON.parse(continued.serializedBody).context_management).toBeUndefined();
+    } finally {sent.mockRestore();}
     const compatible = claude.buildRequest({ model: official.model, messages }, { ...official, baseUrl: selected.baseUrl });
     expect(compatible.headers["anthropic-beta"]).toBeUndefined();
     expect(JSON.parse(compatible.body).messages[1].content[0].type).toBe("text");
@@ -237,9 +249,10 @@ it("replays a paused null compaction as a no-op without requesting another pause
   const response = adapter.parseResponse({ stop_reason: "compaction", content });
   expect(response.finishReason).toBe("compaction");
   expect(response.text).toBe("");
-  const next = adapter.buildRequest({ model, messages: [...request.messages, response.assistantMessage] }, {
-    ...selected, model, baseUrl: "https://api.anthropic.com", anthropicNative: { contextEdit: "compact" },
-  });
-  expect(JSON.parse(next.body).messages[1].content).toEqual(content);
-  expect(JSON.parse(next.body).context_management.edits[0].pause_after_compaction).toBeUndefined();
+  const cfg={...selected,model,baseUrl:"https://api.anthropic.com",anthropicNative:{contextEdit:"compact" as const}};
+  const origin=nativeFixture(adapter,cfg,response);
+  const next = prepareModelCall(adapter,{model,messages:[...request.messages,origin.message],stream:false},cfg,
+    {providerId:adapter.id,model,transport:adapter.transport,framingVersion:"fixture"},origin.options);
+  expect(JSON.parse(next.serializedBody).messages[1].content).toEqual(content);
+  expect(JSON.parse(next.serializedBody).context_management.edits[0].pause_after_compaction).toBeUndefined();
 });

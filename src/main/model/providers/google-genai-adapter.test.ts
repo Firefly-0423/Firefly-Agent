@@ -71,8 +71,13 @@ describe("Google GenAI protocol", () => {
     for (const args of ['{"a":[2,1],"z":{"b":2,"y":1}}', '{"a":[1,2],"z":{"b":3,"y":1}}', '{']) {
       const changed = messages.map(message => message.role === "assistant"
         ? { ...message, toolCalls: [{ ...call, arguments: args }] } : message);
-      expect(() => prepareModelCall(adapter, { ...request, messages: changed }, config, identity,origin.options))
-        .toThrow(expect.objectContaining({ code: "E_MODEL_REQUEST_FAILED" }));
+      const prepare=()=>prepareModelCall(adapter,{...request,messages:changed},config,identity,origin.options);
+      if(args==="{") expect(prepare).toThrow();
+      else {
+        const contents=JSON.parse(prepare().serializedBody).contents;
+        expect(contents[1]).toEqual({role:"model",parts:[{functionCall:{name:call.name,args:JSON.parse(args)}}]});
+        expect(contents[2]).toEqual({role:"user",parts:[{functionResponse:{name:call.name,response:{output:"ok"}}}]});
+      }
     }
   });
 
