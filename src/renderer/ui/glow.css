@@ -3,9 +3,9 @@
    rain's ripple). Buttons, text and links keep the ink accent. Under the dark theme the glow is simply the accent,
    so nothing there changes; custom colours override --ff-glow along with the accent. */
 :root {
-  --ff-glow: #3b9a76;
-  --ff-glow-soft: #5cc49b;
-  --ff-glow-rgb: 59, 154, 118;
+  --ff-glow: #2eb89b;
+  --ff-glow-soft: #63dfc5;
+  --ff-glow-rgb: 46, 184, 155;
 }
 :root[data-ui-theme="firefly-dark"] {
   --ff-glow: var(--ff-accent, #10b981);
@@ -13,7 +13,7 @@
   --ff-glow-rgb: var(--ff-accent-rgb, 16, 185, 129);
 }
 
-:root[data-ui-theme="pearl-white"] {
+:root[data-ui-theme="firefly-white"] {
   --rb-slider-fill: var(--ff-glow);
   --rb-toggle-on: var(--ff-glow);
   --ff-shadow-control-focus: 0 0 0 3px rgba(var(--ff-glow-rgb), 0.2), 2px 6px 16px rgba(31, 35, 48, 0.08);
@@ -21,42 +21,41 @@
 
 /* Sliders: the travelled part of the track and the thumb's ring. Settings sliders get --ff-range-fill from
    settings/shared/range-fill.ts as they move. */
-:root[data-ui-theme="pearl-white"] input[type="range"] { accent-color: var(--ff-glow); }
-:root[data-ui-theme="pearl-white"] :is(.range-row, .setting-row, .tts-field) input[type="range"] {
+:root[data-ui-theme="firefly-white"] input[type="range"] { accent-color: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] :is(.range-row, .setting-row, .tts-field) input[type="range"] {
   background: linear-gradient(90deg, var(--ff-glow-soft) var(--ff-range-fill, 0%), var(--ff-slate-100) var(--ff-range-fill, 0%));
   border-color: var(--ff-slate-250);
 }
-:root[data-ui-theme="pearl-white"] :is(.range-row, .setting-row, .tts-field) input[type="range"]::-webkit-slider-thumb {
+:root[data-ui-theme="firefly-white"] :is(.range-row, .setting-row, .tts-field) input[type="range"]::-webkit-slider-thumb {
   border: 2px solid var(--ff-glow);
   box-shadow: 0 2px 7px rgba(var(--ff-glow-rgb), 0.22);
 }
 
 /* Switches, checkboxes, radios and progress. */
-:root[data-ui-theme="pearl-white"] :is(.switch input:checked + .switch__track, .plugin-switch input:checked + span) { background: var(--ff-glow); }
-:root[data-ui-theme="pearl-white"] :is(input[type="checkbox"], input[type="radio"], progress) { accent-color: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] :is(.switch input:checked + .switch__track, .plugin-switch input:checked + span) { background: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] :is(input[type="checkbox"], input[type="radio"], progress) { accent-color: var(--ff-glow); }
 
 /* The selected option or page: a teal edge or ring instead of a solid ink block. */
-:root[data-ui-theme="pearl-white"] :is(.option-block, .language-option).is-active,
-:root[data-ui-theme="pearl-white"] :is(.option-block, .language-option).is-active:not(:disabled):hover {
+:root[data-ui-theme="firefly-white"] :is(.option-block, .language-option).is-active,
+:root[data-ui-theme="firefly-white"] :is(.option-block, .language-option).is-active:not(:disabled):hover {
   color: var(--ff-teal-700);
   background: var(--ff-white);
   border-color: var(--ff-mint-border-light);
   box-shadow: inset 0 0 0 1px var(--ff-mint-border-light);
 }
-:root[data-ui-theme="pearl-white"] .nav-item.is-active { color: var(--rb-pink-700); box-shadow: inset 2px 0 var(--ff-glow); }
-:root[data-ui-theme="pearl-white"] .ff-permission-panel__option.is-active { border-color: rgba(var(--ff-glow-rgb), 0.4); background: rgba(var(--ff-glow-rgb), 0.07); }
-:root[data-ui-theme="pearl-white"] .ff-interaction-panel__options button.is-selected { border-color: rgba(var(--ff-glow-rgb), 0.5); }
-:root[data-ui-theme="pearl-white"] :is(.ff-model-list__item > svg, .ff-effort__value) { color: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] .nav-item.is-active { color: var(--rb-pink-700); box-shadow: inset 2px 0 var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] .ff-permission-panel__option.is-active { border-color: rgba(var(--ff-glow-rgb), 0.4); background: rgba(var(--ff-glow-rgb), 0.07); }
+:root[data-ui-theme="firefly-white"] .ff-interaction-panel__options button.is-selected { border-color: rgba(var(--ff-glow-rgb), 0.5); }
 
 /* The send button takes the same action colour as every other primary button (--ff-action in controls.css). */
 .ff-composer .ant-sender-actions-btn:not(:disabled) { background: var(--ff-action); color: var(--ff-action-fg); }
 .ff-composer .ant-sender-actions-btn:not(:disabled):hover { background: var(--ff-action-hover); color: var(--ff-action-fg); }
 
 /* Focus rings and things that are running or listening. */
-:root[data-ui-theme="pearl-white"] :focus-visible { outline-color: var(--ff-glow); }
-:root[data-ui-theme="pearl-white"] .settings-shell :is(button, input, select, textarea, a):focus-visible { outline-color: var(--ff-glow); }
-:root[data-ui-theme="pearl-white"] :is(.ff-overview-list__pulse, .ff-panel-sidebar__dot.is-on) { background: var(--ff-glow); }
-:root[data-ui-theme="pearl-white"] .ff-composer__mic[aria-pressed="true"] { background: rgba(var(--ff-glow-rgb), 0.14); color: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] :focus-visible { outline-color: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] .settings-shell :is(button, input, select, textarea, a):focus-visible { outline-color: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] :is(.ff-overview-list__pulse, .ff-panel-sidebar__dot.is-on) { background: var(--ff-glow); }
+:root[data-ui-theme="firefly-white"] .ff-composer__mic[aria-pressed="true"] { background: rgba(var(--ff-glow-rgb), 0.14); color: var(--ff-glow); }
 
 
 /* ===== Theme switch: the window cross-fades between the two palettes (ui/theme.ts starts the view transition). */
@@ -104,32 +103,10 @@
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-chat-cards .ff-overview-card { background: var(--ff-dark-card-bg); }
 :root[data-ui-theme="firefly-dark"] .ff-page-main .ff-chat-cards .ff-overview-card:hover { border-color: var(--ff-dark-card-border); }
 
-/* "流萤已处理 N 秒": a hairline under the run header separates the run from the reply below it, in both themes. */
-.ff-run-activity__header { position: relative; }
-.ff-run-activity__header::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -6px;
-  height: 1px;
-  background: linear-gradient(90deg, var(--ff-border), color-mix(in srgb, var(--ff-border) 40%, transparent));
-  pointer-events: none;
-}
-
-/* Run header: the row is plain; the chevron is the toggle. Dark gets a stronger hairline. */
-.ff-run-activity__header { cursor: default; }
+/* Run header: single quiet inline trigger right above the reply (matches Claude Desktop / HeroUI chain-of-thought). */
+.ff-run-activity__header { position: relative; cursor: pointer; }
 .ff-run-activity__header:hover { color: var(--ff-text); }
-.ff-run-activity__toggle {
-  display: grid; flex: none; width: 28px; height: 28px; place-items: center; padding: 0; border: 0; border-radius: 8px;
-  background: transparent; color: var(--ff-text-muted); cursor: pointer; transition: background-color 150ms ease, color 150ms ease;
-}
-.ff-run-activity__toggle:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-run-activity__toggle:focus-visible { outline: 2px solid var(--ff-glow, var(--ff-accent)); outline-offset: 1px; }
 .ff-run-activity__toggle .ff-run-activity__chevron { color: inherit; }
-:root[data-ui-theme="firefly-dark"] .ff-run-activity__header::after {
-  background: linear-gradient(90deg, var(--ff-border), color-mix(in srgb, var(--ff-border) 25%, transparent));
-}
 
 /* Dark pop-ups and composer: one step above the conversation panel, set apart by a hairline rather than a green frame. */
 :root[data-ui-theme="firefly-dark"] { --ff-popover: var(--ff-dark-main-bg); }
@@ -140,8 +117,7 @@
 }
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-arrow::before { background: var(--ff-dark-main-bg); }
 :root[data-ui-theme="firefly-dark"] .ant-popover { --ff-bg-hover: var(--ff-dark-main-hover); --ff-bg-active: var(--ff-dark-main-active); --ff-border: var(--ff-dark-popover-border); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-layer-raised); border-color: var(--ff-dark-popover-border); }
-:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell:hover { border-color: var(--ff-dark-popover-border-hover); }
+:root[data-ui-theme="firefly-dark"] .ff-page-main .ff-composer-shell { background: var(--ff-layer-raised); }
 /* This antd version paints the popover on .ant-popover-container (not -inner): give it the same near-black and hairline. */
 :root[data-ui-theme="firefly-dark"] .ant-popover .ant-popover-container {
   background: var(--ff-dark-main-bg);
@@ -202,7 +178,7 @@
    The user's own message is a solid emerald pill with the send button's near-black text (the same pair as --ff-user-bubble-* in this theme; the light theme uses a pale green card); file names and file links in
    messages and in the run panel are emerald text with an underline on hover. */
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message--user .ant-bubble-content,
-:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion { background: var(--ff-accent); color: var(--ff-on-accent); }
+:root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-run-activity__insertion { background: var(--ff-user-bubble-bg); color: var(--ff-user-bubble-fg); }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) .ff-message--user:has(.ff-message__sticker:only-child) .ant-bubble-content { background: transparent; }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) :is(.ff-message-markdown, .ff-message-markdown :is(p, li, a, span, strong, em, .ff-file-link)) { color: inherit; }
 :root[data-ui-theme="firefly-dark"]:not([data-ui-colors]) :is(.ff-message--user, .ff-run-activity__insertion) .ff-message-markdown blockquote { color: inherit; border-left-color: rgba(0, 0, 0, 0.32); }

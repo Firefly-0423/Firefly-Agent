@@ -1,0 +1,170 @@
+/* ScratchPagePanel — calm Notion/Antigravity-style page canvas inside the right inspector. */
+.ff-scratch-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ff-bg-workspace);
+  color: var(--ff-text);
+}
+
+.ff-scratch-page__bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px 6px;
+}
+
+.ff-scratch-page__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--ff-border) 72%, transparent);
+  border-radius: 10px;
+  background: var(--ff-layer-raised, var(--ff-surface));
+  box-shadow: 0 1px 4px var(--ff-black-alpha-4);
+}
+
+.ff-scratch-page__tool,
+.ff-scratch-page__action {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ff-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ff-scratch-page__tool:hover,
+.ff-scratch-page__action:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+.ff-scratch-page__tool[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 15%, var(--ff-bg-active));
+  color: var(--ff-text);
+}
+.ff-scratch-page__tool:focus-visible,
+.ff-scratch-page__action:focus-visible {
+  outline: 2px solid var(--ff-accent);
+  outline-offset: 1px;
+}
+.ff-scratch-page__sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: color-mix(in srgb, var(--ff-border) 75%, transparent);
+}
+.ff-scratch-page__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ff-scratch-page__canvas {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 28px 40px;
+}
+
+.ff-scratch-page__doc {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.ff-scratch-page__title {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ff-text);
+  font: 700 26px/1.3 var(--rb-font-sans, sans-serif);
+  letter-spacing: -0.015em;
+  outline: none;
+}
+.ff-scratch-page__title::placeholder {
+  color: color-mix(in srgb, var(--ff-text-muted) 65%, transparent);
+}
+
+.ff-scratch-page__templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ff-scratch-page__tpl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--ff-border) 68%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ff-layer-raised, var(--ff-surface)) 80%, var(--ff-bg-workspace));
+  color: var(--ff-text-secondary);
+  font: 500 12.5px/1 var(--rb-font-sans, sans-serif);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+.ff-scratch-page__tpl:hover {
+  background: var(--ff-layer-raised, var(--ff-surface));
+  border-color: color-mix(in srgb, var(--ff-text-muted) 28%, var(--ff-border));
+  color: var(--ff-text);
+}
+.ff-scratch-page__tpl:active { transform: scale(0.97); }
+.ff-scratch-page__tpl:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 2px; }
+
+.ff-scratch-page__tpl[data-tone="mint"] .ff-scratch-page__tpl-icon { color: var(--ff-firefly-dot, var(--ff-success)); }
+.ff-scratch-page__tpl[data-tone="blue"] .ff-scratch-page__tpl-icon { color: var(--ff-info-fg, var(--ff-drop-guide)); }
+.ff-scratch-page__tpl[data-tone="pink"] .ff-scratch-page__tpl-icon { color: var(--ff-git-branch, var(--ff-accent)); }
+.ff-scratch-page__tpl[data-tone="amber"] .ff-scratch-page__tpl-icon { color: var(--ff-del-fg, var(--ff-warning)); }
+
+.ff-scratch-page__body {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 280px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ff-text);
+  font: 400 14px/1.75 var(--rb-font-sans, sans-serif);
+  resize: none;
+  outline: none;
+}
+.ff-scratch-page__body::placeholder {
+  color: color-mix(in srgb, var(--ff-text-muted) 68%, transparent);
+}
+
+.ff-scratch-page__preview {
+  flex: 1 1 auto;
+  min-height: 200px;
+  user-select: text;
+}
+.ff-scratch-page__empty {
+  margin: 0;
+  color: var(--ff-text-muted);
+  font: 400 var(--ff-fs-caption)/1.6 var(--rb-font-sans, sans-serif);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-scratch-page__tool,
+  .ff-scratch-page__action,
+  .ff-scratch-page__tpl { transition: none; }
+  .ff-scratch-page__tpl:active { transform: none; }
+}

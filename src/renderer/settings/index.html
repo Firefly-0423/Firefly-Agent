@@ -7,7 +7,7 @@
       charset="UTF-8" />
   <meta
       content="width=device-width, initial-scale=1.0" name="viewport" />
-  <script>(function(){var r=document.documentElement;try{var t=localStorage.getItem("firefly.uiTheme");if(t==="firefly-dark"||t==="pearl-white"){r.dataset.uiTheme=t;delete r.dataset.uiThemePending;return;}}catch(e){}setTimeout(function(){if("uiThemePending"in r.dataset){if(!r.dataset.uiTheme)r.dataset.uiTheme="pearl-white";delete r.dataset.uiThemePending;}},250);})();</script>
+  <script>(function(){var r=document.documentElement;try{var t=localStorage.getItem("firefly.uiTheme");if(t==="firefly-white")t="firefly-white";if(t==="firefly-dark"||t==="firefly-white"){r.dataset.uiTheme=t;delete r.dataset.uiThemePending;return;}}catch(e){}setTimeout(function(){if("uiThemePending"in r.dataset){if(!r.dataset.uiTheme)r.dataset.uiTheme="firefly-white";delete r.dataset.uiThemePending;}},250);})();</script>
   <title
       data-i18n="app.title">流萤 · 设置</title>
   <link
@@ -1449,7 +1449,7 @@
                       class="appearance-theme-option is-active" role="radio"
                       type="button"
                       aria-checked="true" aria-pressed="true"
-                      data-value="pearl-white">
+                      data-value="firefly-white">
                     <span
                         class="appearance-theme-swatch appearance-theme-swatch--light"
                         aria-hidden="true"><i></i><i></i><i></i></span>

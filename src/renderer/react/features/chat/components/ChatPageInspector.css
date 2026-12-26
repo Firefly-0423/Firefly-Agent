@@ -28,9 +28,9 @@
   transition: opacity 160ms ease-out;
 }
 
-/* Browser-only pane: the browser's own tab strip is the top row (the same 48px as the chat header),
-   so the lone panel drops its header and frame. The panel stays mounted, so the browser is not re-created. */
-.ff-chat-inspector.is-browser-only .ff-right-inspector { padding: 0; }
+/* Browser-only pane: the browser's own tab strip is the top row (aligned with the chat header),
+   so the lone panel drops the inspector tabbar. The panel stays mounted, so the browser is not re-created. */
+.ff-chat-inspector.is-browser-only .ff-inspector-tabbar { display: none; }
 .ff-chat-inspector.is-browser-only .ff-inspector-pane { border: 0; border-radius: 0; }
 .ff-chat-inspector.is-browser-only .ff-inspector-pane__head { display: none; }
 

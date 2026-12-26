@@ -80,7 +80,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   uiColors: { ...DEFAULT_UI_COLORS },
   uiFont: DEFAULT_UI_FONT,
   uiIcon: "firefly",
-  uiTheme: "pearl-white",
+  uiTheme: "firefly-white",
   weatherEnabled: false,
   weatherSource: "open-meteo",
 };

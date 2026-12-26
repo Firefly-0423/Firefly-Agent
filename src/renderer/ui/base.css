@@ -50,6 +50,70 @@ a:hover {
   color: var(--rb-pink-500);
 }
 
+/* Tactile press squish: fast press down (60ms), linearized spring release (450ms). */
+.ff-pressable {
+  transition: transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease-out);
+}
+.ff-pressable:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(var(--ff-press-scale, 0.975));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+}
+
+/* Gaussian bell shimmer across 9 color-mix stops (37.5%..62.5%) for active status copy. */
+.ff-shimmer-text {
+  --ff-shimmer-ink: var(--ff-text-muted, var(--rb-text-muted));
+  --ff-shimmer-peak: var(--ff-text, var(--rb-text-strong));
+  background: linear-gradient(
+    90deg,
+    var(--ff-shimmer-ink) 0%,
+    var(--ff-shimmer-ink) 37.5%,
+    color-mix(in srgb, var(--ff-shimmer-peak) 16%, var(--ff-shimmer-ink)) 41%,
+    color-mix(in srgb, var(--ff-shimmer-peak) 46%, var(--ff-shimmer-ink)) 44%,
+    color-mix(in srgb, var(--ff-shimmer-peak) 83%, var(--ff-shimmer-ink)) 47%,
+    var(--ff-shimmer-peak) 50%,
+    color-mix(in srgb, var(--ff-shimmer-peak) 83%, var(--ff-shimmer-ink)) 53%,
+    color-mix(in srgb, var(--ff-shimmer-peak) 46%, var(--ff-shimmer-ink)) 56%,
+    color-mix(in srgb, var(--ff-shimmer-peak) 16%, var(--ff-shimmer-ink)) 59%,
+    var(--ff-shimmer-ink) 62.5%,
+    var(--ff-shimmer-ink) 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ff-shimmer-sweep 2.1s linear infinite;
+}
+@keyframes ff-shimmer-sweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+/* Asymmetric action reveal: 100ms intent delay + 120ms snap in, 0ms delay + 60ms exit. */
+.ff-reveal-actions {
+  opacity: 0;
+  scale: 0.96;
+  transition:
+    opacity var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    scale var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms;
+}
+.ff-reveal-host:hover .ff-reveal-actions,
+.ff-reveal-host:focus-within .ff-reveal-actions,
+.ff-reveal-actions[data-visible="true"] {
+  opacity: 1;
+  scale: 1;
+  transition:
+    opacity var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease-out) 100ms,
+    scale var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease-out) 100ms;
+}
+
+/* Two-stage pill rise (40% rise + 60% overshoot settle). */
+@keyframes ff-pill-rise {
+  0% { opacity: 0; transform: translateY(10px) scale(0.95); animation-timing-function: var(--ff-ease-out, ease-out); }
+  40% { opacity: 1; transform: translateY(-1px) scale(1.015); animation-timing-function: var(--ff-ease-overshoot, ease-out); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -58,5 +122,15 @@ a:hover {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .ff-shimmer-text {
+    animation: none !important;
+    background: none !important;
+    color: var(--ff-shimmer-ink) !important;
+    -webkit-background-clip: border-box !important;
+    background-clip: border-box !important;
+  }
+  .ff-pressable:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: none !important;
   }
 }

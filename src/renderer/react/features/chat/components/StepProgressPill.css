@@ -47,12 +47,20 @@
   font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
   white-space: nowrap;
   cursor: pointer;
-  animation: ff-step-pill-in 200ms ease-out both;
-  transition: background-color 160ms ease, border-color 160ms ease;
+  animation: ff-pill-rise var(--ff-dur-sheet, 300ms) both;
+  transition:
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
 
 .ff-step-pill:hover {
   background: var(--ff-bg-hover);
+}
+
+.ff-step-pill:active {
+  transform: scale(var(--ff-press-scale, 0.975));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
 .ff-step-pill[aria-expanded="true"] {
@@ -139,7 +147,7 @@
   box-shadow: var(--ff-shadow-popover);
   color: var(--ff-text);
   transform-origin: 50% 100%;
-  animation: ff-step-popover-in 180ms ease-out both;
+  animation: ff-step-popover-in var(--ff-dur-base, 200ms) var(--ff-ease-snap, ease-out) both;
   outline: none;
 }
 

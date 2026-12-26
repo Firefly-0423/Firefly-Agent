@@ -50,7 +50,7 @@ describe("shared controls", () => {
   it("keeps the chat window's primary background equal to the action colour in both themes", () => {
     expect(token(block(rootCss, ":root"), "--ff-primary-bg")).toBe(token(block(controls, ":root"), "--ff-action"));
     expect(token(block(rootCss, ':root[data-ui-theme="firefly-dark"]'), "--ff-primary-bg")).toBe(token(block(controls, ':root[data-ui-theme="firefly-dark"]'), "--ff-action"));
-    expect(providers).toContain('"pearl-white": { colorPrimary: "#2d7a5f"');
+    expect(providers).toContain('"firefly-white": { colorPrimary: "#0c8570"');
   });
 
   it("paints the send button and the approval button with the same action colour in the light theme", () => {
@@ -92,7 +92,7 @@ describe("shared controls", () => {
 
   it("keeps field text WCAG AA (4.5:1) against field background in light and dark themes", () => {
     const themeCss = read("./theme.css");
-    for (const selector of ['[data-ui-theme="pearl-white"]', '[data-ui-theme="firefly-dark"]']) {
+    for (const selector of ['[data-ui-theme="firefly-white"]', '[data-ui-theme="firefly-dark"]']) {
       const body = block(themeCss, selector);
       const fg = token(body, "--rb-input-text");
       const bg = token(body, "--rb-input-bg");

@@ -62,7 +62,7 @@ function getActorAvatar(actor: Actor): string | undefined {
 // Match Firefly's PermissionPanel/RunExperience.css, react-root.css and
 // ui/controls.css in this scriptless window whose document cannot load the app.
 const styles = `
-:root[data-ui-theme="pearl-white"] {
+:root[data-ui-theme="firefly-white"] {
   color-scheme: light;
   --ff-popover: #f4f5f8; --ff-surface: #ffffff; --ff-surface-soft: #eef0f5; --ff-border: #e1e4eb;
   --ff-text: #2e3044; --ff-text-secondary: #565870; --ff-text-muted: #6c6e85;

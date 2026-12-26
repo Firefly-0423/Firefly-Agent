@@ -207,9 +207,9 @@ test.each(["work", "code", "chat"] as const)("shows document requirement in %s m
   }
 });
 
-test("shows the measured capacity in the real Sender suffix", async () => {
+test("omits the redundant context usage ring from the Sender suffix (shown in the overview panel instead)", async () => {
   await update({conversationId:"s",contextUsage:{totalTokens:1000,contextWindowTokens:10000,phase:"terminal",categories:[],messageCount:1,updatedAt:1}});
-  expect(host.querySelector(".ff-composer__suffix .ff-context-usage-ring")?.getAttribute("aria-label")).toContain("10%");
+  expect(host.querySelector(".ff-composer__suffix .ff-context-usage-ring")).toBeNull();
 });
 
 test("the first input cancels pending compaction once without sending the draft",async () => {

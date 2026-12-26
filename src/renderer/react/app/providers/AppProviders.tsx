@@ -11,8 +11,8 @@ interface AppProvidersProps {
 
 /** antd draws its own surfaces (inputs, popovers, menus), so it needs to know which theme is active. */
 const ANTD_TOKENS = {
-  "pearl-white": { colorPrimary: "#2d7a5f", colorBgBase: "#f5f6f9", colorTextBase: "#3d3e55", colorBgContainer: "#fafbfc", colorBorder: "#cfd2dc", colorError: "#b42338" },
-  "firefly-dark": { colorPrimary: "#10b981", colorBgBase: "#202020", colorTextBase: "#e6e6e6", colorBgContainer: "#1b1b1b", colorBorder: "rgba(255, 255, 255, 0.14)", colorError: "#f28b82" },
+  "firefly-white": { colorPrimary: "#0c8570", colorBgBase: "#f6f7fa", colorTextBase: "#1f2233", colorBgContainer: "#fcfdfe", colorBorder: "#dfe3ec", colorError: "#b42338" },
+  "firefly-dark": { colorPrimary: "#10b981", colorBgBase: "#1c1e24", colorTextBase: "#eef0f5", colorBgContainer: "#24272f", colorBorder: "rgba(255, 255, 255, 0.12)", colorError: "#f28b82" },
 } as const;
 
 /** The same height ladder and radius as the self-drawn controls (ui/controls.css), so antd controls line up with them; text size comes from antdFontTokens. */
@@ -23,7 +23,7 @@ const ANTD_SHARED_TOKEN = {
   controlHeightSM: 28,
   controlHeight: 32,
   controlHeightLG: 36,
-  fontFamily: "inherit",
+  fontFamily: "var(--rb-font-sans)",
 } as const;
 
 /** antd sizes its own controls; keep them on the type scale (tokens.css): body 13, small 12, large 14 at 16px, never under 12. */

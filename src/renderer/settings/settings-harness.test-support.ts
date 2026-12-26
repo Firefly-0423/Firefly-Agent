@@ -35,7 +35,7 @@ export function createDefaultGeneralSettings(overrides: Partial<GeneralSettings>
     toastSoundEnabled: true,
     launchAtLogin: false,
     language: "zh-CN",
-    uiTheme: "pearl-white",
+    uiTheme: "firefly-white",
     uiColors: { ...DEFAULT_UI_COLORS, dark: { ...DEFAULT_UI_COLORS.dark } },
     uiFont: { ...DEFAULT_UI_FONT },
     uiIcon: "firefly",

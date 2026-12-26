@@ -115,7 +115,8 @@
 }
 
 .ff-open-workspace__item.is-selected {
-  color: var(--ff-accent, var(--ff-palette-2d7a5f));
+  background: color-mix(in srgb, var(--ff-text) 6%, transparent);
+  color: var(--ff-text);
 }
 
 /* 菜单项名称占据剩余宽度，勾选标记贴右 */

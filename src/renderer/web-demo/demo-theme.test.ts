@@ -13,12 +13,12 @@ describe("demo theme", () => {
     const send = (data: unknown, source: MessageEventSource | null = window.parent, origin = window.location.origin) =>
       window.dispatchEvent(new MessageEvent("message", { data, source, origin }));
     send({ type: DEMO_THEME_MESSAGE, theme: "light" });
-    expect(seen).toHaveBeenLastCalledWith("pearl-white");
+    expect(seen).toHaveBeenLastCalledWith("firefly-white");
     send({ type: DEMO_THEME_MESSAGE, theme: "dark" }, null);
     send({ type: DEMO_THEME_MESSAGE, theme: "dark" }, window.parent, "https://example.com");
     send({ type: "other", theme: "dark" });
     expect(seen).toHaveBeenCalledTimes(1);
-    expect(await api.get()).toBe("pearl-white");
-    expect(demoThemeFrom("anything")).toBe("pearl-white");
+    expect(await api.get()).toBe("firefly-white");
+    expect(demoThemeFrom("anything")).toBe("firefly-white");
   });
 });

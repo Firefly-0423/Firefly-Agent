@@ -4,7 +4,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 28px;
+  padding: 20px 28px 48px;
 }
 
 .ff-message-list .ant-bubble-list {
@@ -69,7 +69,7 @@
 
 /* Avatars mark turn starts; repeating the class outranks the library's bubble spacing. */
 .ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message {
-  padding-block: 4px;
+  padding-block: 6px;
 }
 
 .ff-message .ant-bubble-avatar {
@@ -127,7 +127,9 @@
   box-shadow: none;
   color: var(--ff-user-bubble-fg);
   background: var(--ff-user-bubble-bg);
-  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ff-user-bubble-fg) 7%, transparent);
+  border-radius: 18px 18px 6px 18px;
+  padding: 10px 15px;
 }
 
 /* Everything inside the bubble takes the bubble's text colour, so the pair stays readable in both themes. */
@@ -347,45 +349,54 @@
 .ff-run-activity__header {
   cursor: pointer;
   text-align: start;
-  font: 600 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
-  color: var(--ff-text);
+  font: 500 var(--ff-fs-ui)/1.4 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text-muted);
   background: transparent;
   border: 0;
-  padding: 3px 2px;
-  gap: 12px;
-  justify-content: space-between;
+  border-radius: 6px;
+  padding: 2px 0;
+  margin: 0 0 6px 0;
+  gap: 6px;
+  justify-content: flex-start;
   align-items: center;
-  min-height: 28px;
-  width: 100%;
-  display: flex;
+  min-height: 26px;
+  width: fit-content;
+  max-width: 100%;
+  display: inline-flex;
+  transition: color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
-/* 完成后收成一行淡色摘要，回答本身才是主角 */
+/* 完成后保持安静的灰字内联触发器（对齐 Claude Desktop / HeroUI chain-of-thought），hover 仅文字提亮 */
 .ff-run-activity.is-complete .ff-run-activity__header {
   font-weight: 500;
   color: var(--ff-text-muted);
-  min-height: 28px;
+  min-height: 26px;
+}
+
+.ff-run-activity.is-processing .ff-run-activity__header {
+  color: var(--ff-text);
 }
 
 .ff-run-activity__header:hover {
-  color: var(--ff-accent, var(--ff-accent));
+  background: transparent;
+  color: var(--ff-text);
 }
 
 .ff-run-activity__header:focus-visible {
-  outline: 2px solid var(--ff-palette-2d7a5f-55);
-  outline-offset: 3px;
-  border-radius: 12px;
+  outline: var(--ff-focus-ring);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 
 .ff-run-activity__title {
-  gap: 9px;
+  gap: 7px;
   align-items: center;
   min-width: 0;
-  display: flex;
+  display: inline-flex;
 }
 
 .ff-run-activity__art {
-  --ff-run-avatar-size: clamp(24px, calc(var(--ff-ui-font-size, 16px) * 1.75), 36px);
+  --ff-run-avatar-size: 18px;
   justify-content: center;
   align-items: center;
   flex: 0 0 var(--ff-run-avatar-size);
@@ -416,19 +427,25 @@
 }
 
 .ff-run-activity__chevron {
-  transition: transform 180ms ease;
-  color: var(--ff-accent);
-  flex: 0 0 18px;
-  height: 18px;
-  width: 18px;
+  transition: transform var(--ff-dur-base, 200ms) var(--ff-ease-out, ease);
+  color: var(--ff-text-muted);
+  flex: 0 0 14px;
+  height: 14px;
+  width: 14px;
 }
 
 .ff-run-activity__chevron.is-expanded {
   transform: rotate(180deg);
 }
 
+.ff-run-activity__expanded {
+  margin: 2px 0 10px 8px;
+  padding-left: 12px;
+  border-left: 1px solid color-mix(in srgb, var(--ff-border) 85%, transparent);
+}
+
 .ff-run-activity__detail {
-  padding: 4px 0;
+  padding: 2px 0;
   gap: 2px;
   display: grid;
 }
@@ -879,32 +896,32 @@
   min-width: 0;
 }
 
-/* 正式回答采用较紧凑的阅读节奏，避免 Markdown 默认标题压过正文。 */
+/* 正式回答采用主流 Agent Harness（Claude / HeroUI）无下划线排版，避免大标题叠出多余水平线。 */
 .ff-message--assistant .ff-message-markdown {
-  line-height: 1.68;
+  line-height: 1.74;
 }
 
 .ff-message--assistant .ff-message-markdown h1 {
-  margin: 26px 0 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
-  font-size: var(--ff-fs-hero);
+  margin: 20px 0 8px;
+  padding-bottom: 0;
+  border-bottom: 0;
+  font-size: var(--ff-fs-display);
   font-weight: 600;
-  line-height: 1.28;
+  line-height: 1.32;
 }
 
 .ff-message--assistant .ff-message-markdown h2 {
-  line-height: 1.35;
+  line-height: 1.38;
   font-weight: 600;
-  font-size: var(--ff-fs-display);
-  margin: 24px 0 10px;
+  font-size: var(--ff-fs-heading);
+  margin: 18px 0 8px;
 }
 
 .ff-message--assistant .ff-message-markdown h3 {
-  line-height: 1.4;
+  line-height: 1.42;
   font-weight: 600;
-  font-size: var(--ff-fs-heading);
-  margin: 20px 0 8px;
+  font-size: var(--ff-fs-title);
+  margin: 14px 0 6px;
 }
 
 .ff-message--assistant .ff-message-markdown > :is(h1, h2, h3):first-child {
@@ -916,14 +933,83 @@
   max-width: 100%;
 }
 
+/* Unified code block surface (inspired by HeroUI Pro code-block): one soft-tinted card, transparent integrated header,
+   crisp 1.625 line-height (overrides AntD CodeHighlighter's grey header strip and double-spaced line-height: 2). */
+.ff-message-markdown .ant-codeHighlighter {
+  margin: 10px 0;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--ff-border) 88%, transparent);
+  background: var(--ff-layer-side, #eff1f6);
+  overflow: clip;
+}
+:root[data-ui-theme="firefly-dark"] .ff-message-markdown .ant-codeHighlighter {
+  background: var(--ff-layer-side, #16181d);
+  border-color: color-mix(in srgb, var(--ff-border) 92%, transparent);
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px 14px;
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header-title {
+  color: var(--ff-text-muted);
+  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif);
+  letter-spacing: 0.01em;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header .ant-actions-item,
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--ff-text-muted);
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header .ant-actions-item:hover,
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-header button:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+:root:not([data-ui-theme="firefly-dark"]):not([data-code-light-surface]) .ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code,
+:root[data-ui-theme="firefly-dark"]:not([data-code-dark-surface]) .ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code {
+  background: transparent !important;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code {
+  border: 0 !important;
+  border-radius: 0 !important;
+  overflow-x: auto;
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code pre,
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code code {
+  line-height: 1.625 !important;
+  font-family: var(--rb-font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+}
+.ff-message-markdown .ant-codeHighlighter .ant-codeHighlighter-code pre {
+  margin: 0 !important;
+  padding: 6px 14px 12px !important;
+  background: transparent !important;
+}
+
 .ff-message-markdown pre.ff-code-plain {
   font-family: var(--rb-font-mono);
-  background: var(--ff-surface);
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
+  background: var(--ff-layer-side, #eff1f6);
+  border: 1px solid color-mix(in srgb, var(--ff-border) 88%, transparent);
+  border-radius: 14px;
   padding: 12px 14px;
-  margin: 12px 0;
+  margin: 10px 0;
+  line-height: 1.625;
   white-space: pre;
+}
+:root[data-ui-theme="firefly-dark"] .ff-message-markdown pre.ff-code-plain {
+  background: var(--ff-layer-side, #16181d);
 }
 
 /* 代码块字号来自外观设置；highlighter 会给 pre/code 写行内 font-size，所以这里需要 !important 才能覆盖。 */
@@ -1280,51 +1366,76 @@
 
 .ff-message-markdown hr[data-streamdown="horizontal-rule"] {
   height: 1px;
-  margin: 20px 0;
+  margin: 16px 0;
   border: 0;
   border-top: 0;
-  background-color: transparent;
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--ff-palette-2d7a5f-22) 16%,
-    var(--ff-palette-2d7a5f-44) 50%,
-    var(--ff-palette-2d7a5f-22) 84%,
-    transparent 100%
-  );
+  background-color: color-mix(in srgb, var(--ff-border) 55%, transparent);
+  background-image: none;
 }
 
 .ff-copy-button {
-  transition: opacity 0.2s ease;
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 7px;
+  color: var(--ff-text-muted);
   opacity: 0;
+  scale: 0.94;
   margin-top: 2px;
+  transition:
+    opacity var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    scale var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
+}
+
+.ff-copy-button:hover:not(:disabled) {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+
+.ff-copy-button:active:not(:disabled) {
+  transform: scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
 .ff-message-actions {
-  gap: 8px;
+  gap: 4px;
   align-items: center;
   display: flex;
 }
 
 .ff-last-turn-action {
-  transition: color 0.2s ease, opacity 0.2s ease, transform 0.2s ease;
+  transition:
+    opacity var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    scale var(--ff-dur-fast, 60ms) var(--ff-ease-out, ease-out) 0ms,
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
   opacity: 0;
+  scale: 0.94;
   cursor: pointer;
   color: var(--ff-text-muted);
   background: transparent;
   border: 0;
+  border-radius: 7px;
   padding: 0;
   justify-content: center;
   align-items: center;
-  margin-top: 6px;
-  height: 16px;
-  width: 16px;
+  margin-top: 2px;
+  height: 26px;
+  width: 26px;
   display: inline-flex;
 }
 
 .ff-last-turn-action:hover {
   background: var(--ff-bg-hover);
   color: var(--ff-text);
+}
+
+.ff-last-turn-action:active:not(:disabled) {
+  transform: scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
 .ff-last-turn-action:disabled {
@@ -1426,6 +1537,13 @@
 .ff-message:focus-within .ff-copy-button,
 .ff-message:focus-within .ff-last-turn-action {
   opacity: 1;
+  scale: 1;
+  transition:
+    opacity var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease) 100ms,
+    scale var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease) 100ms,
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease);
 }
 
 @media (prefers-reduced-motion: reduce) {

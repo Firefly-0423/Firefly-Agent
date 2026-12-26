@@ -14,7 +14,7 @@ const base: CSSProperties = {
   textShadow: "none",
   fontFamily: "var(--rb-font-mono)",
   fontSize: "var(--ff-code-font-size, 13px)",
-  lineHeight: 1.7,
+  lineHeight: 1.625,
   textAlign: "left",
   whiteSpace: "pre",
   wordSpacing: "normal",
@@ -24,7 +24,7 @@ const base: CSSProperties = {
 
 export const codeHighlightTheme: Record<string, CSSProperties> = {
   'code[class*="language-"]': base,
-  'pre[class*="language-"]': { ...base, margin: 0, padding: "12px 14px", overflow: "auto" },
+  'pre[class*="language-"]': { ...base, margin: 0, padding: "6px 14px 12px", overflow: "auto" },
   comment: { color: v("comment"), fontStyle: "italic" },
   prolog: { color: v("comment") },
   doctype: { color: v("comment") },

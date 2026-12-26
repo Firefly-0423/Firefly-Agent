@@ -1,28 +1,46 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { AlertCircle, CheckCircle2, FileDiff, Globe } from "lucide-react";
 import { useTranslation } from "../../../i18n";
-import bingIcon from "../../../../assets/site-icons/bing.ico";
-import wikipediaIcon from "../../../../assets/site-icons/wikipedia.png";
-import bilibiliIcon from "../../../../assets/site-icons/bilibili.ico";
 import "./BrowserNewTab.css";
 
-/** A workspace entry point offered on the new-tab page. Only real inspector tabs are listed; nothing is a placeholder. */
+/** A workspace entry point offered on the new-tab hub. Only real inspector tools are listed; nothing is a placeholder. */
 export interface BrowserNewTabTool {
   id: string;
   label: string;
   icon: ReactNode;
+  active?: boolean;
   onSelect(): void;
 }
+
+export interface BrowserNewTabTaskItem {
+  id: string;
+  label: string;
+  meta?: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  onSelect?: () => void;
+}
+
+export interface BrowserNewTabActivity {
+  tasks?: readonly BrowserNewTabTaskItem[];
+  changes?: readonly BrowserNewTabChangeItem[];
+  onViewAllTasks?: () => void;
+}
+
+export interface BrowserNewTabChangeItem {
+  id: string;
+  name: string;
+  path: string;
+  insertions: number;
+  deletions: number;
+  onSelect?: () => void;
+}
+
 /** Provided by the inspector that hosts the browser, so the page needs no prop chain through the tab components. */
 export const BrowserNewTabToolsContext = createContext<readonly BrowserNewTabTool[]>([]);
-
-/** Fixed starting points. Brand names are not translated; each icon is the site's own, shipped with the app so the page stays offline. */
-export const BROWSER_START_SITES: readonly { title: string; url: string; icon: string }[] = Object.freeze([
-  { title: "Bing", url: "https://www.bing.com/", icon: bingIcon },
-  { title: "维基百科", url: "https://zh.wikipedia.org/", icon: wikipediaIcon },
-  { title: "哔哩哔哩", url: "https://www.bilibili.com/", icon: bilibiliIcon },
-]);
+export const BrowserNewTabActivityContext = createContext<BrowserNewTabActivity>({});
 
 const MAX_RECENT = 8;
+const MAX_PREVIEW_ROWS = 4;
 const recentHosts = new Map<string, string>();
 /** Window-lifetime memory only: never written to disk, cleared when the window's renderer reloads. */
 export function rememberVisitedSite(committedUrl: string): void {
@@ -39,38 +57,92 @@ export function recentSites(): { title: string; url: string }[] {
 }
 export function clearRecentSites(): void { recentHosts.clear(); }
 
-function Tile({ title, url, icon, onOpen }: { title: string; url: string; icon?: string; onOpen(url: string): void }) {
-  const letter = [...title.replace(/^www\./, "")][0]?.toUpperCase() ?? "?";
-  return <button type="button" className="ff-browser-newtab__tile" data-browser-site={url} title={url} onClick={() => onOpen(url)}>
-    <span className="ff-browser-newtab__icon" data-favicon={icon ? true : undefined} aria-hidden="true">
-      {icon ? <img src={icon} alt="" draggable={false} /> : letter}
-    </span>
-    <span className="ff-browser-newtab__name">{title}</span>
-  </button>;
+function TaskStatusIcon({ status }: { status: BrowserNewTabTaskItem["status"] }) {
+  if (status === "running") return <span className="ff-browser-newtab__pulse" aria-hidden="true" />;
+  if (status === "failed") return <AlertCircle size={14} className="ff-browser-newtab__row-icon is-error" aria-hidden="true" />;
+  return <CheckCircle2 size={14} className="ff-browser-newtab__row-icon is-done" aria-hidden="true" />;
 }
 
-/** Shown in place of a page. Opening a site goes through the same address path as typing it. */
+/** Shown in place of a page: a calm workspace hub ("打开" cards + live session activity + recent sites). */
 export function BrowserNewTab({ onOpen, available = true }: { onOpen(url: string): void; available?: boolean }) {
   const { t } = useTranslation();
   const recent = recentSites();
   const tools = useContext(BrowserNewTabToolsContext);
+  const activity = useContext(BrowserNewTabActivityContext);
+  const tasks = activity.tasks ?? [];
+  const changes = activity.changes ?? [];
+
   return <div className="ff-browser-newtab" data-browser-newtab data-disabled={!available || undefined}>
-    {tools.length > 0 && <section aria-label={t("browserWorkspace.newTabTools")}>
-      <h3>{t("browserWorkspace.newTabTools")}</h3>
-      <ul className="ff-browser-newtab__tools">{tools.map(tool => <li key={tool.id}>
-        <button type="button" className="ff-browser-newtab__tool" data-browser-tool={tool.id} onClick={tool.onSelect}>
-          <span className="ff-browser-newtab__tool-icon" aria-hidden="true">{tool.icon}</span>
-          <span className="ff-browser-newtab__tool-label">{tool.label}</span>
-        </button>
-      </li>)}</ul>
-    </section>}
-    {recent.length > 0 && <section aria-label={t("browserWorkspace.newTabRecent")}>
-      <h3>{t("browserWorkspace.newTabRecent")}</h3>
-      <div className="ff-browser-newtab__row">{recent.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
-    </section>}
-    <section aria-label={t("browserWorkspace.newTabSites")}>
-      <h3>{t("browserWorkspace.newTabSites")}</h3>
-      <div className="ff-browser-newtab__row">{BROWSER_START_SITES.map(site => <Tile key={site.url} {...site} onOpen={onOpen} />)}</div>
-    </section>
+    <div className="ff-browser-newtab__inner">
+      {tools.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--open" aria-label={t("browserWorkspace.newTabOpen")}>
+        <div className="ff-browser-newtab__head">
+          <h3>{t("browserWorkspace.newTabOpen")}</h3>
+        </div>
+        <ul className="ff-browser-newtab__tools">{tools.map(tool => <li key={tool.id}>
+          <button type="button" className="ff-browser-newtab__tool" data-browser-tool={tool.id} data-active={tool.active || undefined} onClick={tool.onSelect}>
+            <span className="ff-browser-newtab__tool-top">
+              <span className="ff-browser-newtab__tool-icon" aria-hidden="true">{tool.icon}</span>
+              {tool.active && <span className="ff-browser-newtab__tool-dot" aria-hidden="true" />}
+            </span>
+            <span className="ff-browser-newtab__tool-label">{tool.label}</span>
+          </button>
+        </li>)}</ul>
+      </section>}
+
+      {tasks.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--list" aria-label={t("browserWorkspace.newTabSubagents")}>
+        <div className="ff-browser-newtab__head">
+          <h3>{t("browserWorkspace.newTabSubagents")}</h3>
+          <span className="ff-browser-newtab__count">{tasks.length}</span>
+        </div>
+        <ul className="ff-browser-newtab__list">
+          {tasks.slice(0, MAX_PREVIEW_ROWS).map(item => <li key={item.id}>
+            <button type="button" className="ff-browser-newtab__list-row" disabled={!item.onSelect} onClick={item.onSelect} title={item.label}>
+              <TaskStatusIcon status={item.status} />
+              <span className="ff-browser-newtab__list-label">{item.label}</span>
+              {item.meta && <span className="ff-browser-newtab__list-meta">{item.meta}</span>}
+            </button>
+          </li>)}
+        </ul>
+        {tasks.length > MAX_PREVIEW_ROWS && activity.onViewAllTasks && (
+          <button type="button" className="ff-browser-newtab__more" onClick={activity.onViewAllTasks}>
+            {t("browserWorkspace.newTabViewAll")}
+          </button>
+        )}
+      </section>}
+
+      {changes.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--list" aria-label={t("browserWorkspace.newTabChanges")}>
+        <div className="ff-browser-newtab__head">
+          <h3>{t("browserWorkspace.newTabChanges")}</h3>
+          <span className="ff-browser-newtab__count">{changes.length}</span>
+        </div>
+        <ul className="ff-browser-newtab__list">
+          {changes.slice(0, MAX_PREVIEW_ROWS).map(item => <li key={item.id}>
+            <button type="button" className="ff-browser-newtab__list-row" disabled={!item.onSelect} onClick={item.onSelect} title={item.path}>
+              <FileDiff size={14} className="ff-browser-newtab__row-icon" aria-hidden="true" />
+              <span className="ff-browser-newtab__list-label">{item.name}</span>
+              <span className="ff-browser-newtab__diffstat">
+                <span className="is-add">+{item.insertions}</span>{" "}
+                <span className="is-del">−{item.deletions}</span>
+              </span>
+            </button>
+          </li>)}
+        </ul>
+      </section>}
+
+      {recent.length > 0 && <section className="ff-browser-newtab__section ff-browser-newtab__section--list" aria-label={t("browserWorkspace.newTabRecent")}>
+        <div className="ff-browser-newtab__head">
+          <h3>{t("browserWorkspace.newTabRecent")}</h3>
+          <span className="ff-browser-newtab__count">{recent.length}</span>
+        </div>
+        <ul className="ff-browser-newtab__list">
+          {recent.map(site => <li key={site.url}>
+            <button type="button" className="ff-browser-newtab__list-row" data-browser-site={site.url} title={site.url} onClick={() => onOpen(site.url)}>
+              <Globe size={14} className="ff-browser-newtab__row-icon" aria-hidden="true" />
+              <span className="ff-browser-newtab__list-label">{site.title}</span>
+            </button>
+          </li>)}
+        </ul>
+      </section>}
+    </div>
   </div>;
 }

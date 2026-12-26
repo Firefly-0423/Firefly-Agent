@@ -63,8 +63,8 @@ describe("desktop consent and target selection", () => {
 
   it("uses one compact heading and the Firefly approval palette without putting focus on Allow", async () => {
     const dialog = { kind: "consent", actor: "三月七", mode: "background", duration: "task" } as const;
-    const page = parse(desktopDialogHtml(dialog, endpoint, { uiTheme: "pearl-white", uiFontSize: 16 }));
-    expect(page.documentElement.getAttribute("data-ui-theme")).toBe("pearl-white");
+    const page = parse(desktopDialogHtml(dialog, endpoint, { uiTheme: "firefly-white", uiFontSize: 16 }));
+    expect(page.documentElement.getAttribute("data-ui-theme")).toBe("firefly-white");
     expect(page.querySelectorAll("h1")).toHaveLength(1);
     expect(page.querySelector("h1")?.textContent).toBe("允许后台操作？");
     expect(page.querySelector("h1")?.textContent).not.toBe(page.title);
@@ -88,7 +88,7 @@ describe("desktop consent and target selection", () => {
   });
 
   it("honors the app's validated custom colors without embedding untrusted CSS", () => {
-    const doc = parse(desktopDialogHtml(picker, endpoint, { uiTheme: "pearl-white",
+    const doc = parse(desktopDialogHtml(picker, endpoint, { uiTheme: "firefly-white",
       uiColors: { enabled: true, accent: "#336698", background: "#fcfdff", foreground: "#101010" }, uiFontSize: 18 }));
     expect(doc.documentElement.getAttribute("style")).toContain("--ff-action:#336698");
     expect(doc.documentElement.getAttribute("style")).toContain("--ff-ui-font-size:18px");
@@ -96,7 +96,7 @@ describe("desktop consent and target selection", () => {
     const safe = parse(desktopDialogHtml(picker, endpoint, {
       uiTheme: malformed, uiColors: { enabled: true, accent: malformed }, uiFontSize: malformed,
     }));
-    expect(safe.documentElement.getAttribute("data-ui-theme")).toBe("pearl-white");
+    expect(safe.documentElement.getAttribute("data-ui-theme")).toBe("firefly-white");
     expect(safe.querySelector("script")).toBeNull();
     expect(safe.documentElement.getAttribute("style")).not.toContain("onerror");
   });

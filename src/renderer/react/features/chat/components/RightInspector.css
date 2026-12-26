@@ -1,17 +1,18 @@
-/* RightInspector — big panels side by side, resizable, and movable by their headers.
-   Width comes from the outer react-resizable-panels Panel; the inspector only fills it. */
+/* RightInspector — seamless single-column tabbed deck with on-demand horizontal/vertical split.
+   Aligns its top tabbar height and top hairline directly with .ff-workspace-header (no floating card moat). */
 .ff-right-inspector {
   position: relative;
   display: flex;
+  flex-direction: column;
   width: 100%;
   min-width: 0;
   height: 100%;
   box-sizing: border-box;
-  gap: 8px;
-  padding: 8px;
+  border-top: 1px solid var(--ff-layer-line);
+  padding: 0;
   overflow: hidden;
-  background: var(--ff-bg-page);
-  animation: ff-right-inspector-slide-in 0.28s ease both;
+  background: var(--ff-bg-workspace);
+  animation: ff-right-inspector-slide-in 0.24s var(--ff-ease-out, ease-out) both;
   app-region: no-drag;
 }
 .ff-right-inspector[hidden] { display: none; }
@@ -22,49 +23,245 @@
   to { opacity: 1; }
 }
 
-/* ── the panels: one grid; each panel is placed by inline grid-column / grid-row, so moving one never re-parents it ── */
-.ff-inspector-grid { display: grid; min-width: 0; min-height: 0; flex: 1 1 0; column-gap: 0; row-gap: 8px; }
+/* ── Top tabbar: exact same 46px height & hairline border as .ff-workspace-header ── */
+.ff-inspector-tabbar {
+  display: flex;
+  flex: 0 0 var(--ff-workspace-header-height, 46px);
+  height: var(--ff-workspace-header-height, 46px);
+  box-sizing: border-box;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 70%, transparent);
+  background: color-mix(in srgb, var(--ff-layer-side) 58%, var(--ff-bg-workspace));
+}
 
-/* Separator between two columns: 8px of room with a short grip, like the one between stacked panels. */
-.ff-inspector-resizer { position: relative; z-index: 2; cursor: col-resize; outline: none; touch-action: none; }
-/* No full-height line: the short grip below is the only mark, so two panels never look cut apart by a long bar. */
-.ff-inspector-resizer::after { content: none; }
-.ff-right-inspector[data-shielded] .ff-inspector-resizer:active::before { background: var(--ff-accent); }
+.ff-inspector-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.ff-inspector-tabs::-webkit-scrollbar { display: none; }
 
-/* Between two stacked panels: an 8px band in the row gap with a short rounded bar, like Claude desktop. Drag or ↑ ↓ to resize. */
+.ff-inspector-tab {
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  max-width: 196px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, opacity 120ms ease-out;
+}
+.ff-inspector-tab:hover {
+  background: color-mix(in srgb, var(--ff-text) 5%, transparent);
+}
+.ff-inspector-tab[data-active] {
+  border-color: color-mix(in srgb, var(--ff-border) 88%, transparent);
+  background: var(--ff-layer-raised, var(--ff-surface));
+  box-shadow: 0 1px 2px var(--ff-black-alpha-4);
+}
+/* Firefly tri-color signature hairline on the active tab with smooth entrance glide. */
+.ff-inspector-tab[data-active]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--ff-firefly-accent-line, var(--ff-accent));
+  pointer-events: none;
+  animation: ff-inspector-tab-indicator 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes ff-inspector-tab-indicator {
+  from { opacity: 0; transform: scaleX(0.35); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+.ff-inspector-tab[data-split-slot]:not([data-active]) {
+  border-color: color-mix(in srgb, var(--ff-border) 65%, transparent);
+  background: color-mix(in srgb, var(--ff-layer-raised, var(--ff-surface)) 55%, transparent);
+}
+.ff-inspector-tab[data-dragging] {
+  opacity: 0.65;
+}
+
+.ff-inspector-tab__trigger {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ff-text-secondary);
+  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif);
+  letter-spacing: var(--rb-letter-spacing, 0);
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: color 120ms ease-out;
+}
+.ff-inspector-tab:has(.ff-inspector-tab__close) .ff-inspector-tab__trigger {
+  padding-right: 26px;
+}
+.ff-inspector-tab:hover .ff-inspector-tab__trigger,
+.ff-inspector-tab[data-active] .ff-inspector-tab__trigger,
+.ff-inspector-tab[data-split-slot] .ff-inspector-tab__trigger {
+  color: var(--ff-text);
+}
+.ff-inspector-tab__trigger:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ff-accent);
+}
+.ff-inspector-tab__icon {
+  flex: none;
+  color: var(--ff-text-muted);
+  transition: color 120ms ease-out;
+}
+.ff-inspector-tab[data-active] .ff-inspector-tab__icon {
+  color: var(--ff-text);
+}
+.ff-inspector-tab__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ff-inspector-tab__slot {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ff-text) 7%, transparent);
+  color: var(--ff-text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.ff-inspector-tab[data-active] .ff-inspector-tab__slot {
+  background: color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 18%, transparent);
+  color: var(--ff-text);
+}
+
+.ff-inspector-tab__close {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ff-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out;
+}
+.ff-inspector-tab:hover .ff-inspector-tab__close,
+.ff-inspector-tab:focus-within .ff-inspector-tab__close,
+.ff-inspector-tab[data-active] .ff-inspector-tab__close {
+  opacity: 1;
+}
+.ff-inspector-tab__close:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+.ff-inspector-tab__close:focus-visible {
+  outline: 2px solid var(--ff-accent);
+  outline-offset: 1px;
+}
+
+.ff-inspector-tabbar__actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding-left: 6px;
+  border-left: 1px solid color-mix(in srgb, var(--ff-border) 70%, transparent);
+}
+.ff-inspector-tabbar__split[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ff-text) 8%, transparent);
+  color: var(--ff-text);
+}
+
+/* ── Panel grid: 1 pane by default, 2 resizable panes on-demand ── */
+.ff-inspector-grid {
+  display: grid;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Hairline split separator with wider invisible hit area and center pill grip. */
+.ff-inspector-resizer,
 .ff-inspector-row-resizer {
   position: relative;
   z-index: 3;
-  align-self: start;
-  height: 8px;
-  margin-top: -8px;
-  cursor: row-resize;
+  background: var(--ff-layer-line);
   outline: none;
   touch-action: none;
+  transition: background-color 120ms ease;
 }
-.ff-inspector-row-resizer::after,
-.ff-inspector-resizer::before {
+.ff-inspector-resizer { cursor: col-resize; }
+.ff-inspector-row-resizer { cursor: row-resize; }
+/* Expand hit area past the 1px hairline without taking layout space. */
+.ff-inspector-resizer::after,
+.ff-inspector-row-resizer::after {
   content: "";
   position: absolute;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ff-text-muted) 55%, transparent);
-  transition: background-color 120ms ease, width 120ms ease, height 120ms ease, left 120ms ease, top 120ms ease;
 }
-.ff-inspector-row-resizer::after { top: 2px; left: calc(50% - 18px); width: 36px; height: 4px; }
-.ff-inspector-resizer::before { top: calc(50% - 18px); left: 2px; width: 4px; height: 36px; z-index: 1; }
-.ff-inspector-row-resizer:hover::after, .ff-inspector-row-resizer:focus-visible::after,
-.ff-inspector-resizer:hover::before, .ff-inspector-resizer:focus-visible::before { background: var(--ff-accent); }
-.ff-inspector-row-resizer:hover::after { left: calc(50% - 22px); width: 44px; }
+.ff-inspector-resizer::after { top: 0; bottom: 0; left: -4px; right: -4px; }
+.ff-inspector-row-resizer::after { left: 0; right: 0; top: -4px; bottom: -4px; }
+/* Quiet center pill grip that illuminates with Firefly aurora gradient on hover/focus. */
+.ff-inspector-resizer::before,
+.ff-inspector-row-resizer::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ff-text-muted) 38%, transparent);
+  transition: background 120ms ease, width 120ms ease, height 120ms ease, left 120ms ease, top 120ms ease;
+}
+.ff-inspector-resizer::before { top: calc(50% - 16px); left: -1px; width: 3px; height: 32px; }
+.ff-inspector-row-resizer::before { left: calc(50% - 16px); top: -1px; width: 32px; height: 3px; }
+.ff-inspector-resizer:hover::before,
+.ff-inspector-resizer:focus-visible::before,
+.ff-inspector-row-resizer:hover::before,
+.ff-inspector-row-resizer:focus-visible::before {
+  background: var(--ff-firefly-accent-line, var(--ff-accent));
+}
 .ff-inspector-resizer:hover::before { top: calc(50% - 22px); height: 44px; }
+.ff-inspector-row-resizer:hover::before { left: calc(50% - 22px); width: 44px; }
+.ff-right-inspector[data-shielded] .ff-inspector-resizer:active::before,
+.ff-right-inspector[data-shielded] .ff-inspector-row-resizer:active::before {
+  background: var(--ff-firefly-accent-line, var(--ff-accent));
+}
 
-/* While a panel is lifted or a separator dragged, a loaded page's native view would swallow the pointer and stay behind:
-   fold only the page area (zero size hides the view). Tabs, address bar and the new-tab page stay, so the panel never goes blank. */
+/* While dragging a tab or resizing a split, shield loaded native browser viewports so they never swallow pointer events. */
 .ff-right-inspector[data-shielded] .ff-inspector-pane[data-inspector-kind="browser"] .ff-browser-workspace__viewport:not(:has(.ff-browser-newtab, .ff-browser-workspace__empty)) { display: none; }
-/* Dragging the dock separator between the conversation and this column shields a loaded page the same way. */
 .ff-page-dock.is-resizing .ff-inspector-pane[data-inspector-kind="browser"] .ff-browser-workspace__viewport:not(:has(.ff-browser-newtab, .ff-browser-workspace__empty)) { display: none; }
-.ff-right-inspector[data-moving], .ff-right-inspector[data-moving] .ff-inspector-pane__head { cursor: grabbing; user-select: none; }
-/* The lifted panel floats above the others while it follows the pointer. */
-.ff-inspector-pane[data-lifted] { z-index: 6; box-shadow: 0 16px 40px var(--ff-black-alpha-16); transition: none; will-change: transform; }
+.ff-right-inspector[data-moving] { cursor: grabbing; user-select: none; }
 
 .ff-inspector-pane {
   position: relative;
@@ -73,32 +270,36 @@
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--ff-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: 0;
   background: var(--ff-bg-workspace);
   /* Fade only: a native browser view is placed by this rectangle, so the panel must not move while entering. */
-  animation: ff-right-inspector-slide-in 0.3s cubic-bezier(.165, .84, .44, 1) both;
-  transition: border-color 120ms ease;
+  animation: ff-right-inspector-slide-in 0.22s var(--ff-ease-out, ease-out) both;
 }
 .ff-inspector-pane[hidden] { display: none; }
-.ff-inspector-pane[data-active] { border-color: color-mix(in srgb, var(--ff-text-muted) 45%, var(--ff-border)); }
 
-/* ── panel header: icon · name · status ··· enlarge · close ── */
+/* ── Split-mode compact pane sub-header (32px) ── */
 .ff-inspector-pane__head {
   display: flex;
-  height: 38px;
-  cursor: grab;
+  height: 32px;
   flex: none;
   align-items: center;
   gap: 6px;
   padding: 0 6px 0 12px;
-  border-bottom: 1px solid var(--ff-border);
-  color: var(--ff-text);
-  font: 600 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
+  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 70%, transparent);
+  background: color-mix(in srgb, var(--ff-layer-side) 36%, var(--ff-bg-workspace));
+  color: var(--ff-text-secondary);
+  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif);
   outline: none;
 }
-.ff-inspector-pane__head:focus-visible { box-shadow: inset 0 0 0 2px var(--ff-accent); border-radius: 12px 12px 0 0; }
-.ff-inspector-pane__icon { color: var(--ff-text-muted); }
+.ff-inspector-pane[data-active] > .ff-inspector-pane__head {
+  color: var(--ff-text);
+}
+.ff-inspector-pane__head:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ff-accent);
+}
+.ff-inspector-pane__icon { flex: none; color: var(--ff-text-muted); }
+.ff-inspector-pane[data-active] > .ff-inspector-pane__head .ff-inspector-pane__icon { color: var(--ff-text); }
 .ff-inspector-pane__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-inspector-pane__spacer { flex: 1; }
 .ff-inspector-pane__action {
@@ -113,13 +314,13 @@
   background: transparent;
   color: var(--ff-text-muted);
   cursor: pointer;
-  transition: background-color 0.12s, color 0.12s, opacity 0.12s;
+  transition: background-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out;
 }
 .ff-inspector-pane__action:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-inspector-pane__action[aria-pressed="true"] { background: var(--ff-bg-active); color: var(--ff-text); }
+.ff-inspector-pane__action[aria-pressed="true"] { background: color-mix(in srgb, var(--ff-text) 8%, transparent); color: var(--ff-text); }
 .ff-inspector-pane__action:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
 
-/* ── panel body: the content scrolls itself ── */
+/* ── Panel body ── */
 .ff-inspector-pane__body {
   display: flex;
   min-height: 0;
@@ -128,6 +329,23 @@
   overflow: auto;
 }
 .ff-inspector-pane__body > * { flex: 1 1 auto; min-height: 0; }
+
+/* Animate UI inspired directional flow transition (soft blur + subtle slide) on non-browser tabs;
+   browser pane itself never translates so native WebContentsView bounds stay exact. */
+.ff-inspector-pane:not([data-inspector-kind="browser"])[data-nav-dir="forward"] > .ff-inspector-pane__body {
+  animation: ff-inspector-flow-forward 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.ff-inspector-pane:not([data-inspector-kind="browser"])[data-nav-dir="back"] > .ff-inspector-pane__body {
+  animation: ff-inspector-flow-back 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes ff-inspector-flow-forward {
+  from { opacity: 0; transform: translateX(12px); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: blur(0px); }
+}
+@keyframes ff-inspector-flow-back {
+  from { opacity: 0; transform: translateX(-12px); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: blur(0px); }
+}
 
 /* 阶段色点 */
 .ff-right-inspector__dot {
@@ -146,28 +364,42 @@
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
-.ff-right-inspector__dirty { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--ff-accent); }
-
-:root[data-ui-colors] .ff-right-inspector { background: var(--ff-bg-page); }
-:root[data-ui-colors] .ff-inspector-pane { background: var(--ff-bg-workspace); }
-
-@media (prefers-reduced-motion: reduce) {
-  .ff-right-inspector, .ff-right-inspector__dot.is-executing { animation: none; }
-  .ff-inspector-pane, .ff-inspector-resizer::after, .ff-inspector-resizer::before, .ff-inspector-row-resizer::after { animation: none; transition: none; }
-  .ff-inspector-pane__action { transition: none; }
+.ff-right-inspector__dirty {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ff-firefly-dot, var(--ff-accent));
+  box-shadow: var(--ff-firefly-dot-glow, none);
 }
 
-/* While a panel is lifted, a thin blue line runs along the outer side of the panel area it would dock to (only the four sides,
-   never the seams between panels); the colour follows the light / dark theme. */
+:root[data-ui-colors] .ff-right-inspector,
+:root[data-ui-colors] .ff-inspector-pane { background: var(--ff-bg-workspace); }
+
+/* Drop guide when dragging a tab into an outer edge to split. */
 .ff-inspector-drop-guide {
   position: absolute;
   z-index: 7;
   pointer-events: none;
-  border-radius: 2px;
-  background: var(--ff-drop-guide);
+  border-radius: 999px;
+  background: var(--ff-firefly-accent-line, var(--ff-drop-guide));
   box-shadow: 0 0 0 1px var(--ff-drop-guide-glow), 0 0 14px 2px var(--ff-drop-guide-glow);
   animation: ff-inspector-drop-guide-in 120ms ease-out;
 }
 .ff-inspector-drop-guide[hidden] { display: none; }
 @keyframes ff-inspector-drop-guide-in { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .ff-inspector-drop-guide { animation: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-right-inspector,
+  .ff-inspector-pane,
+  .ff-inspector-pane__body,
+  .ff-inspector-tab[data-active]::after,
+  .ff-right-inspector__dot.is-executing,
+  .ff-inspector-drop-guide { animation: none; }
+  .ff-inspector-tab,
+  .ff-inspector-tab__trigger,
+  .ff-inspector-tab__close,
+  .ff-inspector-pane__action,
+  .ff-inspector-resizer::before,
+  .ff-inspector-row-resizer::before { transition: none; }
+}
