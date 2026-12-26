@@ -161,7 +161,7 @@
     "validate:skills": "node scripts/packaging/validate-skills.mjs",
     "verify:command-sandbox-windows-probe": "node scripts/verify/command-sandbox/windows-probe.mjs",
     "verify:history-helpers": "node scripts/verify/history-helpers.mjs",
-    "verify:installer": "node scripts/verify/text-search-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs",
+    "verify:installer": "node scripts/verify/text-search-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/build/user-terminal-helper.mjs --verify release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs",
     "verify:screenshot-helper": "node scripts/verify/screenshot-helper.mjs resources/bin/firefly-screenshot.exe",
     "verify:user-terminal-helper": "node scripts/build/user-terminal-helper.mjs --verify",
     "verify:workspace-helper": "node scripts/verify/workspace-helper.mjs"
