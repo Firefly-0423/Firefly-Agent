@@ -7,9 +7,9 @@ import { IPC } from "../../../shared/ipc-channels";
 import type { SideAguiRunRequest } from "./agui-bridge";
 import type { SideSnapshot } from "../../../shared/side-chat";
 
-const profile = vi.hoisted(() => ({ root: "" }));
-vi.mock("electron", () => ({ app: { getPath: () => profile.root }, shell: { openPath: vi.fn() } }));
-beforeEach(() => { vi.resetModules(); profile.root = fs.mkdtempSync(join(tmpdir(), "side-ipc-contract-")); });
+const profile = vi.hoisted(() => ({ root: "", redirect: undefined as string | undefined }));
+vi.mock("electron", () => ({ app: { getPath: () => profile.redirect ?? profile.root }, shell: { openPath: vi.fn() } }));
+beforeEach(() => { vi.resetModules(); profile.redirect = undefined; profile.root = fs.mkdtempSync(join(tmpdir(), "side-ipc-contract-")); });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(profile.root, { recursive: true, force: true }); });
 
 async function fixture() {
@@ -48,7 +48,7 @@ async function fixture() {
     getDocumentSignal: (_invocation: unknown, key: string) => key === "page-key" ? doc.signal : undefined,
     readParent: (id: string) => id === primary.id ? { id, mode: "code", modelProfileId: "saved-model", scope, selectionRevision: 0 } : null,
     acquireModelLease: () => ({ signal: model.signal, release() {} }), onParentAuthorityChanged: () => () => {},
-    ingress,
+    ingress, deleteTemporaryTranscript: (id: string) => transcript.deleteConversation(id),
   }, routes);
   const invoke = (channel: string, payload: unknown, event = caller, pageKey = "page-key") =>
     Promise.resolve().then(() => handlers.get(channel)!(event, pageKey, payload));
@@ -259,6 +259,35 @@ describe("Main-owned side chat IPC", () => {
       await f.finish(0, "cancelled", "");
       await vi.waitFor(() => expect(f.store.getSession(request.lease.sessionId)).toBeNull());
     } finally { await f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
+
+  it("purges the original volatile transcript without re-resolving a changed Electron storage path", async () => {
+    const f = await fixture();
+    // Compare every ordinary file and directory in this isolated fixture, not just the side JSON filename.
+    const diskTree = (root: string): unknown[] => fs.readdirSync(root, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name)).map(entry => {
+        const child = join(root, entry.name);
+        return [entry.name, entry.isDirectory() ? diskTree(child) : fs.readFileSync(child).toString("base64")];
+      });
+    try {
+      await f.transcript.append(f.primary.id, { id: "primary-history", kind: "user", turnId: "primary-u", revision: 1, payload: { text: "PRIMARY_ONLY_SECRET" } });
+      const before = diskTree(profile.root), primaryBefore = await f.transcript.read(f.primary.id);
+      const opened = await f.open(), key = f.keyOf(opened);
+      await f.invoke(IPC.SIDE_CHAT_SEND, { ...key, intentId: opened.nextIntentId!, text: "PRIVATE_VOLATILE_SIDE" });
+      await f.finish(0, "success", "side answer");
+      const id = f.runs[0].request.lease.sessionId;
+      expect((await f.transcript.read(id)).entries).toHaveLength(1);
+      expect(diskTree(profile.root)).toEqual(before);
+      profile.redirect = join(profile.root, "unopened-alternate-root");
+      expect(await f.invoke(IPC.SIDE_CHAT_CLOSE, key)).toEqual({ ok: true });
+      expect(f.store.getSession(id)).toBeNull();
+      expect((await f.transcript.read(id)).entries).toEqual([]);
+      expect(await f.transcript.read(f.primary.id)).toEqual(primaryBefore);
+      expect(f.store.getSession(f.primary.id)?.messages).toEqual(f.primary.messages);
+      expect(fs.existsSync(profile.redirect)).toBe(false);
+      expect(diskTree(profile.root)).toEqual(before);
+      expect(f.ingress.startSide).toHaveBeenCalledTimes(1);
+    } finally { profile.redirect = undefined; await f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
   });
 
   it("requires Clear instead of any later model send after an oversized complete volatile answer", async () => {

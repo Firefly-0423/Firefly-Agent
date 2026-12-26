@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { app, type IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
 import type { SideChatKey, SideChatMessage, SideRevokedEvent, SideRunEvent, SideIntent, SideRunIdentity, SideSnapshot, SideTerminal } from "../../../shared/side-chat";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
 import type { ActiveChatTargetRegistry } from "../../platform/interaction/active-chat-target";
 import { createSideChatOwner, isLiveSideChatLease, isPrivateSideSession, type SideChatLease, type SideChatOwnerOptions } from "../../platform/interaction/side-chat-owner";
-import { getConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import * as chatsStore from "../sessions/chats-store";
 import type { SideAguiIngress } from "./agui-bridge";
 
@@ -82,6 +81,7 @@ interface RecordState {
 type SideIpcOptions = Omit<SideChatOwnerOptions, "targets" | "createTemporary" | "onRevoked"> & {
   targets: SideChatOwnerOptions["targets"] & Pick<ActiveChatTargetRegistry, "notifySessionDeleted">;
   ingress: SideAguiIngress;
+  deleteTemporaryTranscript(conversationId: string): Promise<void>;
   clearObservedParent?(): void;
 };
 
@@ -113,7 +113,7 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
       // The text-only Chat loop never creates an AgentLoop run-store row or file-tool output.
       // Do not instantiate a disk-backed run store just to delete nonexistent records.
       try { options.targets.notifySessionDeleted(lease.sessionId); } catch { failed = true; }
-      try { await getConversationTranscriptStore(app.getPath("userData")).deleteConversation(lease.sessionId); } catch { failed = true; }
+      try { await options.deleteTemporaryTranscript(lease.sessionId); } catch { failed = true; }
       try {
         if (chatsStore.getSession(lease.sessionId) && !chatsStore.deleteSession(lease.sessionId)) failed = true;
       } catch { failed = true; }

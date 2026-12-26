@@ -3,7 +3,8 @@ import { IPC } from "../../shared/ipc-channels";
 import type { IpcScope } from "../base/ipc/ipc-scope";
 import type { InteractiveExecutionLease } from "../base/lifecycle/interactive-execution-exclusion";
 import { onPermissionGenerationChange, readPermissionGeneration } from "../base/status/observed-permission-generation";
-import { installedStorageContext } from "../base/storage/storage-context";
+import { getStorageContext, installedStorageContext } from "../base/storage/storage-context";
+import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { subscribeDirectBackgroundJobCreated } from "../agent/tools/builtin-tools/shell-job-origin";
 import { findActiveConversationForRun, type SideAguiIngress } from "../features/chat/agui-bridge";
 import { registerSideChatIpc } from "../features/chat/side-chat-ipc";
@@ -87,6 +88,8 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
   });
   let side: ReturnType<typeof registerSideChatIpc>;
   try {
+    // Retire the original managed transcript even after authority/path changes. Never re-resolve a root on cleanup.
+    const transcript = getConversationTranscriptStore(getStorageContext().dataRoot);
     registerUserTerminalIpc(options.ipc, { captureRequester: authority.captureRequester, owner: terminal, jobs });
     side = registerSideChatIpc({
       targets,
@@ -107,6 +110,7 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
       },
       clearObservedParent: parent.clear,
       ingress: options.sideIngress,
+      deleteTemporaryTranscript: id => transcript.deleteConversation(id),
     }, options.ipc);
   } catch (error) {
     // Any partially registered terminal handlers now fail the document admission.
