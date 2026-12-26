@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SideChatApi, SideChatKey, SideEvent, SideSnapshot } from "../../../../../shared/side-chat";
 
-type Connection = "connecting" | "ready" | "closing" | "unavailable";
+type Connection = "connecting" | "ready" | "closing" | "open-failed" | "unavailable";
 interface View {
   parent?: string;
   connection: Connection;
@@ -48,10 +48,10 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
       pendingIntent: scope.pendingIntent, stopping: scope.stopping, notice: scope.notice });
   };
   const valid = (scope: Scope, key: SideChatKey) => current(scope) && !scope.blocked && scope.connection !== "closing" && sameKey(scope.key, key);
-  function invalidate(scope: Scope): void {
+  function invalidate(scope: Scope, connection: "unavailable" | "open-failed" = "unavailable"): void {
     scope.blocked = true; // lease retirement is irreversible, never an automatic reopen/replay
     scope.key = undefined; scope.snapshot = undefined; scope.pendingIntent = undefined; scope.pendingRunId = undefined;
-    scope.stopping = false; scope.notice = undefined; scope.refreshing = undefined; scope.connection = "unavailable";
+    scope.stopping = false; scope.notice = undefined; scope.refreshing = undefined; scope.connection = connection;
     publish(scope);
   }
   async function close(scope: Scope): Promise<boolean> {
@@ -80,7 +80,8 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
       publish(scope);
     } catch {
       if (current(scope)) {
-        scope.connection = "unavailable";
+        // Refused admission is not evidence of a previously valid side conversation expiring.
+        scope.connection = "open-failed";
         scope.snapshot = undefined;
         publish(scope);
       }
@@ -130,7 +131,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
         if (sameKey(scope.key, event) && (!scope.snapshot || event.seq > scope.snapshot.seq)) invalidate(scope);
       } else if (scope.connection === "connecting") {
         const name = keyName(event);
-        if (!scope.revokedKeys.has(name) && scope.revokedKeys.size >= MAX_PENDING_REVOCATIONS) invalidate(scope);
+        if (!scope.revokedKeys.has(name) && scope.revokedKeys.size >= MAX_PENDING_REVOCATIONS) invalidate(scope, "open-failed");
         else scope.revokedKeys.add(name); // match even when the original open ACK arrives later
       }
       return;

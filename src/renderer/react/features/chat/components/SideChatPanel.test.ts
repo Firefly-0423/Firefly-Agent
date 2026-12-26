@@ -26,7 +26,8 @@ afterEach(async () => {
   vi.unstubAllGlobals(); host.remove();
 });
 const tick = async () => { await React.act(async () => { await Promise.resolve(); }); };
-const render = async (sessionId = "parent") => { await React.act(async () => root.render(React.createElement(SideChatPanel, { sessionId }))); };
+const renderPanel = async (props: React.ComponentProps<typeof SideChatPanel>) => { await React.act(async () => root.render(React.createElement(SideChatPanel, props))); };
+const render = async (sessionId = "parent") => renderPanel({ sessionId });
 function apiFixture(initial = empty("side-one", 1)) {
   const order: string[] = [];
   const listeners = new Set<(event: SideEvent) => void>();
@@ -52,6 +53,60 @@ async function click(name: string) {
   await React.act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click());
 }
 describe("Side chat panel host lifecycle", () => {
+  const expectOnlyAdmissionHint = (hint: string) => {
+    expect(host.querySelector(".ff-side-chat__empty-hint")?.textContent).toBe(hint);
+    for (const other of ["sideChat.backendPending", "sideChat.selectParent", "sideChat.connecting", "sideChat.openFailed", "sideChat.unavailable"])
+      if (other !== hint) expect(host.textContent).not.toContain(other);
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="sideChat.send"]')?.disabled).toBe(true);
+  };
+
+  it("admission hint reports a missing bridge only when the bridge is absent", async () => {
+    vi.stubGlobal("sideChat", undefined);
+    await render();
+    expectOnlyAdmissionHint("sideChat.backendPending");
+  });
+
+  it("admission hint asks to create or open a main conversation when none is selected", async () => {
+    const f = apiFixture();
+    await renderPanel({});
+    expectOnlyAdmissionHint("sideChat.selectParent");
+    expect(f.api.onEvent).not.toHaveBeenCalled();
+    expect(f.api.open).not.toHaveBeenCalled();
+  });
+
+  it("admission hint distinguishes an existing main conversation awaiting host admission from no selection", async () => {
+    const f = apiFixture();
+    await renderPanel({ hasMainSession: true, mainSessionPending: true });
+    expectOnlyAdmissionHint("sideChat.connecting");
+    await renderPanel({ hasMainSession: true, mainSessionPending: false });
+    expectOnlyAdmissionHint("sideChat.openFailed");
+    expect(f.api.onEvent).not.toHaveBeenCalled();
+    expect(f.api.open).not.toHaveBeenCalled();
+  });
+
+  it("admission hint on initial open refusal is neutral and does not retry or expose the raw error", async () => {
+    const f = apiFixture();
+    f.api.open.mockRejectedValueOnce(Error("RAW_PRIVATE_ADMISSION_ERROR"));
+    await render();
+    expectOnlyAdmissionHint("sideChat.openFailed");
+    expect(host.textContent).not.toContain("RAW_PRIVATE_ADMISSION_ERROR");
+    expect(f.api.open).toHaveBeenCalledTimes(1);
+    expect(f.api.send).not.toHaveBeenCalled();
+    expect(f.api.status).not.toHaveBeenCalled();
+  });
+
+  it("admission hint reports an invalidated conversation only after a known open was ready and status fails", async () => {
+    const f = apiFixture();
+    await render();
+    expect(host.querySelector(".ff-side-chat__empty-hint")?.textContent).toBe("sideChat.emptyHint");
+    f.api.status.mockRejectedValueOnce(Error("PRIVATE_STATUS_FAILURE"));
+    await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 3, intentId: "current", runId: "current-run", assistantTurnId: "current-answer", type: "text-delta", text: "VALUE_FROM_GAP" }));
+    expectOnlyAdmissionHint("sideChat.unavailable");
+    expect(host.textContent).not.toContain("PRIVATE_STATUS_FAILURE");
+    expect(f.api.open).toHaveBeenCalledTimes(1);
+    expect(f.api.send).not.toHaveBeenCalled();
+  });
+
   it("subscribes before open, only echoes the host intent/text, and routes ordered text to the exact side generation", async () => {
     const f = apiFixture();
     await render(); expect(f.order).toEqual(["subscribe", "open"]);
@@ -125,7 +180,7 @@ describe("Side chat panel host lifecycle", () => {
     expect(host.textContent).toContain("IDLE_PRIVATE_CONTENT");
     await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 9, type: "revoked" }));
     expect(host.textContent).not.toContain("IDLE_PRIVATE_CONTENT");
-    expect(host.textContent).toContain("sideChat.unavailable");
+    expectOnlyAdmissionHint("sideChat.unavailable");
     await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 10, intentId: "old", runId: "old-run", assistantTurnId: "visible",
       type: "text-delta", text: "LATE_IDLE_PRIVATE_TEXT" }));
     expect(host.textContent).not.toContain("LATE_IDLE_PRIVATE_TEXT");
@@ -168,7 +223,7 @@ describe("Side chat panel host lifecycle", () => {
     opening.resolve({ ...empty("side-revoked", 2), messages: [{ id: "late-open", role: "assistant", text: "REVOKED_OPEN_CONTENT" }] });
     await tick();
     expect(host.textContent).not.toContain("REVOKED_OPEN_CONTENT");
-    expect(host.textContent).toContain("sideChat.unavailable");
+    expectOnlyAdmissionHint("sideChat.unavailable");
     expect(f.api.open).toHaveBeenCalledTimes(1);
   });
 

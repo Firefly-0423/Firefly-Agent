@@ -11,9 +11,13 @@ function sideChatBridge(): SideChatApi | undefined {
   return typeof window === "undefined" ? undefined : (window as Window & { sideChat?: SideChatApi }).sideChat;
 }
 export interface SideChatPanelProps {
+  /** Only the acknowledged Main target may enter the side-chat API. */
   sessionId?: string;
+  /** Display-only: a selected main conversation can exist before host acknowledgement. */
+  hasMainSession?: boolean;
+  mainSessionPending?: boolean;
 }
-export function SideChatPanel({ sessionId }: SideChatPanelProps) {
+export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSessionPending = false }: SideChatPanelProps) {
   const { t } = useTranslation();
   const [draftState, setDraftState] = useState({ sessionId, text: "" });
   const draft = draftState.sessionId === sessionId ? draftState.text : "";
@@ -26,12 +30,19 @@ export function SideChatPanel({ sessionId }: SideChatPanelProps) {
   const connected = view.connection === "ready";
   const sending = Boolean(view.pendingIntent || snapshot?.phase === "running");
   const canSend = connected && !!snapshot?.nextIntentId && !sending && !!draft.trim();
+  const emptyHint = !bridge ? "sideChat.backendPending"
+    : !hasMainSession ? "sideChat.selectParent"
+    : !sessionId ? mainSessionPending ? "sideChat.connecting" : "sideChat.openFailed"
+    : view.connection === "connecting" ? "sideChat.connecting"
+    : view.connection === "open-failed" ? "sideChat.openFailed"
+    : view.connection === "unavailable" ? "sideChat.unavailable"
+    : "sideChat.emptyHint";
   const notice = view.connection === "closing" ? t("sideChat.closing")
+    : !connected ? null
     : view.notice ? t(view.notice)
     : snapshot?.truncated || snapshot?.safeCode === "SIDE_CHAT_OUTPUT_LIMIT" ? t("sideChat.limitReached")
     : snapshot?.safeCode ? t("sideChat.sendFailed")
-    : connected && !sending && snapshot?.phase === "terminal" && !snapshot.nextIntentId ? t("sideChat.limitReached")
-    : view.connection === "unavailable" && !!bridge ? t("sideChat.unavailable") : null;
+    : !sending && snapshot?.phase === "terminal" && !snapshot.nextIntentId ? t("sideChat.limitReached") : null;
   const handleSend = () => {
     if (canSend && send(draft.trim())) setDraft("");
   };
@@ -61,8 +72,8 @@ export function SideChatPanel({ sessionId }: SideChatPanelProps) {
               <MessageSquarePlus size={18} strokeWidth={1.75} />
             </span>
             <p className="ff-side-chat__empty-title">{t("sideChat.emptyTitle")}</p>
-            <p className="ff-side-chat__empty-hint">
-              {connected ? t("sideChat.emptyHint") : view.connection === "connecting" ? t("sideChat.connecting") : t("sideChat.backendPending")}
+            <p className="ff-side-chat__empty-hint" role={emptyHint === "sideChat.emptyHint" ? undefined : "status"}>
+              {t(emptyHint)}
             </p>
           </div>
         ) : (
