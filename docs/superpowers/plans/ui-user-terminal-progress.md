@@ -25,3 +25,9 @@
 - Windows helper +现有 windows 0.62.2 必要 features：root批准仅一次离线静态 cargo check --locked --offline --features user-terminal --bin firefly-user-terminal（独立 target-dir、单 build job）实测 exit 0，35.00s，测试专用 phase() 一处 dead_code warning，Cargo.lock SHA-256 前后相同 6CE974236DC9317E2803F36324018765412269EB9E9240390E86163DF664100F。没有新增 crate、联网、链接或执行真实 helper/PowerShell。静态编译不是 Windows PTY/Job 回收/真实控制fd兼容性或安装验收，均待分别验证。
 - 真实 helper 设计已落源码：原生门内 outer Job 先验证自身、inner 创建态/成员验证、StopGate 线性化 STOP vs Resume、输入/控制物理分流、固定普通用户 PowerShell、实际根/已观察成员句柄+inner active=0+outer仅helper+ConPTY/worker清理后才REAPED。不满足门槛时无凭据，继续保持 unknown/排他锁，不能改用 PATH/spawn 或假停止。
 - A3 已获负责人批准仅真实 run_shell 创建附加 metadata-only 归属观察和最小只读/取消端口；原授权、sandbox、shell_job 输出行为、日志和实际 Job 终止语义保持，真归属失效不得展示。手动 PTY full-only；用户当前可信 Work/Code 同实际账号/绑定任一已有权限档可取消自己的既有 job（降档是收紧），不得读取原日志、命令、路径/PID。未实施 A3。
+
+## A3（18:00）
+- RED 三新文件：旧 manager 3实际用例因未实现 captureHostBackgroundJob 失败；origin/jobs owner 两个模块尚不存在（未收集）。GREEN 三文件14/14、0 failures/unhandled。manager测试在已有真实record上模拟Child/日志fixture，断言新metadata不走stat/open/read日志，复用已有取消逻辑只在原进程+日志生命周期确认结束才processSettled；无真实进程。旧 manager mock suite 43/43 通过；完整 Main tsc -p tsconfig.main.json --noEmit 退出0、0 diagnostics。
+- 9a931621：仅原 run_shell assertAllowed+startShellJob+retainCompletion 成功接缝之后 metadata observer；要求原 live LeafPermit/同一 direct main actor/all execution scope/原 workspaceAuthority 检查，真实 manager exact completion 对象私有能力，原 stop 实现同样的 requestJobStop 助手，旧 shell_job 日志/命令输出保留原语义。
+- d50df14a：独立用户 job owner，实际C scope port同账户/绑定/会话/模式，原始创建归属永久不重新贴标。任一已知权限档的合法用户 fresh capture 可取消原 job，不开放新执行。撤权/错owner/new binding拒绝，legacy无owner不列。内部 opaque control不下发原ID/PID/路径/命令；cap128且 over-cap explicit truncated，不自动kill Agent job，owner dispose仅释放metadata。
+- 未做 C production glue/native launcher/真实 PTY/实机/包装，独立功能 TDD 不冒充已全链可用。A4已批准专属 IPC/launcher TDD，C独占preload/registry；用户另明确批准 exact @xterm/xterm 5.5.0 单包，C统一核SRI/锁与隔离副本，A不自行下载/安装。
