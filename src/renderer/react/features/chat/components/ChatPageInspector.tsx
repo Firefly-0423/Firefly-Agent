@@ -15,7 +15,7 @@ import { RightInspector, type InspectorTab } from "./RightInspector";
 import type { ManualBrowserTabHandle } from "../workspace/ManualBrowserTab";
 import { BrowserWorkspaceTabs, type BrowserSessionOwnerStatus } from "../workspace/BrowserWorkspaceTabs";
 import type { AgentBrowserActivity } from "../workspace/agent-browser-activity";
-import { BrowserNewTabToolsContext, type BrowserNewTabTool } from "../workspace/BrowserNewTab";
+import { BrowserNewTabActivityContext, BrowserNewTabToolsContext, type BrowserNewTabActivity, type BrowserNewTabTool } from "../workspace/BrowserNewTab";
 import "./ChatPageInspector.css";
 
 /** Open and close length of the docked pane. ChatPageInspector.css animates the width for the same time. */
@@ -109,6 +109,9 @@ export interface ChatPageInspectorProps {
   onOpenFilesTab?: () => void;
   onOpenTasksTab?: () => void;
   onOpenOverviewTab?: () => void;
+  overviewOpen?: boolean;
+  workspaceOutputs?: readonly WorkspaceRunOutput[];
+  onOpenTask?: (output: WorkspaceRunOutput, taskId: string) => void;
   pendingWorkspaceName?: string;
   onChooseWorkspace?: () => void;
   /** 文件树里点击文件时，会打开或激活对应的预览标签。 */
@@ -148,6 +151,9 @@ export function ChatPageInspector({
   onOpenFilesTab,
   onOpenTasksTab,
   onOpenOverviewTab,
+  overviewOpen = false,
+  workspaceOutputs = [],
+  onOpenTask,
   pendingWorkspaceName,
   onChooseWorkspace,
   browserCloseRequest = 0,
@@ -170,10 +176,51 @@ export function ChatPageInspector({
   }, [browserCloseRequest]); // eslint-disable-line react-hooks/exhaustive-deps
   const moving = useInspectorMotion(visible);
   const newTabTools = useMemo<BrowserNewTabTool[]>(() => [
-    ...(onOpenOverviewTab ? [{ id: "overview", label: t("sessionOverview.tab"), icon: <LayoutList size={16} strokeWidth={1.8} />, onSelect: onOpenOverviewTab }] : []),
-    ...(onOpenFilesTab ? [{ id: "files", label: t("fileTree.title"), icon: <FolderTree size={16} strokeWidth={1.8} />, onSelect: onOpenFilesTab }] : []),
-    ...(onOpenTasksTab ? [{ id: "tasks", label: t("workspace.tasks"), icon: <SquareTerminal size={16} strokeWidth={1.8} />, onSelect: onOpenTasksTab }] : []),
-  ], [onOpenFilesTab, onOpenOverviewTab, onOpenTasksTab, t]);
+    ...(onOpenOverviewTab ? [{ id: "overview", label: t("sessionOverview.tab"), icon: <LayoutList size={16} strokeWidth={1.8} />, active: overviewOpen, onSelect: onOpenOverviewTab }] : []),
+    ...(onOpenFilesTab ? [{ id: "files", label: t("fileTree.title"), icon: <FolderTree size={16} strokeWidth={1.8} />, active: filesTabOpen, onSelect: onOpenFilesTab }] : []),
+    ...(onOpenTasksTab ? [{ id: "tasks", label: t("workspace.tasks"), icon: <SquareTerminal size={16} strokeWidth={1.8} />, active: tasksTabOpen, onSelect: onOpenTasksTab }] : []),
+  ], [filesTabOpen, onOpenFilesTab, onOpenOverviewTab, onOpenTasksTab, overviewOpen, t, tasksTabOpen]);
+
+  const newTabActivity = useMemo<BrowserNewTabActivity>(() => {
+    const taskItems = workspaceOutputs.flatMap(output =>
+      output.tasks.map(task => ({
+        id: task.invocationId,
+        label: task.description || task.nickname,
+        meta: task.nickname,
+        status: task.status,
+        onSelect: onOpenTask ? () => onOpenTask(output, task.taskId) : undefined,
+      })),
+    ).reverse();
+    const seenFiles = new Set<string>();
+    const changeItems: NonNullable<BrowserNewTabActivity["changes"]>[number][] = [];
+    for (let i = workspaceOutputs.length - 1; i >= 0; i--) {
+      const output = workspaceOutputs[i]!;
+      for (const file of output.files) {
+        if (seenFiles.has(file.change.file)) continue;
+        seenFiles.add(file.change.file);
+        changeItems.push({
+          id: `${output.id}:${file.toolId}:${file.change.file}`,
+          name: fileBaseName(file.change.file),
+          path: file.change.file,
+          insertions: file.change.insertions,
+          deletions: file.change.deletions,
+          onSelect: onOpenResultDiff ? () => onOpenResultDiff(output, file) : undefined,
+        });
+      }
+    }
+    const runItems = workspaceOutputs.map((output, index) => ({
+      id: output.id,
+      label: t("workspace.runResult", { index: runNumberOf?.(output) ?? index + 1 }),
+      meta: t("workspace.resultCounts", { files: output.files.length, tools: output.tools.length }),
+      onSelect: onOpenTasksTab,
+    })).reverse();
+    return {
+      tasks: taskItems,
+      changes: changeItems,
+      runs: runItems,
+      onViewAllTasks: onOpenTasksTab,
+    };
+  }, [onOpenResultDiff, onOpenTask, onOpenTasksTab, runNumberOf, t, workspaceOutputs]);
   const tabs: InspectorTab[] = [];
 
   if (tasksTabOpen) {
@@ -258,12 +305,14 @@ export function ChatPageInspector({
       kind: "browser",
       label: t("browserWorkspace.title"),
       content: <BrowserNewTabToolsContext.Provider value={newTabTools}>
+        <BrowserNewTabActivityContext.Provider value={newTabActivity}>
         <BrowserWorkspaceTabs ref={browserRef} sessionId={sessionId} ownerStatus={browserOwnerStatus} paneClose={soleTab}
           browserActivity={browserActivity} agentFocusRequest={agentFocusRequest}
           // Tiled panels are all on screen at once: the page stays attached while the panel is shown, whichever panel has focus.
           // A panel hidden by another one's enlarge has no size, and the browser detaches its page for that on its own.
           active={visible && !moving}
           onClose={() => onCloseTab("browser")} />
+        </BrowserNewTabActivityContext.Provider>
       </BrowserNewTabToolsContext.Provider>,
     });
   }

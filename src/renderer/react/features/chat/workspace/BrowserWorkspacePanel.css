@@ -72,9 +72,9 @@
 }
 .ff-browser-workspace__toolbar .ff-browser-tools { gap: 4px; }
 
-/* The omnibox sits seamlessly in the unified canvas: soft cool pill, zero heavy outline at rest. */
-.ff-browser-workspace__address { position: relative; display: flex; flex: 1 1 0; min-width: 0; height: 36px; border-radius: 18px; }
-.ff-browser-workspace__address:focus-within { outline: 2px solid var(--ff-accent, var(--ff-palette-6b9982)); outline-offset: 1px; }
+/* The omnibox sits seamlessly in the unified canvas: soft cool pill, single delicate Firefly ring on focus. */
+.ff-browser-workspace__address { position: relative; display: flex; flex: 1 1 0; min-width: 0; height: 36px; border-radius: 18px; transition: outline-color 140ms ease; }
+.ff-browser-workspace__address:focus-within { outline: 1.5px solid color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 72%, var(--ff-accent)); outline-offset: 0; }
 .ff-browser-workspace__toolbar .ff-browser-workspace__address input {
   flex: 1 1 auto;
   width: 100%;
@@ -91,10 +91,10 @@
   line-height: 20px;
   text-overflow: ellipsis;
   outline: none;
-  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+  transition: background-color 160ms ease, box-shadow 160ms ease;
 }
 .ff-browser-workspace__address:hover input { background: var(--ff-layer-side, var(--ff-bg-subtle)); }
-.ff-browser-workspace__address input:focus { background: var(--ff-layer-raised, var(--ff-surface)); border-color: color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 45%, var(--ff-border)); box-shadow: 0 2px 10px -4px var(--ff-black-alpha-8); }
+.ff-browser-workspace__address input:focus { background: var(--ff-layer-raised, var(--ff-surface)); border-color: transparent; outline: none; box-shadow: 0 2px 10px -4px var(--ff-black-alpha-6); }
 .ff-browser-workspace__address input::placeholder { color: var(--ff-text-muted); }
 .ff-browser-workspace__toolbar .ff-browser-workspace__address button {
   position: absolute;
@@ -451,8 +451,8 @@
 
 .ff-browser-permission button:focus-visible,
 .ff-browser-workspace__state button:focus-visible,
-.ff-browser-workspace__toolbar button:focus-visible,
-.ff-browser-workspace__address input:focus-visible { outline: 2px solid var(--ff-accent, var(--ff-palette-6b9982)); outline-offset: 2px; }
+.ff-browser-workspace__toolbar button:focus-visible { outline: 2px solid var(--ff-accent, var(--ff-palette-6b9982)); outline-offset: 2px; }
+.ff-browser-workspace__address input:focus-visible { outline: none; }
 
 /* Active workspace takeover ribbon sitting between the address bar and page canvas. */
 .ff-browser-agent-bar--workspace {

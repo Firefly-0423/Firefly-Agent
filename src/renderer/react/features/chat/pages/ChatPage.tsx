@@ -1964,6 +1964,9 @@ export function ChatPage() {
                 onOpenTasksTab={mode !== "chat" || workspaceOutputs.length > 0
                   ? () => { setTasksTabOpen(true); setInspectorHidden(false); setActiveTabId("tasks"); } : undefined}
                 onOpenOverviewTab={() => setOverviewTabOpen(true)}
+                overviewOpen={overviewTabOpen}
+                workspaceOutputs={workspaceOutputs}
+                onOpenTask={openTaskInRun}
                 pendingWorkspaceName={pendingWorkspaceByMode[mode]?.displayName}
                 onChooseWorkspace={mode !== "chat" ? () => void chooseWorkspace() : undefined}
                 taskPanel={<div className="ff-workspace-task-panel">{mode === "work"
