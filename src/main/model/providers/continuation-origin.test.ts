@@ -28,6 +28,18 @@ describe("provider continuity: old history without host provenance", () => {
     expect(body.messages.slice(-2).map((message: { role: string }) => message.role)).toEqual(["assistant", "user"]);
   });
 
+  it("a shape-forged marker cannot enable a private block or create an unsigned DeepSeek replacement",()=>{
+    const cap=PROVIDER_CAPABILITIES.find(c=>c.id==="deepseek")!,config:VendorConfig={provider:cap.displayName,model:cap.defaultModel,
+      baseUrl:cap.baseUrl,apiKey:"synthetic",reasoning:{mode:"on"}};
+    const message:ChatMessage={role:"assistant",content:"Looking.",thinking:"generic-only",continuationOrigin:{v:1,row:"fake",seal:"0".repeat(64)}};
+    const req={model:config.model,messages:[message],tools:[{name:"lookup",description:"fixture",parameters:{type:"object"}}]};
+    expect(()=>getAdapterForConfig(config).buildRequest(req,config)).toThrow("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+    const other={...config,provider:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1"};
+    expect(getAdapterForConfig(other).buildRequest(req,other).body).not.toContain("generic-only");
+    const off={...config,reasoning:{mode:"off" as const}};
+    expect(getAdapterForConfig(off).buildRequest(req,off).body).not.toContain("generic-only");
+  });
+
   it("Responses keeps visible history and tool pairing, not ciphertext from an unknown profile", () => {
     const body = wire({ provider: PROVIDER_CAPABILITIES.find(cap => cap.id === "chatgpt")!.displayName, explicitTransport: "responses", baseUrl: "https://api.openai.com/v1", model: "fixture", apiKey: "fixture" },
       { rawAssistant: [

@@ -1,3 +1,5 @@
+import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
+import { prepareModelCall } from "./prepared-model-call";
 import { describe, it, expect } from "vitest";
 import { AnthropicAdapter } from "./anthropic-adapter";
 import { copyResponseJson } from "./response-request-snapshot";
@@ -76,10 +78,12 @@ describe("Anthropic response channels and canonical replay", () => {
     expect(parsed.thinking).toEqual("Check Tuesday"); expect(parsed.text).toEqual("Reading your calendar");
     expect(parsed.toolCalls).toEqual([{ id: "calendar-call", name: "calendar_read", arguments: '{"day":"Tuesday"}' }]);
     expect(parsed.finishReason).toEqual("tool_calls");
+    const origin=nativeFixture(adapter, selected, parsed);
     const appended = adapter.appendToolResults([
-      { role: "user", content: "Read Tuesday" }, { role: "assistant", content: undefined, rawAssistant: blocks }, { role: "user", content: "And Wednesday?" },
+      { role: "user", content: "Read Tuesday" }, origin.message, { role: "user", content: "And Wednesday?" },
     ], [{ toolCall: parsed.toolCalls[0], output: "09:30 dentist" }]);
-    const messages = wire({ messages: appended }).messages;
+    const messages=JSON.parse(prepareModelCall(adapter,{...request,messages:appended,stream:false},selected,
+      {providerId:adapter.id,model:selected.model,transport:adapter.transport,framingVersion:"fixture"},origin.options).serializedBody).messages;
     expect(messages).toHaveLength(4);
     expect(messages[0]).toEqual({ role: "user", content: "Read Tuesday" });
     expect(messages[1].role).toEqual("assistant"); expect(Array.isArray(messages[1].content)).toEqual(true); expect(messages[1].content).toEqual(expectedBlocks);

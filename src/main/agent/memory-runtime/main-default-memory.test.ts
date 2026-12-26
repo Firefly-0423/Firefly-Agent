@@ -740,7 +740,7 @@ async function adjustment(f: Awaited<ReturnType<typeof fixture>>, options: { ses
  },{appendUser:async ({turnId,text})=>{await f.store.append(sessionId,{id:`user:v1:${turnId}:r1`,kind:'user',turnId,revision:1,at:1001,payload:{text}});return {text}}});
  return {poller,queue,recover(){failure=undefined},get commits(){return commits},history:()=>f.sessions.get(sessionId).messages.filter((message:any)=>message.id==='adjust-user')};
 }
-it("H1-3B: replays the exact DeepSeek native field on the counted same-profile tool continuation", async () => {
+it.each([false,true])("H1-3B: replays only exact native DeepSeek field; tool continuation stream=%s", async stream => {
   const f = await fixture("code", { reopenedSqlite: true });
   const ds = (await import("../../model/providers/capabilities")).PROVIDER_CAPABILITIES.find(cap => cap.id === "deepseek")!;
   const target = { provider: ds.displayName, model: ds.defaultModel, baseUrl: ds.baseUrl, reasoning: { mode: "on" as const } };
@@ -748,19 +748,27 @@ it("H1-3B: replays the exact DeepSeek native field on the counted same-profile t
   await f.user("session-a", "Read the synthetic calendar", "continuity-user");
   const admission = f.memory.authorizeRun(f.event, "session-a"), input = f.input("session-a", "continuity-run");
   const run = await f.memory.openRun(input), sink = run.bindSink(input.transcriptSink!);
-  const request = () => {
+  const request = (stream=false) => {
     const base = f.call();
-    return { ...base, request: { ...base.request, tools: [{ name: "lookup", description: "Synthetic calendar", parameters: { type: "object" } }] } };
+    return { ...base, request: { ...base.request, stream, tools: [{ name: "lookup", description: "Synthetic calendar", parameters: { type: "object" } }] } };
   };
   try {
     f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Looking.", reasoning_content: "fixture-native-only",
       thinking: "fixture-generic-only", tool_calls: [{ id: "calendar-fixture", type: "function", function: { name: "lookup", arguments: "{}" } }] }, finish_reason: "tool_calls" }] }));
-    const reply = await run.call(request());
+    if (stream) f.respond(async () => {
+      const frames=[
+        {index:0,delta:{role:"assistant",reasoning_content:"fixture-",thinking:"fixture-generic-only"}},
+        {index:0,delta:{reasoning_content:"native-only",content:"Looking."}},
+        {index:0,delta:{tool_calls:[{index:0,id:"calendar-fixture",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"},
+      ];
+      return new Response(frames.map(choice=>"data: "+JSON.stringify({choices:[choice]})+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
+    });
+    const reply = await run.call(request(stream));
     const assistantEntryId = await sink.appendAssistant({ roundId: "round-1", message: reply.assistantMessage });
     await sink.appendToolResult({ assistantEntryId, roundId: "round-1", outcome: "success",
       message: { role: "tool", toolCallId: "calendar-fixture", name: "lookup", content: "Tuesday" } });
     f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Tuesday is free.", reasoning_content: "fixture-final" }, finish_reason: "stop" }] }));
-    await run.call(request());
+    const last=await run.call(request());
     expect(f.sent).toHaveLength(2);
     const body = JSON.parse(f.sent[1]);
     expect(body.messages).toEqual(expect.arrayContaining([
@@ -768,7 +776,23 @@ it("H1-3B: replays the exact DeepSeek native field on the counted same-profile t
       expect.objectContaining({ role: "tool", tool_call_id: "calendar-fixture", content: "Tuesday" }),
     ]));
     expect(f.sent[1]).not.toContain("fixture-generic-only");
+    const snapshot=await f.store.read("session-a"), m=snapshot.entries.find(e=>e.id===assistantEntryId);
+    expect(m?.kind==="assistant" && m.payload.continuationOrigin).toEqual({v:1,row:assistantEntryId,seal:expect.stringMatching(/^[0-9a-f]{64}$/)});
+    expect(JSON.stringify(m).split("fixture-native-only")).toHaveLength(2);
+    await sink.appendAssistant({ message:last.assistantMessage });
   } finally { await run.close(); admission.release(); }
+  await f.reopenPhysicalOwners();
+  await f.user("session-a","Continue the calendar.","continuity-after-restart");
+  const next=f.memory.authorizeRun(f.event,"session-a"), run2=await f.memory.openRun(f.input("session-a","continuity-restored"));
+  try {
+    await expect(run2.call(request())).rejects.toThrow("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+    expect(f.sent).toHaveLength(2);
+    await run2.call(f.call());
+    expect(f.sent).toHaveLength(3);
+    expect(f.sent[2]).not.toContain("fixture-native-only");
+    expect(f.sent[2]).toContain("Tuesday is free.");
+    expect(f.sent[2]).toContain("calendar-fixture");
+  } finally {await run2.close();next.release();}
 });
 
 async function completeToolRound(f: Awaited<ReturnType<typeof fixture>>,run: Awaited<ReturnType<typeof f.memory.openRun>>,input:FireflyRunOptions){
