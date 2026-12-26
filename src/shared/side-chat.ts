@@ -9,13 +9,19 @@ export interface SideRunIdentity extends SideIntent {
   readonly assistantTurnId: string;
 }
 export type SideTerminal = "success" | "cancelled" | "timeout" | "runtime_error";
-export interface SideEvent extends SideRunIdentity {
+export interface SideRunEvent extends SideRunIdentity {
   readonly seq: number;
   readonly type: "started" | "text-delta" | "finished" | "error";
   readonly text?: string;
   readonly terminal?: SideTerminal;
   readonly safeCode?: string;
 }
+/** Irreversible document-scoped retirement; contains no turn/run identity or conversation data. */
+export interface SideRevokedEvent extends SideChatKey {
+  readonly seq: number;
+  readonly type: "revoked";
+}
+export type SideEvent = SideRunEvent | SideRevokedEvent;
 export interface SideChatMessage {
   readonly id: string;
   readonly role: "user" | "assistant";

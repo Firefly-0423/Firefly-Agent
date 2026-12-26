@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { app, type IpcMainInvokeEvent } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
-import type { SideChatKey, SideChatMessage, SideEvent, SideIntent, SideRunIdentity, SideSnapshot, SideTerminal } from "../../../shared/side-chat";
+import type { SideChatKey, SideChatMessage, SideRevokedEvent, SideRunEvent, SideIntent, SideRunIdentity, SideSnapshot, SideTerminal } from "../../../shared/side-chat";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
 import type { ActiveChatTargetRegistry } from "../../platform/interaction/active-chat-target";
@@ -69,6 +69,9 @@ interface Flight {
 interface RecordState {
   lease: SideChatLease;
   origin: IpcMainInvokeEvent["sender"];
+  frame: NonNullable<IpcMainInvokeEvent["senderFrame"]>;
+  pageKey: string;
+  document: AbortSignal;
   seq: number;
   nextIntentId?: string;
   intents: Map<string, Flight>;
@@ -95,7 +98,10 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     createTemporary: modelProfileId => chatsStore.createSession({ mode: "chat", temporary: true, modelProfileId }),
     async onRevoked(lease) {
       const retired = record?.lease === lease ? record : undefined;
-      if (retired) record = undefined; // revoke delivery before waiting on external settlement
+      if (retired) {
+        record = undefined; // revoke content delivery before waiting on external settlement
+        notifyRetiredDocument(retired);
+      }
       let failed = false;
       try { options.clearObservedParent?.(); } catch { failed = true; }
       const running = retired?.active;
@@ -114,6 +120,19 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
       if (failed) throw Error("SIDE_CHAT_UNAVAILABLE");
     },
   });
+
+  function notifyRetiredDocument(state: RecordState): void {
+    try {
+      // Lease authority is already revoked. Only a data-free control frame can reach
+      // the exact original document, never a replaced frame or a navigated/reloaded page.
+      const window = options.getChatWindow();
+      if (!window || window.isDestroyed() || window.webContents !== state.origin || state.origin.isDestroyed()
+          || state.origin.mainFrame !== state.frame || state.document.aborted
+          || options.getDocumentSignal({ sender: state.origin, senderFrame: state.frame }, state.pageKey) !== state.document) return;
+      const event: SideRevokedEvent = { ...state.lease.key, seq: ++state.seq, type: "revoked" };
+      state.origin.send(IPC.SIDE_CHAT_EVENT, event);
+    } catch { /* document is gone or unreachable; never send private data or redirect this control */ }
+  }
 
   function requireRecord(event: IpcMainInvokeEvent, pageKey: string, key: SideChatKey): RecordState {
     const lease = owner.require(event, key, pageKey);
@@ -164,10 +183,10 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
       ...(state.truncated || projected.clipped ? { truncated: true as const } : {}),
     };
   }
-  function publish(state: RecordState, turn: Flight, fields: Pick<SideEvent, "type" | "text" | "terminal" | "safeCode">) {
+  function publish(state: RecordState, turn: Flight, fields: Pick<SideRunEvent, "type" | "text" | "terminal" | "safeCode">) {
     state.seq++;
     if (!live(state) || !turn.runId) return;
-    const event: SideEvent = { ...identity(state, turn), seq: state.seq, ...fields };
+    const event: SideRunEvent = { ...identity(state, turn), seq: state.seq, ...fields };
     if (!turn.acknowledged) {
       if (++turn.preAckEvents > MAX_PRE_ACK_EVENTS || (turn.preAckBytes += bytes(JSON.stringify(event))) > MAX_PRE_ACK_BYTES)
         return; // authoritative status/seq recovers a missing frame without replaying the request
@@ -272,10 +291,14 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
   };
   try {
     routes.handle(IPC.SIDE_CHAT_OPEN, guard((event: IpcMainInvokeEvent, pageKey: string, parentId: unknown) => {
-      if (typeof parentId !== "string") return unavailable();
+      if (typeof parentId !== "string" || !event.senderFrame) return unavailable();
+      const document = options.getDocumentSignal(event, pageKey);
+      if (!document || document.aborted) return unavailable();
       const lease = owner.open(event, parentId, pageKey);
-      if (!record) record = { lease, origin: event.sender, seq: 0, intents: new Map(), nextIntentId: nonce(), truncated: false };
-      if (record.lease !== lease) return unavailable();
+      if (!record) record = { lease, origin: event.sender, frame: event.senderFrame, document, pageKey,
+        seq: 0, intents: new Map(), nextIntentId: nonce(), truncated: false };
+      if (record.lease !== lease || record.document !== document || record.frame !== event.senderFrame || record.pageKey !== pageKey)
+        return unavailable();
       return snapshot(record);
     }));
     registered.add(IPC.SIDE_CHAT_OPEN);

@@ -22,8 +22,11 @@ interface Scope extends View {
   refreshing?: Refresh;
   pendingRunId?: string;
   blocked?: boolean;
+  revokedKeys: Set<string>;
 }
 const keyOf = (snapshot: SideChatKey): SideChatKey => ({ sideId: snapshot.sideId, generation: snapshot.generation });
+const keyName = ({ sideId, generation }: SideChatKey) => JSON.stringify([sideId, generation]);
+const MAX_PENDING_REVOCATIONS = 8;
 const sameKey = (left: SideChatKey | undefined, right: SideChatKey) =>
   !!left && left.sideId === right.sideId && left.generation === right.generation;
 const unavailable = (): never => { throw Error("SIDE_CHAT_UNAVAILABLE"); };
@@ -44,7 +47,13 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     setView({ parent: scope.parent, connection: scope.connection, snapshot: scope.snapshot,
       pendingIntent: scope.pendingIntent, stopping: scope.stopping, notice: scope.notice });
   };
-  const valid = (scope: Scope, key: SideChatKey) => current(scope) && scope.connection !== "closing" && sameKey(scope.key, key);
+  const valid = (scope: Scope, key: SideChatKey) => current(scope) && !scope.blocked && scope.connection !== "closing" && sameKey(scope.key, key);
+  function invalidate(scope: Scope): void {
+    scope.blocked = true; // lease retirement is irreversible, never an automatic reopen/replay
+    scope.key = undefined; scope.snapshot = undefined; scope.pendingIntent = undefined; scope.pendingRunId = undefined;
+    scope.stopping = false; scope.notice = undefined; scope.refreshing = undefined; scope.connection = "unavailable";
+    publish(scope);
+  }
   async function close(scope: Scope): Promise<boolean> {
     const key = scope.key;
     scope.key = undefined;
@@ -63,7 +72,9 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     try {
       const next = await scope.api.open(scope.parent);
       scope.key = keyOf(next);
-      if (!current(scope)) { await close(scope); return; }
+      if (!current(scope) || scope.blocked) { await close(scope); return; }
+      if (scope.revokedKeys.has(keyName(next))) { invalidate(scope); return; }
+      scope.revokedKeys.clear();
       scope.snapshot = next;
       scope.connection = "ready";
       publish(scope);
@@ -110,6 +121,20 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     return control.promise;
   }
   function receive(scope: Scope, event: SideEvent): void {
+    if (!current(scope)) return;
+    if (event.type === "revoked") {
+      // A gap never defers retirement to status: the Main record may already be gone.
+      // Explicit Clear has already erased the view and will only reopen after its close ACK.
+      if (scope.connection === "closing" || scope.blocked) return;
+      if (scope.key) {
+        if (sameKey(scope.key, event) && (!scope.snapshot || event.seq > scope.snapshot.seq)) invalidate(scope);
+      } else if (scope.connection === "connecting") {
+        const name = keyName(event);
+        if (!scope.revokedKeys.has(name) && scope.revokedKeys.size >= MAX_PENDING_REVOCATIONS) invalidate(scope);
+        else scope.revokedKeys.add(name); // match even when the original open ACK arrives later
+      }
+      return;
+    }
     if (!scope.key || !valid(scope, scope.key) || !sameKey(scope.key, event)) return;
     const snapshot = scope.snapshot;
     if (snapshot && event.seq <= snapshot.seq) return;
@@ -134,7 +159,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
       setView({ parent, connection: "unavailable" });
       return;
     }
-    const scope: Scope = { api, parent, mounted: true, connection: "connecting" };
+    const scope: Scope = { api, parent, mounted: true, connection: "connecting", revokedKeys: new Set() };
     active.current = scope;
     publish(scope);
     const unsubscribe = api.onEvent(event => receive(scope, event)); // subscribe before opening or sending

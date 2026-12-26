@@ -119,6 +119,59 @@ describe("Side chat panel host lifecycle", () => {
     expect(host.textContent).not.toContain("OLD_PRIVATE_TEXT");
   });
 
+  it("clears an idle side immediately on a matching revoked control even across a seq gap", async () => {
+    const f = apiFixture({ ...empty("side-one", 1), messages: [{ id: "visible", role: "assistant", text: "IDLE_PRIVATE_CONTENT" }] });
+    await render();
+    expect(host.textContent).toContain("IDLE_PRIVATE_CONTENT");
+    await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 9, type: "revoked" }));
+    expect(host.textContent).not.toContain("IDLE_PRIVATE_CONTENT");
+    expect(host.textContent).toContain("sideChat.unavailable");
+    await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 10, intentId: "old", runId: "old-run", assistantTurnId: "visible",
+      type: "text-delta", text: "LATE_IDLE_PRIVATE_TEXT" }));
+    expect(host.textContent).not.toContain("LATE_IDLE_PRIVATE_TEXT");
+    expect(f.api.status).not.toHaveBeenCalled();
+    expect(f.api.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears an acknowledged side on revoked control and rejects a pending stale status reply", async () => {
+    const f = apiFixture();
+    await render();
+    await type("private question");
+    const running: SideSnapshot = { ...empty("side-one", 1), phase: "running", seq: 2, nextIntentId: undefined,
+      intentId: "side-intent-side-one", runId: "side-run-1", assistantTurnId: "answer-1",
+      messages: [{ id: "question-1", role: "user", text: "private question" }, { id: "answer-1", role: "assistant", text: "ACKED_PRIVATE_ANSWER" }] };
+    f.status(running); await submit(); await tick();
+    expect(host.textContent).toContain("ACKED_PRIVATE_ANSWER");
+    const stale = deferred<SideSnapshot>();
+    f.api.status.mockImplementationOnce(() => stale.promise);
+    try {
+      await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 5, intentId: running.intentId!, runId: running.runId!, assistantTurnId: running.assistantTurnId!,
+        type: "text-delta", text: "gap" }));
+      await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 6, type: "revoked" }));
+      expect(host.textContent).not.toContain("ACKED_PRIVATE_ANSWER");
+      expect(host.textContent).not.toContain("private question");
+      expect(host.querySelector('button[aria-label="sideChat.stop"]')).toBeNull();
+    } finally { stale.resolve({ ...running, seq: 5 }); await tick(); }
+    await React.act(async () => f.event({ sideId: "side-one", generation: 1, seq: 7, intentId: running.intentId!, runId: running.runId!, assistantTurnId: running.assistantTurnId!,
+      type: "text-delta", text: "LATE_ACKED_PRIVATE_TEXT" }));
+    expect(host.textContent).not.toContain("ACKED_PRIVATE_ANSWER");
+    expect(host.textContent).not.toContain("LATE_ACKED_PRIVATE_TEXT");
+    expect(f.api.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not install a late open ACK after matching revocation metadata was received", async () => {
+    const f = apiFixture();
+    const opening = deferred<SideSnapshot>();
+    f.api.open.mockImplementationOnce(() => opening.promise);
+    await render();
+    await React.act(async () => f.event({ sideId: "side-revoked", generation: 2, seq: 1, type: "revoked" }));
+    opening.resolve({ ...empty("side-revoked", 2), messages: [{ id: "late-open", role: "assistant", text: "REVOKED_OPEN_CONTENT" }] });
+    await tick();
+    expect(host.textContent).not.toContain("REVOKED_OPEN_CONTENT");
+    expect(host.textContent).toContain("sideChat.unavailable");
+    expect(f.api.open).toHaveBeenCalledTimes(1);
+  });
+
   it("clear revokes the exact generation and waits for close ACK before opening a fresh side", async () => {
     const first = { ...empty("side-old", 1), messages: [{ id: "visible", role: "assistant" as const, text: "prior side content" }] };
     const f = apiFixture(first);
@@ -130,6 +183,7 @@ describe("Side chat panel host lifecycle", () => {
     expect(f.api.close).toHaveBeenCalledExactlyOnceWith({ sideId: "side-old", generation: 1 });
     expect(f.api.open).toHaveBeenCalledTimes(1);
     expect(host.textContent).not.toContain("prior side content");
+    await React.act(async () => f.event({ sideId: "side-old", generation: 1, seq: 1, type: "revoked" }));
     f.status(empty("side-new", 2));
     closing.resolve({ ok: true }); await tick();
     expect(f.api.open).toHaveBeenCalledTimes(2);
