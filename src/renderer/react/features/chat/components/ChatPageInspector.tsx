@@ -3,11 +3,11 @@
 
 import type { ToolFileChange } from "../../../../../shared/chat-types";
 import { WorkspaceChangeDiff, WorkspaceChangedFiles, WorkspaceOutputFiles, WorkspaceRunResults, type WorkspaceOutputFile } from "../workspace/WorkspaceRunResults";
-import { changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
+import { workspaceRelativePath, changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileText, FolderTree, LayoutList, SquareTerminal } from "lucide-react";
 import { useTranslation } from "../../../i18n";
-import { FileTreePanel, FileTreeUnboundState, FilePreviewContent } from "./FileTreePanel";
+import { FileTreePanel, FileTreeUnboundState, FilePreviewContent, type FileTreeChangedItem } from "./FileTreePanel";
 import { requestWorkspaceEditorClose, workspaceEditorKey, useWorkspaceEditorState } from "./WorkspaceTextEditor";
 import { PlanContent, planTabDotClass, planTabLabel, type PlanReviewPhase } from "./PlanReviewPanel";
 import { ReviewDiffContent } from "./ReviewInspector";
@@ -229,6 +229,23 @@ export function ChatPageInspector({
   if (tasksTabOpen) {
     tabs.push({ id: "tasks", kind: "tasks", label: t("workspace.tasks"), content: taskPanel });
   }
+  const changedFileItems = useMemo<FileTreeChangedItem[]>(() => {
+    if (!workspaceRoot) return [];
+    const seen = new Set<string>();
+    const items: FileTreeChangedItem[] = [];
+    for (let i = workspaceOutputs.length - 1; i >= 0; i--) {
+      const output = workspaceOutputs[i]!;
+      for (const file of output.files) {
+        const rel = workspaceRelativePath(file.change.file, workspaceRoot);
+        if (!rel || seen.has(rel)) continue;
+        seen.add(rel);
+        items.push({ relPath: rel, runId: output.runId, change: file.change });
+      }
+    }
+    return items;
+  }, [workspaceOutputs, workspaceRoot]);
+  const changedByRelPath = useMemo(() => new Map(changedFileItems.map(item => [item.relPath, item])), [changedFileItems]);
+
   if (filesTabOpen) {
     tabs.push({
       id: "files",
@@ -241,6 +258,8 @@ export function ChatPageInspector({
           refreshRevision={refreshRevision}
           onOpenFile={onOpenFile}
           onChooseWorkspace={onChooseWorkspace}
+          changedFiles={changedFileItems}
+          inlinePreview
         /> : pendingWorkspaceName ? <div className="ff-workspace-empty">
           <p>{t("workspace.pendingFiles", { name: pendingWorkspaceName })}</p>
           {onChooseWorkspace && <button type="button" className="ff-btn ff-btn--secondary ff-btn--sm" data-workspace-choose="true"
@@ -256,7 +275,7 @@ export function ChatPageInspector({
   }
   for (const tab of fileTabs) {
     const preview = sessionId
-      ? <FilePreviewContent sessionId={sessionId} workspaceRoot={workspaceRoot} relPath={tab.relPath} refreshRevision={refreshRevision} scrollToLine={tab.line} lineSeq={tab.lineSeq} />
+      ? <FilePreviewContent sessionId={sessionId} workspaceRoot={workspaceRoot} relPath={tab.relPath} refreshRevision={refreshRevision} scrollToLine={tab.line} lineSeq={tab.lineSeq} diffChange={changedByRelPath.get(tab.relPath)} />
       : null;
     tabs.push({
       kind: "file",

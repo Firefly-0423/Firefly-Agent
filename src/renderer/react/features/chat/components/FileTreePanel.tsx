@@ -1,24 +1,24 @@
-// 右侧面板里的会话工作区文件树，以及文件预览。
+// 右侧面板里的会话工作区文件工作台（图三双栏：左侧文档/代码/Diff 预览，右侧筛选文件 + 已更改的文件 + 所有文件目录树）。
 //
 // 文件树用 antd 的 Tree.DirectoryTree：首次只拉根目录，展开某个目录时才拉该层；点击目录名即可展开。
-// 点击文件时，由 ChatPage 打开 file:<relPath> 标签；内容经 workspaceFiles.read 读取，
-// 主进程负责 realpath 防越界、1MB 上限以及拒绝二进制文件。
 // 语法高亮用 shiki 单例 + github-light 主题，按扩展名选语言。先显示纯文本，再渐进上色；
 // 高亮失败或语言不支持时保持纯文本，不影响阅读。
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Tree } from "antd";
 import type { DataNode, EventDataNode } from "antd/es/tree";
-import { FileText, Folder, FolderOpen, RefreshCw } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, ExternalLink, FileDiff, FileText, Folder, FolderOpen, PanelRight, RefreshCw, Search, X } from "lucide-react";
 import { createHighlighter, type BundledLanguage, type Highlighter, type ThemedToken } from "shiki";
+import type { ToolFileChange } from "../../../../../shared/chat-types";
 import { useTranslation } from "../../../i18n";
 import { uiColorContrast, uiColorTokens } from "../../../../../shared/ui-colors";
 import type { WorkspaceFileEntry, WorkspaceFileErrorCode, WorkspaceReadResult } from "../../../../../shared/workspace-files-types";
+import { WorkspaceChangeDiff } from "../workspace/WorkspaceRunResults";
 import { MarkdownContent } from "./ChatMessageList";
 import { releaseFocusedDescendant } from "./focus-handoff";
 import { vscodeIconForFile } from "./vscodeFileIcon";
 import { WorkspaceTextEditor, workspaceEditorKey, useWorkspaceEditorState, getWorkspaceEditorState, consumeWorkspaceEditorSave } from "./WorkspaceTextEditor";
-import './FileTreePanel.css';
+import "./FileTreePanel.css";
 
 /** 预览区最多渲染的行数：超过太多一次性铺进 DOM 会卡顿。 */
 const PREVIEW_MAX_LINES = 2000;
@@ -38,43 +38,52 @@ const EXT_LANG: Record<string, BundledLanguage> = Object.fromEntries(
   LANGUAGE_GROUPS.flatMap(([language, exts]) => exts.split(" ").map((ext) => [ext, language] as const)),
 );
 
-/** 从相对路径取语言；无法识别的扩展名返回 undefined，此时按纯文本显示。 */
 function langForPath(relPath: string): BundledLanguage | undefined {
   const base = relPath.split("/").pop() ?? "";
   const dot = base.lastIndexOf(".");
   return dot > 0 ? EXT_LANG[base.slice(dot + 1).toLowerCase()] : undefined;
 }
 
-/** 是否为 Markdown 文件，决定能否在预览与源码之间切换。 */
 function isMarkdownPath(relPath: string): boolean {
   return /\.(md|markdown)$/i.test(relPath);
 }
 
-/** 图标的描边参数，两个图标共用。 */
+function baseNameOf(path: string): string {
+  const normalized = path.replace(/[\\/]+$/, "");
+  const cut = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  return cut < 0 ? normalized : normalized.slice(cut + 1);
+}
+
+function splitBreadcrumb(relPath: string): { prefix: string; name: string } {
+  const parts = relPath.split(/[\\/]/).filter(Boolean);
+  if (parts.length <= 1) return { prefix: "", name: relPath };
+  const name = parts[parts.length - 1]!;
+  const dirs = parts.slice(0, -1);
+  const compactDirs = dirs.length > 2 ? ["…", ...dirs.slice(-2)] : dirs;
+  return { prefix: `${compactDirs.join(" / ")} / `, name };
+}
+
 const ICON_STROKE = { stroke: "currentColor", strokeWidth: "4", strokeLinejoin: "round" } as const;
 const ARROW_STROKE = { stroke: "currentColor", strokeWidth: "4", strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
-/** 眼睛图标：渲染预览。 */
 function EyeIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 48 48" fill="none" aria-hidden="true">
       <path d="M24 36C35.0457 36 44 24 44 24C44 24 35.0457 12 24 12C12.9543 12 4 24 4 24C4 24 12.9543 36 24 36Z" {...ICON_STROKE} />
       <path d="M24 29C26.7614 29 29 26.7614 29 24C29 21.2386 26.7614 19 24 19C21.2386 19 19 21.2386 19 24C19 26.7614 21.2386 29 24 29Z" {...ICON_STROKE} />
     </svg>
   );
 }
 
-/** 尖括号图标：源码视图。 */
 function CodeIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 48 48" fill="none" aria-hidden="true">
       <path d="M18 16L10 24L18 32" {...ARROW_STROKE} />
       <path d="M30 16L38 24L30 32" {...ARROW_STROKE} />
     </svg>
   );
 }
 
-// shiki 高亮器的全局单例：只创建一次；语言在初始化时一次性加载
 let highlighterPromise: Promise<Highlighter> | null = null;
 function getHighlighter(): Promise<Highlighter> {
   highlighterPromise ??= createHighlighter({
@@ -84,7 +93,6 @@ function getHighlighter(): Promise<Highlighter> {
   return highlighterPromise;
 }
 
-/** 错误码到 i18n 文案 key 的映射，文件树与预览共用。 */
 const ERROR_KEY_SUFFIX: Record<WorkspaceFileErrorCode, string> = {
   NO_WORKSPACE: "NoWorkspace", OUT_OF_ROOT: "OutOfRoot", NOT_FOUND: "NotFound", IS_DIRECTORY: "IsDirectory",
   TOO_LARGE: "TooLarge", BINARY: "Binary", LIST_FAILED: "ListFailed", READ_FAILED: "ReadFailed",
@@ -100,13 +108,16 @@ type TreeItem = DataNode & {
   key: string;
   title: string;
   isDir: boolean;
-  /** 目录的子级是否已经拉取过（懒加载标记）。 */
   loaded?: boolean;
-  /** 覆盖 DataNode 中过于宽泛的 children 类型，让 attachChildren 的递归参数能对上。 */
   children?: TreeItem[];
 };
 
-/** 目录图标：线性 SVG 文件夹，对齐工作区图标体系。 */
+export interface FileTreeChangedItem {
+  relPath: string;
+  runId: string;
+  change: ToolFileChange;
+}
+
 const folderGlyph = (props: { expanded?: boolean }) => (
   <span className="ff-file-tree__folder-icon" aria-hidden="true">
     {props.expanded
@@ -115,7 +126,6 @@ const folderGlyph = (props: { expanded?: boolean }) => (
   </span>
 );
 
-/** 文件图标：能识别类型的用 VS Code 官方图标，其余用通用文件图标。 */
 function fileGlyph(name: string) {
   const iconUrl = vscodeIconForFile(name);
   return iconUrl
@@ -123,18 +133,30 @@ function fileGlyph(name: string) {
     : <FileText size={14} strokeWidth={1.75} aria-hidden="true" />;
 }
 
-/** 把目录条目转换成树节点。 */
 function toTreeItem(entry: WorkspaceFileEntry): TreeItem {
   const icon = entry.isDir ? folderGlyph : () => fileGlyph(entry.name);
   return { key: entry.relPath, title: entry.name, isDir: entry.isDir, isLeaf: !entry.isDir, icon };
 }
 
-/** 把拉取到的子级挂到指定的目录节点下，递归查找目标。 */
 function attachChildren(items: TreeItem[], parentKey: string, children: TreeItem[]): TreeItem[] {
   return items.map((item) => {
     if (item.key === parentKey) return { ...item, children, loaded: true };
     return item.children ? { ...item, children: attachChildren(item.children, parentKey, children) } : item;
   });
+}
+
+function filterTreeItems(items: TreeItem[], query: string): TreeItem[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return items;
+  const result: TreeItem[] = [];
+  for (const item of items) {
+    const matchedSelf = item.title.toLowerCase().includes(needle) || item.key.toLowerCase().includes(needle);
+    const filteredChildren = item.children ? filterTreeItems(item.children, needle) : [];
+    if (matchedSelf || filteredChildren.length > 0) {
+      result.push(filteredChildren.length > 0 ? { ...item, children: filteredChildren } : item);
+    }
+  }
+  return result;
 }
 
 /** Shown when no workspace folder is bound: what the panel is for, and the existing bind action. */
@@ -158,6 +180,8 @@ export function FileTreePanel({
   onOpenFile,
   onChooseWorkspace,
   refreshRevision,
+  changedFiles = [],
+  inlinePreview = false,
 }: {
   sessionId: string;
   /** 工作区根路径，仅用于判断是否已绑定；真正的访问都带 sessionId，由主进程校验。 */
@@ -167,6 +191,10 @@ export function FileTreePanel({
   onChooseWorkspace?: () => void;
   /** 外部工作区变更时通知；变化后会重新读取目录，以及已展开的子目录。 */
   refreshRevision?: number | string;
+  /** 当前会话已更改的文件（用于“已更改的文件”分组与内联 Diff 切换）。 */
+  changedFiles?: readonly FileTreeChangedItem[];
+  /** 开启图三双栏模式：点文件在左侧直接预览/看 Diff，右侧保留筛选目录树。 */
+  inlinePreview?: boolean;
 }) {
   const [treeData, setTreeData] = useState<TreeItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -174,12 +202,16 @@ export function FileTreePanel({
   const [truncated, setTruncated] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
   const [refreshSequence, setRefreshSequence] = useState(0);
+  const [filterText, setFilterText] = useState("");
+  const [changedOpen, setChangedOpen] = useState(true);
+  const [allOpen, setAllOpen] = useState(true);
+  const [selectedRelPath, setSelectedRelPath] = useState<string | null>(null);
+  const [selectedInitialDiff, setSelectedInitialDiff] = useState(false);
+  const [treeVisible, setTreeVisible] = useState(true);
   const { t } = useTranslation();
   const expandedRef = useRef<string[]>([]);
   const workspaceRef = useRef({ sessionId, workspaceRoot });
-  // 每一轮读取都有独立的身份：旧根目录或旧的懒加载结果，不能写进新的一轮。
   const requestScope = useMemo(() => ({ active: false, generation: 0 }), [sessionId, workspaceRoot, refreshRevision, refreshSequence]);
-  // 树根容器的引用：切换标签前用它释放焦点，避免 aria-hidden 区域仍持有 activeElement。
   const treeRootRef = useRef<HTMLDivElement>(null);
 
   const listDirectory = useCallback(async (relPath: string) => {
@@ -197,6 +229,8 @@ export function FileTreePanel({
     if (workspaceRef.current.sessionId !== sessionId || workspaceRef.current.workspaceRoot !== workspaceRoot) {
       expandedRef.current = [];
       setExpandedKeys([]);
+      setSelectedRelPath(null);
+      setFilterText("");
       workspaceRef.current = { sessionId, workspaceRoot };
     }
     setLoading(Boolean(workspaceRoot));
@@ -207,7 +241,6 @@ export function FileTreePanel({
 
     const expanded = new Set(expandedRef.current);
     let nextTruncated = false;
-    // 保留展开状态，但不复用已缓存的子节点；如果某个目录已经不存在，就不再请求它。
     const readExpanded = async (relPath: string): Promise<TreeItem[]> => {
       const result = await listDirectory(relPath);
       if (!isCurrent()) return [];
@@ -246,15 +279,40 @@ export function FileTreePanel({
     }
   }, [listDirectory, requestScope]);
 
+  const filteredTree = useMemo(() => filterTreeItems(treeData, filterText), [treeData, filterText]);
+  const filteredChanges = useMemo(() => {
+    const needle = filterText.trim().toLowerCase();
+    if (!needle) return changedFiles;
+    return changedFiles.filter(item => item.relPath.toLowerCase().includes(needle));
+  }, [changedFiles, filterText]);
+  const changeByPath = useMemo(() => new Map(changedFiles.map(item => [item.relPath, item])), [changedFiles]);
+
+  const activeChangedItem = selectedRelPath ? changeByPath.get(selectedRelPath) : undefined;
+  const repoLabel = workspaceRoot ? baseNameOf(workspaceRoot) : t("fileTree.title");
+
+  const handleSelectFile = (relPath: string, openDiff = false) => {
+    releaseFocusedDescendant(treeRootRef.current);
+    if (inlinePreview) {
+      setSelectedRelPath(relPath);
+      setSelectedInitialDiff(openDiff);
+      return;
+    }
+    onOpenFile(relPath);
+  };
+
   const stateMessage = !workspaceRoot ? t("fileTree.errNoWorkspace")
     : loading ? t("fileTree.loading")
     : error ? t(ERROR_KEYS[error])
-    : treeData.length === 0 ? t("fileTree.empty") : null;
+    : treeData.length === 0 ? t("fileTree.empty")
+    : filterText.trim() && filteredTree.length === 0 ? t("fileTree.noMatches") : null;
 
-  return (
+  const explorerColumn = (
     <div className="ff-file-tree" ref={treeRootRef} aria-busy={loading}>
       <div className="ff-file-tree__header">
-        <span>{t("fileTree.title")}</span>
+        <span className="ff-file-tree__repo" title={workspaceRoot ?? repoLabel}>
+          <Folder size={13} strokeWidth={1.8} aria-hidden="true" />
+          <span>{repoLabel}</span>
+        </span>
         <button
           type="button"
           className="ff-file-refresh"
@@ -263,38 +321,143 @@ export function FileTreePanel({
           disabled={!workspaceRoot || loading}
           onClick={() => setRefreshSequence((value) => value + 1)}
         >
-          <RefreshCw size={14} aria-hidden="true" />
-          {t("fileTree.refresh")}
+          <RefreshCw size={13} aria-hidden="true" />
         </button>
       </div>
-      {!workspaceRoot ? <FileTreeUnboundState onChooseWorkspace={onChooseWorkspace} /> : stateMessage ? <div className="ff-file-tree__state" role="status">{stateMessage}</div> : (
-        <Tree.DirectoryTree
-          treeData={treeData}
-          loadData={loadData}
-          expandedKeys={expandedKeys}
-          onExpand={(keys) => {
-            if (!requestScope.active) return;
-            const next = keys.map(String);
-            expandedRef.current = next;
-            setExpandedKeys(next);
-          }}
-          blockNode
-          showIcon
-          onSelect={(_keys, info) => {
-            const item = info.node as unknown as TreeItem;
-            if (item.isDir) return;
-            releaseFocusedDescendant(treeRootRef.current);
-            onOpenFile(item.key);
-          }}
-        />
+
+      {workspaceRoot && (
+        <div className="ff-file-tree__search-wrap">
+          <div className="ff-file-tree__search">
+            <Search size={13} className="ff-file-tree__search-icon" aria-hidden="true" />
+            <input
+              type="text"
+              value={filterText}
+              placeholder={t("fileTree.filterPlaceholder")}
+              aria-label={t("fileTree.filterPlaceholder")}
+              onChange={event => setFilterText(event.currentTarget.value)}
+            />
+            {filterText && (
+              <button type="button" className="ff-file-tree__search-clear" aria-label={t("common.close")} onClick={() => setFilterText("")}>
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!workspaceRoot ? <FileTreeUnboundState onChooseWorkspace={onChooseWorkspace} /> : (
+        <div className="ff-file-tree__scroll">
+          {changedFiles.length > 0 && (
+            <div className="ff-file-tree__group">
+              <button type="button" className="ff-file-tree__group-head" aria-expanded={changedOpen} onClick={() => setChangedOpen(v => !v)}>
+                {changedOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                <span>{t("fileTree.changedFiles")}</span>
+                <span className="ff-file-tree__group-count">{filteredChanges.length}</span>
+              </button>
+              {changedOpen && (
+                <ul className="ff-file-tree__changed-list">
+                  {filteredChanges.map(item => (
+                    <li key={item.relPath}>
+                      <button
+                        type="button"
+                        className={`ff-file-tree__changed-row${selectedRelPath === item.relPath ? " is-selected" : ""}`}
+                        title={item.relPath}
+                        onClick={() => handleSelectFile(item.relPath, true)}
+                      >
+                        {fileGlyph(baseNameOf(item.relPath))}
+                        <span className="ff-file-tree__changed-name">{baseNameOf(item.relPath)}</span>
+                        <span className="ff-file-tree__changed-stats">
+                          <span className="is-add">+{item.change.insertions}</span>
+                          <span className="is-del">−{item.change.deletions}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="ff-file-tree__group ff-file-tree__group--all">
+            {changedFiles.length > 0 && (
+              <button type="button" className="ff-file-tree__group-head" aria-expanded={allOpen} onClick={() => setAllOpen(v => !v)}>
+                {allOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                <span>{t("fileTree.allFiles")}</span>
+              </button>
+            )}
+            {allOpen && (stateMessage ? <div className="ff-file-tree__state" role="status">{stateMessage}</div> : (
+              <Tree.DirectoryTree
+                treeData={filteredTree}
+                loadData={loadData}
+                expandedKeys={expandedKeys}
+                selectedKeys={selectedRelPath ? [selectedRelPath] : undefined}
+                onExpand={(keys) => {
+                  if (!requestScope.active) return;
+                  const next = keys.map(String);
+                  expandedRef.current = next;
+                  setExpandedKeys(next);
+                }}
+                blockNode
+                showIcon
+                onSelect={(_keys, info) => {
+                  const item = info.node as unknown as TreeItem;
+                  if (item.isDir) return;
+                  handleSelectFile(item.key, false);
+                }}
+              />
+            ))}
+          </div>
+        </div>
       )}
       {truncated && <div className="ff-file-tree__truncated">{t("fileTree.truncated", { count: 1000 })}</div>}
     </div>
   );
+
+  if (!inlinePreview || !workspaceRoot || !selectedRelPath) {
+    return explorerColumn;
+  }
+
+  return (
+    <div className={`ff-file-workspace${treeVisible ? " has-tree" : ""}`} data-file-workspace>
+      <div className="ff-file-workspace__viewer">
+        <FilePreviewContent
+          key={`${selectedRelPath}:${selectedInitialDiff ? "diff" : "view"}`}
+          sessionId={sessionId}
+          workspaceRoot={workspaceRoot}
+          relPath={selectedRelPath}
+          refreshRevision={refreshRevision}
+          diffChange={activeChangedItem}
+          initialShowDiff={selectedInitialDiff && Boolean(activeChangedItem)}
+          extraActions={
+            <>
+              <button
+                type="button"
+                className="ff-file-refresh"
+                aria-label={t("fileTree.popOutTab")}
+                title={t("fileTree.popOutTab")}
+                onClick={() => onOpenFile(selectedRelPath)}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`ff-file-refresh${treeVisible ? " is-active" : ""}`}
+                aria-pressed={treeVisible}
+                aria-label={t("fileTree.toggleTree")}
+                title={t("fileTree.toggleTree")}
+                onClick={() => setTreeVisible(v => !v)}
+              >
+                <PanelRight size={14} aria-hidden="true" />
+              </button>
+            </>
+          }
+        />
+      </div>
+      {treeVisible && <aside className="ff-file-workspace__tree">{explorerColumn}</aside>}
+    </div>
+  );
 }
 
-// 共享的颜色初始化逻辑负责维护这个属性。监听它只会改变 token 的展示，
-// 不能触发新的文件读取，也不能修改主题本身。
 function subscribePreviewColors(changed: () => void): () => void {
   const observer = new MutationObserver(changed);
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-colors"] });
@@ -311,24 +474,29 @@ export function FilePreviewContent({
   scrollToLine,
   lineSeq,
   refreshRevision,
+  diffChange,
+  initialShowDiff = false,
+  extraActions,
 }: {
   sessionId: string;
   workspaceRoot?: string;
   relPath: string;
-  /** 从消息里的文件链接跳转过来时，要定位并居中滚动到的行；省略则不定位。 */
   scrollToLine?: number;
-  /** 定位序号：同一标签切换到不同行号时，靠它的变化触发重新滚动。 */
   lineSeq?: number;
-  /** 外部工作区变更时通知；不会重置用户选择的 Markdown 展示方式。 */
   refreshRevision?: number | string;
+  /** 若该文件在当前会话有改动，提供此项即可在顶栏一键「显示更改」。 */
+  diffChange?: { change: ToolFileChange; runId: string };
+  initialShowDiff?: boolean;
+  extraActions?: ReactNode;
 }) {
   const [state, setState] = useState<
     | { phase: "loading" }
     | { phase: "error"; code: WorkspaceFileErrorCode }
     | ({ phase: "ok" } & Extract<WorkspaceReadResult, { ok: true }>)
   >({ phase: "loading" });
-  // shiki 的高亮结果；null 表示尚未高亮或不支持，先按纯文本渲染
   const [tokens, setTokens] = useState<ThemedToken[][] | null>(null);
+  const [showDiff, setShowDiff] = useState(initialShowDiff);
+  const [copied, setCopied] = useState(false);
   const { t } = useTranslation();
   const customColorKey = useSyncExternalStore(subscribePreviewColors, previewColorSnapshot, () => "");
   const customPalette = useMemo(() => {
@@ -340,11 +508,9 @@ export function FilePreviewContent({
     background: customPalette["--ff-bg-page"], foreground: color,
   }) < 4.5 ? customPalette["--ff-text"] : color;
 
-  // Markdown 文件有两种查看方式：渲染预览和源码（非 Markdown 不需要切换）。
-  // 如果是带行号跳转过来的，直接进入源码视图，因为预览视图没有行号的概念。
   const isMarkdown = isMarkdownPath(relPath);
   const [mdView, setMdView] = useState<"preview" | "source">(scrollToLine === undefined ? "preview" : "source");
-  const selectMdView = (view: "preview" | "source") => () => setMdView(view);
+  const selectMdView = (view: "preview" | "source") => () => { setShowDiff(false); setMdView(view); };
   const scrollHostRef = useRef<HTMLDivElement>(null);
   const editorKey = workspaceEditorKey(sessionId, workspaceRoot, relPath);
   const editorState = useWorkspaceEditorState(editorKey);
@@ -352,9 +518,9 @@ export function FilePreviewContent({
   const [refreshSequence, setRefreshSequence] = useState(0);
 
   useEffect(() => {
-    // 只有切换文件时才恢复默认视图；刷新或重试失败时保留用户的选择。
     setMdView(scrollToLine === undefined ? "preview" : "source");
-  }, [sessionId, relPath]);
+    setShowDiff(initialShowDiff);
+  }, [sessionId, relPath, initialShowDiff]);
 
   useEffect(() => {
     let cancelled = false;
@@ -406,7 +572,6 @@ export function FilePreviewContent({
     return () => { cancelled = true; };
   }, [editorKey, relPath, highlightedText]);
 
-  // 行号定位：内容就绪后把目标行滚到视口中央；lineSeq 变化（同一标签切到别的行号）时重新滚动
   useEffect(() => {
     if (state.phase !== "ok" || scrollToLine === undefined) return;
     const host = scrollHostRef.current;
@@ -415,7 +580,6 @@ export function FilePreviewContent({
     row?.scrollIntoView({ block: "center", behavior: "auto" });
   }, [state.phase, scrollToLine, lineSeq, mdView]);
 
-  // 高亮结果和纯文本都统一成“每行一组 token”的结构，再渲染
   const text = state.phase === "ok" ? state.content : "";
   const totalLines = tokens ? tokens.length : text.split("\n").length;
   const lineTokens: ThemedToken[][] = tokens ?? text.split("\n").map((line) => [{ content: line, offset: 0 }]);
@@ -423,48 +587,88 @@ export function FilePreviewContent({
   const renderedContent = isMarkdown && totalLines > PREVIEW_MAX_LINES
     ? text.split("\n").slice(0, PREVIEW_MAX_LINES).join("\n")
     : text;
+  const crumb = splitBreadcrumb(relPath);
+
+  const copyFileContent = () => {
+    if (state.phase !== "ok") return;
+    void navigator.clipboard?.writeText(state.content).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    }).catch(() => {});
+  };
 
   return (
     <div className="ff-file-preview" ref={scrollHostRef} aria-busy={state.phase === "loading"}>
       <div className="ff-file-preview__header">
-        <span className="ff-file-preview__path" title={relPath}>{relPath}</span>
-        {state.phase === "ok" && <span className="ff-file-preview__size">{(state.size / 1024).toFixed(1)} KB</span>}
-        <button
-          type="button"
-          className="ff-file-refresh"
-          aria-label={t("fileTree.refreshPreview")}
-          title={t("fileTree.refreshPreview")}
-          disabled={state.phase === "loading" || editing}
-          onClick={() => setRefreshSequence((value) => value + 1)}
-        >
-          <RefreshCw size={14} aria-hidden="true" />
-        </button>
-        {isMarkdown && !editing && (
-          <span className="ff-file-preview__md-toggle" role="group" aria-label={t("rightInspector.toggle")}>
+        <span className="ff-file-preview__path" title={relPath}>
+          {crumb.prefix && <span className="ff-file-preview__prefix">{crumb.prefix}</span>}
+          <strong className="ff-file-preview__name">{crumb.name}</strong>
+        </span>
+        <div className="ff-file-preview__controls">
+          {diffChange && !editing && (
             <button
               type="button"
-              className={`ff-file-preview__md-btn ${mdView === "preview" ? "is-active" : ""}`}
-              onClick={selectMdView("preview")}
-              aria-label={t("fileTree.viewPreview")}
-              title={t("fileTree.viewPreview")}
+              className={`ff-file-preview__pill${showDiff ? " is-active" : ""}`}
+              aria-pressed={showDiff}
+              onClick={() => setShowDiff(v => !v)}
             >
-              <EyeIcon />
+              <FileDiff size={13} aria-hidden="true" />
+              <span>{showDiff ? t("fileTree.hideChanges") : t("fileTree.showChanges")}</span>
             </button>
+          )}
+          {isMarkdown && !editing && (
+            <span className="ff-file-preview__md-toggle" role="group" aria-label={t("rightInspector.toggle")}>
+              <button
+                type="button"
+                className={`ff-file-preview__md-btn ${!showDiff && mdView === "preview" ? "is-active" : ""}`}
+                onClick={selectMdView("preview")}
+                aria-label={t("fileTree.viewPreview")}
+                title={t("fileTree.viewPreview")}
+              >
+                <EyeIcon />
+              </button>
+              <button
+                type="button"
+                className={`ff-file-preview__md-btn ${!showDiff && mdView === "source" ? "is-active" : ""}`}
+                onClick={selectMdView("source")}
+                aria-label={t("fileTree.viewSource")}
+                title={t("fileTree.viewSource")}
+              >
+                <CodeIcon />
+              </button>
+            </span>
+          )}
+          {state.phase === "ok" && !editing && (
             <button
               type="button"
-              className={`ff-file-preview__md-btn ${mdView === "source" ? "is-active" : ""}`}
-              onClick={selectMdView("source")}
-              aria-label={t("fileTree.viewSource")}
-              title={t("fileTree.viewSource")}
+              className="ff-file-refresh"
+              aria-label={t("fileTree.copyContent")}
+              title={t("fileTree.copyContent")}
+              onClick={copyFileContent}
             >
-              <CodeIcon />
+              {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
             </button>
-          </span>
-        )}
+          )}
+          <button
+            type="button"
+            className="ff-file-refresh"
+            aria-label={t("fileTree.refreshPreview")}
+            title={t("fileTree.refreshPreview")}
+            disabled={state.phase === "loading" || editing}
+            onClick={() => setRefreshSequence((value) => value + 1)}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </button>
+          {extraActions}
+        </div>
       </div>
       <WorkspaceTextEditor editorKey={editorKey} sessionId={sessionId} relPath={relPath}
         snapshot={state.phase === "ok" ? state : undefined} errorText={code => t(ERROR_KEYS[code])} />
-      {editing ? null : state.phase !== "ok" ? (
+      {editing ? null : showDiff && diffChange ? (
+        <div className="ff-file-preview__diff">
+          <WorkspaceChangeDiff change={diffChange.change} runId={diffChange.runId} workspaceRoot={workspaceRoot} />
+        </div>
+      ) : state.phase !== "ok" ? (
         <div className="ff-file-preview__state" role="status">
           {state.phase === "loading" ? t("fileTree.previewLoading") : t(ERROR_KEYS[state.code])}
         </div>
@@ -486,7 +690,7 @@ export function FilePreviewContent({
           ))}
         </pre>
       )}
-      {!editing && state.phase === "ok" && totalLines > PREVIEW_MAX_LINES && (
+      {!editing && !showDiff && state.phase === "ok" && totalLines > PREVIEW_MAX_LINES && (
         <div className="ff-file-preview__truncated">
           {t("fileTree.previewLinesHint", { count: PREVIEW_MAX_LINES })}
         </div>
