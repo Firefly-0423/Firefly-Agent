@@ -62,7 +62,10 @@ export function registerChatTtsIpc(deps: ChatTtsIpcDeps): ChatTtsIpcRegistration
 
   deps.ipc.handle(IPC.CHAT_TTS_PLAY, (event: IpcMainInvokeEvent, req: unknown) => {
     const owner = ownerFor(event);
-    if (!owner || isPrivateSideSession((req as { sessionId?: unknown } | null)?.sessionId)) return FORBIDDEN;
+    if (!owner) return FORBIDDEN;
+    // Match the service's canonical session lookup before allowing any service side effect.
+    const requested = (req && typeof req === "object" ? req : {}) as { sessionId?: unknown };
+    if (typeof requested.sessionId === "string" && isPrivateSideSession(requested.sessionId.trim())) return FORBIDDEN;
     bind(owner);
     return deps.service.playMessage(owner.id, req);
   });

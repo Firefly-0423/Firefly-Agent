@@ -77,9 +77,12 @@ describe("registerChatTtsIpc", () => {
       const side = privateOwner.open(caller, "ordinary-tts-parent", "page-key");
       expect(await handlers.get(IPC.CHAT_TTS_PLAY)!(caller, { sessionId: side.sessionId, messageId: "known-side-answer", generation: 1 }))
         .toMatchObject({ ok: false, code: "tts_forbidden" });
+      // The service trims normal IDs before resolving a session. Its IPC guard must match that normalization.
+      expect(await handlers.get(IPC.CHAT_TTS_PLAY)!(caller, { sessionId: ` \t${side.sessionId}\r\n `, messageId: "known-side-answer", generation: 1 }))
+        .toMatchObject({ ok: false, code: "tts_forbidden" });
       expect(playMessage).not.toHaveBeenCalled();
       expect(chatOwner.listenerCount("render-process-gone")).toBe(0);
-      const ordinary = { sessionId: "ordinary-tts-parent", messageId: "ordinary-assistant", generation: 2 };
+      const ordinary = { sessionId: " \tordinary-tts-parent\r\n ", messageId: "ordinary-assistant", generation: 2 };
       expect(await handlers.get(IPC.CHAT_TTS_PLAY)!(caller, ordinary)).toEqual({ ok: true });
       expect(playMessage).toHaveBeenCalledExactlyOnceWith(chatOwner.id, ordinary);
       expect(chatOwner.listenerCount("render-process-gone")).toBe(1);
