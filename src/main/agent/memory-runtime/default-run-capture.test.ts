@@ -478,3 +478,34 @@ it("keeps a temporary session isolated from a persistent run capture", async () 
     await temporaryCapture.close!();
   }
 });
+
+it("keeps a genuine Main command mark in the guarded outer SQLite row, never in the next model request",async()=>{
+ const f=await fixture({sqlite:true});
+ try {
+   const {openCodeReceiptChannel}=await import("../loop/transcript-sink");
+   const {createHash,randomUUID}=await import("node:crypto");
+   const port=openCodeReceiptChannel(f.original,f.store,f.target);await f.response();
+   const args='{"verificationType":"test"}',call="real-test";
+   const assistant=await f.sink.appendAssistant({message:{role:"assistant",content:"",toolCalls:[{id:call,name:"run_verification",arguments:args}]},roundId:"r1"});
+   const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
+   const mark={v:1 as const,id:randomUUID(),kind:"test" as const,attempt:1,scope:hash("scope"),recipe:hash("recipe"),declaration:hash(args),
+     assistantSeq:port.assistantSeq(f.sink,assistant)!,writeGeneration:0,executed:true,exitCode:0,signalExit:false,timedOut:false,cancelled:false,spawnFailed:false};
+   expect(port.stage(f.sink,assistant,call,mark)).toBe(true);
+   await f.sink.appendToolResult({assistantEntryId:assistant,roundId:"r1",outcome:"success",message:{role:"tool",toolCallId:call,name:"run_verification",content:"clean output"},codeCommand:mark});
+   expect(port.take(f.sink,mark)?.current()).toBe(true);
+   const row=(await f.store.read("session-a")).entries.at(-1)!;expect(row.payload).toMatchObject({codeCommand:mark});
+   await f.response();for(const c of f.commands.filter((e:{kind:string})=>e.kind==="snapshot"))expect(JSON.stringify(c.body)).not.toContain(mark.id);
+   const again=await f.sink.appendAssistant({message:{role:"assistant",content:"",toolCalls:[{id:"again",name:"run_verification",arguments:args}]},roundId:"r2"});
+   const second={...mark,id:randomUUID(),attempt:2,assistantSeq:port.assistantSeq(f.sink,again)!};
+   expect(port.stage(f.sink,again,"again",second)).toBe(true);
+   const append=f.store.append.bind(f.store),tamper=vi.spyOn(f.store,"append").mockImplementationOnce((id,draft,guard)=>{
+     if(draft.kind!=="tool_result")throw Error("unexpected fixture dispatch");
+     return append(id,{...draft,payload:{...draft.payload,codeCommand:{...second,exitCode:2}}},guard);
+   });
+   await expect(f.sink.appendToolResult({assistantEntryId:again,roundId:"r2",outcome:"success",message:{role:"tool",toolCallId:"again",name:"run_verification",content:"original"},codeCommand:second})).rejects.toThrow("MEMORY_CONTEXT_RESPONSE_PROGRESS_STALE");
+   tamper.mockRestore();
+   expect((await f.store.read("session-a")).entries.some(row=>row.kind==="tool_result" && row.payload.toolCallId==="again")).toBe(false);
+   expect(port.take(f.sink,second)).toBeUndefined();
+   port.close();
+ } finally {f.owner?.close()}
+});

@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Firefly offline golden v1 manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "seeds",
+    "families"
+  ],
+  "properties": {
+    "version": {
+      "const": "golden.v1"
+    },
+    "seeds": {
+      "const": [
+        17,
+        53,
+        101
+      ]
+    },
+    "families": {
+      "type": "object",
+      "required": [
+        "evidence",
+        "permission",
+        "egress",
+        "code",
+        "context",
+        "cua"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "$ref": "#/definitions/family"
+        },
+        "permission": {
+          "$ref": "#/definitions/family"
+        },
+        "egress": {
+          "$ref": "#/definitions/family"
+        },
+        "code": {
+          "$ref": "#/definitions/family"
+        },
+        "context": {
+          "$ref": "#/definitions/family"
+        },
+        "cua": {
+          "$ref": "#/definitions/family"
+        }
+      }
+    }
+  },
+  "definitions": {
+    "family": {
+      "type": "object",
+      "minProperties": 6,
+      "maxProperties": 6,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{1,31}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]*( [A-Z][A-Z0-9_]*){1,15}$"
+      }
+    }
+  }
+}

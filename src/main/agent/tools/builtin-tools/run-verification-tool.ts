@@ -1,3 +1,4 @@
+import {codeProcessSubscription} from "../observed-verification-source";
 import {observeVerification} from "../project-repair-observer";
 import * as path from "path";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
@@ -116,6 +117,7 @@ async function executeVerification(input: Record<string, unknown>, context?: Too
   const invocation = `${executable} ${argv.join(" ")}`;
   logger.info(LogTag.BuiltinTools, "run_verification:", kind, `executable=${path.basename(executable)} args=${argv.length}`, directory ? "cwd=" + path.basename(directory) : "");
   const finishEvidence=observeVerification(context,input,kind,workingDirectory,[executable,argv,selected.trust,selected.source,selected.configPath??null]);
+  const onProcess=codeProcessSubscription(context,input,kind,workingDirectory,selected.cmd,selected.trust);
   const runner = new VerificationRunner();
   try {
     const outcome = await runner.runStep({
@@ -125,6 +127,7 @@ async function executeVerification(input: Record<string, unknown>, context?: Too
       args: selected.args, source: selected.source,
     }, {
       permissionLevel: level,
+      ...(onProcess?{onProcess}:{}),
       signal: context?.signal,
       ...(exactGovernedAutoAllow ? { onApprovalRequest: async () => true } : {}),
     });

@@ -42,6 +42,8 @@ export interface ActiveChatTargetRegistry {
   getActive(): ActiveChatTarget | null;
   /** Foreground-only authority: changing the active target permanently stops this capture. */
   captureActiveSignal(): AbortSignal | undefined;
+  /** Observes foreground changes (including entering/leaving the welcome view); never grants access. */
+  onForegroundChange(listener: (next: ActiveChatTarget | null) => void): () => void;
   /**
    * 订阅目标失效事件（WebContents 销毁、主框架导航、当前会话被删除）。
    * affected 是失效之前的目标快照，没有目标时为 null。
@@ -85,11 +87,13 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
   const deletionSubscribers = new Set<(sessionId: string) => void>();
   let snapshot: ActiveChatTarget | null = null;
   let foregroundEpoch: AbortController | undefined;
+  const foregroundListeners=new Set<(next:ActiveChatTarget|null)=>void>();
   function update(next: ActiveChatTarget | null): void {
     const previous = foregroundEpoch;
     snapshot = next;
     foregroundEpoch = next ? new AbortController() : undefined;
     previous?.abort();
+    for(const notify of [...foregroundListeners]){ try{notify(next?{...next}:null);}catch{/* An observer cannot block a change. */} }
   }
   // 当前挂着失效监听的 WebContents。同一页面里切换会话时不重复挂载。
   let attachedTo: WebContents | null = null;
@@ -162,6 +166,7 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
     },
 
     captureActiveSignal() { return foregroundEpoch?.signal; },
+    onForegroundChange(fn){foregroundListeners.add(fn);return ()=>{foregroundListeners.delete(fn);};},
 
     onInvalidated(listener) {
       invalidatedSubscribers.add(listener);
@@ -201,6 +206,7 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
       update(null);
       invalidatedSubscribers.clear();
       deletionSubscribers.clear();
+      foregroundListeners.clear();
     },
   };
 }

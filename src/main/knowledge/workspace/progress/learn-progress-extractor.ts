@@ -55,6 +55,7 @@ export interface ProgressExtractDeps {
   userMessage: string;
   assistantMessage: string;
   modelId?: string;
+  currentWorkspace?:()=>boolean;
   /** 本轮 pop_quiz 抽查的作答结果（已在本地判分），跳过的抽查不会传入。 */
   quizEvidence?: QuizAnswerResult[];
 }
@@ -121,6 +122,7 @@ function postRaw(request: { method: string; url: string; headers: Record<string,
  */
 export async function extractProgress(deps: ProgressExtractDeps): Promise<LearnProgressUpdate | null> {
   try {
+    if(deps.currentWorkspace&&!deps.currentWorkspace())return null;
     const messages: ChatMessage[] = [
       { role: "system", content: `${deps.systemPrompt}\n\n${EXTRACTOR_PROMPT}` },
       { role: "user", content: composeUserContent(deps) },
@@ -133,6 +135,7 @@ export async function extractProgress(deps: ProgressExtractDeps): Promise<LearnP
     );
 
     // adapter.buildRequest 已经把 body 序列化成字符串，这里直接发送。
+    if(deps.currentWorkspace&&!deps.currentWorkspace())return null;
     const reply = await postRaw(built);
     if (reply.status !== 200) {
       console.warn(`[LearnProgress] 模型调用失败 HTTP ${reply.status}: ${reply.data.slice(0, 200)}`);
@@ -140,6 +143,9 @@ export async function extractProgress(deps: ProgressExtractDeps): Promise<LearnP
     }
 
     const parsed = deps.adapter.parseResponse(JSON.parse(reply.data));
+    // Parsing an already transmitted response is local; its result is not usable
+    // for any further progress work if the original scope was revoked.
+    if(deps.currentWorkspace&&!deps.currentWorkspace())return null;
     if (!parsed.text?.trim()) {
       return null;
     }

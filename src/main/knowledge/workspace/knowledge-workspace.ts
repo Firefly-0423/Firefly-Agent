@@ -10,10 +10,11 @@ export function openKnowledgeWorkspace(mode: string | undefined, root: string | 
   return workspace.isReady() ? workspace : undefined;
 }
 
-export async function canUpdateLearningProgress(workspace: ObsidianWorkspaceService): Promise<boolean> {
+export async function canUpdateLearningProgress(workspace: ObsidianWorkspaceService,current?:()=>boolean): Promise<boolean> {
   try {
+    if(current&&!current())return false;
     await workspace.readFile({ path: "learn/progress.md" });
-    return true;
+    return !current||current();
   } catch {
     return false;
   }

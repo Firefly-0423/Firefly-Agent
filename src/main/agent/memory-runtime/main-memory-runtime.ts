@@ -42,6 +42,7 @@ export interface MainMemoryModelBinding {
   /** Revalidates the saved profile/configuration revision without mutating settings. */
   assertCurrent(): void;
 }
+type SearchSendFrame=import("../loop/search-observation").SearchSendFrame;
 export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof createMainContext>["assemble"]>[1], "sessionId" | "signal"> & {
   /** Synchronous Main capture fence, rechecked at the SDK's final wire-send boundary. */
   assertCurrent(): void;
@@ -49,6 +50,7 @@ export type MainMemoryCapturedContext = Omit<Parameters<ReturnType<typeof create
   contextNotice?: string;
   /** Do not retain diagnostic prompts or model replies with transient authorized retrieval. */
   transientRetrieval?:boolean;
+  searchFrame?: SearchSendFrame;
   /** Optional Main-only projection tied to the exact authorized historical transcript prefix. */
   summaryProjection?: { id: string; token: object; messages: ChatMessage[] };
   historyCoverage?: import("../../../shared/context-usage").MemoryUseReceipt["historyCoverage"];
@@ -63,7 +65,7 @@ export interface MainMemoryRunLifecycle {
 export interface MainMemoryCapture {
   getAcceptedCompactionGeneration?():number|undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics;
-  capture(request: Readonly<ChatRequest>, signal: AbortSignal): Promise<MainMemoryCapturedContext>;
+  capture(request: Readonly<ChatRequest>, signal: AbortSignal, logical?:object): Promise<MainMemoryCapturedContext>;
   /** Receives the opaque successful snapshot only inside trusted Main composition. */
   onResponse?(response: { snapshot: object; signal: AbortSignal }): void | Promise<void>;
   /** Must preserve the genuine sink binding and canonical mutation/commit proof. */
@@ -72,7 +74,7 @@ export interface MainMemoryCapture {
 }
 export interface MainMemoryTemporaryCapture extends Pick<MainMemoryCapture, "bindSink" | "close"> {
   /** Main-owned in-memory transcript view; never reconstructed from caller history. */
-  captureTemporary(request: Readonly<ChatRequest>, signal: AbortSignal): Promise<{ units: ContextUnit[]; assertCurrent(): void }>;
+  captureTemporary(request: Readonly<ChatRequest>, signal: AbortSignal,logical?:object): Promise<{ units: ContextUnit[]; searchFrame?:SearchSendFrame; assertCurrent(): void }>;
 }
 export interface MainMemoryRuntimeOptions {
   actorAuthority: MainActorAuthority;
@@ -90,6 +92,7 @@ export interface MainMemoryRuntimeOptions {
 }
 /** Trusted Main observer allocation. No IDs or callbacks are accepted from model/IPC call DTOs. */
 export interface MainMemoryRunOptions {
+  historyAffiliation?:(entry:import("../../conversation/transcript/conversation-transcript-types").TranscriptEntry)=>import("../../memory/history/history-origins").HistoryAffiliation|undefined;
   evidenceEpoch?:import("./desktop-evidence-epoch").DesktopEvidenceEpoch;
   prepareRunEvidence?:import("./run-evidence-source").PrepareRunEvidence;
   /** Resolved by Main, never accepted from IPC/model calls. */
@@ -181,7 +184,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     }
     const controller = new AbortController(), signal = AbortSignal.any([run.signal, controller.signal]);
     let stopped = false, runClose: Promise<void> | undefined, active: {
-      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string; transientRetrieval?:boolean;
+      request: ChatRequest; signal: AbortSignal; desktop?: ReturnType<typeof liveDesktopObservation>; artifacts?: ReturnType<typeof artifactObservationsForRun>; trustedPromptContext: ChatMessage[]; contextNotice?: string; transientRetrieval?:boolean; searchFrame?:SearchSendFrame;
       summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
       recallWire?:RecallWireSet;
       extra?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
@@ -210,6 +213,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const counter: TokenCounter = { capability, count: async (request, countOptions) => {
       assertCurrent(); const value = await supplied.counter.count(request, countOptions); assertCurrent(); return value;
     } };
+    const observationGates=new WeakMap<PreparedModelCall,()=>void>();
     function prepare(units: ContextUnit[], facts: ContextFact[], sOnly = false): PreparedRequest {
       assertCurrent(); const frame = active ?? responsePreparation;
       if (!frame) contextFail("MEMORY_CONTEXT_RUNTIME_INACTIVE");
@@ -248,6 +252,8 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
         ...(dynamicTail ? { dynamicTail } : {}),
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
+      const observationGate=!sOnly && frame.searchFrame?.release(request.messages);
+      if(observationGate)observationGates.set(call,observationGate);
       if ((call.request.maxOutputTokens ?? 0) > budget.reservedOutputTokens) contextFail("MEMORY_CONTEXT_OUTPUT_RESERVE_INVALID");
       const probe=probeInboundEvidence(included.flatMap(p=>p.atSend()?.content??[]));if(probe)probed.set(call,probe);
       frame.cache.set(cacheKey, call);
@@ -273,7 +279,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       });
       if (!allowed) contextFail("MEMORY_RUN_READ_DENIED");
     }
-    const contextOptions = { onInspectedRecall:async (selection:RecallSelection)=>{
+    const contextOptions = { historyAffiliation:runOptions.historyAffiliation, onInspectedRecall:async (selection:RecallSelection)=>{
       const frame=active;if(!frame)throw Error("MEMORY_CONTEXT_RUNTIME_INACTIVE");
       const guard=frame.validateCurrent??assertCurrent;
       const audience=()=>{guard();const actual=options.actorAuthority.requireActor(run.actorToken);return {accountKey:run.accountKey??actual.scopeKey,actorKey:actual.actorKey,sessionKey:run.identity.sessionId,projectKey:actual.project?.()??null};};
@@ -293,7 +299,8 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const probed=new WeakMap<PreparedModelCall,InboundProbeResult>();
     let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
     let explicitGoogleCacheAttempted = false;
-    function call(input: SdkStreamRunInput): Promise<ChatResponse> {
+    function call(input: SdkStreamRunInput & {validatePlanSend?:()=>void}): Promise<ChatResponse> {
+      const validatePlanSend=input.validatePlanSend;
       let desktop: ReturnType<typeof liveDesktopObservation>;
       let artifacts: ReturnType<typeof artifactObservationsForRun>;
       let stableCacheProof: ReturnType<typeof captureStableSystemCacheProof>;
@@ -328,7 +335,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       } catch (error) { return Promise.reject(error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error : new Error("MEMORY_CONTEXT_INPUT_INVALID")); }
       const callSignal = AbortSignal.any([signal, ...(inputSignal ? [inputSignal] : [])]);
       const result = tail.then(async () => {
-        assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+        assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
         responsePreparation = undefined; memoryUse = undefined;
         active = { request, signal: callSignal, desktop, artifacts, trustedPromptContext, cache: new Map(), calls: new Map() };
         const meterStarted = meter ? performance.now() : 0;
@@ -350,7 +357,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             }
           },
           onDiagnostic,
-          guardSend,
+          guardSend, ...(observationGates.has(prepared)?{beforeActualDelivery:observationGates.get(prepared),allowRetries:false}:{}),
         }).then(result=>{recallTaint=mergeInboundTaint(recallTaint,probed.get(prepared));return result;}).catch(error => {
           if (boundaryFailure !== undefined) { providerFailure = boundaryFailure; throw boundaryFailure; }
           // Explicit capability refusal is the only safe retry signal; do not expose provider text.
@@ -371,11 +378,11 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         try {
           if (temporary) {
             let captured: Awaited<ReturnType<MainMemoryTemporaryCapture["captureTemporary"]>>;
-            try { captured = await (capture as MainMemoryTemporaryCapture).captureTemporary(request, callSignal); }
+            try { captured = await (capture as MainMemoryTemporaryCapture).captureTemporary(request, callSignal,Object.freeze({})); }
             catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_FAILED", callSignal); }
             if (!captured || !Array.isArray(captured.units) || !captured.units.length || typeof captured.assertCurrent !== "function") contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
-            const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
-            validate(); active.validateCurrent = validate;
+            const validate = () => { assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); captured.assertCurrent(); desktop?.assertCurrent(); };
+            validate(); active.validateCurrent = validate;active.searchFrame=captured.searchFrame;
             await readExtra(validate);
             const units = maskContextSecrets(copyResponseJson(captured.units, true));
             const selected = await selectBudget({ counter, budget, units, requiredUnitIds: supplied.policy ? units.map(unit=>unit.id) : protectedToolUnitIds(units), prepare: units => prepare(units, []), prepareS: units => prepare(units, [], true), signal: callSignal });
@@ -384,24 +391,32 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             // Return a wrapper so the shared queue does not await the model operation.
             const sent = await options.actorAuthority.coordinate(() => {
               validate(); active!.calls.delete(selected.requestDigest);
-              return { result: sendPrepared(prepared) };
+              // Actual transport can be later than this ephemeral admission. Keep the same grant and
+              // batch fence until the prepared sender reaches its real first byte, without durable state.
+              const search=observationGates.has(prepared)?captured.searchFrame:undefined;
+              return { result: sendPrepared(prepared,search?async send=>{
+                const claimed=await options.actorAuthority.coordinate(()=>search.atFinal(()=>{
+                  validate();return {pending:send()};
+                }));
+                return claimed.pending;
+              }:undefined) };
             });
             const response = await sent.result; validate();
             meter?.record(response.usage, performance.now() - meterStarted);
             return response;
           }
           let sources: MainMemoryCapturedContext;
-          try { sources = await (capture as MainMemoryCapture).capture(request, callSignal); }
+          try { sources = await (capture as MainMemoryCapture).capture(request, callSignal,Object.freeze({})); }
           catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_FAILED", callSignal); }
-          assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+          assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           if (!sources || typeof sources.assertCurrent !== "function" || !Array.isArray(sources.sourceRefs) || !sources.transcriptTokens?.length && !sources.sourceRefs.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
           if (sources.contextNotice !== undefined && typeof sources.contextNotice !== "string") contextFail("MEMORY_CONTEXT_INPUT_INVALID");
           active.contextNotice = sources.contextNotice;
-          active.transientRetrieval = sources.transientRetrieval;
+          active.transientRetrieval = sources.transientRetrieval;active.searchFrame=sources.searchFrame;
           if (sources.summaryProjection) active.summaryProjection = frozen(copyResponseJson({
             id: sources.summaryProjection.id, messages: sources.summaryProjection.messages,
           }, true));
-          const validate = () => { assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
+          const validate = () => { assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED"); sources.assertCurrent(); desktop?.assertCurrent(); };
           validate(); active.validateCurrent = validate;
           await readExtra(validate);
           // History capabilities are genuine Main objects, but their selected sessions still need this run's scope.
@@ -413,7 +428,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               authorizeRead(dependency); for (const target of dependency.partition.sessions) authorizeRead(target);
             }
           }
-          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, transientRetrieval:_transientRetrieval, historyCoverage, ...evidence } = sources;
+          const { assertCurrent: _captureFence, contextNotice: _contextNotice, summaryProjection: _summaryProjection, transientRetrieval:_transientRetrieval, searchFrame:_searchFrame, historyCoverage, ...evidence } = sources;
           const assemble = () => context!.assemble(run.actorToken, { ...evidence,
             ...(sources.summaryProjection ? { summaryProjectionToken: sources.summaryProjection.token } : {}),
             sessionId: run.identity.sessionId, signal: callSignal });
@@ -466,22 +481,22 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           }
           const permit = await context!.validateForDispatch(run.actorToken, snapshot, callSignal);
           const sent = await context!.dispatch(run.actorToken, permit, approved => {
-            assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+            assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
             if (requestDigest(approved) !== snapshot.requestDigest || JSON.stringify(approved.body) !== prepared.serializedBody) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-            return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0));
+            return sendPrepared(prepared, (send, attempt) => context!.invokeClaimedRequest(run.actorToken, snapshot, send, callSignal, validate, attempt > 0,observationGates.has(prepared)?active?.searchFrame?.atFinal:undefined));
           }, callSignal);
           if (sent.status !== "sent") {
             if (isTaskModelBudgetError(providerFailure)) throw providerFailure;
             if (providerFailure instanceof ContextError && isOllamaContextLimitCode(providerFailure.code)) throw providerFailure;
-            if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(providerFailure.message)) contextFail(providerFailure.message);
+            if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED", "MEMORY_HISTORY_STALE"].includes(providerFailure.message)) contextFail(providerFailure.message);
             // Timeout identifies why the result is unknown; it never authorizes replay.
             if (providerFailure instanceof AgentRuntimeError && (providerFailure.code === "E_MODEL_REQUEST_TIMEOUT" || providerFailure.code === "E_MODEL_CONNECTION_LOST")) contextFail(providerFailure.code);
             contextFail("MEMORY_CONTEXT_SEND_UNKNOWN");
           }
-          assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+          assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           try { await track(() => Promise.resolve((capture as MainMemoryCapture).onResponse?.({ snapshot, signal: callSignal }))); }
           catch (error) { return safeFailure(error, "MEMORY_CONTEXT_RESPONSE_FAILED", callSignal); }
-          assertCurrent(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+          assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           responsePreparation = active;
           if (described) {
             const coverage = described.historyMatches < availableHistoryMatches ? "partial" : historyCoverage;

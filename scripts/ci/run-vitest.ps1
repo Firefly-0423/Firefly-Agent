@@ -9,6 +9,12 @@ $outputPrefix = "firefly-vitest-$PID-$([guid]::NewGuid().ToString('N'))"
 $diagnosticRoot = Join-Path $outputRoot 'firefly-vitest-diagnostics'
 New-Item -ItemType Directory -Force -Path $diagnosticRoot | Out-Null
 $env:FIREFLY_VITEST_DIAGNOSTICS = $diagnosticRoot
+# The fixture requires a fresh report root; keep it under the uploaded diagnostics.
+if (-not $env:FIREFLY_TEST_REPORT_ROOT) {
+    $reportRoot = Join-Path $diagnosticRoot "$outputPrefix.reports"
+    New-Item -ItemType Directory -Path $reportRoot | Out-Null
+    $env:FIREFLY_TEST_REPORT_ROOT = $reportRoot
+}
 $stdoutPath = Join-Path $diagnosticRoot "$outputPrefix.stdout.log"
 $stderrPath = Join-Path $diagnosticRoot "$outputPrefix.stderr.log"
 $preload = ([System.Uri](Join-Path $PSScriptRoot 'trace-vitest-workers.mjs')).AbsoluteUri

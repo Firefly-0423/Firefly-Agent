@@ -1,4 +1,5 @@
 import type { RunActivityRecord } from "../../../../../shared/chat-types";
+import {codeCheckKinds,decodeCodeStatus} from "../../../../../shared/code-turn-observation";
 import { t } from "../../../i18n";
 
 export type RunActivitySnapshot = { processing: boolean; reasoningMs: number; processingMs: number };
@@ -29,4 +30,16 @@ export function formatElapsed(milliseconds: number): string {
   const seconds = wholeSeconds % 60;
   if (minutes > 0) return t("runActivity.elapsedMinutes", { minutes, seconds });
   return t("runActivity.elapsedSeconds", { seconds });
+}
+
+/** Describes only the original turn; a command exit is not a project certificate. */
+export function observedCodeCaption(value:unknown):string|undefined {
+  const status=decodeCodeStatus(value);if(!status)return;
+  const parts=[t("codeObservation.ended"),t("codeObservation."+status.work)];
+  if(status.verification==="unavailable")parts.push(t("codeObservation.unavailable"));
+  else for(const kind of codeCheckKinds){
+    const check=status.verification[kind];if(!check && kind!=="typecheck" && kind!=="test")continue;
+    parts.push(t("codeObservation.command",{kind:t("codeObservation."+kind),result:t("codeObservation."+(check??"not_run"))}));
+  }
+  return parts.join(" · ");
 }

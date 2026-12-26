@@ -1,3 +1,4 @@
+import { createInteractiveExecutionExclusion } from "../../base/lifecycle/interactive-execution-exclusion";
 import { expect, it, vi } from "vitest";
 import { createDesktopControlTool, registeredDesktopControl } from "./desktop-control-tool";
 import { dispatchToolCall } from "../loop/tool-dispatcher";
@@ -14,7 +15,7 @@ vi.mock("electron", () => ({ app: undefined, nativeImage: { createFromBuffer: (e
   return { isEmpty: () => false, getSize: () => ({width:80,height:30}), toBitmap: () => pixels };
 } } }));
 
-function fixture(mode: "foreground" | "background" = "foreground", needsApproval = false, approvePrivateClick?: Parameters<typeof createDesktopControlOwner>[0]["approvePrivateClick"]) {
+function fixture(mode: "foreground" | "background" = "foreground", needsApproval = false, approvePrivateClick?: Parameters<typeof createDesktopControlOwner>[0]["approvePrivateClick"], tryAcquireExclusive?: () => {release():void}|null) {
   const grant = { mode, grantedAt: 1, expiresAt: 2 };
   const readonly = { mode: "readonly" as const, grantedAt: 0, expiresAt: 0 };
   let current: typeof grant | typeof readonly = needsApproval ? readonly : grant;
@@ -37,7 +38,7 @@ function fixture(mode: "foreground" | "background" = "foreground", needsApproval
     grantSignal: () => authorization.signal, isGrantCurrent: g => g === current,
     getForegroundDisplay: () => display, screenExecutor,
     pick, executor: () => ({ act, observe, close }), beginForeground: () => ({ acting, release }),
-    approvePrivateClick,
+    approvePrivateClick, tryAcquireExclusive: tryAcquireExclusive ?? createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
   });
   const access = { runId: "run", scope: "work:one", signal: new AbortController().signal, valid, receiveImage };
   return { owner, access, act, receiveImage, observe, release, close, authorization, pick, approve, screenExecutor, display };
@@ -411,6 +412,7 @@ it("requires a separate background confirmation and window for each March 7 task
   const close = async () => {};
   const receiveImage = vi.fn();
   const owner = createDesktopControlOwner({
+    tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
     getGrant: () => foreground, getSelectedMode: () => "foreground", authorize: approve,
     grantSignal: () => signal, isGrantCurrent: g => g === foreground || g === scoped,
     pick, executor: () => ({ observe: scopedCapture, act, close }),
@@ -545,4 +547,101 @@ it("does not conflate two same-named background buttons into a false stall", asy
   expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s1", elementRef: "second-1" })).not.toHaveProperty("stalled");
   expect(await f.owner.execute(f.access, { kind: "click", snapshotId: "s2", elementRef: "first-2" })).not.toHaveProperty("stalled");
   await f.owner.stopRun(f.access);
+});
+
+function executionSlot() {
+  let current: object | undefined;
+  const acquire = () => {
+    if (current) return null;
+    const lease = {};
+    current = lease;
+    return { release() { if (current === lease) current = undefined; } };
+  };
+  return { acquire };
+}
+
+it.each(["foreground", "background"] as const)("does not authorize, observe or act via %s desktop while a user terminal holds the shared slot", async mode => {
+  const slot = executionSlot();
+  const terminal = slot.acquire()!;
+  const f = fixture(mode, true, undefined, slot.acquire);
+  try {
+    expect(await f.owner.execute(f.access, { kind: "observe" })).toMatchObject({ state: "rejected" });
+    expect(f.approve).not.toHaveBeenCalled();
+    expect(f.pick).not.toHaveBeenCalled();
+    expect(f.screenExecutor).not.toHaveBeenCalled();
+    expect(f.observe).not.toHaveBeenCalled();
+    expect(f.act).not.toHaveBeenCalled();
+    expect(f.receiveImage).not.toHaveBeenCalled();
+  } finally {
+    await f.owner.stop().catch(() => {});
+    terminal.release();
+  }
+});
+
+it("keeps the shared slot through desktop authorization and returns it on cancellation without a native session", async () => {
+  const slot = executionSlot();
+  const f = fixture("foreground", true, undefined, slot.acquire);
+  let unblock!: () => void;
+  const pending = new Promise<void>(resolve => { unblock = resolve; });
+  f.approve.mockImplementationOnce(async () => {
+    await pending;
+    return { mode: "foreground", grantedAt: 1, expiresAt: 2 };
+  });
+  const run = f.owner.execute(f.access, { kind: "observe" });
+  try {
+    await vi.waitFor(() => expect(f.approve).toHaveBeenCalledOnce());
+    expect(slot.acquire()).toBeNull();
+    unblock();
+    expect(await run).toMatchObject({ state: "cancelled" });
+    const terminal = slot.acquire();
+    expect(terminal).not.toBeNull();
+    terminal?.release();
+    expect(f.screenExecutor).not.toHaveBeenCalled();
+  } finally {
+    unblock();
+    await run.catch(() => {});
+    await f.owner.stop().catch(() => {});
+  }
+});
+
+it("retains exclusivity after failed executor close and cannot release a later terminal via an old stop handle", async () => {
+  const slot = executionSlot();
+  const f = fixture("foreground", false, undefined, slot.acquire);
+  expect(await f.owner.execute(f.access, { kind: "observe" })).toMatchObject({ state: "observed" });
+  const old = f.owner.captureStopTarget();
+  expect(slot.acquire()).toBeNull();
+  f.close.mockRejectedValueOnce(new Error("unreaped"));
+  await expect(old.stop()).rejects.toThrow("unreaped");
+  expect(slot.acquire()).toBeNull();
+  await f.owner.stop();
+  const terminal = slot.acquire();
+  expect(terminal).not.toBeNull();
+  await old.stop();
+  expect(slot.acquire()).toBeNull();
+  terminal?.release();
+});
+
+it("keeps exclusivity after executor close while an outstanding desktop observation is unresolved", async () => {
+  const slot = executionSlot();
+  const f = fixture("foreground", false, undefined, slot.acquire);
+  let deliver!: (frame: {snapshotId: string; nodes: never[]; image: {png: Buffer; width: number; height: number}}) => void;
+  const pending = new Promise<Parameters<typeof deliver>[0]>(resolve => { deliver = resolve; });
+  f.observe.mockReset().mockImplementationOnce(() => pending);
+  const run = f.owner.execute(f.access, { kind: "observe" });
+  try {
+    await vi.waitFor(() => expect(f.observe).toHaveBeenCalledOnce());
+    await f.owner.stop();
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(slot.acquire()).toBeNull();
+    deliver({snapshotId:"late",nodes:[],image:{png:Buffer.alloc(3),width:80,height:30}});
+    await run;
+    const terminal = slot.acquire();
+    expect(terminal).not.toBeNull();
+    terminal?.release();
+    expect(f.receiveImage).not.toHaveBeenCalled();
+  } finally {
+    deliver({snapshotId:"late",nodes:[],image:{png:Buffer.alloc(3),width:80,height:30}});
+    await run.catch(() => {});
+    await f.owner.stop().catch(() => {});
+  }
 });

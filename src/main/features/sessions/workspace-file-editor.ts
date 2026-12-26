@@ -87,6 +87,8 @@ export interface WorkspaceEditDependencies {
   confirm(details: { workspaceRoot: string; relPath: string; size: number }): Promise<boolean>;
   /** Current ChatWindow main-frame and captured navigation lifetime. */
   isCurrent(): boolean;
+  /** Isolated authority can retire the captured cell while native approval is open. */
+  validateAfterConfirmation?(): "FORBIDDEN" | "WORKSPACE_CHANGED" | undefined;
 }
 
 export async function saveWorkspaceText(deps: WorkspaceEditDependencies, input: unknown): Promise<WorkspaceSaveResult> {
@@ -103,6 +105,7 @@ export async function saveWorkspaceText(deps: WorkspaceEditDependencies, input: 
     const before = inspectWorkspaceText(initialBinding.workspaceRoot, relPath);
     if (before.editVersion !== editVersion) return { ok: false, code: "CONFLICT" };
     if (!await deps.confirm({ workspaceRoot: before.rootReal, relPath, size: bytes.length })) return { ok: false, code: "CANCELLED" };
+    const denied=deps.validateAfterConfirmation?.(); if (denied) return {ok:false,code:denied};
     const coordinator = getWorkspaceExecutionCoordinator(before.rootReal);
     const operationId = `workspace-editor:${randomUUID()}`;
     // Cancellation removes a queued operation from the existing coordinator. It

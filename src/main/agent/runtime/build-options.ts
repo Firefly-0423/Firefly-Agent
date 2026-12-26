@@ -55,6 +55,8 @@ export type BuildOptionsDeps = {
   getCurrentSessionMode?: (sessionId:string)=>ConversationMode|undefined;
   getWorkspaceBinding?: (conversationId: string) => (BoundWorkspace & { displayName:string }) | undefined;
   getWorkspaceBindingEpoch?: (conversationId:string)=>object;
+  originalWorkspaceAuthority?: import("./run-local-retrieval").WorkspaceRunAuthority|null;
+  captureWorkspaceBindingForRun?: (conversationId:string,mode:ConversationMode)=>import("./run-local-retrieval").WorkspaceRunAuthority|null|undefined;
   buildChatSocialContext?: (input: { conversationId: string; query: string; }) => Promise<{ contextBlock: string; retrievedAtoms: SocialAtom[]; }>;
   captionImageForFallback?: (filePath: string) => Promise<{ ok: boolean; caption?: string; error?: string }>;
   chatRequestTimeoutMs: number;
@@ -265,6 +267,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
         ...(attachment.readScope ? { requiredEndLine: attachment.readScope.endLine, totalLines: attachment.readScope.totalLines, partialAccepted: attachment.readScope.partialAccepted } : {}) })) : undefined,
     };
   }
+  const original=deps.originalWorkspaceAuthority;
+  if(original!==undefined&&(!original||!original.directoryCurrent()))throw Error("WORKSPACE_AUTHORITY_REVOKED");
   const model = deps.loadModelSettings(input.modelProfileId);
   if (deps.codeWritePilot && !isCodePilotLocalModel(model)) throw Error("CODE_WRITE_PILOT_LOCAL_MODEL_REQUIRED");
   const style = deps.loadGeneralSettings();
@@ -289,7 +293,9 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const conversation = input.sessionId || "default";
   const bindingId = input.workspaceBindingSessionId === null ? undefined : (input.workspaceBindingSessionId ?? conversation);
   const observedWorkspaceEpoch=bindingId?deps.getWorkspaceBindingEpoch?.(bindingId):undefined;
-  const binding = bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined;
+  if(original!==undefined&&(!original||!original.directoryCurrent()))throw Error("WORKSPACE_AUTHORITY_REVOKED");
+  const workspaceAuthority=original!==undefined?original:bindingId ? deps.captureWorkspaceBindingForRun?.(bindingId,input.mode ?? (chatting ? "chat" : "work")) : undefined;
+  const binding = workspaceAuthority!==undefined ? workspaceAuthority?.binding : bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined;
   const workspace = binding?.workspaceRoot;
   const metadata = workspace ? readWorkspaceMeta(workspace) : undefined;
   if (workspace) logger.info(LogTag.Runtime, "workspace binding loaded:", "conversationId=" + conversation.slice(0, 8) + "...", "workspace=" + basename(workspace));
@@ -379,11 +385,19 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   injectedSkills = deps.buildAutoInjectedSkillContext(skills);
   injectedSoul = deps.buildAutoInjectedSoulContext?.(skills) ?? "";
   routes = skillRoutes(skills);
-  const knowledge = openKnowledgeWorkspace(mode, workspace);
+  const knowledgeCurrent=workspaceAuthority===undefined?undefined:()=>Boolean(workspaceAuthority?.directoryCurrent());
+  const knowledge=knowledgeCurrent&&!knowledgeCurrent()?undefined:openKnowledgeWorkspace(mode,workspace);
   const knowledgeIds = new Set(["obsidian_list_files", "obsidian_search", "obsidian_read_file", "obsidian_read_section", "obsidian_edit", "obsidian_open_note"]);
   const localRetrieval = input.sessionId && deps.getCurrentSessionMode ? createRunLocalRetrieval({
     mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation), workspace:binding,
     liveWorkspace:()=>bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined,
+    ...(workspaceAuthority?{workspaceAuthority}:{}),
+    // Initial W1 support: precisely the original trusted Main Work/Code admission,
+    // no explicit selections or other entry/continuation sources.
+    ...(original && (mode==="work"||mode==="code") && execution==="work" && bindingId===conversation &&
+      contextSourceKind==="user" && !input.resumeFromRunId && !input.takeoverFromRunId &&
+      !input.transcriptRewind && !grant && !input.attachments?.length && !input.imageAttachments?.length && !input.workDocuments?.length
+      ?{ordinaryWorkspace:true}:{}),
     ...(bindingId&&observedWorkspaceEpoch?{workspaceCurrent:()=>deps.getWorkspaceBindingEpoch?.(bindingId)===observedWorkspaceEpoch}:{}),
     documents:()=>grant ? readMainAttachmentGrant(grant).attachments : [],
     materialize:deps.materializeAttachmentDocument,
@@ -394,7 +408,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const searches = searchFiltered.filter((definition) => definition.id === "web_search" || definition.id.startsWith("minimax-web-search-")).map((definition) => definition.id);
   logger.info(LogTag.Runtime, `搜索后端=${backend} 暴露搜索工具=[${searches.join(", ") || "无"}]`);
   const persona = deps.buildModePrompt?.(mode) ?? deps.buildSoulSystemBasePrompt(mode);
-  const soulBase = knowledge && await canUpdateLearningProgress(knowledge) ? [persona, loadPromptFile("knowledge_workflow.md")].filter(Boolean).join("\n\n") : persona;
+  const soulBase = knowledge && await canUpdateLearningProgress(knowledge,knowledgeCurrent) && (!knowledgeCurrent||knowledgeCurrent()) ? [persona, loadPromptFile("knowledge_workflow.md")].filter(Boolean).join("\n\n") : persona;
   const toolBase = mode === "chat" ? (tools.length > 0 ? deps.buildToolSystemPrompt(mode, tools) : "") : deps.buildToolSystemPrompt(mode, tools);
   catalog = frameSkillText("catalog",catalog);
   injectedSkills = frameSkillText("body",injectedSkills);
@@ -490,7 +504,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       ...(deps.collectTurnPluginContext && usesAgentLoop ? {
         collectTurnPluginContext: ({ signal }) => deps.collectTurnPluginContext!({ source: contextSourceKind, mode, sessionId: conversation, signal }),
       } : {}),
-      ...(routes.length > 0 ? { availableSkills: routes } : {}), resolvedWorkspaceRoot: workspace,
+      ...(routes.length > 0 ? { availableSkills: routes } : {}), resolvedWorkspaceRoot: workspace, workspaceAuthority,
     },
     latestUserText: query,
     ...(binding ? { boundRunWorkspace: { workspaceRoot: binding.workspaceRoot, boundAt: binding.boundAt } } : {}),

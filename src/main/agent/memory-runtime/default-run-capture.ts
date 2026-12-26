@@ -13,7 +13,7 @@ import type { createMainFactSelector } from "../../memory/recall/main-fact-selec
 import type { createMainSourceRegistry } from "../../memory/sources/source-registry";
 import type { ConversationTranscriptStore, TranscriptAppendGuard } from "../../conversation/transcript/conversation-transcript-store";
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
-import { requireTranscriptSinkBinding, wrapTranscriptSink, type GuardedTranscriptSinkMethod, type TranscriptSink, type TranscriptSinkGuardInput } from "../loop/transcript-sink";
+import { canonicalToolResultPayload, requireTranscriptSinkBinding, wrapTranscriptSink, type GuardedTranscriptSinkMethod, type TranscriptSink, type TranscriptSinkGuardInput } from "../loop/transcript-sink";
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
 import { contextFail, type FactDependency } from "../../model/context/context-contracts";
 import { createConversationTranscriptAdapter } from "./conversation-transcript-adapter";
@@ -123,8 +123,9 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
     } else {
       if (!current.assistantEntryId || data.assistantEntryId !== current.assistantEntryId || data.message.role !== "tool"
         || !data.message.toolCallId || !current.pendingTools.has(data.message.toolCallId)) contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
-      expected = { assistantEntryId: data.assistantEntryId, toolCallId: data.message.toolCallId, outcome: data.outcome, message: data.message,
-        ...(data.fullRef ? { fullRef: data.fullRef } : {}), ...(data.fileRead ? { fileRead: data.fileRead } : {}) };
+      // The real sink already removed unsealed data before copying; preserve the private frozen value in the original equality check.
+      const sealed=(input as Parameters<TranscriptSink["appendToolResult"]>[0]).codeCommand;
+      expected = canonicalToolResultPayload(data,data.message.toolCallId,sealed);
     }
     const expectedPayload = canonicalJson(expected);
     const prove = () => {
@@ -187,11 +188,11 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       tail = result.then(() => undefined, () => undefined);
       return lifecycle.track(() => result);
     },
-    async capture(_request, signal) {
+    async capture(_request, signal, logical) {
       await tail; check(signal);
       if (round?.pendingTools.size) contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
       round = undefined;
-      const current = captured ? await transcript.captureRunRound(runId) : await transcript.captureRun(runId);
+      const current = captured ? await transcript.captureRunRound(runId,logical) : await transcript.captureRun(runId,logical);
       captured = true; check(signal);
       if (current.store !== store || !current.transcriptTokens.length || current.userTurnId === assistantTurnId) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
       let currentUserSourceRef: BoundSourceRef | undefined, factRefs: FactDependency[] | undefined;
@@ -336,7 +337,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       if(acceptedNewSummary && (projection || summaryIds.length))acceptedCompactionGeneration++;
       round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
-        ...(current.transientRetrieval ? {transientRetrieval:true} : {}),
+        ...(current.transientRetrieval ? {transientRetrieval:true,searchFrame:current.searchFrame} : {}),
         ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
         ...(projection ? { summaryProjection: projection } : {}),
         currentTranscript: { token: current.transcriptTokens.at(-1)!, user: { turnId: current.userTurnId, revision: current.userRevision } },

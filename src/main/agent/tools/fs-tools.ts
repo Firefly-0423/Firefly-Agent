@@ -133,7 +133,12 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
     content: rows.map((row, index) => String(start + index).padStart(5, " ") + " | " + row).join("\n"),
     truncated: rows.some((row, index) => row !== selected.rows[index]), ...(extracted ? { extractedText: true } : {}), ...(confirmed && requested > maximum ? { scopeLimited: true } : {}) };
   logger.info(LogTag.FsTools, "read_file 完成: lines=" + start + ".." + end + "/" + selected.count);
-  return JSON.stringify(response);
+  const output=JSON.stringify(response);
+  // History affiliation only. The ordinary read's original authorization and
+  // complete body are already checked above; no new capability is issued.
+  if(!confirmed&&!extracted&&!concise&&start===1&&end===selected.count&&!response.truncated)
+    try{context?.localRetrieval?.recordHistoricalFileRead?.(canonical,output);}catch{/* metadata cannot change the original read */}
+  return output;
 }
 toolRegistry.register({
   id: "read_file",   name: "读取文件",

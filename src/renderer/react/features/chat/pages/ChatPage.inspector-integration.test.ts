@@ -307,3 +307,70 @@ it("closes the browser from the header switch through its own cleanup", async ()
   expect(revoked).toBe(revokedBefore + 1);
   expect(host.querySelector('[data-inspector-pane="browser"]')).toBeNull();
 });
+
+async function openInspectorTool(id: "sidechat" | "terminal") {
+  const browser = host.querySelector<HTMLElement>('[data-inspector-tab="browser"] [role="tab"]');
+  if (browser) await click(browser);
+  else await click(button("打开浏览器"));
+  const card = host.querySelector<HTMLButtonElement>(`[data-browser-tool="${id}"]`);
+  expect(card, id).not.toBeNull();
+  await click(card!);
+}
+
+it("keeps user terminal and side-chat pane instances over hide/tab changes, but retires both across mode switch and return", async () => {
+  await openInspectorTool("sidechat");
+  const side = host.querySelector<HTMLElement>("[data-side-chat]");
+  expect(side).not.toBeNull();
+  await openInspectorTool("terminal");
+  const terminal = host.querySelector<HTMLElement>("[data-terminal-workspace]");
+  expect(terminal).not.toBeNull();
+  expect(host.querySelector("[data-side-chat]")).toBe(side);
+  await click(button("展开/收起右侧面板"));
+  expect(inspector()?.hidden).toBe(true);
+  await click(button("展开/收起右侧面板"));
+  expect(host.querySelector("[data-side-chat]")).toBe(side);
+  expect(host.querySelector("[data-terminal-workspace]")).toBe(terminal);
+
+  await click(host.querySelector<HTMLElement>('.ff-mode-switch [data-mode="work"]')!);
+  expect(host.querySelector("[data-side-chat]")).toBeNull();
+  expect(host.querySelector("[data-terminal-workspace]")).toBeNull();
+  await click(host.querySelector<HTMLElement>('.ff-mode-switch [data-mode="chat"]')!);
+  expect(host.querySelector("[data-side-chat]")).toBeNull();
+  expect(host.querySelector("[data-terminal-workspace]")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not reuse a side-chat or terminal pane when selecting another chat and then returning", async () => {
+  await act(async () => root.unmount());
+  const first = { id: "inspector-fixture", mode: "chat", title: "Inspector integration", identityId: null,
+    createdAt: 1, updatedAt: 2, messageCount: 0, messages: [] };
+  const second = {...first,id:"inspector-second",title:"Second inspector scope",updatedAt:1};
+  const original=window.chatStore as ChatStoreApi;
+  window.chatStore = {
+    ...original,
+    list: async options => !options?.mode || options.mode === "chat" ? [first,second] : [],
+    get: async id => id===first.id?first:id===second.id?second:null,
+  } as unknown as ChatStoreApi;
+  root=createRoot(host);
+  await act(async () => root.render(React.createElement(FeedbackProvider, null, React.createElement(ChatPage))));
+  await measuredUpdate();
+  expect(host.querySelector("header h1")?.textContent).toBe(first.title);
+  await openInspectorTool("sidechat"); await openInspectorTool("terminal");
+  expect(host.querySelector("[data-side-chat]")).not.toBeNull();
+  expect(host.querySelector("[data-terminal-workspace]")).not.toBeNull();
+
+  const secondRow=host.querySelector<HTMLElement>('[data-session-id="inspector-second"]');
+  expect(secondRow).not.toBeNull();
+  await click(secondRow!);
+  expect(host.querySelector("header h1")?.textContent).toBe(second.title);
+  expect(host.querySelector("[data-side-chat]")).toBeNull();
+  expect(host.querySelector("[data-terminal-workspace]")).toBeNull();
+
+  const firstRow=host.querySelector<HTMLElement>('[data-session-id="inspector-fixture"]');
+  expect(firstRow).not.toBeNull();
+  await click(firstRow!);
+  expect(host.querySelector("header h1")?.textContent).toBe(first.title);
+  expect(host.querySelector("[data-side-chat]")).toBeNull();
+  expect(host.querySelector("[data-terminal-workspace]")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});

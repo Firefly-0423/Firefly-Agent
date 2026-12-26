@@ -1,5 +1,7 @@
 import type { ChatMessage } from "./chat-types";
 
+export const WORK_CODE_TURN_EDIT_NO_PROOF = "WORK_CODE_TURN_EDIT_NO_PROOF";
+
 export interface WorkCodeTurnMessage {
   id: string;
   role: "user" | "assistant" | "model" | "system";

@@ -1,7 +1,7 @@
-import { observeRetrieval } from "./observe-retrieval";
+import { observeRetrieval, bindHistoricalReadProof, carryHistoricalReadProof, historicalReadOutputDigest } from "./observe-retrieval";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import type { ToolCall } from "../../model/providers/types";
-import type { ToolDefinition } from "../../tooling/registry/tool-registry";
+import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
 import type { ToolCallResult, ToolExecutionOutcome } from "../../tooling/registry/tool-call-types";
 import type { ToolObservation, ToolPermissionDecision, AgentLoopEvent, AgentState } from "./types";
@@ -266,7 +266,22 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const denied = (): ToolCallResult => ({ toolId: definition.id, args: parsed, status: "failed",
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
   const localOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
-  const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal):undefined;
+  // W1 only: a real ordinary desktop safe/read builtin with an allow verdict,
+  // not a special per-call approval or a borrowed workspace permit. Its
+  // current risk policy is the frozen policyForTool allow intersection. Do
+  // not repeat fileTargets/approval consumption to disclose a prior read.
+  const registered=toolRegistry.getById(definition.id),execute=definition.execute,callContext=ctx.toolContext;
+  const ordinaryPermission=localOwner&&(definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
+    definition.risk==="safe"&&!definition.risks?.length&&definition.effectKind==="read"&&
+    (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
+    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&!callContext.workReadScopes?.length&&
+    parsed.paths===undefined&&!!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow
+    ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk==="safe"&&
+      !registered.risks?.length&&registered.effectKind==="read"&&
+      policyForTool(getCurrentLevel(),toolPolicyTarget(registered))==="allow"&&
+      policyForTool(callContext.fileAccessLevel??getCurrentLevel(),toolPolicyTarget(registered))==="allow"
+    :undefined;
+  const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal,ordinaryPermission):undefined;
   const logicalInvocationId=`${ctx.toolContext?.runId ?? "unknown"}:${call.id}`;
   let retrievalCurrent=retrieval?.current;
   const invoke = async (permit?: LeafPermit): Promise<ToolExecutionOutcome> => {
@@ -341,6 +356,15 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     message: projected.preview, output: executed.output, truncated: projected.truncated, preview: projected.preview, rawResult: executed,
     ...(outcome==="success"&&retrievalCurrent?{retrievalCurrent}:{}),
   };
+  // History metadata from the actual producer, never a cached replay or
+  // a replacement tool definition. The strict result gate already ran above.
+  if(outcome==="success"&&definition.id==="read_file"&&registered&&registered.execute===execute&&registered.risk==="fs-read"&&registered.effectKind==="read"&&
+    callContext?.conversationId&&callContext.runId&&(callContext.mode==="work"||callContext.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&
+    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&!callContext.workReadScopes?.length&&!!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow&&!executed.deduplicated&&!projected.truncated){
+    const historical=retrieval?.historicalRead();
+    if(historical&&historical.current===retrievalCurrent&&parsed.path===historical.file&&historicalReadOutputDigest(executed.output)===historical.outputSha)
+      bindHistoricalReadProof(observed,historical,{sessionId:callContext.conversationId,runId:callContext.runId,callId:call.id,args:call.arguments});
+  }
   const durable = ctx.deferOutputPersistence ? observed : await persistToolDispatchResult(call, observed, ctx);
   if (!ctx.deferOutputPersistence) ctx.onEvent?.({ type: "tool_end", toolCallId: call.id,
     outcome: executed.status === "succeeded" ? "success" : "failure", preview: projected.preview.slice(0, 200), changes: extractFileChangesFromOutput(executed.output) });
@@ -369,8 +393,9 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
     runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
     truncatedForModel: projected.truncated, ...(ctx.toolContext?.localRetrieval&&isLocalRetrievalId(call.name)?{requiresSourceLease:true}:{}), ...(artifactPaging ? {} : { artifactPaging:false }) });
   const ref = !result.retrievalCurrent && artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
-  return { ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
+  const persisted={ ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };
+  carryHistoricalReadProof(result,persisted);return persisted;
 }
 async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext, beginAction: BeginBuiltinAction): Promise<ToolDispatchResult> {
   if (call.name === "update_todo") return executeUpdateTodo(call, ctx.state, ctx.onEvent, beginAction);

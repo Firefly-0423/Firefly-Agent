@@ -65,3 +65,7 @@
 - P2-1 双 Code 任务试点：[施工计划](../../../docs/superpowers/plans/p2-1-code-write-pilot.md)。
 
 - P2-1 三月七独立桌面上下文：[施工计划](../../../docs/superpowers/plans/p2-1-desktop-operator-window.md)。
+- P3-1 A： [exact attachment version pair](../../../docs/superpowers/plans/2026-12-24-p31-exact-attachment-version-pair.md)。
+
+- 检查器终端与侧聊 V1：[共享施工计划](../../../docs/superpowers/plans/2026-12-26-inspector-backends-v1.md) · [施工进度](../../../docs/superpowers/plans/2026-12-26-inspector-backends-v1-progress.md)。
+- 检查器 A/B：[终端独立施工](../../../docs/superpowers/plans/ui-user-terminal.md)、[侧聊独立施工](../../../docs/superpowers/plans/2026-12-26-side-chat-v1.md)。

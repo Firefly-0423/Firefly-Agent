@@ -1,3 +1,4 @@
+import {activateObservedCodeRuntime} from "../loop/observed-code-runtime";
 import type { BaseEvent } from "@ag-ui/core";
 import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
 import { loadModelSettings } from "../../model/config/model-settings";
@@ -16,7 +17,7 @@ import { runInTaskModelBudget } from "../../model/context/task-model-budget";
 import { ContextError } from "../../model/context/context-contracts";
 import { publicRunFailure } from "../../../shared/run-failure";
 import { openTaskModelBudget } from "./task-model-budget-owner";
-import { getRunReviewTracker } from "../review/run-review-tracker";
+import { reviewTargetVersion, getRunReviewTracker } from "../review/run-review-tracker";
 import type { ReviewRunStatus } from "../../../shared/review-types";
 import { sendAgentLoopEventAsAgui } from "./adapter/event-mapper";
 import { completePlanRun } from "./adapter/plan-lifecycle";
@@ -170,6 +171,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     requestUserClarification: !march7 && !strict && options.requestUserClarification ? (card) => options.requestUserClarification!(card as never, runtime.signal) : undefined,
     includeInteractiveTools: march7 || strict || pilot ? false : options.interactiveTools,
     planState: plan,
+    approvedPlan:preparation.approvedPlan,
     toolContext: context,
     ...(!march7 ? { toolOutputStore: outputStore, executionLedger: options.executionLedger } : {}),
     checkPermission: permission,
@@ -203,6 +205,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       if (preparation.queuedApprovedPlan) {
         const admitted = await admitQueuedPlanAtDispatch(options, preparation, runtime.signal);
         plan = invocation.planState = admitted.planState;
+        invocation.approvedPlan=admitted.approvedPlan;
         invocation.messages = admitted.runMessages;
         invocation.tools = admitted.tools;
         if (plan !== "EXECUTING" && invocation.delegationRouting) {
@@ -222,8 +225,11 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       const budget = openTaskModelBudget(journal, run, thread, options.settings.contextWindowTokens);
       const releaseReviewBudget = !march7 && options.conversationMode === "code" && !pilot && !options.controlledResponses
         ? options.publishLocalCodeReviewBudget?.(budget) : undefined;
+      const observations=options.conversationMode==="code" && !pilot && !strict && !march7 && !options.resumeFromRunId
+        && !options.controlledResponses && !options.usagePluginId && !options.channelToolsOnly
+        ?activateObservedCodeRuntime(invocation,signal,()=>!!writer && !runtime.signal.aborted):undefined;
       try { return await runInTaskModelBudget(budget, runLoop); }
-      finally { releaseReviewBudget?.(); }
+      finally { observations?.end();releaseReviewBudget?.(); }
     } finally {
       // Releasing a lease before the existing owner drain would let later tasks
       // enter while this one's retained work/desktop operation may still be active.
@@ -286,13 +292,18 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   try {
     const review = getRunReviewTracker(app.getPath("userData"));
     const reviewStatus: ReviewRunStatus = status;
-    review.finalizeReview(run, session.createdAt, reviewStatus);
+    review.finalizeReview(run, session.createdAt, reviewStatus,options.workspaceAuthority===undefined?undefined:file=>{
+      const authority=options.workspaceAuthority;
+      if(!authority?.directoryCurrent())return false;
+      try{reviewTargetVersion(authority.binding.workspaceRoot,file,false);return true;}catch{return false;}
+    });
   } catch (failure) { console.error("[AgentLoopAdapter] finalizeReview failed:", failure); }
   // This run must not complete a different plan approval that arrived while it was queued.
   const completedPlan = march7 || (pilot && !enteredLoop)
+    || (invocation.approvedPlan && getApprovedPlan(thread) !== invocation.approvedPlan)
     || (preparation.queuedApprovedPlan && getApprovedPlan(thread) !== preparation.queuedApprovedPlan) ? undefined : plan;
   if (!march7)
-    completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: completedPlan, signal, send: sendBaseEvent });
+    completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: completedPlan, authority:options.workspaceAuthority, signal, send: sendBaseEvent });
   const toolResults: ToolCallResult[] = [];
   logger.info(LogTag.Runtime, `harness run complete, rounds=${completed.rounds} terminated=${completed.terminated} terminal=${terminal.status}`);
   const canPublishDesktopResult = () => !runtime.signal.aborted || (reportDesktopFailure && desktopTargetCurrent());

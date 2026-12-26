@@ -23,6 +23,8 @@ import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-po
 import { recordLlmSpan } from "../../base/telemetry";
 
 export interface ChatLoopOptions {
+  /** Private side conversations never retain vendor tool or hidden reasoning metadata. */
+  strictTextOnly?: true;
   runId?: string;
   targetCompactWindowTokens?: number;
   lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks;
@@ -357,8 +359,11 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       ...(firstContentAt !== undefined ? { ttftMs: firstContentAt - attemptBegan, generationMs: ended - firstContentAt } : {}), outputTokens: response.usage?.output });
     recordRequest(options.settings.model);
     if (response.usage) account(response.usage.input, response.usage.output, 1, response.usage.cachedInput, response.usage.cacheCreation);
+    if (options.strictTextOnly && (response.toolCalls.length || response.assistantMessage.toolCalls?.length || response.finishReason === "tool_calls"))
+      throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "SIDE_CHAT_TEXT_ONLY");
     const reply = stripLeakedChatTimeContext(stripToolProtocol(response.text)) || "刚才没有生成正常回复，请再试一次。";
-    const canonical: ChatMessage = { ...response.assistantMessage, role: "assistant", content: reply };
+    const canonical: ChatMessage = options.strictTextOnly ? { role: "assistant", content: reply }
+      : { ...response.assistantMessage, role: "assistant", content: reply };
     await options.transcriptSink?.appendAssistant({ message: canonical });
     publishUsage("terminal", reply, response.usage);
     if (completed.needsReveal) { beginText(); await emitFallbackText(options.onEvent, textId, reply, options.fallbackRevealIntervalMs ?? 20, options.signal); }

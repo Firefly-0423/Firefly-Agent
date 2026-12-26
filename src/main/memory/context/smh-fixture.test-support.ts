@@ -13,7 +13,7 @@ import {createMainHistory} from "../history/main-history";
 import {createMainContext} from "./main-context";
 
 /** Offline fixture only: caller supplies an explicit synthetic root and owns cleanup. No bootstrap caller. */
-export function createSmhFixture(root:string,input:{includeFactSupportMetadata?:boolean;clock?:()=>number;key?:Uint8Array;fault?:(stage:"after-record"|"before-receipt")=>void}={}) {
+export function createSmhFixture(root:string,input:{includeFactSupportMetadata?:boolean;sessionIds?:readonly [string,string];clock?:()=>number;key?:Uint8Array;fault?:(stage:"after-record"|"before-receipt")=>void}={}) {
  if(!path.isAbsolute(root))throw new Error("SMH_SYNTHETIC_ROOT_REQUIRED");
  fs.mkdirSync(root,{recursive:true});
  const key=Buffer.from(input.key??randomBytes(32)),clock=input.clock??(()=>1700000000000),databasePath=path.join(root,"memory.sqlite");
@@ -21,15 +21,16 @@ export function createSmhFixture(root:string,input:{includeFactSupportMetadata?:
  const commands:unknown[]=[];
  const command=(run:(c:unknown)=>unknown)=>(c:unknown)=>{commands.push(structuredClone(c));return Promise.resolve().then(()=>run(c))};
  const transport={sourceCommand:command(c=>repo.sourceCommand(c)),policyCommand:command(c=>repo.policyCommand(c)),recallCommand:command(c=>repo.recallCommand(c)),historyCommand:command(c=>repo.historyCommand(c)),contextCommand:command(c=>repo.contextCommand(c))};
- const actorAuthority=createMainActorAuthority({resolveActor:(scope,id)=>scope==="scope-a"&&id.providerId==="synthetic"&&["session-a","session-b"].includes(id.sessionId)?"actor-a":null});
+ const sessions=input.sessionIds??["session-a","session-b"] as const;
+ const actorAuthority=createMainActorAuthority({resolveActor:(scope,id)=>scope==="scope-a"&&id.providerId==="synthetic"&&sessions.includes(id.sessionId)?"actor-a":null});
  const registry=createMainSourceRegistry(transport,{coordinate:actorAuthority.coordinate}),access=registry.authority.access("scope-a");
  const file=path.join(root,"synthetic-provider.json"),entries:Record<string,SourceSnapshot>=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,"utf8")):{};
  const leases=new Set<string>();let reads=0;
- const adapter=createMainSourceProvider({providerId:"synthetic",authorize:(scope,id)=>scope==="scope-a"&&["session-a","session-b"].includes(id.sessionId),withLease:async(id,run)=>{
+ const adapter=createMainSourceProvider({providerId:"synthetic",authorize:(scope,id)=>scope==="scope-a"&&sessions.includes(id.sessionId),withLease:async(id,run)=>{
   const locator=canonicalJson(id);if(leases.has(locator))throw new Error("SMH_SYNTHETIC_LEASE_BUSY");leases.add(locator);
   try{return await run(async()=>{reads++;const entry=entries[locator];if(!entry)throw new Error("SMH_SYNTHETIC_SOURCE_MISSING");return structuredClone(entry)})}finally{leases.delete(locator)}
  }});
- const identity={providerId:"synthetic",sessionId:"session-a",messageId:"actor-binding"},actor=actorAuthority.bindActor(access,adapter,identity);
+ const identity={providerId:"synthetic",sessionId:sessions[0],messageId:"actor-binding"},actor=actorAuthority.bindActor(access,adapter,identity);
  function write(id:SourceIdentity,content:{text:string;role:SourceRole;trust:SourceTrust;occurredAt?:number;timeZone?:string}) {
   const locator=canonicalJson(id);if(leases.has(locator))throw new Error("SMH_SYNTHETIC_LEASE_BUSY");
   const old=entries[locator],generation=old?.generation??randomUUID();

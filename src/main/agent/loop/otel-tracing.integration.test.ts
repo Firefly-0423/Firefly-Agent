@@ -1,3 +1,4 @@
+import { createInteractiveExecutionExclusion } from "../../base/lifecycle/interactive-execution-exclusion";
 import { markSent } from "../../model/providers/wire-attempt";
 import fs from "node:fs";
 import os from "node:os";
@@ -445,6 +446,7 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     const grant = { mode: "foreground" as const, grantedAt: 1, expiresAt: 2 };
     const auth = new AbortController();
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getGrant: () => grant,
       getSelectedMode: () => "foreground",
       grantSignal: () => auth.signal,

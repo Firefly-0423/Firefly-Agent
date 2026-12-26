@@ -12,7 +12,7 @@ import type { SavedModelProfileLease } from "../../model/config/model-settings";
 const PREVIEW_MS = 60_000;
 type Reviewer = ReturnType<typeof createOfflineIndependentReviewer>;
 type Binding = Readonly<{ workspaceRoot: string; boundAt: number }>;
-export type LocalCodeReviewRun = Readonly<{ built: BoundIndependentReviewRun; signal: AbortSignal; getBudget?: () => TaskModelBudget | undefined; budgetSignal?: AbortSignal }>;
+export type LocalCodeReviewRun = Readonly<{ built: BoundIndependentReviewRun; signal: AbortSignal; workspaceCurrent?:()=>boolean; getBudget?: () => TaskModelBudget | undefined; budgetSignal?: AbortSignal }>;
 type FixtureRun = LocalCodeReviewRun & Readonly<{ baseRevision: string; budget: TaskModelBudget }>;
 type LocalFixture = Readonly<{
   destinationId: string; modelId: string;
@@ -87,7 +87,7 @@ function createReviewConfirmation(driver: Driver) {
       const parent = driver.kind === "fixture" ? fixtureParent : driver.deps.currentRun(input.sessionId);
       const fixture = driver.kind === "fixture" ? driver.deps.currentFixture() : undefined;
       if (driver.kind === "fixture" && (!fixture || !identifier(fixture.destinationId) || !identifier(fixture.modelId))) return status("unavailable");
-      if (!parent || parent.signal.aborted) return status("stale");
+      if (!parent || parent.signal.aborted || parent.workspaceCurrent?.()===false) return status("stale");
       const { built } = parent;
       const selectedModel = input.localModelProfileId
         ? choices().find(item => item.profileId === input.localModelProfileId) : undefined;
@@ -116,7 +116,7 @@ function createReviewConfirmation(driver: Driver) {
         signal: AbortSignal.any([abort.signal, parent.signal, targetSignal, ...(budgetSignal ? [budgetSignal] : []), ...(profileSignal ? [profileSignal] : [])]),
         targetSignal, profileSignal, running: false,
         stillCurrent() {
-          if (operation !== entry || closed || entry.signal.aborted || !rendererIsCurrent()) return false;
+          if (operation !== entry || closed || entry.signal.aborted || !rendererIsCurrent() || parent.workspaceCurrent?.()===false) return false;
           const live = deps.currentRun(input.sessionId), binding = deps.binding(input.sessionId);
           if (live !== parent || live.built.options.runId !== runId ||
             binding?.workspaceRoot !== workspaceRoot || binding.boundAt !== boundAt) return false;

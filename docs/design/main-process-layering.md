@@ -151,7 +151,7 @@ L2 的三个模块之间：`conversation` 可以引用 `model` 的类型；`tool
 4. 这一层的验证命令（最近的测试目录、类型检查）；
 5. 指向这一层的施工文件（`docs/superpowers/plans/` 下对应的计划和进度）。
 
-仓库根目录的 `AGENTS.md` 保留通用约定，并列出七层及其 `AGENTS.md` 的位置。之后的开发按“所在层的 AGENTS.md + 该层的施工文件”进行。
+仓库根目录保留[维护入口](../../AGENTS.md)；通用约定和各层的目录规则见 [FIREFLY.md 的七层地图](../../FIREFLY.md#layers)。之后的开发按“所在层的 AGENTS.md + 该层的施工文件”进行。
 
 ## 8. 不在本设计内
 

@@ -1,5 +1,9 @@
 # Firefly 文档
 
+- [检查器终端与侧聊 V1](superpowers/specs/2026-12-26-inspector-backends-v1.md) · [共享施工计划](superpowers/plans/2026-12-26-inspector-backends-v1.md) · [施工进度](superpowers/plans/2026-12-26-inspector-backends-v1-progress.md)
+- [本机用户终端 A](superpowers/plans/ui-user-terminal.md) · [A 独立进度](superpowers/plans/ui-user-terminal-progress.md)
+- [独立侧边聊天 B](superpowers/specs/2026-12-26-side-chat-v1.md) · [B 施工计划](superpowers/plans/2026-12-26-side-chat-v1.md) · [B 独立进度](superpowers/plans/2026-12-26-side-chat-v1-progress.md)
+
 - [P1-3B：闲置会话整理](superpowers/plans/p1-3b-idle-compaction.md) · [施工进度](superpowers/plans/p1-3b-idle-compaction-progress.md)
 - [P2-1 双 Code 任务试点](superpowers/specs/p2-1-code-write-pilot.md) · [施工计划](superpowers/plans/p2-1-code-write-pilot.md) · [验证记录](superpowers/plans/p2-1-code-write-pilot-progress.md)
 - [P2-1 三月七独立桌面上下文](superpowers/specs/p2-1-desktop-operator-window.md) · [施工计划](superpowers/plans/p2-1-desktop-operator-window.md) · [验证记录](superpowers/plans/p2-1-desktop-operator-window-progress.md)

@@ -132,6 +132,7 @@ export function installFakeBridges(options: FakeBridgeOptions): FakeBridgeRuntim
     pendingAdjust: async () => ({ ok: false, error: "perf harness 不支持调整", queue: [...queue] }),
     setPinned: async () => cloneSession(history),
     setModelProfile: async () => cloneSession(history),
+    workspaceAuthorityMode: async () => "legacy" as const,
     pickWorkspaceFolder: async () => ({ ok: false }),
     setWorkspace: async () => ({ ok: true }),
     openWorkspace: async () => ({ ok: true }),

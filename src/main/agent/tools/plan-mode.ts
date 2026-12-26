@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
+import { protectedFilePolicy } from "./protected-file-targets";
+import type { WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
 import { policyForTool } from "../../platform/permission/permission-policy";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 
@@ -7,6 +11,7 @@ type PlanReview = Readonly<{ planPath: string }>;
 type PlanPreview = Readonly<{ review: PlanReview; content: string }>;
 interface PlanSessionState {
   enteredAt: number;
+  authority?: WorkspaceRunAuthority|null;
   planPath: string;
   planWrittenThisRun: boolean;
   state: PlanStateName;
@@ -59,7 +64,9 @@ function ensureSession(conversationId: string): PlanSessionState {
   return created;
 }
 
-export function enterPlanDiscussing(conversationId: string, workspaceRoot?: string): { ok: boolean; reason?: string } {
+export function enterPlanDiscussing(conversationId: string, workspaceRoot?: string, authority?:WorkspaceRunAuthority|null): { ok: boolean; reason?: string } {
+  if(authority!==undefined&&(!authority?.binding.bindingId||!authority.directoryCurrent()||authority.binding.workspaceRoot!==workspaceRoot))
+    return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
   const session = ensureSession(conversationId);
   switch (session.state) {
     case "PLAN_DISCUSSING": return { ok: false, reason: "已在计划模式中" };
@@ -67,11 +74,39 @@ export function enterPlanDiscussing(conversationId: string, workspaceRoot?: stri
     case "EXECUTING": return { ok: false, reason: "计划执行中，不可进入计划模式" };
   }
   session.state = "PLAN_DISCUSSING";
+  session.authority=authority;
   session.planWrittenThisRun = false;
   session.planPath = workspaceRoot ? buildWorkspacePlanPath(workspaceRoot) : fallbackPlanPath(conversationId);
   session.enteredAt = Date.now();
   broadcastState(conversationId, session.state);
   return { ok: true };
+}
+/** A plan retains the admitted original cell, never a later grant with the same spelling. */
+export function assertPlanForRun(conversationId:string,authority?:WorkspaceRunAuthority|null):void {
+  const session=conversations.get(conversationId);
+  if(!session||session.state==="NORMAL")return;
+  if(session.authority===undefined&&authority===undefined)return;
+  if(!session.authority?.binding.bindingId||!authority?.binding.bindingId||
+    session.authority.binding.bindingId!==authority.binding.bindingId||
+    !session.authority.directoryCurrent()||!authority.directoryCurrent())throw Error("PLAN_WORKSPACE_NOT_CURRENT");
+}
+/** The Main-owned preview/approval and write sites consume the previously admitted cell. */
+export function assertPlanTarget(conversationId:string,target:string):void {
+  const authority=conversations.get(conversationId)?.authority;
+  if(authority===undefined)return;
+  if(!authority?.directoryCurrent()||!authority.binding.bindingId)throw Error("PLAN_WORKSPACE_NOT_CURRENT");
+  const root=authority.binding.workspaceRoot,absolute=path.resolve(target),relative=path.relative(root,absolute);
+  if(!relative||relative===".."||relative.startsWith(".."+path.sep)||path.isAbsolute(relative)||protectedFilePolicy()(absolute))
+    throw Error("PLAN_TARGET_DENIED");
+  let ancestor=root;
+  for(const segment of relative.split(path.sep)){
+    ancestor=path.join(ancestor,segment);
+    try{
+      const stat=fs.lstatSync(ancestor);
+      if(stat.isSymbolicLink()||(!stat.isDirectory()&&(!stat.isFile()||stat.nlink!==1)))throw Error("PLAN_TARGET_DENIED");
+      if(path.resolve(fs.realpathSync(ancestor))!==path.resolve(ancestor))throw Error("PLAN_TARGET_DENIED");
+    }catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+  }
 }
 export function markPlanWritten(conversationId: string): void { ensureSession(conversationId).planWrittenThisRun = true; }
 export function hasPlanWrittenThisRun(conversationId: string): boolean { return conversations.get(conversationId)?.planWrittenThisRun ?? false; }

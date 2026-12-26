@@ -24,6 +24,21 @@ export interface ShellJobSnapshot {
   exitCode: number | null; reason: string | null; totalBytes: number;
   logFile: string; command: string; shell: string; startedAt: string; durationMs: number; tail: string;
 }
+/** Main-only metadata: deliberately cannot contain command, PID, job ID or log data. */
+export interface HostBackgroundJobMetadata {
+  phase: "running" | "stopping" | "settled" | "unknown";
+  status: ShellJobStatus;
+  processSettled: boolean;
+  startedAt: string;
+  durationMs: number;
+  totalBytes: number;
+  exitCode: number | null;
+  shell: "cmd" | "bash" | "powershell" | "other";
+}
+export interface HostBackgroundJobControl {
+  snapshot(): HostBackgroundJobMetadata | null;
+  stop(): HostBackgroundJobMetadata | null;
+}
 interface ShellJob {
   jobId: string; command: string; shell: string; status: ShellJobStatus;
   exitCode: number | null; reason: string | null; totalBytes: number; logMaxBytes: number;
@@ -33,6 +48,7 @@ interface ShellJob {
   completion: Promise<void>; processSettled: boolean; executionScope?: Readonly<ExecutionScope>;
 }
 const jobs = new Map<string, ShellJob>();
+const hostMetadataControls = new WeakMap<ShellJob, HostBackgroundJobControl>();
 const windowsJobs = new WeakSet<ChildProcess>();
 let jobCounter = 0, lifecycleInstalled = false;
 
@@ -118,6 +134,45 @@ function snapshotJob(record: ShellJob): ShellJobSnapshot {
     shell: record.shell, startedAt: record.startedAtIso, durationMs: Date.now() - record.startedAtMs,
     tail: readLogTail(record.logFile),
   };
+}
+
+export function sameHostExecutionScope(a: Readonly<ExecutionScope>, b: Readonly<ExecutionScope>): boolean {
+  return a.workspaceId === b.workspaceId && a.parentRunId === b.parentRunId && a.groupId === b.groupId
+    && a.agentId === b.agentId && a.childRunId === b.childRunId && a.toolCallId === b.toolCallId;
+}
+function metadataJob(record: ShellJob): HostBackgroundJobMetadata {
+  const { status, processSettled } = record;
+  const shell = record.shell === "cmd" || record.shell === "bash" || record.shell === "powershell"
+    ? record.shell : "other";
+  return {
+    phase: processSettled ? (status === "running" ? "unknown" : "settled") : status === "running" ? "running" : "stopping",
+    status, processSettled, exitCode: record.exitCode, totalBytes: record.totalBytes,
+    startedAt: record.startedAtIso, durationMs: Math.max(0, Date.now() - record.startedAtMs), shell,
+  };
+}
+
+/** Bind only the actual freshly created host job, not a raw ID supplied by a caller.
+ * This capability is returned privately to the direct creation observer; list/stop
+ * must additionally be authorized by the Main session/binding owner.
+ */
+export function captureHostBackgroundJob(
+  started: { jobId: string; completion: Promise<void> }, scope: Readonly<ExecutionScope>,
+): HostBackgroundJobControl | null {
+  const record = jobs.get(started.jobId);
+  if (!record || record.completion !== started.completion || !record.executionScope
+    || !sameHostExecutionScope(record.executionScope, scope)) return null;
+  const existing = hostMetadataControls.get(record);
+  if (existing) return existing;
+  const control: HostBackgroundJobControl = Object.freeze({
+    snapshot: () => jobs.get(record.jobId) === record ? metadataJob(record) : null,
+    stop: () => {
+      if (jobs.get(record.jobId) !== record) return null;
+      requestJobStop(record);
+      return metadataJob(record);
+    },
+  });
+  hostMetadataControls.set(record, control);
+  return control;
 }
 
 export function startShellJob(opts: {
@@ -240,10 +295,13 @@ export async function waitForShellJob(jobId: string, waitMs: number, signal?: Ab
   return snapshotJob(record);
 }
 
+function requestJobStop(record: ShellJob): void {
+  if (record.status === "running") { settleJob(record, "stopped"); killTree(record.child); }
+}
 export function stopShellJob(jobId: string): ShellJobSnapshot | null {
   const record = jobs.get(jobId);
   if (!record) return null;
-  if (record.status === "running") { settleJob(record, "stopped"); killTree(record.child); }
+  requestJobStop(record);
   return snapshotJob(record);
 }
 export function disposeAllShellJobs(): void {

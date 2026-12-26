@@ -417,6 +417,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     signal: march7Requested ? desktopSignal : signal, mode: options.conversationMode,
     ...(!march7Requested ? {
       resolvedWorkspaceRoot: strictPolicy ? strictPolicy.rootPath : options.resolvedWorkspaceRoot,
+      workspaceAuthority:options.workspaceAuthority,
       workReadScopes: strictPolicy ? undefined : options.workReadScopes,
       localRetrieval: strictPolicy ? undefined : options.localRetrieval,
       allowedSkillIds: strictPolicy ? undefined : options.capabilities?.skillIds,

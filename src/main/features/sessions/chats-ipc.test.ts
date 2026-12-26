@@ -459,3 +459,110 @@ it("the session tier override does not affect another session and resets only wi
   expect(invoke(IPC.CHATS_SET_HARNESS_TIER,{id,tier:"auto"})).toBe(true);
   expect(store.getSession(id)?.harnessTier).toBeUndefined();
 });
+
+describe("private side session cannot enter the ordinary session IPC", () => {
+    async function privateSideFixture() {
+        const store = await register();
+        const { EventEmitter } = await import("node:events");
+        const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+        const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+        const targets = createActiveChatTargetRegistry();
+        const sender = Object.assign(new EventEmitter(), { id: 45, mainFrame: {}, isDestroyed: () => false });
+        const parent = store.createSession({ mode: "work", modelProfileId: "saved-profile" });
+        targets.setActive({ sender: sender as never, sessionId: parent.id, mode: "work", rendererTargetId: "trusted" });
+        const scope = {}, document = new AbortController();
+        const owner = createSideChatOwner({
+            getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
+            targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
+            readParent: () => ({ id: parent.id, mode: parent.mode, modelProfileId: "saved-profile", scope, selectionRevision: 0 }),
+            createTemporary: modelProfileId => store.createSession({ mode: "chat", temporary: true, modelProfileId }),
+            acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+            onRevoked() {}, onParentAuthorityChanged: () => () => {},
+        });
+        const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id, "test-page-key");
+        store.appendMessage(lease.sessionId, { id: "side-private-user", role: "user", content: "SIDE_PRIVATE_FIXTURE_ONLY", at: 12 });
+        return { store, parent, lease, owner, sender, targets };
+    }
+    it("denies a known private side ID in ordinary read API without affecting normal temporary Chat", async () => {
+        const f = await privateSideFixture();
+        try {
+            const ordinary = invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: true });
+            expect(await invoke(IPC.CHATS_GET, f.lease.sessionId)).toBeNull();
+            expect(await invoke(IPC.CHATS_GET, ordinary.id)).toMatchObject({ id: ordinary.id, temporary: true });
+            expect(invoke(IPC.CHATS_LIST).map((meta: any) => meta.id)).not.toContain(f.lease.sessionId);
+            expect(f.store.getSession(f.lease.sessionId)?.messages).toHaveLength(1);
+        } finally { f.owner.dispose(); f.targets.dispose(); }
+    });
+    it("denies a known private side ID across ordinary chat mutations and queue/workspace/model routes", async () => {
+        const f = await privateSideFixture(), id = f.lease.sessionId;
+        const before = f.store.getSession(id);
+        const message = { id: "injection", role: "user", content: "not-authorized", at: 13 };
+        const sender = { sender: f.sender, senderFrame: f.sender.mainFrame };
+        try {
+            const calls: Array<[string, unknown, unknown]> = [
+                [IPC.CHATS_APPEND, { id, message }, null],
+                [IPC.CHATS_UPSERT, { id, message }, null],
+                [IPC.CHATS_REPLACE_TAIL, { id, startIndex: 0, messages: [message] }, null],
+                [IPC.CHATS_RENAME, { id, title: "wrong" }, null],
+                [IPC.CHATS_SET_PINNED, { id, pinned: true }, null],
+                [IPC.CHATS_SET_HARNESS_TIER, { id, tier: "auto" }, false],
+                [IPC.CHATS_SET_MODEL_PROFILE, { id, modelProfileId: "foreign" }, null],
+                [IPC.CHATS_COMPACT, { sessionId: id }, { ok: false, error: "session-not-found" }],
+                [IPC.CHATS_PENDING_ENQUEUE, { sessionId: id, entry: pending("side-injection") }, { ok: false, error: "session-not-found" }],
+                [IPC.CHATS_PENDING_LIST, id, null],
+                ...[IPC.CHATS_PENDING_UNMARK, IPC.CHATS_PENDING_REMOVE, IPC.CHATS_PENDING_COMPLETE_DISPATCH, IPC.CHATS_PENDING_EDIT]
+                    .map(channel => [channel, { sessionId: id, messageId: "side-injection", rawContent: "wrong" }, { ok: false, error: "session-not-found" }] as [string, unknown, unknown]),
+                [IPC.CHATS_PENDING_CLAIM, id, { ok: false, error: "session-not-found" }],
+                [IPC.CHATS_SET_WORKSPACE, { sessionId: id, workspaceRoot: boundary.root }, { ok: false, error: "session not found" }],
+                [IPC.CHATS_EXPORT_WORK_MARKDOWN, id, { ok: false, error: "work-task-not-finished" }],
+                [IPC.CHATS_DELETE, id, false],
+            ];
+            const actual: unknown[] = [];
+            const fetchGuard = vi.fn(async () => { throw new Error("unexpected external request"); });
+            vi.stubGlobal("fetch", fetchGuard);
+            try {
+                for (const [channel, body] of calls) {
+                    try { actual.push([channel, await invoke(channel, body, sender)]); }
+                    catch (error) { actual.push([channel, { thrown: error instanceof Error ? error.message : "error" }]); }
+                }
+                expect(fetchGuard).not.toHaveBeenCalled();
+            } finally { vi.unstubAllGlobals(); }
+            expect(actual).toEqual(calls.map(([channel, , expected]) => [channel, expected]));
+            expect(boundary.save).not.toHaveBeenCalled();
+            expect(f.store.getSession(id)).toEqual(before);
+        } finally { f.owner.dispose(); f.targets.dispose(); }
+    });
+    it("changing the actual parent model selection revokes side authority synchronously and restoration does not revive it", async () => {
+        const store = await register();
+        const { EventEmitter } = await import("node:events");
+        const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+        const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+        const sender = Object.assign(new EventEmitter(), { id: 62, mainFrame: {}, isDestroyed: () => false });
+        const targets = createActiveChatTargetRegistry();
+        const parent = store.createSession({ mode: "work", modelProfileId: "first-model" });
+        targets.setActive({ sender: sender as never, sessionId: parent.id, mode: "work", rendererTargetId: "trusted" });
+        const scope = {}, document = new AbortController();
+        const owner = createSideChatOwner({
+            getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
+            targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
+            readParent: id => {
+                const session = store.getSession(id);
+                return session?.modelProfileId ? { id, mode: session.mode, modelProfileId: session.modelProfileId,
+                    scope, selectionRevision: store.getSessionModelSelectionRevision(id) } : null;
+            },
+            createTemporary: modelProfileId => store.createSession({ mode: "chat", temporary: true, modelProfileId }),
+            acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+            onRevoked() {}, onParentAuthorityChanged: store.onSessionModelSelectionChanged,
+        });
+        try {
+            const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id, "test-page-key");
+            expect(invoke(IPC.CHATS_SET_MODEL_PROFILE, { id: parent.id, modelProfileId: "next-model" }, { sender }))
+                .toMatchObject({ modelProfileId: "next-model" });
+            expect(lease.signal.aborted).toBe(true);
+            invoke(IPC.CHATS_SET_MODEL_PROFILE, { id: parent.id, modelProfileId: "first-model" }, { sender });
+            expect(lease.current()).toBe(false);
+            expect(targets.getActive()).toMatchObject({ sessionId: parent.id, mode: "work" });
+        } finally { owner.dispose(); targets.dispose(); }
+    });
+
+});

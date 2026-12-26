@@ -1,7 +1,9 @@
+import {stageCodeResult,confirmCodeResult} from "./observed-code-runtime";
 import {afterDurableRepairPair,isRepairEditTool,noteOtherRepairMutation,reserveRepairEdit} from "../tools/project-repair-observer";
 import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
+import {readHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
 import { bindScopedRetrievalReceipt, TranscriptWriteError } from "./transcript-sink";
 import { bindLiveRetrievalMessage } from "./scoped-retrieval-evidence";
 import type { ToolObservation, ToolCallOutcome, SideEffectKind, AgentLoopToolLifecycleEvent, AgentLoopToolFinishedEvent } from "./types";
@@ -258,20 +260,23 @@ function preserveUncertainEffectIfNeeded(run: AgentLoopRun, call: ToolCall, tool
 }
 async function commitToolResultMessage(run: AgentLoopRun, input: {
   call: ToolCall; message: ChatMessage; outcome: ToolCallOutcome; fullRef?: string; fileRead?: FileReadEvidence;
-  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;
+  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;historicalRead?:HistoricalReadProof;
 }): Promise<void> {
   const advertised = run.disclosureRefs?.has(input.call) ? CALL : run.routedToolDeclarations?.get(input.call)?.name;
   const message = advertised ? { ...input.message, name: advertised } : input.message;
+  const codeCommand=stageCodeResult(run.input,run.currentAssistantEntryId,input.call);
   run.messages.push(message);
   try {
-    await run.input.transcriptSink?.appendToolResult({ assistantEntryId: requireAssistantEntryId(run), message,
-      outcome: input.outcome, ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
+    const parent=run.input.transcriptSink ? requireAssistantEntryId(run):undefined;
+    await run.input.transcriptSink?.appendToolResult({ assistantEntryId: parent!, message,
+      outcome: input.outcome, ...(codeCommand?{codeCommand}:{}), ...(input.fullRef ? { fullRef: input.fullRef } : {}), ...(input.fileRead ? { fileRead: input.fileRead } : {}), roundId: input.roundId });
     if(input.retrievalCurrent){
-      bindLiveRetrievalMessage(message,input.retrievalCurrent);
-      if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent);
+      bindLiveRetrievalMessage(message,input.retrievalCurrent,input.outcome==="success"&&!run.input.memoryRun?run:undefined);
+      if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent,parent,input.historicalRead);
     }
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);
+    confirmCodeResult(run.input,input.call,codeCommand);
   } catch (cause) {
     preserveUncertainEffectIfNeeded(run, input.call, input.toolSideEffect);
     throw new TranscriptWriteError("tool_result", cause);
@@ -544,7 +549,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   const fileRead = readFileEvidence(call, commitResult);
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
-    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent });
+    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent,historicalRead:readHistoricalReadProof(commitResult) });
   if(run.input.transcriptSink&&(call.name==="run_verification"||isRepairEditTool(call.name))){
     const settled=commitResult.outcome==="success"&&paired.toolCallId===call.id&&
       commitResult.rawResult?.toolExecuted!==false&&!commitResult.rawResult?.deduplicated;

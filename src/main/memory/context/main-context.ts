@@ -1,6 +1,6 @@
 import { protectedToolUnitIds } from "../../model/context/working-context";
 import {assertContextSecretFree,maskContextSecrets} from "../core/source-secret-screen";
-import {readHistoryEvidence,validateHistoryEvidence,claimHistoryResponseEvidence,type HistoryResponseBinding,type HistoryResponseEvidence} from "../history/main-history";
+import {checkHistoryEvidence,readHistoryEvidence,validateHistoryEvidence,claimHistoryResponseEvidence,type HistoryResponseBinding,type HistoryResponseEvidence} from "../history/main-history";
 import {createHash,randomUUID} from "node:crypto";
 import {canonicalJson} from "../core/repository-types";
 import type {BoundSourceRef,FactView} from "../../../shared/memory-contracts";
@@ -18,6 +18,8 @@ import type {TranscriptEntry} from "../../conversation/transcript/conversation-t
 import type {ContextFact} from "../../model/context/context-contracts";
 
 interface ContextOptions {
+ /** Optional private original Main affiliation, rechecked at the canonical receipt edge. */
+ historyAffiliation?:(entry:TranscriptEntry)=>import("../history/history-origins").HistoryAffiliation|undefined;
  /** Only called with Main's inspected worker facts and verified historical groups. Not model data. */
  onInspectedRecall?:(selection:{generation:number;facts:ContextFact[];history:ContextUnit[]})=>Promise<void>;
  /** Main run grant must authorize each source before source-provider I/O. */
@@ -448,6 +450,10 @@ export function createMainContext(options:ContextOptions){
   await options.actorAuthority.coordinate(()=>{if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");return command(state.actor,"permit",{snapshotId:state.snapshot.snapshotId,permitId:id,requestDigest:result.requestDigest},randomUUID())});
   const permit=Object.freeze({});permits.set(permit,{snapshot:state,id,used:false});return permit;
  }
+ function checkSelectedHistory(token:object,state:SnapshotState):void {
+  if(state.historyResponse)continuation(token,state.historyResponse.cap);
+  else for(const cap of state.historyTokens)checkHistoryEvidence(options.actorAuthority,token,cap);
+ }
  async function validateResponse(token:object,value:object,signal?:AbortSignal):Promise<void>{
   const state=snapshotState(token,value);if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
   if(configuration()!==state.configuration)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
@@ -464,17 +470,17 @@ export function createMainContext(options:ContextOptions){
   return options.actorAuthority.coordinate(async()=>{
    await command(state.actor,"validateResponse",responseBody(state));
    if(configuration()!==state.configuration||requestDigest(freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts))))!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-   state.responseProgress!.check();check();if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
+   state.responseProgress!.check();check();checkSelectedHistory(token,state);if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
    // Linearization is append dispatch: no await between final guards and file append.
    const c=state.historyResponse;
-   if(c){continuation(token,c.cap);if(!c.ticket||!c.observed||c.phase>1)contextFail('MEMORY_CONTEXT_HISTORY_RESPONSE_DENIED');c.phase++;c.ticket=undefined;c.observed=false;try{const result=await write();if(entry)await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry},randomUUID());return result}catch(error){endHistoryResponse(token,c.cap);throw error}}
-   const result=await write();if(entry)await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry},randomUUID());return result;
+   if(c){continuation(token,c.cap);if(!c.ticket||!c.observed||c.phase>1)contextFail('MEMORY_CONTEXT_HISTORY_RESPONSE_DENIED');c.phase++;c.ticket=undefined;c.observed=false;try{const result=await write();if(entry){const affiliation=options.historyAffiliation?.(entry);await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry,...(affiliation?{affiliation}:{})},randomUUID())};return result}catch(error){endHistoryResponse(token,c.cap);throw error}}
+   const result=await write();if(entry){const affiliation=options.historyAffiliation?.(entry);await command(state.actor,'historyResponseOrigin',{...responseBody(state),entry,...(affiliation?{affiliation}:{})},randomUUID())};return result;
   });
  }
  const networkAttempts=new WeakSet<object>();
  /** Final network invocation, after SDK serialization. Never hold the queue for I/O settlement. */
  /** retry: the same claimed request again after its connection dropped; it is admitted under the same checks as the first send. */
- async function invokeClaimedRequest<T>(token:object,value:object,send:()=>Promise<T>,signal:AbortSignal|undefined,check:()=>void,retry=false):Promise<T>{
+ async function invokeClaimedRequest<T>(token:object,value:object,send:()=>Promise<T>,signal:AbortSignal|undefined,check:()=>void,retry=false,atFinal?:<R>(section:()=>R)=>R):Promise<T>{
   const state=snapshotState(token,value);
   // A synchronous SDK callback may enter before dispatch records claimed=true.
   // Wait for that admission operation and its durable confirmation to settle.
@@ -485,9 +491,12 @@ export function createMainContext(options:ContextOptions){
   await validateResponse(token,value,signal);
   const admitted=await options.actorAuthority.coordinate(async()=>{
    await command(state.actor,"validateResponse",responseBody(state));
-   if(configuration()!==state.configuration||requestDigest(freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts))))!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
-   check();if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
-   const pending=Promise.resolve(send());void pending.catch(()=>{});return {pending};
+   const section=()=>{
+    if(configuration()!==state.configuration||requestDigest(freezeRequest(options.prepare(structuredClone(state.units),structuredClone(state.facts))))!==state.snapshot.requestDigest)contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
+    check();checkSelectedHistory(token,state);if(signal?.aborted)contextFail("MEMORY_CONTEXT_CANCELLED");
+    const pending=Promise.resolve(send());void pending.catch(()=>{});return {pending};
+   };
+   return atFinal?atFinal(section):section();
   });
   return admitted.pending;
  }
@@ -520,7 +529,7 @@ export function createMainContext(options:ContextOptions){
  }
  // Trusted producer already read the committed source before taking its canonical store lease.
  // Never re-enter provider I/O here: channel providers share that non-reentrant store lease.
- async function recordHistoryUser(token:object,sourceRef:BoundSourceRef,entry:TranscriptEntry){const a=actor(token);checkedRef(a,sourceRef);return options.actorAuthority.coordinate(()=>command(a,'historyUserOrigin',{sourceRef,entry},randomUUID()))}
+ async function recordHistoryUser(token:object,sourceRef:BoundSourceRef,entry:TranscriptEntry){const a=actor(token);checkedRef(a,sourceRef);return options.actorAuthority.coordinate(()=>{const affiliation=options.historyAffiliation?.(entry);return command(a,'historyUserOrigin',{sourceRef,entry,...(affiliation?{affiliation}:{})},randomUUID())})}
  /** Metadata about the selected frame, not about which evidence influenced the model. */
  function describeMemoryUse(token:object,snapshot:object) {
   const state=snapshotState(token,snapshot);

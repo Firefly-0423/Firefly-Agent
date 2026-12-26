@@ -6,7 +6,7 @@ import type { ToolObservation, AgentLoopEvent } from "./types";
 import type { BeginBuiltinAction } from "./lifecycle-hooks";
 import { tryParseToolCallArgs } from "./types";
 import type { ToolContext } from "../../tooling/registry/tool-context";
-import { enterPlanDiscussing, getPlanPath, getPlanState, markPlanWritten } from "../tools/plan-mode";
+import { assertPlanForRun, assertPlanTarget, enterPlanDiscussing, getPlanPath, getPlanState, markPlanWritten } from "../tools/plan-mode";
 
 export const ENTER_PLAN_MODE_TOOL_ID = "enter_plan_mode";
 export const WRITE_PLAN_TOOL_ID = "write_plan";
@@ -43,7 +43,7 @@ export async function executeEnterPlanMode(call: ToolCall, ctx: ToolContext | un
     const blocked = beginAction?.();
     if (blocked) return blocked;
   }
-  const entered = enterPlanDiscussing(conversation, ctx?.resolvedWorkspaceRoot);
+  const entered = enterPlanDiscussing(conversation, ctx?.resolvedWorkspaceRoot,ctx?.workspaceAuthority);
   if (!entered.ok) return { outcome: "failure", category: "runtime_safety", tool: ENTER_PLAN_MODE_TOOL_ID, message: entered.reason ?? "当前状态不可进入计划模式" };
   onEvent?.({ type: "plan_mode_changed", state: "PLAN_DISCUSSING" });
   return { outcome: "success", tool: ENTER_PLAN_MODE_TOOL_ID,
@@ -60,9 +60,18 @@ export async function executeWritePlan(call: ToolCall, ctx: ToolContext | undefi
   const blocked = beginAction?.();
   if (blocked) return blocked;
   try {
-    await fs.promises.mkdir(path.dirname(destination), { recursive: true });
-    if (destination.includes(".firefly") && ctx?.resolvedWorkspaceRoot) await ensureWorkspaceMetadataIgnored(ctx.resolvedWorkspaceRoot);
-    await fs.promises.writeFile(destination, markdown, "utf8");
+    if(ctx?.workspaceAuthority!==undefined){
+      assertPlanForRun(conversation,ctx.workspaceAuthority);
+      assertPlanTarget(conversation,destination);
+      fs.mkdirSync(path.dirname(destination),{recursive:true});
+      assertPlanForRun(conversation,ctx.workspaceAuthority);assertPlanTarget(conversation,destination);
+      // The plan metadata exception does not authorize an unrelated .gitignore edit.
+      fs.writeFileSync(destination,markdown,"utf8");
+    }else{
+      await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+      if (destination.includes(".firefly") && ctx?.resolvedWorkspaceRoot) await ensureWorkspaceMetadataIgnored(ctx.resolvedWorkspaceRoot);
+      await fs.promises.writeFile(destination, markdown, "utf8");
+    }
   } catch (cause) {
     return { outcome: "failure", category: "runtime_safety", tool: WRITE_PLAN_TOOL_ID, message: `计划文件写入失败：${cause instanceof Error ? cause.message : String(cause)}` };
   }

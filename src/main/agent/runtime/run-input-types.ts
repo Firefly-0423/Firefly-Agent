@@ -33,8 +33,12 @@ export interface AguiRunInput {
 }
 
 export interface MainBuildOptionsContext {
+  /** Authentic Main-only temporary side lease, not a renderer field. */
+  sideChat?: import("../../platform/interaction/side-chat-owner").SideChatLease;
   attachmentGrant?: MainAttachmentGrant;
   codeWritePilot?: true;
+  /** Main-owned original isolated admission, never accepted from renderer input. */
+  workspaceAuthority?: import("./run-local-retrieval").WorkspaceRunAuthority|null;
 }
 export type BuildOptionsFn = ((input: AguiRunInput, mainContext?: MainBuildOptionsContext) => Promise<{
   options: FireflyRunOptions;

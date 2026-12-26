@@ -1,3 +1,4 @@
+import { createInteractiveExecutionExclusion } from "../../base/lifecycle/interactive-execution-exclusion";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,7 +102,8 @@ it.each(desktopCases)("%s with trusted desktop=%s (%s) serializes only the autho
   const observe = vi.fn().mockResolvedValue({ snapshotId, nodes: [],
     image: { png: Buffer.from("VISION_FIXTURE"), width: 80, height: 40 } });
   const pick = vi.fn().mockResolvedValue({ hwnd: 33, pid: 321, processStart: "99", title: "Demo", app: "draft.exe", windowClass: "Fixture" });
-  const owner = createDesktopControlOwner({ getGrant: () => grant, grantSignal: () => control.signal,
+  const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"), getGrant: () => grant, grantSignal: () => control.signal,
     isGrantCurrent: value => value === grant, pick, executor: () => ({ observe, act: vi.fn(), close }),
     getForegroundDisplay: () => ({ left: 0, top: 0, width: 80, height: 40 }),
     screenExecutor: () => ({ observe, act: vi.fn(), close }),
@@ -212,6 +214,7 @@ it.each(["complete", "target-changed"] as const)("keeps March 7's Code desktop t
   const authorize = vi.fn(async (mode: string) => mode === "background" ? grant : null);
   const screenExecutor = vi.fn(() => { throw Error("foreground must not run for March 7"); });
   const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
     getGrant: () => foreground, authorize, grantSignal: () => control.signal, isGrantCurrent: value => value === grant || value === foreground,
     pick: choose, executor: () => ({ observe, act, close }),
     getForegroundDisplay: () => null, screenExecutor, beginForeground: () => null,

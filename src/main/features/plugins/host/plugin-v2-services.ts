@@ -136,6 +136,7 @@ export interface PluginV2HostDependencies {
   protectedRoots?: readonly string[];
   listSessions: () => ChatSessionMeta[];
   getSession: (sessionId: string) => ChatSession | null;
+  getSessionForWorkspaceAccess?: (sessionId:string)=>ChatSession|null;
   getActiveChatTarget: () => { sessionId: string; mode: ConversationMode } | null;
   onActiveTargetInvalidated?: (listener: () => void) => () => void;
   onWorkspaceBindingChanged?: (listener: (sessionId: string) => void) => () => void;
@@ -569,7 +570,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
   const resolveContext = (): ServiceContext | null => {
     const active = deps.getActiveChatTarget();
     if (!active) return null;
-    const session = deps.getSession(active.sessionId);
+    const session = (deps.getSessionForWorkspaceAccess ?? deps.getSession)(active.sessionId);
     if (!session) return null;
     return {
       sessionId: session.id,

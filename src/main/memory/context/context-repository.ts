@@ -167,7 +167,7 @@ export class ContextRepository {
    const head=this.responseHead(scope,owner,ref,progress);
    if(head.sourceRefs.length){for(const ref of head.sourceRefs){const dep=deps.find(d=>canonicalJson(d.sourceRef)===canonicalJson(ref));if(dep)addSource(dep,deps);else closure.complete=false}return}
    if(!head.provenance?.length){closure.complete=false;return}
-   for(const p of head.provenance){if(!p.entryDigest||!['user','assistant','tool'].includes(p.role)){closure.complete=false;continue}addEvent(owner,{originalId:p.entryId,seq:p.seq,turnId:p.turnId??null,revision:p.revision??null,originalRole:p.role as HistoryOriginEvent['originalRole'],digest:p.entryDigest})}
+   for(const p of head.provenance){if(!p.entryDigest||!['user','assistant','tool'].includes(p.role)){closure.complete=false;continue}addEvent(owner,{originalId:p.entryId,seq:p.seq,turnId:p.turnId??null,revision:p.revision??null,originalRole:p.role as HistoryOriginEvent['originalRole'],digest:p.originDigest??p.entryDigest})}
   };
   for(const id of snapshot.requiredSources){const dep=snapshot.sourceDeps.find(d=>d.sourceRef.sourceId===id);if(dep)addSource(dep,snapshot.sourceDeps);else closure.complete=false}
   for(const fact of this.checkedFacts(scope,owner,snapshot.factRefs,snapshot.recallDeps,snapshot.factQuery).facts){
@@ -177,27 +177,28 @@ export class ContextRepository {
   for(const id of snapshot.requiredSummaries){const summary=this.read<StoredSummary>(scope,id,'summary',owner,false);for(const segment of summary.segments){const dep=summary.sourceDeps.find(d=>canonicalJson(d.sourceRef)===canonicalJson(segment.sourceRef));if(dep)addSource(dep,summary.sourceDeps);else closure.complete=false}for(const ref of summary.transcriptSegments??[])addTranscript(ref,summary.sourceDeps)}
   const history=new HistoryRepository(this.db,this.key),documents=progress?history.validateResponseWithinTransaction(scope,owner.actorKey,snapshot.historyDeps??[],owner,progress.operationId):history.validateWithinTransaction(scope,owner.actorKey,snapshot.historyDeps??[]);
   for(const [i,doc] of documents.entries()){
-   (closure.documents??=[]).push({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId,recordId:historyDocumentKey(this.key,scope,doc,doc.id),incarnation:doc.incarnation});
    const excerpt=snapshot.historyDeps![i].excerpt,messages=excerpt?doc.messages.slice(excerpt.start,excerpt.end):doc.messages,provenance=excerpt?doc.provenance?.slice(excerpt.start,excerpt.end):doc.provenance;
+   const selected:HistoryOriginEvent[]=[];
    for(const message of messages){if(message.sourceRef){const dep=doc.sourceDeps.find(d=>canonicalJson(d.sourceRef)===canonicalJson(message.sourceRef));if(dep)addSource(dep,doc.sourceDeps);else closure.complete=false}else if(!provenance?.length)closure.complete=false}
-   if(provenance?.length){for(const p of provenance){if(p.seq===null||!['user','assistant','tool'].includes(p.originalRole)){closure.complete=false;continue}addEvent({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId},{originalId:p.originalId,seq:p.seq,turnId:p.turnId,revision:p.revision,originalRole:p.originalRole as HistoryOriginEvent['originalRole'],digest:p.digest})}}
-   else if(!doc.sourceDeps.length)closure.complete=false;
+   if(provenance?.length){for(const p of provenance){if(p.seq===null||!['user','assistant','tool'].includes(p.originalRole)){closure.complete=false;continue}const event={originalId:p.originalId,seq:p.seq,turnId:p.turnId,revision:p.revision,originalRole:p.originalRole as HistoryOriginEvent['originalRole'],digest:p.digest};selected.push(event);addEvent({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId},event)}}
+   (closure.documents??=[]).push({actorKey:doc.actorKey,providerId:doc.providerId,sessionId:doc.sessionId,recordId:historyDocumentKey(this.key,scope,doc,doc.id),incarnation:doc.incarnation,...(selected.length===messages.length&&selected.length?{selection:{start:excerpt?.start??0,end:excerpt?.end??messages.length,total:excerpt?.total??messages.length,events:selected}}:{})});
+   if(!provenance?.length&&!doc.sourceDeps.length)closure.complete=false;
   }
   closure.sources=[...new Map(closure.sources.map(ref=>[canonicalJson(ref),ref])).values()];closure.events=[...new Map(closure.events.map(event=>[canonicalJson(event),event])).values()];
   if(closure.sources.length>1000){closure.complete=false;closure.sources=[]}return closure;
  }
  execute(value:unknown):unknown {
   const command=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(command.scopeKey);
-  const body=objectFields(command.body,["actorKey","providerId","sessionId","bootId"],["sourceRefs","sourceDeps","factRefs","generation","snapshotId","permitId","requestDigest","promptTokens","inputLimit","requiredSources","transcriptRefs","requiredTranscripts","headId","operationId","expectedRef","incarnation","contentRevision","throughSeq","digest","counterIdentity","requiredSummaries","leaseId","leaseMs","inputRefs","summaryId","intent","segments","beforeTokens","afterTokens","summaryLimit","recallDeps","useTicketId","processBootId","invokedAt","attemptAt","historyDeps","guardRefs","provenance","inputTranscriptRefs","transcriptSegments","expectedRefs","responseProgress","factSupportRefs","admissionMode","estimates","reservationId","costNanodollars","includeCounting","factQuery","sourceRef","entry"]),owner=this.owner(body);
+  const body=objectFields(command.body,["actorKey","providerId","sessionId","bootId"],["sourceRefs","sourceDeps","factRefs","generation","snapshotId","permitId","requestDigest","promptTokens","inputLimit","requiredSources","transcriptRefs","requiredTranscripts","headId","operationId","expectedRef","incarnation","contentRevision","throughSeq","digest","counterIdentity","requiredSummaries","leaseId","leaseMs","inputRefs","summaryId","intent","segments","beforeTokens","afterTokens","summaryLimit","recallDeps","useTicketId","processBootId","invokedAt","attemptAt","historyDeps","guardRefs","provenance","inputTranscriptRefs","transcriptSegments","expectedRefs","responseProgress","factSupportRefs","admissionMode","estimates","reservationId","costNanodollars","includeCounting","factQuery","sourceRef","entry","affiliation"]),owner=this.owner(body);
   if(scope===OPENROUTER_EXPENSE_SCOPE&&!["expenseReserve","expenseSettle","expenseRelease"].includes(command.kind as string))contextFail("MEMORY_CONTEXT_COST_DENIED");
   const identity=["actorKey","providerId","sessionId","bootId"];
   const apply=()=>{
-   if(command.kind==="historyUserOrigin"){objectFields(body,[...identity,"sourceRef","entry"]);new HistoryOrigins(this.db,this.key).recordUser(scope,owner,body.sourceRef,body.entry as TranscriptEntry);return {recorded:true}}
+   if(command.kind==="historyUserOrigin"){objectFields(body,[...identity,"sourceRef","entry"],["affiliation"]);new HistoryOrigins(this.db,this.key).recordUser(scope,owner,body.sourceRef,body.entry as TranscriptEntry,body.affiliation);return {recorded:true}}
    if(command.kind==="historyResponseOrigin"){
-    objectFields(body,[...identity,'snapshotId','entry'],['responseProgress']);
+    objectFields(body,[...identity,'snapshotId','entry'],['responseProgress','affiliation']);
     const snapshot=this.read<StoredSnapshot>(scope,parseInternalId(body.snapshotId),'snapshot',owner);if(snapshot.state!=='claimed')contextFail('MEMORY_CONTEXT_RESPONSE_UNSENT');
     const raw=body.responseProgress===undefined?undefined:objectFields(body.responseProgress,['operationId','expectedRefs']),progress=raw?{operationId:parseInternalId(raw.operationId),expectedRefs:transcripts(raw.expectedRefs)}:undefined;
-    this.checkSnapshot(scope,owner,snapshot,progress);new HistoryOrigins(this.db,this.key).recordResponse(scope,owner,historyOriginEvent(body.entry as TranscriptEntry),snapshot.id,this.historyClosure(scope,owner,snapshot,progress));return {recorded:true};
+    this.checkSnapshot(scope,owner,snapshot,progress);new HistoryOrigins(this.db,this.key).recordResponse(scope,owner,historyOriginEvent(body.entry as TranscriptEntry),snapshot.id,this.historyClosure(scope,owner,snapshot,progress),body.affiliation);return {recorded:true};
    }
    if(["expenseReserve","expenseSettle","expenseRelease"].includes(command.kind as string)){const result=applyOpenRouterExpense(this.db,this.key,scope,owner,command.kind as string,body);this.fault?.("after-record");return result}
    if(command.kind==="summaryGet"){

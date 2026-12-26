@@ -1,5 +1,5 @@
 import { AppWindow, ChevronRight, Copy, Download, Ellipsis, EyeOff, Folder, FolderCode, FolderOpen, GitBranch, LoaderCircle, Monitor, PencilLine, Pin, PinOff, Plus, SquarePen, Trash2, TriangleAlert } from "lucide-react";
-import { chatStore } from "../pages/chat-page-bridge";
+import { chatStore, readWorkspaceAuthorityMode } from "../pages/chat-page-bridge";
 import { useSidebarLayout } from "../pages/use-sidebar-layout";
 import { projectSidebar } from "../pages/sidebar-projection";
 import { useClosedTiers } from "../pages/sidebar-tier";
@@ -17,6 +17,7 @@ import { placeMenu } from "./menu-position";
 import { useTranslation } from "../../../i18n";
 import { useFeedback } from "../../../components/feedback/FeedbackProvider";
 import { reportChatPerfRender } from "./chat-perf-probe";
+import type { ProjectTaskIntent } from "../pages/new-task-state";
 import type { ChatSessionMeta, ConversationMode } from "../../../../../shared/chat-types";
 import { sessionGroup, summarizeProjects, type ProjectSummary } from "./sidebar-project-summary";
 
@@ -32,7 +33,7 @@ interface ConversationSidebarProps {
   onSelect: (sessionId: string) => void;
   onOpenProject: (workspaceRoot: string) => void;
   /** Start a new conversation inside a project folder. */
-  onNewProjectTask?: (workspaceRoot: string, displayName?: string) => void;
+  onNewProjectTask?: (workspaceRoot: string, displayName?: string, intent?: ProjectTaskIntent) => void;
   onRename: (sessionId: string, newTitle: string) => void | Promise<void>;
   onDelete: (sessionId: string) => void | Promise<void>;
   onTogglePin: (sessionId: string, pinned: boolean) => void | Promise<void>;
@@ -172,6 +173,8 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 }: ConversationSidebarProps) {
   // 性能探针：perf harness 注册后统计侧栏子树执行次数（阶段 1A 验收：流式期间应为 0）
   reportChatPerfRender("sidebarRenders");
+  const projectActionScope=useRef({mode,activeSessionId});
+  if(projectActionScope.current.mode!==mode||projectActionScope.current.activeSessionId!==activeSessionId)projectActionScope.current={mode,activeSessionId};
   const { t } = useTranslation();
   // 统一反馈入口：删除会话走危险确认
   const feedback = useFeedback();
@@ -551,7 +554,14 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                   </Dropdown>
                   {onNewProjectTask && project.workspaceRoot && (
                     <button type="button" className="ff-conversation-project__more" aria-label={t("sidebar.newProjectChat")} title={t("sidebar.newProjectChat")}
-                      onClick={() => onNewProjectTask(project.workspaceRoot!, project.name)}>
+                      onClick={() => { const scope=projectActionScope.current;void (async()=>{
+                        const authority=await readWorkspaceAuthorityMode(chatStore());if(scope!==projectActionScope.current)return;
+                        if(authority==="legacy")onNewProjectTask(project.workspaceRoot!,project.name);
+                        else if(authority==="isolated"){
+                          const source=(members??sessions.filter(session=>session.workspaceRoot===project.workspaceRoot)).find(session=>session.workspaceRoot===project.workspaceRoot);
+                          if(source)onNewProjectTask(project.workspaceRoot!,project.name,{sourceSessionId:source.id});
+                        }
+                      })(); }}>
                       <SquarePen size={14} strokeWidth={1.8} aria-hidden="true" />
                     </button>
                   )}
@@ -650,8 +660,8 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           )}
         </>
       )}
-      <CreateProjectDialog open={createOpen} onClose={() => setCreateOpen(false)}
-        onCreate={(path, displayName) => onNewProjectTask?.(path, displayName)} />
+      <CreateProjectDialog mode={mode} open={createOpen} onClose={() => setCreateOpen(false)}
+        onCreate={(path, displayName, intent) => intent ? onNewProjectTask?.(path, displayName, intent) : onNewProjectTask?.(path, displayName)} />
       <Modal open={!!renamingProject} title={t("sidebar.renameProjectTitle")} okText={t("common.confirm")} cancelText={t("common.cancel")}
         okButtonProps={{ disabled: !renamingProject?.value.trim() }} onCancel={() => setRenamingProject(null)}
         onOk={() => { if (renamingProject?.value.trim()) void layout.mutate({ mode, kind: "rename-project", projectId: renamingProject.projectId, name: renamingProject.value.trim() }); setRenamingProject(null); }}>

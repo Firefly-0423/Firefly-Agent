@@ -7,6 +7,7 @@ import type {ConversationTranscriptStore,TranscriptMutation} from '../../convers
 import type {TranscriptEntry} from '../../conversation/transcript/conversation-transcript-types';
 import {createMainHistoryProvider,type createMainHistory,type HistoryResponseBinding,type HistoryResponseSelection,type HistoryResponseWitness,type NativeHistoryResponseFactory} from './main-history';
 import {historyTranscriptDigest} from './history-transcript-digest';
+import {historyOriginEvent,type HistoryAudience,type HistoryProjectAncestor} from './history-origins';
 import {parseFireflyHistoryBytes} from './firefly-history-reader';
 import type {HistoryDocument,ReadonlyHistoryRecord,ReadonlyHistorySelectionHead} from './history-contracts';
 import type {TranscriptDependency} from '../../model/context/context-contracts';
@@ -16,10 +17,11 @@ type CoverageReason='snapshot-missing'|'transcript-missing'|'not-acquired'|'part
 export interface NativeHistoryCoverageInsufficient {status:'coverage-insufficient';source:'native-h';coverage:'partial';reason:CoverageReason;diagnostics:string[];selection:{selected:1;covered:0;excluded:1}}
 export type NativeHistoryCaptureOutcome=NativeHistoryCoverageInsufficient|{status:'captured';source:'native-h';coverage:'complete'|'partial';captured:number;diagnostics:string[];selection:{selected:1;covered:1;excluded:0}};
 export type NativeHistoryQueryOutcome=NativeHistoryCoverageInsufficient|{status:'queried';source:'native-h';coverage:'complete'|'partial';result:Awaited<ReturnType<ReturnType<typeof createMainHistory>['query']>>};
-interface Options {actorAuthority:MainActorAuthority;actorToken:object;store:Pick<ConversationTranscriptStore,'withReadonlyBarrier'>&Partial<Pick<ConversationTranscriptStore,'withHeldReadonlyBarrier'|'readOwnedSqliteHistory'>>;history:ReturnType<typeof createMainHistory>;endpointFactory:NativeHistoryEndpointFactory;deadlineMs:number}
+export interface HistoryCaptureAuthority {audience:HistoryAudience;check():boolean;checkProjectAncestors?(ancestors:readonly HistoryProjectAncestor[]):boolean}
+interface Options {requireAffiliation?:boolean;actorAuthority:MainActorAuthority;actorToken:object;store:Pick<ConversationTranscriptStore,'withReadonlyBarrier'>&Partial<Pick<ConversationTranscriptStore,'withHeldReadonlyBarrier'|'readOwnedSqliteHistory'>>;history:ReturnType<typeof createMainHistory>;endpointFactory:NativeHistoryEndpointFactory;deadlineMs:number}
 // A database generation is not a Windows file identity and cannot attest a legacy leaf.
 type SourceIdentity = NativeHistoryIdentity | string;
-interface Operation {assertOwner?:()=>void;partial?:boolean;done:Promise<void>;finish:()=>void;cleanupFailure?:unknown;epoch:number;active:boolean;controller:AbortController;deadlineAt:number;endpoints:NativeHistoryEndpoint[];documents:Map<string,ReadonlyHistoryRecord>;proofs:WeakMap<ReadonlyHistoryRecord,string>;head?:ReadonlyHistorySelectionHead;pairDigest?:string;identities?:SourceIdentity[];prefixLength?:number;prefixDigest?:string;snapshotDigest?:string}
+interface Operation {assertOwner?:()=>void;projectAncestors?:readonly HistoryProjectAncestor[];partial?:boolean;done:Promise<void>;finish:()=>void;cleanupFailure?:unknown;epoch:number;active:boolean;controller:AbortController;deadlineAt:number;endpoints:NativeHistoryEndpoint[];documents:Map<string,ReadonlyHistoryRecord>;proofs:WeakMap<ReadonlyHistoryRecord,string>;head?:ReadonlyHistorySelectionHead;pairDigest?:string;identities?:SourceIdentity[];prefixLength?:number;prefixDigest?:string;snapshotDigest?:string}
 function fail(code:string):never{throw Error(code)}
 const hash=(value:unknown)=>createHash('sha256').update(canonicalJson(value)).digest('hex');
 const bytesHash=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
@@ -31,12 +33,12 @@ export function createNativeHistoryProvider(options:Options){
  const actor=options.actorAuthority.requireActor(options.actorToken);if(actor.sessionMode!=='persistent')fail('MEMORY_HISTORY_TEMPORARY_DENIED');
  if(!Number.isInteger(options.deadlineMs)||options.deadlineMs<1||options.deadlineMs>30000)fail('MEMORY_HISTORY_NATIVE_TIMEOUT');
  const storage=getStorageContext(),root=path.join(storage.dataRoot,'transcripts'),grant=Object.freeze({}),operations=new Set<Operation>();
- let closing:Promise<void>|undefined;
+ let closing:Promise<void>|undefined;let affiliation:HistoryCaptureAuthority|undefined;
  let epoch=0,closed=false,committed=false,publishing=false,rootPin:SourceIdentity|undefined;
- let partialCoverage=false;
+ let partialCoverage=false;let committedAncestors:readonly HistoryProjectAncestor[]=[];
  let coverage:NativeHistoryCoverageInsufficient=insufficient('not-acquired');
  // The last committed capture and the one in flight, shared by the runs of one delegation family (captureShared).
- let shared:{epoch:number;outcome:NativeHistoryCaptureOutcome}|undefined,sharing:Promise<NativeHistoryCaptureOutcome>|undefined;
+ let shared:{epoch:number;outcome:NativeHistoryCaptureOutcome}|undefined,sharing:{epoch:number;work:Promise<NativeHistoryCaptureOutcome>}|undefined;
  const responseClaims=new WeakMap<HistoryResponseBinding,{witness:HistoryResponseWitness;add:(selection:HistoryResponseSelection[])=>void}>();
  const witnesses=new Set<HistoryResponseWitness>(),handledTickets=new WeakMap<object,string>();
  const captures=new Map<string,{transcriptToken:object;ref:TranscriptDependency}>();
@@ -46,11 +48,21 @@ export function createNativeHistoryProvider(options:Options){
  function authorize(){if(closed)fail('MEMORY_HISTORY_PROVIDER_DENIED');if(options.actorAuthority.requireActor(options.actorToken)!==actor)fail('MEMORY_HISTORY_PROVIDER_DENIED');// Identity only: the paths were checked when this provider took the context, and a full re-check here ran on every gate.
  if(installedStorageContext()!==storage)fail('MEMORY_HISTORY_PROVIDER_DENIED')}
  function gate(operation:Operation){authorize();operation.assertOwner?.();if(operation.controller.signal.aborted)fail(performance.now()>=operation.deadlineAt?'MEMORY_HISTORY_NATIVE_TIMEOUT':'MEMORY_HISTORY_CANCELLED');if(!operation.active||operation.epoch!==epoch)fail('MEMORY_HISTORY_STALE');if(performance.now()>=operation.deadlineAt)fail('MEMORY_HISTORY_NATIVE_TIMEOUT');for(const endpoint of operation.endpoints)endpoint.assertLive()}
- function revoke(preserve?:HistoryResponseWitness){for(const witness of [...witnesses])if(witness!==preserve)witness.retire();epoch++;committed=false;shared=undefined;cursor=undefined;coverage=insufficient('not-acquired');for(const operation of operations)operation.controller.abort()}
+ function revoke(preserve?:HistoryResponseWitness){for(const witness of [...witnesses])if(witness!==preserve)witness.retire();epoch++;committed=false;committedAncestors=[];shared=undefined;cursor=undefined;coverage=insufficient('not-acquired');for(const operation of operations)operation.controller.abort()}
+ // An origin refusal is diagnostic metadata from this operation only. It
+ // must never survive a newer epoch or restore any retired evidence.
+ const originFailure=Symbol('native history origin refusal');
+ type OriginFailure=Error&{[originFailure]?:{epoch:number;outcome:NativeHistoryCoverageInsufficient}};
+ function refuseOrigin(operation:Operation,reason:CoverageReason,diagnostics:string[]=[]):never{
+  gate(operation);const outcome=insufficient(reason,diagnostics);revoke();coverage=outcome;
+  const error:OriginFailure=Error('MEMORY_HISTORY_COVERAGE_INSUFFICIENT');
+  Object.defineProperty(error,originFailure,{value:{epoch,outcome}});throw error;
+ }
  async function cleanupHeads(){const results=await Promise.allSettled([...captures].map(async([locator,capture])=>{await options.history.prepareTranscriptChange(options.actorToken,capture.transcriptToken);if(captures.get(locator)===capture)captures.delete(locator)}));const failed=results.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason}
  async function disposeEndpoints(endpoints:NativeHistoryEndpoint[],reason:'cancel'|'release'){const results=await Promise.allSettled(endpoints.map(endpoint=>endpoint.dispose(reason)));const failed=results.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason}
  async function invalidate(_reason:'forget'|'history-remove'|'grant-change'|'profile-change'|'root-change'|'actor-teardown'|TranscriptMutation){const pending=[...operations];revoke();const results=await Promise.allSettled([cleanupHeads(),disposeEndpoints(pending.flatMap(operation=>operation.endpoints),'cancel'),...pending.map(async operation=>{await operation.done;if(Object.hasOwn(operation,'cleanupFailure'))throw operation.cleanupFailure})]);const failed=results.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason}
- function evidenceGate(captureEpoch:number){authorize();if(!committed||publishing||captureEpoch!==epoch)fail('MEMORY_HISTORY_STALE')}
+ function affiliationLive(origin:HistoryCaptureAuthority|undefined,ancestors:readonly HistoryProjectAncestor[]=[]):boolean{return !!origin?.check()&&(!ancestors.length||origin.checkProjectAncestors?.(ancestors)===true)}
+ function evidenceGate(captureEpoch:number){authorize();if(options.requireAffiliation&&!affiliationLive(affiliation,committedAncestors))fail('MEMORY_HISTORY_STALE');if(!committed||publishing||captureEpoch!==epoch)fail('MEMORY_HISTORY_STALE')}
  async function acquire<T>(run:(operation:Operation)=>Promise<T>,signal?:AbortSignal,ticket?:object,prefix?:{length:number;digest:string;snapshotDigest:string;identities:SourceIdentity[];tailLength:number;tailDigest:string}):Promise<T>{
   authorize();let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve});const controller=new AbortController(),operation:Operation={done,finish,epoch,active:true,controller,deadlineAt:performance.now()+options.deadlineMs,endpoints:[],documents:new Map(),proofs:new WeakMap()};
   let enteredBarrier=false,rejectWaiting!:(error:Error)=>void;
@@ -78,7 +90,24 @@ export function createNativeHistoryProvider(options:Options){
      const next=insufficient(owned.status==='missing'?'transcript-missing':'selection-budget-exhausted');
      revoke();coverage=next;fail('MEMORY_HISTORY_COVERAGE_INSUFFICIENT');
     }
-    operation.assertOwner=owned.check;
+    if(options.requireAffiliation){
+     if(!affiliation?.check())refuseOrigin(operation,'partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
+     const events:ReturnType<typeof historyOriginEvent>[]=[];
+     const physical=owned.bytes.toString('utf8').trimEnd().split('\n');
+     if(physical.length>10000)refuseOrigin(operation,'selection-budget-exhausted');
+     for(const [index,line] of physical.entries()){
+      const entry=JSON.parse(line) as TranscriptEntry;
+      if(entry.seq!==index+1||entry.kind==='backfill_boundary')refuseOrigin(operation,'partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
+      if(entry.kind==='user'||entry.kind==='assistant'||entry.kind==='tool_result'||entry.kind==='turn_rewind'&&entry.payload.disposition==='replace_user')events.push(historyOriginEvent(entry));
+     }
+     const original=affiliation,proof=await options.history.proveSessionAffiliation(options.actorToken,events,owned.id,original.audience);
+     if(!proof.allowed||affiliation!==original||!affiliationLive(original,proof.projectAncestors)||committed&&canonicalJson(committedAncestors)!==canonicalJson(proof.projectAncestors)){
+      refuseOrigin(operation,'partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
+     }
+     operation.projectAncestors=Object.freeze(proof.projectAncestors.map(a=>Object.freeze({...a})));
+     owned.check();
+    }
+    const sourceAffiliation=affiliation;operation.assertOwner=()=>{owned.check();if(options.requireAffiliation&&(affiliation!==sourceAffiliation||!affiliationLive(sourceAffiliation,operation.projectAncestors)))fail("MEMORY_HISTORY_STALE")};
     if(rootPin&&rootPin!==owned.epoch)fail('MEMORY_HISTORY_NATIVE_ROOT_CHANGED');
     rootPin=owned.epoch;
     // The parser consumes the complete physical sequence, not sparse reducer input.
@@ -86,6 +115,7 @@ export function createNativeHistoryProvider(options:Options){
     transcript={identity:owned.id,bytes:owned.bytes};
     snapshot={identity:owned.id,bytes:empty};
    }else{
+    if(options.requireAffiliation)refuseOrigin(operation,'partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
     transcript=await read('transcript.jsonl',4*1024*1024);
     const remaining=4*1024*1024-transcript.bytes.length;
     if(remaining<1){const next=insufficient('selection-budget-exhausted');revoke();coverage=next;fail('MEMORY_HISTORY_COVERAGE_INSUFFICIENT')}
@@ -126,11 +156,11 @@ export function createNativeHistoryProvider(options:Options){
   authorize();const requester=options.actorAuthority.requireActor(input.actorToken);
   if(input.bootId!==options.actorAuthority.bootId||requester.actorKey!==actor.actorKey||requester.scopeKey!==actor.scopeKey||requester.sessionId!==input.sessionId||requester.providerId!==input.providerId||!selected.length)fail('MEMORY_HISTORY_PROVIDER_DENIED');
   const existing=responseClaims.get(input);if(existing){existing.witness.check();existing.add(selected);return existing.witness}
-  const binding=Object.freeze({...input}),selection=structuredClone(selected),own=binding.sessionId===actor.sessionId&&binding.providerId===actor.providerId;
+  const binding=Object.freeze({...input}),selection=structuredClone(selected),own=binding.sessionId===actor.sessionId&&binding.providerId===actor.providerId,originalAffiliation=affiliation,originalProjectAncestors=committedAncestors;
   for(const item of selection){const capture=captures.get(item.locator);if(!capture||canonicalJson(capture.ref)!==canonicalJson(item.ref))fail('MEMORY_HISTORY_STALE')}
   let active=true,witnessEpoch=epoch,phase=0,validatedTicket:object|undefined,validated=false;
   let metadata:{length:number;digest:string;snapshotDigest:string;identities:SourceIdentity[]}|undefined,tailLength=0,tailDigest=bytesHash(new Uint8Array());
-  function check(){authorize();options.actorAuthority.requireActor(binding.actorToken);if(!active||witnessEpoch!==epoch)fail('MEMORY_HISTORY_STALE')}
+  function check(){authorize();options.actorAuthority.requireActor(binding.actorToken);if(!active||witnessEpoch!==epoch||options.requireAffiliation&&(affiliation!==originalAffiliation||!affiliationLive(originalAffiliation,originalProjectAncestors)))fail('MEMORY_HISTORY_STALE')}
   const witness:HistoryResponseWitness=Object.freeze({providerId:actor.providerId,sessionId:actor.sessionId,get refs(){return own?selection.map(item=>structuredClone(item.ref)):[]},check,
    async validate(ticket?:object,signal?:AbortSignal){
     check();if(!own&&ticket){if(!validated)fail('MEMORY_HISTORY_STALE');return}
@@ -160,9 +190,9 @@ export function createNativeHistoryProvider(options:Options){
    for(const item of items){const capture=captures.get(item.locator);if(!capture||canonicalJson(capture.ref)!==canonicalJson(item.ref))fail('MEMORY_HISTORY_STALE');const old=selection.find(s=>s.locator===item.locator);if(old){if(canonicalJson(old)!==canonicalJson(item))fail('MEMORY_HISTORY_STALE')}else selection.push(structuredClone(item))}
   }});return witness;
  }};
- async function capture(signal?:AbortSignal):Promise<NativeHistoryCaptureOutcome>{
+ async function capture(signal?:AbortSignal,origin?:HistoryCaptureAuthority):Promise<NativeHistoryCaptureOutcome>{
   authorize();if(publishing)fail('MEMORY_HISTORY_STALE');publishing=true;
-  try{revoke();await cleanupHeads();
+  try{revoke();affiliation=origin;await cleanupHeads();
    return await acquire(async operation=>{
     const captureEpoch=epoch;
     for(const [locator,record] of operation.documents){
@@ -180,33 +210,48 @@ export function createNativeHistoryProvider(options:Options){
      });
      await options.history.captureTranscript(options.actorToken,provider,locator);gate(operation);
     }
-    gate(operation);if(operation.documents.size>0){committed=true;cursor={grant,bootId:options.actorAuthority.bootId,actorToken:options.actorToken,epoch,rootIdentity:rootPin!,identities:operation.identities!,pairDigest:operation.pairDigest!,incarnation:operation.head!.incarnation,maxSeq:operation.head!.maxSeq,checkpointThroughSeq:operation.head!.checkpointThroughSeq,refs:[...captures.values()].map(c=>structuredClone(c.ref))}}
+    gate(operation);if(operation.documents.size>0){committed=true;committedAncestors=operation.projectAncestors??[];cursor={grant,bootId:options.actorAuthority.bootId,actorToken:options.actorToken,epoch,rootIdentity:rootPin!,identities:operation.identities!,pairDigest:operation.pairDigest!,incarnation:operation.head!.incarnation,maxSeq:operation.head!.maxSeq,checkpointThroughSeq:operation.head!.checkpointThroughSeq,refs:[...captures.values()].map(c=>structuredClone(c.ref))}}
     partialCoverage=operation.partial===true;
     if(!operation.documents.size&&partialCoverage){coverage=insufficient('partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);return structuredClone(coverage)}
     coverage=insufficient('not-acquired');const outcome:NativeHistoryCaptureOutcome={status:'captured',source:'native-h',coverage:partialCoverage?'partial':'complete',captured:operation.documents.size,diagnostics:partialCoverage?['MEMORY_HISTORY_COVERAGE_INSUFFICIENT','MEMORY_HISTORY_ORIGIN_UNPROVEN']:[],selection:{selected:1,covered:1,excluded:0}};
     if(committed&&epoch===captureEpoch)shared={epoch,outcome:structuredClone(outcome)};return outcome;
    },signal);
   }catch(error){
-   const insufficientCoverage=error instanceof Error&&error.message==='MEMORY_HISTORY_COVERAGE_INSUFFICIENT'?structuredClone(coverage):undefined;
-   revoke();await cleanupHeads();if(insufficientCoverage){coverage=insufficientCoverage;return structuredClone(coverage)}throw error;
+   const originRefusal=error instanceof Error?(error as OriginFailure)[originFailure]:undefined;
+   if(originRefusal&&originRefusal.epoch!==epoch)fail('MEMORY_HISTORY_STALE');
+   const insufficientCoverage=originRefusal?structuredClone(originRefusal.outcome):error instanceof Error&&error.message==='MEMORY_HISTORY_COVERAGE_INSUFFICIENT'?structuredClone(coverage):undefined;
+   revoke();const cleanupEpoch=epoch;await cleanupHeads();
+   if(originRefusal&&cleanupEpoch!==epoch)fail('MEMORY_HISTORY_STALE');
+   if(insufficientCoverage){coverage=insufficientCoverage;return structuredClone(coverage)}throw error;
   }finally{publishing=false}
  }
  /** For delegated runs only (docs/superpowers/specs/delegated-history-sharing.md): reuse the committed capture
   * while its epoch has not moved, or join the shared capture in flight, instead of revoking evidence other runs of the
   * family still hold. The caller's signal only detaches that caller; the shared capture keeps its own deadline. A direct
   * capture() in progress is still refused, as before. */
- async function captureShared(signal?:AbortSignal):Promise<NativeHistoryCaptureOutcome>{
+ async function captureShared(signal?:AbortSignal,origin?:HistoryCaptureAuthority):Promise<NativeHistoryCaptureOutcome>{
   authorize();if(signal?.aborted)fail('MEMORY_HISTORY_CANCELLED');
+  const denied=()=>insufficient('partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
+  if(options.requireAffiliation){
+   if(!affiliationLive(origin,committed?committedAncestors:[]))return denied();
+   // Only the parent's original authority object can join or reuse its
+   // capture; an equal-looking replacement may not retire that evidence.
+   if((publishing||committed||sharing)&&affiliation!==origin)return denied();
+   if(sharing&&sharing.epoch!==epoch)return denied();
+  }
   if(!sharing){
    if(!publishing&&committed&&shared?.epoch===epoch)return structuredClone(shared.outcome);
    if(publishing)fail('MEMORY_HISTORY_STALE');
-   sharing=capture().finally(()=>{sharing=undefined});
+   const work=capture(undefined,origin).finally(()=>{if(sharing?.work===work)sharing=undefined});
+   sharing={epoch,work};
   }
-  const work=sharing;if(!signal)return structuredClone(await work);
-  return structuredClone(await new Promise<NativeHistoryCaptureOutcome>((resolve,reject)=>{
+  const {work,epoch:sharedEpoch}=sharing;
+  const result=signal?await new Promise<NativeHistoryCaptureOutcome>((resolve,reject)=>{
    const detach=()=>reject(Error('MEMORY_HISTORY_CANCELLED'));signal.addEventListener('abort',detach,{once:true});
    work.then(resolve,reject).finally(()=>signal.removeEventListener('abort',detach));
-  }));
+  }):await work;
+  if(options.requireAffiliation&&(sharedEpoch!==epoch||affiliation!==origin||!affiliationLive(origin,committedAncestors)))return denied();
+  return structuredClone(result);
  }
  async function query(input:Omit<Parameters<ReturnType<typeof createMainHistory>['query']>[1],'scope'>):Promise<NativeHistoryQueryOutcome>{
   authorize();if(publishing)fail('MEMORY_HISTORY_STALE');if(!committed)return structuredClone(coverage);

@@ -1,7 +1,11 @@
+import * as crypto from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopControlGrant } from "./desktop-control-grant";
 import { BackgroundExecutor, getStableBackgroundNodeKey } from "./background-executor";
 import type { DesktopAction } from "./desktop-action";
+
+// A writable, file-local module facade; untouched methods retain the actual Node implementation.
+vi.mock("node:crypto", async importOriginal => ({ ...await importOriginal<typeof import("node:crypto")>() }));
 
 function fixture(windowClass = "Win32", response:unknown = { content: [{ type:"text", text:"✅ Scrolled pid 42 down via 2× SB_LINEDOWN message(s)." }] }) {
   const authority = new DesktopControlGrant(() => null, () => {});
@@ -128,7 +132,16 @@ describe("capability-bound native editors", () => {
     ["different-notes.exe", "AnotherNativeSurface"],
   ])("admits a proven editor in %s by live capability, writes once, and shares only the verification state", async (app, cls) => {
     const f = documentFixture(app, cls);
-    const frame = await f.observe();
+    // Keep both public references distinct and deterministic: random IDs can contain the private runtime-ID sentinel.
+    const snapshotId = "11111111-1111-4111-8111-111111111111";
+    const elementRef = "22222222-2222-4222-8222-222222222222";
+    const ids = vi.spyOn(crypto, "randomUUID").mockReturnValueOnce(snapshotId).mockReturnValueOnce(elementRef);
+    let frame: Awaited<ReturnType<typeof f.observe>>;
+    try {
+      frame = await f.observe();
+      expect(ids).toHaveBeenCalledTimes(2);
+    } finally { ids.mockRestore(); }
+    expect(frame).toStrictEqual({ snapshotId, nodes: [{ role: "Document", name: "Document editor", elementRef, actions: ["type"] }] });
     expect(f.nativeEditor.probe).toHaveBeenCalledExactlyOnceWith(f.target, expect.any(AbortSignal));
     expect(frame.nodes).toEqual([{ role: "Document", name: expect.any(String), elementRef: expect.any(String), actions: ["type"] }]);
     expect(JSON.stringify(frame)).not.toMatch(/PRIVATE_DOCUMENT_CONTENT|primary-editor|s1234abcd|331/);

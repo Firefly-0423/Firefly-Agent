@@ -69,10 +69,12 @@ async function tryResolve(root: string, relPath: string): Promise<ResolvedPath |
 }
 
 /** 列出工作区内某个目录：目录在前、按名称排序、隐藏项过滤（导出给安全测试直接调用） */
-export async function listDirectory(root: string, relPath: string): Promise<WorkspaceListResult> {
+type AccessCheck = () => "FORBIDDEN" | "WORKSPACE_CHANGED" | undefined;
+export async function listDirectory(root: string, relPath: string, access?: AccessCheck): Promise<WorkspaceListResult> {
   const found = await tryResolve(root, relPath);
   if ("code" in found) return found;
 
+  const denied = access?.(); if (denied) return { ok:false,code:denied };
   let dirents: fs.Dirent[];
   try {
     dirents = await fs.promises.readdir(found.targetReal, { withFileTypes: true });
@@ -94,10 +96,11 @@ export async function listDirectory(root: string, relPath: string): Promise<Work
 }
 
 /** 读取工作区内的一个文件：先检查体积，再做二进制嗅探（导出给安全测试直接调用） */
-export async function readFile(root: string, relPath: string): Promise<WorkspaceReadResult> {
+export async function readFile(root: string, relPath: string, access?: AccessCheck): Promise<WorkspaceReadResult> {
   const found = await tryResolve(root, relPath);
   if ("code" in found) return found;
 
+  const denied = access?.(); if (denied) return { ok:false,code:denied };
   let stat: fs.Stats;
   try {
     stat = await fs.promises.stat(found.targetReal);
@@ -107,6 +110,7 @@ export async function readFile(root: string, relPath: string): Promise<Workspace
   if (stat.isDirectory()) return { ok: false, code: "IS_DIRECTORY" };
   if (stat.size > READ_MAX_BYTES) return { ok: false, code: "TOO_LARGE" };
 
+  const beforeRead = access?.(); if (beforeRead) return { ok:false,code:beforeRead };
   let buf: Buffer;
   try {
     buf = await fs.promises.readFile(found.targetReal);
@@ -122,6 +126,7 @@ export async function readFile(root: string, relPath: string): Promise<Workspace
     return { ok: false, code: "BINARY" };
   }
 
+  const beforeInspect = access?.(); if (beforeInspect) return { ok:false,code:beforeInspect };
   // Preview remains available for unsupported encodings/links; only a strict complete
   // snapshot can mint an edit version. Binding alone does not grant permission to save.
   try {
@@ -184,21 +189,35 @@ export function registerWorkspaceFilesIpc(ipcOption?: IpcScope, options?: {
     return Boolean(owner && !owner.isDestroyed() && event.sender === owner && event.senderFrame && event.senderFrame === owner.mainFrame);
   };
 
-  ipc.handle(IPC.WORKSPACE_FILES_LIST, (event: IpcMainInvokeEvent, payload: { sessionId?: string; relPath?: string }) => {
-    if (!fromChatWindow(event)) return { ok: false as const, code: "FORBIDDEN" as const };
-    const binding = payload?.sessionId ? chatsStore.getWorkspaceBinding(payload.sessionId) : undefined;
-    if (!binding) return { ok: false as const, code: "NO_WORKSPACE" as const };
-    return listDirectory(binding.workspaceRoot, payload.relPath ?? "");
-  });
-
-  ipc.handle(IPC.WORKSPACE_FILES_READ, (event: IpcMainInvokeEvent, payload: { sessionId?: string; relPath?: string }) => {
-    if (!fromChatWindow(event)) return { ok: false as const, code: "FORBIDDEN" as const };
-    if (!payload?.sessionId) return { ok: false as const, code: "NO_WORKSPACE" as const };
-    const binding = chatsStore.getWorkspaceBinding(payload.sessionId);
-    if (!binding) return { ok: false as const, code: "NO_WORKSPACE" as const };
-    guardUnsavedWindow(event);
-    return readFile(binding.workspaceRoot, payload.relPath ?? "");
-  });
+  async function workspacePreview<T extends WorkspaceListResult | WorkspaceReadResult>(
+    event:IpcMainInvokeEvent, payload:{sessionId?:string;relPath?:string}, operation:(root:string,rel:string,access?:AccessCheck)=>Promise<T>, guard:boolean,
+  ):Promise<T | {ok:false;code:"FORBIDDEN"|"NO_WORKSPACE"|"WORKSPACE_CHANGED"}>{
+    if(!fromChatWindow(event))return {ok:false,code:"FORBIDDEN"};
+    if(!payload?.sessionId)return {ok:false,code:"NO_WORKSPACE"};
+    const captured=chatsStore.captureWorkspaceBindingForAccess(payload.sessionId);
+    const binding=captured===undefined?chatsStore.getWorkspaceBinding(payload.sessionId):captured?.binding;
+    if(!binding)return {ok:false,code:"NO_WORKSPACE"};
+    if(guard)guardUnsavedWindow(event);
+    // The default desktop has not selected the isolated owner. Keep its existing access path.
+    if(captured===undefined)return operation(binding.workspaceRoot,payload.relPath??"");
+    if(!captured)return {ok:false,code:"NO_WORKSPACE"};
+    const owner=event.sender,frame=event.senderFrame;
+    let live=true;const invalidate=()=>{live=false;};
+    const navigation=(details:{isMainFrame:boolean})=>{if(details.isMainFrame)invalidate();};
+    owner.on("did-start-navigation",navigation);owner.on("render-process-gone",invalidate);owner.on("destroyed",invalidate);
+    const access:AccessCheck=()=>!live||event.senderFrame!==frame||!fromChatWindow(event)?"FORBIDDEN"
+      :captured.directoryCurrent()?undefined:"WORKSPACE_CHANGED";
+    try{
+      const result=await operation(binding.workspaceRoot,payload.relPath??"",access);
+      const denied=access();return denied?{ok:false,code:denied}:result;
+    }finally{
+      owner.removeListener("did-start-navigation",navigation);owner.removeListener("render-process-gone",invalidate);owner.removeListener("destroyed",invalidate);
+    }
+  }
+  ipc.handle(IPC.WORKSPACE_FILES_LIST, (event:IpcMainInvokeEvent,payload:{sessionId?:string;relPath?:string}) =>
+    workspacePreview(event,payload,listDirectory,false));
+  ipc.handle(IPC.WORKSPACE_FILES_READ, (event:IpcMainInvokeEvent,payload:{sessionId?:string;relPath?:string}) =>
+    workspacePreview(event,payload,readFile,true));
 
   ipc.handle(IPC.WORKSPACE_FILES_SAVE, async (event: IpcMainInvokeEvent, payload: unknown) => {
     const owner = options?.getChatContents();
@@ -216,9 +235,16 @@ export function registerWorkspaceFilesIpc(ipcOption?: IpcScope, options?: {
     owner.on("render-process-gone", invalidate);
     owner.on("destroyed", invalidate);
     try {
+      let capturedOnce=false;let captured:ReturnType<typeof chatsStore.captureWorkspaceBindingForAccess>;
       return await saveWorkspaceText({
-        getBinding: chatsStore.getWorkspaceBinding,
+        getBinding: id => {
+          if (!capturedOnce) {
+            capturedOnce=true; captured=chatsStore.captureWorkspaceBindingForAccess(id);
+          }
+          return captured===undefined?chatsStore.getWorkspaceBinding(id):captured?.directoryCurrent()?captured.binding:undefined;
+        },
         isCurrent: () => active && validOwner(),
+        validateAfterConfirmation: () => captured===undefined ? undefined : !active||!validOwner() ? "FORBIDDEN" : captured?.directoryCurrent() ? undefined : "WORKSPACE_CHANGED",
         confirm: async ({ workspaceRoot, relPath, size }) => {
           const answer = await dialog.showMessageBox(window, {
             type: "question", title: "保存工作区文件 / Save workspace file",

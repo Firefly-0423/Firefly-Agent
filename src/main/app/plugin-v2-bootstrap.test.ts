@@ -73,7 +73,7 @@ vi.mock("../platform/interaction/active-chat-target", () => ({
   },
 }));
 vi.mock("../tooling/registry/tool-registry", () => ({ toolRegistry: {} }));
-vi.mock("../features/sessions/chats-store", () => ({ listSessions: vi.fn(), getSession: vi.fn() }));
+vi.mock("../features/sessions/chats-store", () => ({ listSessions: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn() }));
 
 const notificationsMock = vi.hoisted(() => ({
   createNotifications: undefined as undefined | ((access: unknown) => unknown),
@@ -443,4 +443,53 @@ it("exposes local archive and folder import but no executable plugin market chan
   const channels = vi.mocked(ipc.handle).mock.calls.map(([channel]) => channel);
   expect(channels.filter(channel => channel.startsWith("plugins:market:"))).toEqual([]);
   expect(channels).toEqual(expect.arrayContaining([IPC.PLUGINS_IMPORT_ZIP, IPC.PLUGINS_IMPORT_FOLDER, IPC.PLUGINS_LIST, IPC.PLUGINS_SET_ENABLED]));
+});
+
+
+it("passes only ordinary sessions to the plugin controller even when a valid private side ID is known", async () => {
+  const { EventEmitter } = await import("node:events");
+  const targets = (await vi.importActual<typeof import("../platform/interaction/active-chat-target")>("../platform/interaction/active-chat-target")).createActiveChatTargetRegistry();
+  const { createSideChatOwner, isPrivateSideSession } = await import("../platform/interaction/side-chat-owner");
+  const { activeChatTargetRegistry } = await import("../platform/interaction/active-chat-target");
+  const chats = await import("../features/sessions/chats-store");
+  const sender = Object.assign(new EventEmitter(), { id: 71, mainFrame: {}, isDestroyed: () => false }) as unknown as import("electron").WebContents;
+  const caller = { sender, senderFrame: sender.mainFrame }, pageKey = "main-page";
+  targets.setActive({ sender, sessionId: "parent", mode: "work", rendererTargetId: pageKey });
+  const scope = {}, doc = new AbortController(), profile = new AbortController();
+  const owner = createSideChatOwner({ targets, getChatWindow: () => ({ webContents: sender, isDestroyed: () => false }),
+    getDocumentSignal: () => doc.signal,
+    readParent: id => id === "parent" ? { id, mode: "work", modelProfileId: "profile", scope, selectionRevision: 0 } : null,
+    acquireModelLease: () => ({ signal: profile.signal, release: () => {} }),
+    createTemporary: modelProfileId => ({ id: "known-private-plugin-side", mode: "chat", temporary: true, modelProfileId }),
+    onRevoked: () => {}, onParentAuthorityChanged: () => () => {},
+  });
+  const lease = owner.open(caller, "parent", pageKey);
+  expect(isPrivateSideSession(lease.sessionId)).toBe(true);
+  const ordinary = { id: "parent", title: "PUBLIC", messages: [] };
+  const secret = { id: lease.sessionId, title: "SIDE-DENIED", messages: [{ content: "SIDE-DENIED" }] };
+  const read = vi.mocked(chats.getSession), readWorkspace = vi.mocked(chats.getSessionForWorkspaceAccess), list = vi.mocked(chats.listSessions);
+  read.mockImplementation(id => (id === lease.sessionId ? secret : ordinary) as never);
+  readWorkspace.mockImplementation(id => (id === lease.sessionId ? secret : ordinary) as never);
+  list.mockReturnValue([ordinary, secret] as never);
+  const spoof = vi.spyOn(activeChatTargetRegistry, "getActive").mockReturnValue({ sessionId: lease.sessionId, mode: "chat" } as never);
+  try {
+    const { ipc } = createMockIpc();
+    const { startPluginV2Bootstrap } = await import("./plugin-v2-bootstrap");
+    await startPluginV2Bootstrap({ ipc, llmClient: { chatNonStream: vi.fn() }, buildRunOptions: vi.fn() as never,
+      schedulerStore: {} as never, getChatWebContents: () => null as never, focusMainWindow: vi.fn() });
+    const publicPorts = mocks.capturedDeps as unknown as {
+      getSession(id:string): unknown; getSessionForWorkspaceAccess(id:string):unknown;
+      listSessions():unknown; getActiveChatTarget():unknown;
+    };
+    expect(publicPorts.getSession(lease.sessionId)).toBeNull();
+    expect(publicPorts.getSessionForWorkspaceAccess(lease.sessionId)).toBeNull();
+    expect(publicPorts.listSessions()).toEqual([ordinary]);
+    expect(publicPorts.getActiveChatTarget()).toBeNull();
+    expect(read).not.toHaveBeenCalledWith(lease.sessionId);
+    expect(readWorkspace).not.toHaveBeenCalledWith(lease.sessionId);
+    expect(publicPorts.getSession("parent")).toBe(ordinary);
+    expect(publicPorts.getSessionForWorkspaceAccess("parent")).toBe(ordinary);
+    await owner.close(caller, lease.key, pageKey);
+    expect(publicPorts.getSession(lease.sessionId)).toBeNull();
+  } finally { await owner.dispose(); spoof.mockRestore(); read.mockReset(); readWorkspace.mockReset(); list.mockReset(); }
 });

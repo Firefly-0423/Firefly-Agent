@@ -5,6 +5,7 @@ import { getStableBackgroundNodeKey } from "../../platform/computer-use/backgrou
 import { DesktopWindowSelectionChanged, type DesktopAction, type DesktopFrame, type DesktopOutcome, type DesktopTarget, type DesktopWindow, type DesktopDisplay, type ScreenAction, type ScreenTarget } from "../../platform/computer-use/desktop-action";
 import { ForegroundCaptureFailure } from "../../platform/computer-use/foreground-executor";
 import { logger, LogTag } from "../../base/logging/logger";
+import type { InteractiveExecutionLease } from "../../base/lifecycle/interactive-execution-exclusion";
 import { OTEL_GENAI_ATTRS, withSpan } from "../../base/telemetry";
 import { samePrivateFramePixels } from "./desktop-private-frame";
 import { createDesktopStallDetector, type DesktopStallDetector } from "./desktop-stall-detector";
@@ -49,6 +50,8 @@ interface DesktopExecutor<Target = DesktopTarget, Action = DesktopAction> {
   close(): Promise<void>;
 }
 interface Dependencies {
+  /** Shared Main reservation with the manual user terminal, never a tool parameter. */
+  tryAcquireExclusive(): InteractiveExecutionLease | null;
   getGrant(): DesktopGrant;
   getSelectedMode?(): DesktopGrant["mode"];
   authorize?(mode: DesktopWriteMode, access: DesktopRunAccess): Promise<DesktopGrant | null>;
@@ -164,6 +167,15 @@ export function createDesktopControlOwner(deps: Dependencies) {
   let active: Run | undefined;
   let runGeneration = 0;
   let busy = false;
+  let exclusive: InteractiveExecutionLease | undefined;
+  const releaseExclusiveWhenIdle = () => {
+    // A confirmed executor close can race an outstanding observation/authorization.
+    // Keep the reservation until both the native owner and the invocation have ended.
+    if (busy || active || !exclusive) return;
+    const lease = exclusive;
+    exclusive = undefined;
+    lease.release();
+  };
   let selected: { scope: string; grant: DesktopGrant; window: DesktopWindow } | undefined;
   const ended = new WeakSet<DesktopRunAccess>();
   const live = (r: Run) => r === active && !r.signal.aborted && r.access.valid() && deps.isGrantCurrent(r.grant);
@@ -177,7 +189,10 @@ export function createDesktopControlOwner(deps: Dependencies) {
       try { await r.session?.executor.close(); reaped = true; }
       finally {
         r.ui?.release(reaped);
-        if (reaped && active === r) active = undefined;
+        if (reaped && active === r) {
+          active = undefined;
+          releaseExclusiveWhenIdle();
+        }
         if (!reaped) r.closing = undefined;
       }
     });
@@ -262,13 +277,18 @@ export function createDesktopControlOwner(deps: Dependencies) {
   };
   return { stop, stopRun, captureStopTarget, selectedMode, async execute(access: DesktopRunAccess, args: Record<string, unknown>) {
     if (busy || ended.has(access) || access.signal.aborted || !access.valid() || (active && active.access !== access)) return rejected;
+    if (!exclusive) {
+      exclusive = deps.tryAcquireExclusive() ?? undefined;
+      if (!exclusive) return rejected;
+    }
     busy = true;
+    try {
     let foregroundWritePending = false;
     let diagnosticRun = active;
     let backgroundFirstStep: "approval" | "window_list" | "observation" | undefined;
     const safeAction = safeDesktopActionKind(args.kind);
     const initialMode = active?.grant.mode ?? selectedMode(access.lane);
-    return withSpan({
+    return await withSpan({
       kind: "subagent",
       primitive: "desktop_operator",
       name: `desktop_operator.${safeAction}`,
@@ -549,7 +569,7 @@ export function createDesktopControlOwner(deps: Dependencies) {
       return { state: "rejected", reason: cause instanceof Error && cause.message === "DESKTOP_IMAGE_UNAVAILABLE"
         ? "image_unavailable" : "window_or_observation_unavailable",
         hint: selectedMode(access.lane) === "foreground" ? "未取得可用的整屏截图，停止操作，不要改用窗口或 Shell。" : "不要要求重新授权。仅在目标关闭或明确要换窗时重新选择窗口。" };
-    } finally { busy = false; }
+    }
     })();
     if (outcome && typeof outcome === "object" && "state" in outcome) {
       const state = (outcome as { state?: unknown }).state;
@@ -558,6 +578,10 @@ export function createDesktopControlOwner(deps: Dependencies) {
     }
     return outcome;
     });
+    } finally {
+      busy = false;
+      releaseExclusiveWhenIdle();
+    }
   } };
 }
 export type DesktopControlOwner = ReturnType<typeof createDesktopControlOwner>;

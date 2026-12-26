@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, FileDiff } from "lucide-react";
+import { chatStore, readWorkspaceAuthorityMode } from "../pages/chat-page-bridge";
 import { useTranslation } from "../../../i18n";
 import type { ReviewFileChange, ReviewRestoreOutcome, ReviewSnapshot } from "../../../../../shared/review-types";
 import "./ReviewPanel.css";
@@ -34,12 +35,17 @@ export function ReviewPanel({ runId, onOpenInspector }: ReviewPanelProps) {
 
   async function handleRestoreClick(): Promise<void> {
     if (restoreBusy) return;
-    if (!restoreArmed) {
-      setRestoreArmed(true);
-      return;
-    }
     setRestoreBusy(true);
+    let armedOnly=false;
     try {
+      const authority=await readWorkspaceAuthorityMode(chatStore());
+      if(authority!=="isolated"&&authority!=="legacy")throw new Error("REVIEW_WORKSPACE_DENIED");
+      if(authority==="legacy"&&!restoreArmed){
+        armedOnly=true;setRestoreArmed(true);
+        return;
+      }
+      // Isolated Main presents the exact-target native confirmation. Do not
+      // require a third click before it; legacy retains its existing prompt.
       const outcome = await window.review?.restore(runId);
       const unavailable: ReviewRestoreOutcome = {
         ok: false, restored: 0, skipped: [], failed: [], error: "review API 不可用",
@@ -52,7 +58,7 @@ export function ReviewPanel({ runId, onOpenInspector }: ReviewPanelProps) {
       });
     } finally {
       setRestoreBusy(false);
-      setRestoreArmed(false);
+      if(!armedOnly)setRestoreArmed(false);
     }
   }
 

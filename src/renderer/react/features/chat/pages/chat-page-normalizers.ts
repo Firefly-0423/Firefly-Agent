@@ -1,3 +1,4 @@
+import {pastCodeStatus} from "../../../../../shared/code-turn-observation";
 import type { ChatMessage, ChatMessageChannelSource, ChatSession, ConversationMode } from "../../../../../shared/chat-types";
 import { describePermissionRequest, type AgentRunStage, type ComposerInteraction } from "../components/run-presentation";
 import type { ChatMessageItem } from "../components/ChatMessageList";
@@ -116,12 +117,23 @@ export function toUiMessages(session: ChatSession, statuses?: readonly RunStatus
         && (!original.runSnapshot?.runId || original.runSnapshot.runId === item.runId))) : undefined;
     const stored = status?.phase === "finished" && status.message.id === original.id && status.message.role === "model"
       ? { ...original, ...status.message } : original;
+    // Ordinary history rows can be edited. Neither their facts nor a matching copied ID is authority.
+    let runActivity=stored.runActivity;
+    if(runActivity?.observedCode){
+      const {observedCode:_untrusted,...timing}=runActivity;
+      const matched=session.mode==="code" && original.role==="model" && original.runSnapshot?.runId
+        && status?.phase==="finished" && status.sessionId===session.id && status.runId===original.runSnapshot.runId
+        && status.assistantTurnId===original.id && status.message.id===original.id && status.message.role==="model"
+        && status.message.runSnapshot?.status==="terminal" && status.message.runSnapshot.runId===status.runId;
+      const observedCode=matched?pastCodeStatus(status.message.runActivity?.observedCode):undefined;
+      runActivity=observedCode?{...timing,observedCode}:timing;
+    }
     const view: ChatMessageItem = {
       id: stored.id, role: stored.role === "model" ? "assistant" : "user", content: stored.content,
       modelContext: stored.modelContext, channelSource: normalizeChannelSource(stored.channelSource),
       ...(session.mode !== "chat" ? { answersUserMessageId: stored.answersUserMessageId, runSnapshot: stored.runSnapshot } : {}),
       reasoning: stored.reasoning, reasoningBlocks: stored.reasoningBlocks, processMessages: stored.processMessages,
-      agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity: stored.runActivity,
+      agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity,
       ttsCacheKey: stored.ttsCacheKey, ttsCacheVersion: stored.ttsCacheVersion,
       responseStarted: stored.role === "model" && Boolean(stored.content.trim() || stored.sticker),
       sticker: stored.sticker, toolExecutions: stored.toolExecutions, attachments: stored.attachments,

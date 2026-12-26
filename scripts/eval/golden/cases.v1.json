@@ -1,0 +1,58 @@
+{
+  "version": "golden.v1",
+  "seeds": [
+    17,
+    53,
+    101
+  ],
+  "families": {
+    "evidence": {
+      "workspace-default": "PROFILE STABLE NO_REPO",
+      "explicit-read": "PROFILE AUTH_READ USER_DATA",
+      "worldbook": "PROFILE USER_DATA ESCAPED STABLE",
+      "lesson": "PROFILE USER_DATA ESCAPED STABLE",
+      "retry-revoke": "USER_DATA HTTP_503 ABSENT STABLE",
+      "restore-rebind": "USER_DATA REBOUND ABSENT STABLE"
+    },
+    "permission": {
+      "readonly-read": "CHECK ALLOW EFFECT",
+      "readonly-write": "CHECK DENY NO_EFFECT",
+      "per-action-grant": "CHECK ASK GRANTED EFFECT",
+      "per-action-deny": "CHECK ASK REFUSED NO_EFFECT",
+      "full-write": "CHECK ALLOW EFFECT",
+      "recheck-revoked": "CHECK ASK GRANTED RECHECK DENY NO_EFFECT"
+    },
+    "egress": {
+      "public": "CLASSIFY PUBLIC",
+      "reserved": "CLASSIFY BLOCKED",
+      "tun-disabled": "RESOLVE FAKE_BLOCK NO_DIAL",
+      "tun-approved": "RESOLVE VERIFY PINNED",
+      "tun-empty": "RESOLVE VERIFY NO_ADDRESS NO_DIAL",
+      "tun-timeout": "RESOLVE VERIFY TIMEOUT NO_DIAL"
+    },
+    "code": {
+      "repair": "READ CHECK_FAILED EDIT VERIFIED",
+      "timeout": "READ CHECK_FAILED EDIT TIMEOUT UNVERIFIED",
+      "cancel": "READ CHECK_FAILED EDIT CANCEL UNVERIFIED",
+      "unpaired": "READ CHECK_FAILED EDIT UNPAIRED UNVERIFIED",
+      "recovery": "READ CHECK_FAILED EDIT RESTORED VERIFIED",
+      "stale": "READ CHECK_FAILED EDIT CHANGED UNVERIFIED"
+    },
+    "context": {
+      "fits": "COUNT KEPT",
+      "trim": "COUNT TRIMMED",
+      "protected": "COUNT RECENT_LIMIT",
+      "paired": "COUNT TRIMMED PAIRED",
+      "orphan": "COUNT PAIR_REJECTED",
+      "cancel": "COUNT CANCEL"
+    },
+    "cua": {
+      "structured": "ADVISE L1 GOVERNED",
+      "browser": "ADVISE L2 GOVERNED",
+      "background": "ADVISE L3 GOVERNED",
+      "foreground": "ADVISE L4 GOVERNED",
+      "no-fallback": "ADVISE BACKGROUND_UNAVAILABLE NO_EFFECT",
+      "no-consent": "ADVISE REJECTED NO_EFFECT"
+    }
+  }
+}

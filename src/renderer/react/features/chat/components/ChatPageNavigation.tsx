@@ -1,6 +1,7 @@
 import { resolveAsset } from "../../../../../shared/renderer-base";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
+import type { ProjectTaskIntent } from "../pages/new-task-state";
 import type { ChatSessionMeta, ConversationMode } from "../../../../../shared/chat-types";
 import { ModeMenu } from "../../../components/ui/ModeMenu";
 import { NavigationArrows } from "../../../components/ui/NavigationArrows";
@@ -30,7 +31,7 @@ export interface ChatPageNavigationProps {
   onModeChange: (mode: string) => void;
   onNewTask: () => void;
   /** Start a new conversation inside the given project folder. */
-  onNewProjectTask?: (workspaceRoot: string, displayName?: string) => void;
+  onNewProjectTask?: (workspaceRoot: string, displayName?: string, intent?: ProjectTaskIntent) => void;
   /** 仅 Chat 模式显示；缺省则不渲染入口。 */
   onNewTemporaryChat?: () => void;
   /** Sessions with a run in flight, shown with a spinner in the list. */

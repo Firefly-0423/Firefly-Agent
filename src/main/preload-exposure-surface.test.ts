@@ -98,6 +98,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "setWorkspace",
     "sidebarLayout",
     "upsert",
+    "workspaceAuthorityMode",
   ],
   chatTts: ["onEvent", "play", "stop"],
   choice: ["resolve"],
@@ -304,6 +305,55 @@ describe("preload exposure surface", () => {
     expect(expectedNamespaces).toHaveLength(33);
     expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expectedNamespaces);
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
+  });
+
+  it("initializes the dedicated real chat preload from the same common APIs and document identity", async () => {
+    const common = [...harness.exposed.keys()].sort();
+    vi.resetModules();
+    harness.exposed.clear();
+    harness.exposedCalls.length=0;
+    harness.invoke.mockReset();
+    await import("../preload/chat-window");
+    const {pageTargetKey} = await import("../preload/index");
+    expect([...harness.exposed.keys()].sort()).toEqual(common);
+    expect(harness.exposedCalls.map(([name])=>name).sort()).toEqual(common);
+    expect(harness.exposed.has("pageTargetKey")).toBe(false);
+    const chatStore=harness.exposed.get("chatStore")!;
+    await (chatStore.setActiveSession as (id:string,mode:string)=>unknown)("current-chat","chat");
+    expect(harness.invoke).toHaveBeenLastCalledWith("chats:set-active-session",{
+      sessionId:"current-chat",mode:"chat",rendererTargetId:pageTargetKey,
+    });
+  });
+
+  it.each([true, false])("exposes the two restricted inspector APIs only to the real chat main frame: %s", async (isMainFrame) => {
+    const common = [...harness.exposed.keys()].sort();
+    vi.resetModules();
+    harness.exposed.clear(); harness.exposedCalls.length = 0; harness.invoke.mockReset();
+    const previous = Object.getOwnPropertyDescriptor(process, "isMainFrame");
+    Object.defineProperty(process, "isMainFrame", { value: isMainFrame, configurable: true });
+    try {
+      await import("../preload/chat-window");
+      const expected = [...common, ...(isMainFrame ? ["workspaceTerminal", "sideChat"] : [])].sort();
+      expect([...harness.exposed.keys()].sort()).toEqual(expected);
+      expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expected);
+      expect(harness.exposed.has("pageTargetKey")).toBe(false);
+      if (!isMainFrame) return;
+      const terminal = harness.exposed.get("workspaceTerminal")!, side = harness.exposed.get("sideChat")!;
+      expect(Object.keys(terminal).sort()).toEqual(["close","listJobs","onChanged","open","read","resize","stopJob","write"]);
+      expect(Object.keys(side).sort()).toEqual(["cancel","close","onEvent","open","send","status"]);
+      const { pageTargetKey } = await import("../preload/index");
+      const chat = harness.exposed.get("chatStore")!;
+      await (chat.setActiveSession as (id:string,mode:string)=>unknown)("current-chat","work");
+      const request = { sessionId:"current-chat", cols:80, rows:24 };
+      await (terminal.open as (request:unknown)=>unknown)(request);
+      await (side.open as (id:string)=>unknown)("current-chat");
+      expect(harness.invoke.mock.calls).toContainEqual(["chats:set-active-session", { sessionId:"current-chat", mode:"work", rendererTargetId:pageTargetKey }]);
+      expect(harness.invoke.mock.calls).toContainEqual(["user-terminal:open", pageTargetKey, request]);
+      expect(harness.invoke.mock.calls).toContainEqual(["side-chat:open", pageTargetKey, "current-chat"]);
+    } finally {
+      if (previous) Object.defineProperty(process, "isMainFrame", previous);
+      else Reflect.deleteProperty(process, "isMainFrame");
+    }
   });
 
   it.each(Object.entries(EXPECTED_NAMESPACE_KEYS))(

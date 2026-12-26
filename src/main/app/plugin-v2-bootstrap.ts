@@ -10,6 +10,8 @@ import { toolRegistry } from "../tooling/registry/tool-registry";
 import type { LlmClient } from "../agent/services/llm/llm-client";
 import type { BuildOptionsFn } from "../agent/runtime/run-input-types";
 import * as chatsStore from "../features/sessions/chats-store";
+import { listOrdinarySessions, readOrdinarySession, readOrdinaryWorkspaceSession } from "./ordinary-session-reads";
+import { isPrivateSideSession } from "../platform/interaction/side-chat-owner";
 import { createElectronPluginNotifications } from "../../plugins/v2/notifications/electron";
 import type { ScheduledRunResult, ScheduledTask } from "../platform/schedule/schedule-types";
 import type { PluginSchedulerStorePort } from "../../plugins/v2/schedules";
@@ -167,11 +169,12 @@ export async function startPluginV2Bootstrap(deps: PluginV2BootstrapDeps): Promi
     loadModelSettings,
     loadGeneralSettings: () => loadGeneralSettings() as unknown as Record<string, unknown>,
     protectedRoots: [storage.profile.appData, storage.profile.userData, storage.profile.sessionData, storage.profile.logs, app.getAppPath()],
-    listSessions: chatsStore.listSessions,
-    getSession: chatsStore.getSession,
+    listSessions: listOrdinarySessions,
+    getSession: readOrdinarySession,
+    getSessionForWorkspaceAccess: readOrdinaryWorkspaceSession,
     getActiveChatTarget: () => {
       const active = activeChatTargetRegistry.getActive();
-      return active ? { sessionId: active.sessionId, mode: active.mode } : null;
+      return active && !isPrivateSideSession(active.sessionId) ? { sessionId: active.sessionId, mode: active.mode } : null;
     },
     onActiveTargetInvalidated: (listener) => {
       const offInvalidated = activeChatTargetRegistry.onInvalidated(() => listener());

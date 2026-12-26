@@ -72,10 +72,11 @@ function parseProgressDocument(content: string): LearnProgress {
 }
 
 /** 读取 learn/progress.md。文件缺失或读取失败时返回空进度。 */
-export async function loadProgress(obsidianWorkspace: ObsidianWorkspaceService): Promise<LearnProgress> {
+export async function loadProgress(obsidianWorkspace: ObsidianWorkspaceService,currentWorkspace?:()=>boolean): Promise<LearnProgress> {
   try {
+    if(currentWorkspace&&!currentWorkspace())return emptyProgress();
     const file = await obsidianWorkspace.readFile({ path: PROGRESS_PATH });
-    return parseProgressDocument(file.content);
+    return currentWorkspace&&!currentWorkspace()?emptyProgress():parseProgressDocument(file.content);
   } catch {
     return emptyProgress();
   }
@@ -85,19 +86,21 @@ export async function loadProgress(obsidianWorkspace: ObsidianWorkspaceService):
  * 保存进度。已有文件的覆盖必须携带 expectedContentHash，所以每次都先读出当前哈希，再整文件替换。
  * 文件不存在时不创建，返回 false。
  */
-export async function saveProgress(progress: LearnProgress, obsidianWorkspace: ObsidianWorkspaceService): Promise<boolean> {
+export async function saveProgress(progress: LearnProgress, obsidianWorkspace: ObsidianWorkspaceService,currentWorkspace?:()=>boolean): Promise<boolean> {
   try {
+    if(currentWorkspace&&!currentWorkspace())return false;
     const document = renderProgressDocument(progress);
     const current = await obsidianWorkspace.readFile({ path: PROGRESS_PATH }).catch(() => null);
-    if (!current) {
+    if (!current||(currentWorkspace&&!currentWorkspace())) {
       return false;
     }
-    await obsidianWorkspace.edit({
-      operation: "replace_file",
+    const edit={
+      operation: "replace_file" as const,
       path: PROGRESS_PATH,
       content: document,
       expectedContentHash: current.contentHash,
-    });
+    };
+    if(currentWorkspace)await obsidianWorkspace.edit(edit,currentWorkspace);else await obsidianWorkspace.edit(edit);
     return true;
   } catch (err) {
     console.warn("[LearnProgress] 保存进度失败：", err);

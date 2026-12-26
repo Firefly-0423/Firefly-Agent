@@ -148,6 +148,7 @@ export type AgentLoopInput = {
   /** Trusted current desktop observation, in-memory only; never checkpointed. */
   takeDesktopImage?: () => ChatMessage | undefined;
   planState?: import("../tools/plan-mode").PlanStateName;
+  approvedPlan?: NonNullable<ReturnType<typeof import("../tools/plan-mode").getApprovedPlan>>;
   includeInteractiveTools?: boolean;
   requestUserClarification?: (card: unknown) => Promise<unknown>;
   pollRunAdjustments?: () => Promise<RunAdjustmentPoll> | undefined;

@@ -47,6 +47,8 @@ declare global {
     appUpdate?: AppUpdateApi;
     openInApp?: OpenInAppApi;
     workspaceFiles?: WorkspaceFilesApi;
+    workspaceTerminal?: import("../shared/user-terminal-types").WorkspaceTerminalAPI;
+    sideChat?: import("../shared/side-chat").SideChatApi;
     review?: ReviewApi;
     modelConfig?: ModelConfigApi;
     manualBrowserWorkspace?: import("../shared/manual-browser").ManualBrowserWorkspaceApi;

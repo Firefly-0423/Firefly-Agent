@@ -1,8 +1,9 @@
 import type {BrowserWindow,IpcMainInvokeEvent,WebContents,WebFrameMain} from "electron";
 import type {ActiveChatTarget,ActiveChatTargetRegistry} from "../../platform/interaction/active-chat-target";
+import {isLiveSideChatLease,isPrivateSideSession,type SideChatLease} from "../../platform/interaction/side-chat-owner";
 import {parseInternalId} from "../core/command-validation";
 
-export interface DesktopMemorySession {id:string;mode?:string;modelProfileId?:string}
+export interface DesktopMemorySession {id:string;mode?:string;modelProfileId?:string;temporary?:boolean}
 export interface DesktopMemoryBinding {
  readonly conversationId:string;readonly scopeKey:string;readonly actorKey:string;
  readonly webContentsId:number;readonly signal:AbortSignal;
@@ -17,7 +18,8 @@ interface Options {
  /** Main configuration only. IPC/session metadata cannot opt itself in. */
  isControlledSession:(session:DesktopMemorySession)=>boolean;
 }
-interface GrantState {kind:"page"|"run";target:ActiveChatTarget;sender:WebContents;frame:WebFrameMain;controller:AbortController;binding:DesktopMemoryBinding}
+type GrantState = {kind:"page"|"run";target:ActiveChatTarget;sender:WebContents;frame:WebFrameMain;controller:AbortController;binding:DesktopMemoryBinding}
+ | {kind:"side";lease:SideChatLease;controller:AbortController;binding:DesktopMemoryBinding;invalidate:()=>void};
 const denied=():never=>{throw Error("MEMORY_DESKTOP_SESSION_DENIED")};
 /** Main-owned live window/session proof. Opaque tokens never enter IPC or model data. */
 export function createMainDesktopSessionAuthority(options:Options){
@@ -27,9 +29,9 @@ export function createMainDesktopSessionAuthority(options:Options){
  if(!allowedModes.size||[...allowedModes].some(mode=>!["chat","work","code"].includes(mode)))return denied();
  const grants=new WeakMap<object,GrantState>(),states=new Set<GrantState>(),deleted=new Set<string>();
  let disposed=false,current:{token:object;state:GrantState}|undefined;
- function revoke(state:GrantState){state.controller.abort();states.delete(state);if(current?.state===state)current=undefined}
+ function revoke(state:GrantState){if(state.kind==="side")state.lease.signal.removeEventListener("abort",state.invalidate);state.controller.abort();states.delete(state);if(current?.state===state)current=undefined}
  function selected(sender:WebContents,frame:WebFrameMain,conversationId:string):ActiveChatTarget {
-  if(disposed||deleted.has(conversationId))return denied();
+  if(disposed||deleted.has(conversationId)||isPrivateSideSession(conversationId))return denied();
   const window=options.getChatWindow(),target=options.targets.getActive();
   if(!window||window.isDestroyed()||sender.isDestroyed()||window.webContents!==sender||!frame||frame!==sender.mainFrame
    ||!target||target.webContentsId!==sender.id||target.sessionId!==conversationId||!allowedModes.has(target.mode))return denied();
@@ -40,6 +42,12 @@ export function createMainDesktopSessionAuthority(options:Options){
  function check(state:GrantState,conversationId:string){
   if(state.controller.signal.aborted||conversationId!==state.binding.conversationId)return denied();
   try{
+   if(state.kind==="side"){
+    if(disposed||deleted.has(conversationId)||!isLiveSideChatLease(state.lease))return denied();
+    const session=options.getSession(conversationId);
+    if(!session||session.id!==conversationId||session.mode!=="chat"||session.temporary!==true||session.modelProfileId!==state.lease.modelProfileId||options.isControlledSession(session)!==true)return denied();
+    return;
+   }
    if(state.kind==="run"){
     const session=options.getSession(conversationId);
     if(disposed||deleted.has(conversationId)||!session||session.id!==conversationId||session.mode!==state.target.mode||options.isControlledSession(session)!==true)return denied();
@@ -76,8 +84,19 @@ export function createMainDesktopSessionAuthority(options:Options){
    const state:GrantState={...page,kind:"run",controller,binding:Object.freeze({...page.binding,signal:controller.signal})};
    grants.set(run,state);states.add(state);return run;
   },
+  /** A genuine side lease can authorize only its own volatile Chat run, never a foreground page. */
+  bindSideRun(lease:SideChatLease):object {
+   if(disposed||!allowedModes.has("chat")||!isLiveSideChatLease(lease)||!isPrivateSideSession(lease.sessionId)||deleted.has(lease.sessionId))return denied();
+   const session=options.getSession(lease.sessionId);
+   if(!session||session.id!==lease.sessionId||session.mode!=="chat"||session.temporary!==true||session.modelProfileId!==lease.modelProfileId||options.isControlledSession(session)!==true)return denied();
+   const controller=new AbortController(),token=Object.freeze({});
+   const binding=Object.freeze({conversationId:lease.sessionId,scopeKey,actorKey,webContentsId:lease.webContentsId,signal:controller.signal});
+   const state:GrantState={kind:"side",lease,controller,binding,invalidate:()=>revoke(state)};
+   grants.set(token,state);states.add(state);lease.signal.addEventListener("abort",state.invalidate,{once:true});
+   check(state,lease.sessionId);return token;
+  },
   releaseRun(token:object):void {
-   const state=grants.get(token);if(state?.kind==="run")revoke(state);
+   const state=grants.get(token);if(state?.kind==="run"||state?.kind==="side")revoke(state);
   },
   refresh,
   dispose(){if(disposed)return;disposed=true;for(const state of [...states])revoke(state);releaseInvalidated();releaseDeleted()},

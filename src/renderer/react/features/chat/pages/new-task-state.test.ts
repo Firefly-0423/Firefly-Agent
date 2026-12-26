@@ -16,3 +16,11 @@ it("removes only the requested key from a fresh state object", () => {
   expect(state.chat).toBe("a");
   expect(result).not.toBe(state);
 });
+
+it("keeps the exact opaque explicit choice or source identity only as an in-memory reference",()=>{
+  const explicit={path:"chosen",displayName:"Project",selectionRef:"opaque-host"};
+  const source={workspaceRoot:"source",sessionId:"s",bindingId:"actual-id"};
+  expect(inheritedTaskWorkspace(explicit,source,undefined)).toEqual(explicit);
+  expect(inheritedTaskWorkspace(undefined,source,undefined)).toMatchObject({path:"source",inheritWorkspaceFrom:{sessionId:"s",bindingId:"actual-id"}});
+  expect(inheritedTaskWorkspace(undefined,{workspaceRoot:"display"},undefined)).not.toHaveProperty("inheritWorkspaceFrom");
+});

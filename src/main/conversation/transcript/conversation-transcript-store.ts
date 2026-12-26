@@ -1,3 +1,4 @@
+import {CodeCommitWitnesses,type CodeCommandMark} from "./observed-command-commit";
 import { openSqliteTranscriptOwner, type TranscriptOwner } from "./sqlite-transcript-owner";
 import type { ColdTranscriptOptions } from "./sqlite-transcript-restore";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -93,7 +94,8 @@ export class ConversationTranscriptStore {
   private readonly heldTickets = new WeakMap<object,{sessionId:string;phase:"validate"|"other";readActive:boolean;snapshot?:TranscriptSnapshot;busy:boolean;pending:Set<Promise<unknown>>;failed:boolean;failure?:unknown}>();
   private readonly guardReadScope = new AsyncLocalStorage<object>();
   private readonly queues = new Map<string, Promise<void>>();
-  private readonly mutationObservers = new Map<string, (kind: TranscriptMutation, entry?: TranscriptEntry,ticket?:object) => Promise<void>>();
+  private readonly mutationObservers = new Map<string,{before:(kind: TranscriptMutation, entry?: TranscriptEntry,ticket?:object) => Promise<void>;lifecycle:object}>();
+  private historyOwnerLifecycle:object=Object.freeze({});private historyOwnerRetiring=false;
 
   constructor(userDataRoot: string, options?: ConversationTranscriptStoreOptions) {
     this.root = path.join(userDataRoot, ROOT_DIR_NAME);
@@ -118,9 +120,10 @@ export class ConversationTranscriptStore {
       this.ownerFailed = false;
       let closed = false;
       return Object.freeze({
-        stageRestore: owner.stageRestore,
+        stageRestore: (bytes:Uint8Array)=>{this.historyOwnerLifecycle=Object.freeze({});owner.stageRestore(bytes);this.historyOwnerRetiring=true;},
         close: () => {
           if (closed) return;
+          this.historyOwnerLifecycle=Object.freeze({});this.historyOwnerRetiring=true;
           owner.close();
           closed = true;
           activeOwners.delete(key);
@@ -135,9 +138,15 @@ export class ConversationTranscriptStore {
   /** Main only: validated bytes of a closed transcript backup, never a renderer-supplied path. */
   stageSqliteRestore(bytes: Uint8Array) {
     if (!this.sqlite) throw Error("TRANSCRIPT_OWNER_UNAVAILABLE");
-    this.sqlite.stageRestore(bytes);
+    this.historyOwnerLifecycle=Object.freeze({});
+    this.sqlite.stageRestore(bytes);this.historyOwnerRetiring=true;
   }
 
+  private readonly codeWitnesses=new CodeCommitWitnesses();
+  watchCodeCommandRun(session:string,run:string){return this.codeWitnesses.watch(session,run)}
+  readNewCodeCommandCommit(session:string,row:TranscriptEntry,expected:CodeCommandMark) {
+    return this.codeWitnesses.get(session,row,expected);
+  }
   append(conversationId: string, input: TranscriptAppendInput, guard?: TranscriptAppendGuard): Promise<TranscriptEntry> {
     // 入队前先做协议校验，非法草稿快速失败且不占队列
     assertValidTranscriptDraft(input);
@@ -215,6 +224,13 @@ export class ConversationTranscriptStore {
         if(guard&&held.pending.size)throw Error("TRANSCRIPT_HELD_READ_PENDING");
         if (this.sqlite && !memory) {
           this.sqlite.append(conversationId, entry, state.entries, consume);
+          if(this.codeWitnesses.watches(conversationId) && (entry.kind==="assistant" || entry.kind==="turn_rewind" || entry.kind==="tool_result" && entry.payload.codeCommand)) {
+            const owner=this.sqlite;
+            try {this.codeWitnesses.record(conversationId,entry,state.entries,()=>{
+              if(this.sqlite!==owner || ephemeralConversations.has(conversationId))throw Error("CODE_OBSERVATION_UNAVAILABLE");
+              return owner.currentCodeIncarnation(conversationId);
+            })} catch { /* Optional observation must not turn an actual committed operation into a failure. */ }
+          }
           return entry;
         }
         consume();
@@ -327,9 +343,10 @@ export class ConversationTranscriptStore {
   observeMutations(conversationId: string, before: (kind: TranscriptMutation, entry?: TranscriptEntry,ticket?:object) => Promise<void>): () => void {
     this.conversationDir(conversationId);
     if (this.mutationObservers.has(conversationId)) throw new Error("TRANSCRIPT_OBSERVER_EXISTS");
-    this.mutationObservers.set(conversationId, before);
+    const slot={before,lifecycle:Object.freeze({})};
+    this.mutationObservers.set(conversationId, slot);
     return () => {
-      if (this.mutationObservers.get(conversationId) === before) this.mutationObservers.delete(conversationId);
+      if (this.mutationObservers.get(conversationId) === slot) this.mutationObservers.delete(conversationId);
     };
   }
 
@@ -420,6 +437,11 @@ export class ConversationTranscriptStore {
     });
   }
 
+  /** Main-only physical identity of a committed canonical session. Never a workspace grant. */
+  historyOriginIncarnation(conversationId:string):string|undefined {
+    if(this.memoryOf(conversationId)||!this.sqlite)return undefined;
+    try{return this.sqlite.incarnation(conversationId);}catch{return undefined;}
+  }
   /** A durable cursor cannot use the live adapter's process-local incarnation UUID. */
   withDurableBatchReadLease<T>(
     conversationId: string,
@@ -443,8 +465,19 @@ export class ConversationTranscriptStore {
   }
 
 
+  /** Original SQLite identity and synchronous lifecycle witness; no database
+   * access at final send, and no permission is granted by this handle. */
+  captureHistoryOriginLifecycle(conversationId:string):Readonly<{incarnation:string;current:()=>boolean}>|undefined {
+    const sqlite=this.sqlite,slot=this.mutationObservers.get(conversationId),ownerLifecycle=this.historyOwnerLifecycle;
+    if(!sqlite||!slot||this.ownerFailed||this.historyOwnerRetiring||this.memoryOf(conversationId))return undefined;
+    const incarnation=this.historyOriginIncarnation(conversationId),lifecycle=slot.lifecycle;
+    if(!incarnation)return undefined;
+    return Object.freeze({incarnation,current:()=>this.sqlite===sqlite&&this.historyOwnerLifecycle===ownerLifecycle&&!this.ownerFailed&&this.mutationObservers.get(conversationId)===slot&&slot.lifecycle===lifecycle});
+  }
+
   private async beforeMutation(conversationId: string, kind: TranscriptMutation, entry?: TranscriptEntry,ticket?:object): Promise<void> {
-    await this.mutationObservers.get(conversationId)?.(kind, entry,ticket);
+    const slot=this.mutationObservers.get(conversationId);
+    if(slot){slot.lifecycle=Object.freeze({});await slot.before(kind,entry,ticket);}
   }
 
   /** 解析会话目录，先校验 id，防止路径穿越。 */

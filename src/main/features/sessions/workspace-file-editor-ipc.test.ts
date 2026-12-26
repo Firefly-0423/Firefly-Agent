@@ -4,7 +4,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ binding: undefined as { workspaceRoot: string; boundAt: number } | undefined, confirm: vi.fn(), discard: vi.fn(), window: undefined as any }));
-vi.mock("./chats-store", () => ({ getWorkspaceBinding: () => mocks.binding }));
+vi.mock("./chats-store", () => ({ getWorkspaceBinding: () => mocks.binding, captureWorkspaceBindingForAccess:()=>undefined }));
 vi.mock("electron", () => ({ ipcMain: {}, BrowserWindow: { fromWebContents: () => mocks.window }, dialog: { showMessageBox: mocks.confirm, showMessageBoxSync: mocks.discard } }));
 import { registerWorkspaceFilesIpc, readFile } from "./workspace-files-ipc";
 import { IPC } from "../../../shared/ipc-channels";
