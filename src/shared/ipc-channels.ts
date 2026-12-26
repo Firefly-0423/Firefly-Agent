@@ -268,6 +268,13 @@ export const IPC = {
   SETTINGS_TTS_PREVIEW: "settings:tts-preview",
   SETTINGS_TTS_SAVE: "settings:tts-save",
   SETTINGS_TTS_STOP: "settings:tts-stop",
+  // ---- SIDE_CHAT ----
+  SIDE_CHAT_CANCEL: "side-chat:cancel",
+  SIDE_CHAT_CLOSE: "side-chat:close",
+  SIDE_CHAT_EVENT: "side-chat:event",
+  SIDE_CHAT_OPEN: "side-chat:open",
+  SIDE_CHAT_SEND: "side-chat:send",
+  SIDE_CHAT_STATUS: "side-chat:status",
   // ---- SIDEBAR ----
   SIDEBAR_CLOSE: "sidebar:close",
   SIDEBAR_MINIMIZE: "sidebar:minimize",
@@ -327,6 +334,15 @@ export const IPC = {
   USER_PROFILE_CHANGED: "user:profile-changed",
   USER_SAVE_PROFILE: "user:save-profile",
   USER_UPLOAD_AVATAR: "user:upload-avatar",
+  // ---- USER_TERMINAL ----
+  USER_TERMINAL_CHANGED: "user-terminal:changed",
+  USER_TERMINAL_CLOSE: "user-terminal:close",
+  USER_TERMINAL_LIST_JOBS: "user-terminal:list-jobs",
+  USER_TERMINAL_OPEN: "user-terminal:open",
+  USER_TERMINAL_READ: "user-terminal:read",
+  USER_TERMINAL_RESIZE: "user-terminal:resize",
+  USER_TERMINAL_STOP_JOB: "user-terminal:stop-job",
+  USER_TERMINAL_WRITE: "user-terminal:write",
   // ---- WINDOW ----
   WINDOW_GET_CURSOR_POSITION: "window:get-cursor-position",
   WINDOW_MINIMIZE: "window:minimize",
