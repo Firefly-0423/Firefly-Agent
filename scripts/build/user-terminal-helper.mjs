@@ -213,7 +213,14 @@ export async function buildUserTerminalHelper({ repoRoot = repoRootDefault, plat
     await verifyPublicationDirectory();
     await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`, { encoding: "utf8", flag: "wx" });
     published = true;
-    return await verifyUserTerminalHelper(release);
+    await verifyPublicationDirectory();
+    const verified = await verifyUserTerminalHelper(release);
+    await verifyPublicationDirectory();
+    if (verified.size !== source.bytes.length || verified.sha256 !== expectedHash
+      || !sameFile(finalIdentity, await ordinaryFile(helperPath))) {
+      throw new Error("Terminal helper publication receipt does not match the original compiler output identity");
+    }
+    return verified;
   } catch (error) {
     if (published) {
       await verifyPublicationDirectory();

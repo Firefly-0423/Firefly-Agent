@@ -160,6 +160,50 @@ test("post-Cargo cleanup does not remove a manifest-shaped file in a different d
   assert.equal(existsSync(f.binary), false);
 });
 
+for (const replacement of ["other-directory", "different-executable", "same-bytes-executable"]) test("publication receipt rejects a different valid pair at manifest completion (" + replacement + ")", async t => {
+  const { buildUserTerminalHelper } = await import(modulePath);
+  const f = await fixture(t);
+  const compilerBytes = syntheticHistoryHelper(), substituted = Buffer.from(compilerBytes);
+  if (replacement !== "same-bytes-executable") substituted[500] ^= 1;
+  const otherManifest = { schemaVersion: 1, binaryName, platform: "win32", arch: "x64", size: substituted.length, sha256: sha(substituted) };
+  const originalWriteFile = fsPromises.writeFile;
+  let replaced = false;
+  try {
+    fsPromises.writeFile = async (filename, ...args) => {
+      const result = await originalWriteFile(filename, ...args);
+      if (!replaced && filename === f.manifest) {
+        // Deterministically replace the published pair AFTER the actual manifest write and
+        // before the final verify resumes. Both the substitute PE and JSON are valid.
+        replaced = true;
+        if (replacement === "other-directory") {
+          renameSync(f.release, path.join(path.dirname(f.release), "previous-release"));
+          mkdirSync(f.release);
+        } else {
+          renameSync(f.binary, path.join(f.release, "previous-executable.exe"));
+        }
+        await originalWriteFile(f.binary, substituted, { flag: "wx" });
+        await originalWriteFile(f.manifest, JSON.stringify(otherManifest) + "\n");
+      }
+      return result;
+    };
+    syncBuiltinESMExports();
+    await assert.rejects(buildUserTerminalHelper(options(f, (_cmd, _args, opts) => {
+      addCargoDepsAlias(emitCargo(opts, compilerBytes)); return { status: 0 };
+    })), /directory|identity|changed|match/i);
+    assert.equal(replaced, true);
+    if (replacement === "other-directory") {
+      // The foreign directory is not ours to clean. Report failure, leave its files untouched.
+      assert.deepEqual(await readFile(f.binary), substituted);
+      assert.deepEqual(JSON.parse(await readFile(f.manifest, "utf8")), otherManifest);
+    } else {
+      assert.equal(existsSync(f.manifest), false, "no successful receipt after a replaced executable");
+    }
+  } finally {
+    fsPromises.writeFile = originalWriteFile;
+    syncBuiltinESMExports();
+  }
+});
+
 test("exclusive publication does not overwrite a competing final file or produce a manifest", async t => {
   const { buildUserTerminalHelper } = await import(modulePath);
   const f = await fixture(t);
