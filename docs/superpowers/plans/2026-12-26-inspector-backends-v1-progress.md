@@ -1,6 +1,6 @@
 # 右侧检查器后端 V1 共享施工进度
 
-状态：施工中（C1/C2 已过，C3 主文档/权限捕获待定向 GREEN；未验收）
+状态：施工中（C1/C2 已过，C3 Main文档/权限捕获已过，C4 界面生命周期准备 RED；未验收）
 
 - 真实远端 dev `1ecd26d5ff805e1825687fad7f0406706d898d98`，tree `ddc9edcfe0c9e690509df679ccebe11487bc9952`，两父为已合并 #258 `5575ac8d68f271ea86bdcc361e57fb8548395bbd` 与 #259 `614fd5bb1beee9eb2635a8974faeb2b3b4aa784e`。用户最后提交 UI `fb4118901e0f17ca617236763876bf892bdd0a6d`，tree `3dbb1d8fed446d2ea73d3e79bf97d0d62b355b6f` 干净且继承交接 `294ee45b`；未读取任何未提交内容。
 - `30588ed612af11741839f87bf06a60fdc357af27` 仅本地隔离 merge commit，ordered parents dev/UI；预先内存合并树、真实 Git index 与 commit tree 一致 `a97d9255a590c2d47edc428bc2a07636816fe8b9`，4153 entries；185 dev delta / 104 UI delta / 5 overlap，0 conflict、0 unstaged，新增 staged diff --check exit0。旧 CRLF inherited diff check 警告保留且与原dev一致。
@@ -18,3 +18,6 @@
 - RED：实际 desktop-owner 5 新行为违反排他（终端占位仍真实 fixture observe；异步许可/未回收/在飞观察未占位）；2 新许可通知缺失；新 lease module 缺失；原 34 断言通过。不触冻结权限源。
 - GREEN：7 个受影响文件（shared lease、许可代次、真实 desktop-owner、既有 adapter / runtime / OTel / approval）137/137 通过，exit0，9.38s。既有 OTel suite 自带前台 fixture p95 输出，不是本次性能验收；没有新正式性能实验、真实桌面或付费模型请求。颗粒 `152933b02a13fe4710ed0b45612da6a2981a5395` 仅实际 setter 结果变化同步通知；`3d185e352aef951a23c2c4dc46b66eb5a5c20182` 只共享宿主排他、唯一实际 CUA 装配和受影响测试。旧 CUA 动作/许可/模式与六冻结文件未改。
 - C3 初 RED：主文档与工作区捕获测试缺新真实 module，非产品验收；后续以真实 Main-frame 生命周期注入 A/B，现无新 preload 或 fake handler。
+
+- C3 first GREEN 7/7；补两条明确真实反例 RED：第二次导航后历史 page key 被重签、事件部分注册失败留下监听器；实际 7 pass/2 fail、exit1。增加有界旧页 key 退役表和部分 watcher rollback，最终 9/9、exit0。3个共享 production 文件 strict targeted TypeScript noEmit exit0。commit `4c78fd608e676b21837218b70f333d48efc1ccc4`。
+- 终端/侧聊公共 transport 使用已有 preload 生成的固定 `pageTargetKey`（独立参数，不是 renderer DTO）。真正 MainFrame、active session、mode、storage identity，且终端要求 full access、实际 permission generation/isolated workspace grant；中央一次订阅 generation/绑定，捕获按原实时权限和目录校验。开始主文档导航或 crash 只撤权；主文档真正提交并完成显示、或宿主窗口销毁才认可旧文档消失。已退役的 page key 在该 WebContents 内不可再签发；退役表达到上限则拒绝新的捕获而非删老记录。未把这些本地 authority 测试宣称产品 IPC/GUI 验收。
