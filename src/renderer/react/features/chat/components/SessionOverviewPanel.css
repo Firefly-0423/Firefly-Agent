@@ -2,8 +2,8 @@
 .ff-workspace-body { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1 1 auto; }
 .ff-workspace-content { position: relative; display: flex; min-width: 0; min-height: 0; flex: 1 1 0; flex-direction: column; }
 
-/* The overview column sits as a calm integrated side shelf with a hairline left boundary. */
-.ff-chat-cards { position: relative; z-index: 1; display: flex; min-height: 0; flex: 0 0 268px; flex-direction: column; box-sizing: border-box; padding: 10px; border-left: 1px solid color-mix(in srgb, var(--ff-layer-line) 80%, transparent); background: color-mix(in srgb, var(--ff-layer-side) 55%, var(--ff-bg-workspace)); }
+/* The overview column shares the exact conversation canvas ground so cards rest naturally beside chat. */
+.ff-chat-cards { position: relative; z-index: 1; display: flex; min-height: 0; flex: 0 0 268px; flex-direction: column; box-sizing: border-box; padding: 10px 10px 10px 4px; background: var(--ff-bg-workspace); }
 @media (max-width: 900px) { .ff-chat-cards { flex-basis: 224px; } }
 /* Opening and closing: the column grows from nothing while its cards fade in, and shrinks back on the way out, so the
    conversation beside it glides instead of jumping. The cards keep their width while the column is narrower. */
@@ -38,14 +38,14 @@
 .ff-session-overview[data-fade-bottom] { --fade-bottom: 24px; }
 .ff-session-overview[data-dragging] { cursor: grabbing; user-select: none; }
 
-/* Each card sits lightly on the shelf: hairline border, zero heavy chrome, smooth drag lift. */
+/* Each floating card uses the calm cool-alabaster side tone; inner metric blocks rise brighter inside it. */
 .ff-overview-card {
   position: relative;
   flex: 0 0 auto;
   min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 68%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ff-border) 72%, transparent);
   border-radius: 10px;
-  background: var(--ff-layer-raised, var(--ff-surface));
+  background: var(--ff-layer-side, var(--ff-surface));
   box-shadow: none;
   transition: box-shadow 160ms ease, border-color 160ms ease, background-color 160ms ease, transform 200ms cubic-bezier(.32, .72, 0, 1), opacity 120ms ease;
 }
@@ -166,7 +166,7 @@
   margin: 7px 0 9px;
   overflow: hidden;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ff-text) 8%, transparent);
+  background: color-mix(in srgb, var(--ff-text) 10%, transparent);
 }
 .ff-overview-context__bar > span { display: block; height: 100%; min-width: 2px; border-radius: 999px; }
 .ff-overview-context__bar.is-warm { box-shadow: 0 0 0 1px color-mix(in srgb, var(--ff-palette-d98a1c) 55%, transparent); }
@@ -234,7 +234,7 @@
   bottom: -1px;
   width: 7px;
   height: 7px;
-  box-shadow: 0 0 0 1.5px var(--ff-layer-raised, var(--ff-surface));
+  box-shadow: 0 0 0 1.5px var(--ff-layer-side, var(--ff-surface));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -249,13 +249,13 @@
 .ff-session-overview:hover::-webkit-scrollbar-thumb { background-color: var(--ff-scroll-thumb); }
 .ff-session-overview:hover::-webkit-scrollbar-thumb:hover { background-color: var(--ff-scroll-thumb-hover); }
 
-/* Usage card: two calm inset KPI blocks with crisp tabular-nums hierarchy. */
+/* Usage card: crisp raised KPI tiles nested cleanly inside the cooler outer card surface. */
 .ff-overview-usage { display: grid; gap: 8px; font-variant-numeric: tabular-nums; }
 .ff-overview-usage > section {
   padding: 8px 9px;
-  border: 1px solid color-mix(in srgb, var(--ff-border) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ff-border) 62%, transparent);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--ff-layer-side) 68%, var(--ff-layer-raised));
+  background: var(--ff-layer-raised, var(--ff-surface));
 }
 .ff-overview-usage__head {
   display: flex;
