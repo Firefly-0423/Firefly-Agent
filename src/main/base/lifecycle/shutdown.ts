@@ -92,6 +92,10 @@ export function createShutdownCoordinator(options: CreateShutdownCoordinatorOpti
   const runAllPhases = async (signal: AbortSignal, unfinished: Set<string>): Promise<void> => {
     for (const phase of PHASES_IN_ORDER) {
       if (signal.aborted) return;
+      if(phase==="flushPersistence"&&!failed&&!flags.flushed&&initiator){
+        try{commitReceipt=options.prepareCleanShutdown?.(initiator.reason);}
+        catch(error){failed=true;log("shutdown: receipt preparation failed",error);}
+      }
       const group = Array.from(entries.values()).filter((e) => e.phase === phase);
       if (!group.length) continue;
       group.forEach((e) => unfinished.add(e.id));
@@ -108,6 +112,10 @@ export function createShutdownCoordinator(options: CreateShutdownCoordinatorOpti
       log("shutdown: readiness transition to stopped failed", error);
     }
     flags.finalizing = true;
+    if(clean&&!failed&&!flags.flushed){
+      try{commitReceipt?.();}catch(error){log("shutdown: receipt publication failed",error);}
+    }
+    commitReceipt=undefined;
     if (!initiator) return;
     try {
       initiator.finalAction();
