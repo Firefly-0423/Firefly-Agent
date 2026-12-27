@@ -1,4 +1,6 @@
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeAll, afterAll, describe, it, expect, vi } from "vitest";
+import {resolveRuntimeProfile} from "../../base/identity/runtime-profile";
+import {initializeStorageContext} from "../../base/storage/storage-context";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import {fixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
@@ -30,6 +32,14 @@ const input = (patch: Partial<Input> = {}): Input => ({ sessionId: "calendar-ses
 const build = (patch: Partial<Input> = {}, deps = dependencies()) => buildAgentRunOptions(input(patch), deps);
 const evidenceTarget={sessionId:"calendar-session",actorKey:"actor",accountKey:"user",runId:"run",projectKey:null,modelProfileId:"calendar-profile",grantEpoch:1,assertCurrent(){}};
 const directories: string[] = [], authorities: ReturnType<typeof createMainAttachmentProjectionAuthority>[] = [];
+const storageFixture=fs.mkdtempSync(path.join(os.tmpdir(),"agenda-options-profile-"));
+beforeAll(()=>{
+  const testRoot=path.join(storageFixture,"test"),production=path.join(storageFixture,"unused");
+  fs.mkdirSync(testRoot);fs.mkdirSync(production);
+  const profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+testRoot],env:{},isPackaged:false,productionAppData:production}));
+  for(const dir of [profile.dataRoot,profile.sessionRoot,profile.logsRoot])fs.mkdirSync(dir,{recursive:true});
+});
+afterAll(()=>fs.rmSync(storageFixture,{recursive:true,force:true}));
 function temporary() { const root = fs.mkdtempSync(path.join(os.tmpdir(), "agenda-options-")); directories.push(root); return root; }
 function imageFile() { const root = temporary(), filePath = path.join(root, "日 程.png"); fs.writeFileSync(filePath, Buffer.from("calendar image bytes")); return filePath; }
 function authority() { const value = createMainAttachmentProjectionAuthority(); authorities.push(value); return value; }

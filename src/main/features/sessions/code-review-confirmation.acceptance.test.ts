@@ -20,6 +20,8 @@ import { createActiveChatTargetRegistry } from "../../platform/interaction/activ
 import { createGitService } from "../../platform/git/git-service";
 import { createCodeReviewConfirmation, createLocalCodeReviewConfirmation } from "./code-review-confirmation";
 import { registerCodeReviewConfirmationIpc } from "./code-review-confirmation-ipc";
+import {createWorkspaceBindingOwner} from "./workspace-binding-owner";
+import {selectFixtureWorkspace,captureFixtureWorkspace} from "./retrieval-fixture-grants.test-support";
 
 const appMock = vi.hoisted(() => ({ data: "" }));
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => appMock.data, on: () => undefined } }));
@@ -86,15 +88,16 @@ async function setup({ wired = true, local = false } = {}) {
   write(large, Array.from({ length: 240 }, (_, line) => "after row " + line).join("\n") + "\n");
   write("untracked.mjs", "export const theme = 'blue';\n");
   const sessionId = "confirmation-session-" + id, runId = "confirmation-run-" + id;
-  let binding = { workspaceRoot: root, boundAt: 100 + id };
+  const owner=createWorkspaceBindingOwner();owner.created(sessionId,"code",false);
+  let binding=selectFixtureWorkspace(owner,sessionId,fs.realpathSync.native(root),100+id,"Fixture");
   const session = () => ({ id: sessionId, title: "Synthetic Code session", mode: "code" as const,
-    workspaceBinding: { ...binding, displayName: "Fixture" }, schemaVersion: 1 as const, identityId: null, createdAt: 1, updatedAt: 1, messages: [] });
+    workspaceBinding: captureFixtureWorkspace(owner,sessionId,"code")?.binding, schemaVersion: 1 as const, identityId: null, createdAt: 1, updatedAt: 1, messages: [] });
   const gitService = createGitService({ getSession: received => received === sessionId ? session() : null,
     resolveExecutable: async () => ({ command: "git", source: "system", version: "fixture" }) });
   const load = () => ({ provider: "OpenAI", model: "synthetic-parent", baseUrl: "https://unused-fixture.invalid/v1",
     apiKey: "", explicitTransport: "openai", contextWindowTokens: 128_000 });
   const dependencies = {
-    getWorkspaceBinding: () => ({ ...binding, displayName: "Fixture" }), loadModelSettings: load,
+    captureWorkspaceBindingForRun: (id:string,mode:string) => captureFixtureWorkspace(owner,id,mode), loadModelSettings: load,
     chatRequestTimeoutMs: 2_000, normalizeChatMessages: (messages: ReadonlyArray<unknown>) => messages as ChatMessage[],
     toolRegistry: { getEnabled: () => [], getEnabledToolsForMode: () => [] },
     skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null },
@@ -136,7 +139,7 @@ async function setup({ wired = true, local = false } = {}) {
     localLeases.set(lease, { id, snapshot: JSON.stringify(candidate) });
     return { signal: lease.signal, release: () => { localLeases.delete(lease); } };
   };
-  const bindingFor = (received: string) => received === sessionId ? binding : undefined;
+  const bindingFor = (received: string) => captureFixtureWorkspace(owner,received,"code")?.binding;
   const controller = !wired ? undefined : local
     ? createLocalCodeReviewConfirmation({ git: gitService, currentRun: received => received === sessionId && activeRun ? localRun : undefined,
         binding: bindingFor, getLocalModelProfiles: () => localModels, acquireLocalModelLease, now: () => now })
@@ -157,7 +160,7 @@ async function setup({ wired = true, local = false } = {}) {
     }, on: () => undefined, removeListener: () => undefined,
   });
   dispose = async () => {
-    registration.dispose(); ipc.dispose(); target.dispose(); parent.abort(); budgetLifetime.abort();
+    registration.dispose(); ipc.dispose(); target.dispose(); parent.abort(); budgetLifetime.abort(); owner.dispose();
     prepared.runStore.markTerminal(runId, "completed");
     await gitService.dispose();
   };
@@ -176,7 +179,7 @@ async function setup({ wired = true, local = false } = {}) {
       git("commit", "--allow-empty", "--no-gpg-sign", "-m", "Synthetic new base");
       activeRun = { ...run, baseRevision: git("rev-parse", "HEAD").trim() };
     },
-    changeBinding: () => { binding = { ...binding, boundAt: binding.boundAt + 1 }; },
+    changeBinding: () => { binding=selectFixtureWorkspace(owner,sessionId,binding.workspaceRoot,binding.boundAt+1,binding.displayName); },
     setLocalModels: (profiles: SavedModelProfile[]) => {
       localModels = profiles;
       for (const [lease, { id, snapshot }] of localLeases) {

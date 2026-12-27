@@ -1,4 +1,7 @@
 import path from "node:path";
+import fs from "node:fs";
+import {createWorkspaceBindingOwner} from "../../../../src/main/features/sessions/workspace-binding-owner.ts";
+import {selectFixtureWorkspace,captureFixtureWorkspace} from "../../../../src/main/features/sessions/retrieval-fixture-grants.test-support.ts";
 import { buildModePrompt } from "../../../../src/main/agent/runtime/mode-prompt-profile.ts";
 import { createRunLocalRetrieval } from "../../../../src/main/agent/runtime/run-local-retrieval.ts";
 import { composePromptLayers, normalizeToolSpecsForCache } from "../../../../src/main/model/prompt/prompt-layers.ts";
@@ -13,14 +16,14 @@ const spec = name => ({ name, description: "synthetic", parameters: { type: "obj
 
 function workspaceSource(seed, text) {
     // Only authorize/check checkout metadata. The source-specific reader supplies synthetic bytes.
-    const root = process.cwd();
+    const root = fs.realpathSync.native(process.cwd());
     const sourceId = { 17: "AGENTS.md", 53: "src/main/agent/AGENTS.md", 101: "src/main/model/AGENTS.md" }[seed];
-    const binding = { workspaceRoot: root, boundAt: seed }, file = path.join(root, sourceId);
-    let enabled = true;
+    const file = path.join(root, sourceId),owner=createWorkspaceBindingOwner();
+    owner.created("fixture","code",false);selectFixtureWorkspace(owner,"fixture",root,seed);
     const lease = createRunLocalRetrieval({ mode: "code", session: "fixture", currentMode: () => "code",
-        workspace: binding, liveWorkspace: () => binding, documents: () => [], available: () => enabled });
+        workspaceAuthority:captureFixtureWorkspace(owner,"fixture","code"),available: () => true });
     const isCurrent = ref => ref.source === "workspace" && ref.sourceId === sourceId && lease.assertCandidate("read_file", file);
-    return { sourceId, isCurrent, readCurrent: ref => isCurrent(ref) ? { ref, text } : null, revoke() { enabled = false; } };
+    return { sourceId, isCurrent, readCurrent: ref => isCurrent(ref) ? { ref, text } : null, revoke() { owner.begin("fixture"); } };
 }
 
 // A normal return with zero network sends is not a witnessed revocation.

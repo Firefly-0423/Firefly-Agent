@@ -30,9 +30,10 @@ async function prepare(){
  const logs=path.join(shellHost.profile,"logs"),sessions=path.join(shellHost.profile,"session");
  fs.mkdirSync(logs);fs.mkdirSync(sessions);
  initializeStorageContext({kind:"test",applicationName:"Firefly-test",appData:base,userData:shellHost.profile,logs,sessionData:sessions,isolationRoot:base});
- const store=await import("./chats-store");store.initialize();
- const session=store.createSession({mode:"work"});const binding={workspaceRoot:workspace,displayName:"Library",boundAt:100};
- const bind=()=>{expect(store.setWorkspaceBinding(session.id,binding)).not.toBeNull();};bind();
+ const {createWorkspaceBindingOwner,directoryKey}=await import("./workspace-binding-owner");
+ const owner=createWorkspaceBindingOwner(),store=await import("./chats-store");store.initialize(owner);
+ const session=store.createSession({mode:"work"},owner);const root=fs.realpathSync.native(workspace),binding={workspaceRoot:root,displayName:"Library",boundAt:100};
+ const bind=()=>{expect(store.setWorkspaceBinding(session.id,binding,{root,key:directoryKey(root)!})).not.toBeNull();};bind();
  const {toolRegistry}=await import("../../tooling/registry/tool-registry");
  const {registerSearchTextTool}=await import("../../agent/tools/search-code-tools");registerSearchTextTool({native:"off"});
  const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");

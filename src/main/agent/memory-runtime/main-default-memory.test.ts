@@ -67,6 +67,8 @@ const separateOwner=separateOwnerFixture();
 const isolation = separateOwner?path.join(separateOwner.root,"application"):fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
 if(separateOwner?.phase==="seed")fs.mkdirSync(isolation);
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
+// Match applyElectronPaths: the isolated profile directories already exist when Main starts.
+for(const root of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(root,{recursive:true});
 const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 let trustedHistoryOwner: WorkspaceBindingOwner | undefined;
@@ -3470,21 +3472,24 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
   }
 },45_000);
 /** Offline application owners: actual desktop admission/lease/SQLite, synthetic windows and model. */
-async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId:string,runId:string,workspace:string,query:string,afterReceipt?:()=>void){
+async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId:string,runId:string,workspace:string,query:string,afterReceipt?:(rebind:(root:string)=>void)=>void){
  const {wrapTranscriptSink}=await import("../loop/transcript-sink");
  const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
  const {runAgentLoop}=await import("../loop/agent-loop");
  const {toolRegistry}=await import("../../tooling/registry/tool-registry");
  const {registerSearchTextTool}=await import("../tools/search-code-tools");
  const previous=toolRegistry.getById("search_text");registerSearchTextTool({native:"off"});
- const binding={workspaceRoot:workspace,displayName:"Calendar",boundAt:1,bindingId:"library-"+sessionId};
- const session=f.sessions.get(sessionId);session.workspaceBinding=binding;f.select(sessionId);
+ const {createWorkspaceBindingOwner}=await import("../../features/sessions/workspace-binding-owner");
+ const {selectFixtureWorkspace,captureFixtureWorkspace}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
+ const owner=createWorkspaceBindingOwner();owner.created(sessionId,"work",false);
+ const session=f.sessions.get(sessionId);
+ const bind=(root:string)=>{session.workspaceBinding=selectFixtureWorkspace(owner,sessionId,fs.realpathSync.native(root),Date.now(),"Calendar");};
+ bind(workspace);f.select(sessionId);
  await f.user(sessionId,"Find the entry in this project's calendar.",runId+"-question",Date.now());
  const admission=f.memory.authorizeRun(f.event,sessionId);
  const opts=f.input(sessionId,runId),run=await f.memory.openRun(opts);
  const lease=createRunLocalRetrieval({session:sessionId,mode:"work",currentMode:()=>f.sessions.get(sessionId)?.mode,
-   workspaceAuthority:(await import("../../features/sessions/retrieval-fixture-grants.test-support")).fixtureWorkspace(sessionId,"work",binding.workspaceRoot),
-   workspaceCurrent:()=>Boolean(f.sessions.get(sessionId)?.workspaceBinding),available:id=>id==="search_text"});
+   workspaceAuthority:captureFixtureWorkspace(owner,sessionId,"work")!,observeLocalReads:true,available:id=>id==="search_text"});
  const begin=f.sent.length; let n=0;
  f.respond(async request=>{
    expect(request && new URL(request.url).hostname).toBe("synthetic.invalid");n++;
@@ -3494,7 +3499,7 @@ async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId
  });
  try{
    const sink=afterReceipt?wrapTranscriptSink(opts.transcriptSink!,{run:async(method,operation)=>{
-     const value=await operation();if(method==="appendToolResult")afterReceipt();return value;
+     const value=await operation();if(method==="appendToolResult")afterReceipt(bind);return value;
    }}):opts.transcriptSink;
    const outcome=await runAgentLoop({conversationMode:"work",vendorConfig:f.config,memoryRun:run,transcriptSink:sink,
      runId,systemPrompt:"Offline calendar.",messages:opts.messages,tools:[toolRegistry.getById("search_text")!],
@@ -3507,7 +3512,7 @@ async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId
      sha:createHash("sha256").update(s).digest("hex"),tools:(JSON.parse(s).messages as {role:string;content:string;tool_call_id?:string}[])
        .filter(m=>m.role==="tool").map(m=>({id:m.tool_call_id,projection:m.content===libraryUnavailable?"unavailable":m.content.includes(libraryBadge)?"observation":"other"}))}))}));
    return wires.map(s=>JSON.parse(s) as {messages:{role:string;content:string;tool_call_id?:string}[]});
- }finally{await run.close();admission.release();toolRegistry.unregister("search_text");if(previous)toolRegistry.register(previous);}
+ }finally{await run.close();admission.release();owner.dispose();toolRegistry.unregister("search_text");if(previous)toolRegistry.register(previous);}
 }
 const libraryBadge="Observed during this search; not a live filesystem assertion.";
 const libraryUnavailable="[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
@@ -3561,8 +3566,8 @@ it("governed lifecycle does not attach a result after its desktop workspace bind
  fs.mkdirSync(a);fs.mkdirSync(b);const old="raw blue reference",fresh="new blue reference";
  fs.writeFileSync(path.join(a,"calendar.md"),old);fs.writeFileSync(path.join(b,"calendar.md"),fresh);
  let changed=false;
- const previous=await lawfulLibraryTurn(f,"session-a","rebind-before-send",a,"blue",()=>{
-   changed=true;f.sessions.get("session-a").workspaceBinding={workspaceRoot:b,displayName:"Other library",boundAt:2,bindingId:"new-library"};
+ const previous=await lawfulLibraryTurn(f,"session-a","rebind-before-send",a,"blue",rebind=>{
+   changed=true;rebind(b);
  });
  expect(changed).toBe(true);expect(JSON.stringify(previous)).not.toContain(old);
  expect(previous[1].messages.find(m=>m.tool_call_id==="source-rebind-before-send")?.content).toBe(libraryUnavailable);

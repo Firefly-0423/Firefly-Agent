@@ -44,6 +44,7 @@ import { getAgentRunStore } from "../loop/run-store";
 import { SPECIALIST_AGENTS } from "../../../shared/specialist-agents";
 import { enterPlanDiscussing, getPlanPath, hasPlanWrittenThisRun, markPlanWritten, moveToReview } from "../tools/plan-mode";
 import { approveFixturePlan } from "../tools/plan-mode.test-support";
+import { fixtureWorkspace } from "../../features/sessions/retrieval-fixture-grants.test-support";
 
 const MODEL = { id: "offline-p21", model: "fixture-chat", provider: "OpenRouter",
   baseUrl: "http://127.0.0.1:9/v1", apiKey: "", explicitTransport: "openai" as const, contextWindowTokens: 128_000 };
@@ -272,12 +273,13 @@ async function runDesktopInput(mode: "work" | "code", userText: string,
   const modelTools = [toolRegistry.getById("read_file")!, toolRegistry.getById("write_file")!];
   const transcriptMessage = { role: "user" as const, content: userText, at: Date.UTC(2026, 11, 19, 4, 0) };
   const conversationId = "p21-conversation-" + sequence;
+  const authority = fixtureWorkspace(conversationId, mode, fs.realpathSync.native(workspace));
   const built = await buildAgentRunOptions({
     mode, executionMode: mode, sessionId: conversationId, useTranscriptContext: true,
     messages: [{ role: "user", content: "Compare profiles from the stale renderer snapshot." }],
   }, {
     loadModelSettings: readModel, loadGeneralSettings: () => ({}), loadUserProfile: () => ({ timezone: "Asia/Singapore" }),
-    getWorkspaceBinding: () => ({ workspaceRoot: workspace, displayName: "Test project", boundAt: 1 }),
+    captureWorkspaceBindingForRun: (id, requestedMode) => id === conversationId && requestedMode === mode ? authority : null,
     buildModelContext: async () => ({ messages: [transcriptMessage], throughSeq: 1, uncertainEffects: [] }),
     normalizeChatMessages, toolRegistry: { getEnabled: () => modelTools, getEnabledToolsForMode: () => modelTools },
     buildEnvironmentContext: () => "", buildToolSystemPrompt: () => "", buildSoulSystemBasePrompt: () => "Offline Firefly.",

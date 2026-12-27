@@ -12,6 +12,8 @@ import { createPluginV2HostController } from "./plugin-v2-services";
 import { toolRegistry } from "../../../tooling/registry/tool-registry";
 import * as observation from "../../../agent/loop/search-observation";
 import { registerSearchTextTool } from "../../../agent/tools/search-code-tools";
+import {createWorkspaceBindingOwner} from "../../sessions/workspace-binding-owner";
+import {selectFixtureWorkspace,captureFixtureWorkspace} from "../../sessions/retrieval-fixture-grants.test-support";
 
 const env = vi.hoisted(() => ({ root: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => env.root, isPackaged: false } }));
@@ -38,7 +40,8 @@ async function capture(mode:"work"|"code", scenario:Scenario) {
     for(let i=0;i<19;i++)fs.mkdirSync(path.join(workspace,"shelf-"+i));
     fs.writeFileSync(path.join(workspace,"zz-week.md"),"cobalt unselected reference row");
   }
-  let binding={workspaceRoot:workspace,displayName:"Calendar",boundAt:17};
+  const owner=createWorkspaceBindingOwner();owner.created(sessionId,mode,false);
+  let binding=selectFixtureWorkspace(owner,sessionId,fs.realpathSync.native(workspace),17,"Calendar");
   const listeners=new Set<(id:string)=>void>();
   const changed=(fn:(id:string)=>void)=>{listeners.add(fn);return()=>{listeners.delete(fn);};};
   const session={id:sessionId,title:"Calendar",mode,messages:[],createdAt:1,updatedAt:1,workspaceBinding:binding};
@@ -49,13 +52,14 @@ async function capture(mode:"work"|"code", scenario:Scenario) {
   const runtime=createAgentRuntime({loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
     toolRegistry,skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},
     getStickerEmbeddingIndex:()=>undefined,getEmbeddingProvider:()=>undefined,socialContextScheduler:{schedule:vi.fn()},
-    chatsStore:{getSessionKind:(id:string)=>id===sessionId?{mode}:null,getWorkspaceBinding:(id:string)=>id===sessionId?binding:undefined,onWorkspaceBindingChanged:changed},
+    chatsStore:{getSessionKind:(id:string)=>id===sessionId?{mode}:null,getWorkspaceBinding:(id:string)=>owner.peek(id),
+      captureWorkspaceBindingForRun:(id:string,requestedMode:string)=>captureFixtureWorkspace(owner,id,requestedMode),onWorkspaceBindingChanged:changed},
     socialAtomStore:{listActive:()=>[]},buildPluginPromptContext:async()=>"",publishPluginHostEvent:async()=>{},defaultMemory:{openRun}
   } as unknown as AgentRuntimeDeps);
   const controller=createPluginV2HostController({dataRoot:root,stateFile:path.join(root,"plugin.json"),scheduleStateFile:path.join(root,"schedule.json"),
     schedulerStore:{list:()=>[],get:()=>undefined,add:vi.fn(),update:vi.fn(),remove:vi.fn(),listHistory:()=>[]} as never,
     llmClient:{chatNonStream:vi.fn()},buildRunOptions:runtime.buildOptions,loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),
-    listSessions:()=>[session],getSession:id=>id===sessionId?{...session,workspaceBinding:binding}:undefined,getActiveChatTarget:()=>({sessionId,mode}),onWorkspaceBindingChanged:changed,
+    listSessions:()=>[session],getSession:id=>id===sessionId?{...session,workspaceBinding:captureFixtureWorkspace(owner,sessionId,mode)?.binding}:undefined,getActiveChatTarget:()=>({sessionId,mode}),onWorkspaceBindingChanged:changed,
     confirmFirstUse:async()=>true,createHostManager:()=>({start:vi.fn(),stop:vi.fn(),status:()=>"stopped",call:vi.fn(),onStatusChange:()=>()=>{}}) as never});
   controller.installPlugin({schemaVersion:1,id:pluginId,name:"Calendar fixture",version:"1.0.0",main:"index.js",permissions:["model.run","workspace.read"]});
   controller.stateStore.enable(pluginId,{grantedPermissions:scenario==="denied"?[]:["model.run","workspace.read"]});
@@ -75,7 +79,7 @@ async function capture(mode:"work"|"code", scenario:Scenario) {
           if(scenario==="late-grant")controller.stateStore.enable(pluginId,{grantedPermissions:["workspace.read"]});
           else{
             const other=path.join(root,"other-calendar");fs.mkdirSync(other);
-            binding={workspaceRoot:other,displayName:"Other calendar",boundAt:18};
+            binding=selectFixtureWorkspace(owner,sessionId,fs.realpathSync.native(other),18,"Other calendar");
             for(const listener of listeners)listener(sessionId);
           }
         }
@@ -111,7 +115,7 @@ async function capture(mode:"work"|"code", scenario:Scenario) {
     console.info("[direct-fixture]",JSON.stringify({mode,scenario,attempts,changedAtFinal}));
     return {frames,events,failure,changedAtFinal,attempts};
   } finally {
-    unbind();host.close();peer.close();controller.dispose();
+    unbind();host.close();peer.close();controller.dispose();owner.dispose();
     if(path.dirname(root)!==path.resolve(os.tmpdir())||!path.basename(root).startsWith("ff-direct-calendar-"))throw Error("unexpected fixture root");
     fs.rmSync(root,{recursive:true,force:true});
   }
