@@ -84,6 +84,17 @@ export interface RuntimeProfileApp {
 }
 /** Electron requires target directories to exist. Call only after read-only preflight. */
 export function applyElectronPaths(app: RuntimeProfileApp, profile: RuntimeProfile): void {
+  if(profile.kind==="production"&&path.basename(profile.userData)===FIREFLY_V13_DATA_DIRECTORY){
+    // A 1.3 target can only be published by the cold migration transaction.
+    // Never create a missing target or follow a profile/log junction into 1.1/1.2.
+    try{
+      const expected=path.join(canonicalPath(profile.appData),FIREFLY_V13_DATA_DIRECTORY);
+      const stat=fs.lstatSync(profile.userData);
+      if(!stat.isDirectory()||stat.isSymbolicLink()||path.relative(expected,profile.userData)!==""
+        ||path.relative(expected,fs.realpathSync.native(profile.userData))!==""
+        ||path.relative(expected,profile.sessionData)!==""||!within(expected,canonicalPath(profile.logs)))throw Error("target");
+    }catch{throw Error("FIREFLY_MIGRATION_TARGET");}
+  }
   if (profile.isolationRoot !== undefined) {
     for (const target of [profile.appData, profile.userData, profile.sessionData, profile.logs]) {
       if (!within(profile.isolationRoot, canonicalPath(target))) throw new Error("FIREFLY_RUNTIME_PATH_ESCAPE");
