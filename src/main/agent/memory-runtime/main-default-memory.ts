@@ -291,11 +291,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if (!profileId || !models.profile(profileId)) return fail("MEMORY_RUN_PROFILE_DENIED");
     return profileId;
   }
-  function requireAdmission(id: string) {
+  function requireAdmissionWithSession(id: string) {
     const admission = admissions.get(id);
     if (closing || !admission || admission.signal.aborted || !owned(id)) return fail();
-    authority.require(admission.grant, id);
-    return admission;
+    const session = authority.requireSession(admission.grant, id);
+    return {admission,session};
+  }
+  function requireAdmission(id: string) {
+    return requireAdmissionWithSession(id).admission;
   }
   function revokeAdmission(id: string) {
     const admission = admissions.get(id); admissions.delete(id);
@@ -1418,10 +1421,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           || canonicalJson(mainAttachmentReferences(payload.attachments)) !== canonicalJson(references)) return fail("MEMORY_ATTACHMENT_DENIED");
         const assertCurrent = () => {
           if (attachmentProofs.get(attachmentKey(id, userTurnId)) !== proof) return fail("MEMORY_ATTACHMENT_DENIED");
-          if (requireAdmission(id) !== admission) return fail("MEMORY_ATTACHMENT_DENIED");
+          const checked = requireAdmissionWithSession(id);
+          if (checked.admission !== admission) return fail("MEMORY_ATTACHMENT_DENIED");
           // The retained binding was just checked; its signal is a constituent of admission.signal.
           if (admission.signal.aborted) return fail("MEMORY_DESKTOP_SESSION_DENIED");
-          const users = options.getSession(id)?.messages.filter(current => current.id === userTurnId);
+          const users = checked.session.messages.filter(current => current.id === userTurnId);
           const current = users?.length === 1 ? users[0] : undefined;
           if (!current || current.role !== "user" || current.modelContext || current.content !== userText || !current.attachments?.length
             || canonicalJson(copyResponseJson(current.attachments, true)) !== storedFingerprint) return fail("MEMORY_ATTACHMENT_DENIED");
