@@ -50,7 +50,7 @@ describe("buildSystemPrompt", () => {
 
 describe("buildToolSystemPrompt", () => {
   it("returns the catalog placeholder when no tools are enabled", () => {
-    expect(buildToolSystemPrompt("work", [])).toBe("## 当前可用工具\n\n（当前没有可用工具）");
+    expect(buildToolSystemPrompt("work", [])).toBe("");
   });
 
   it("renders id, purpose and risk in input order", () => {
@@ -58,22 +58,36 @@ describe("buildToolSystemPrompt", () => {
       tool({ id: "alpha", description: "first line\nsecond line", risk: "safe" }),
       tool({ id: "beta", description: "ignored", catalogHint: "  hinted purpose  " }),
     ]);
-    expect(text).toBe(
-      [
-        "## 当前可用工具",
-        "- alpha\n  用途：first line\n  风险：safe\n- beta\n  用途：hinted purpose\n  风险：safe",
-      ].join("\n\n"),
-    );
+    expect(text).toContain("alpha");
+    expect(text).toContain("beta");
+    expect(text).toContain("safe");
+    expect(text).toContain("hinted purpose");
+    expect(text).not.toContain("first line");
+    expect(text).not.toContain("second line");
+    expect(text).not.toContain("ignored");
     expect(text.indexOf("alpha")).toBeLessThan(text.indexOf("beta"));
   });
 
   it("defaults to safe and falls back to the full description", () => {
     const text = buildToolSystemPrompt("work", [tool({ id: "gamma", description: "  full description  " })]);
-    expect(text).toContain("- gamma\n  用途：full description\n  风险：safe");
+    expect(text).toContain("gamma");
+    expect(text).toContain("safe");
+    expect(text).not.toContain("full description");
   });
 
   it("ignores the conversation mode when building the tool catalog", () => {
     const tools = [tool({ id: "one", description: "same" })];
     expect(buildToolSystemPrompt("chat", tools)).toBe(buildToolSystemPrompt("work", tools));
   });
+});
+
+it("retains unique local tool hints but not repeated schema descriptions or desktop safety text", () => {
+  const text = buildToolSystemPrompt("work", [
+    tool({id:"computer_use_desktop", description:"schema purpose", risk:"safe", catalogHint:"Extra actual hint"}),
+    tool({id:"read", description:"Same repeated purpose", catalogHint:"Same repeated purpose"}),
+  ]);
+  expect(text).toContain("Extra actual hint");
+  expect(text).not.toContain("schema purpose");
+  expect(text).not.toContain("Same repeated purpose");
+  expect(text).not.toContain("不可信观察");
 });

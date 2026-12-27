@@ -1,5 +1,5 @@
 import type { ConversationMode } from "../../../shared/chat-types";
-import { loadPromptFile } from "../../base/prompts/prompt-loader";
+import { loadFirstPartyPromptFile, requirePromptContent } from "../../base/prompts/prompt-loader";
 
 export type PromptLoader = (filename: string) => string;
 
@@ -9,7 +9,11 @@ const MODE_FILES: Record<ConversationMode, readonly string[]> = {
   code: ["soul.md", "code_system.md", "code_identity.md"],
 };
 
-export function buildModePrompt(mode: ConversationMode, load: PromptLoader = loadPromptFile): string {
+export function buildModePrompt(mode: ConversationMode, load: PromptLoader = loadFirstPartyPromptFile): string {
   if (mode !== "chat" && mode !== "work" && mode !== "code") throw new Error("INVALID_CONVERSATION_MODE");
-  return MODE_FILES[mode].map(load).filter(Boolean).join("\n\n---\n\n");
+  return MODE_FILES[mode].map(filename => {
+    const content = load(filename);
+    return filename === "soul.md" || filename === mode + "_system.md" || filename === "workflow-support/work-hygiene.md"
+      ? requirePromptContent(filename, content) : content;
+  }).filter(Boolean).join("\n\n---\n\n");
 }

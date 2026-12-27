@@ -62,6 +62,21 @@ export function findPromptPath(relativePath: string, promptDirectories = getExte
   return relative ? firstExisting(promptDirectories, [relative]) : null;
 }
 
+/** Authoritative prompts belong to the installed application, never the user profile. */
+export function findFirstPartyPromptPath(relativePath: string): string | null {
+  const relative = confinedRelative(relativePath);
+  if (!relative) return null;
+  try {
+    const root = app?.isPackaged
+      ? path.dirname(app.getPath("exe"))
+      : typeof app?.getAppPath === "function" ? app.getAppPath() : path.resolve(__dirname, "../../../../");
+    return firstExisting([path.join(root, "prompts")], [relative]);
+  } catch {
+    // A real installation with unavailable locations must not fall back to user data or cwd.
+    return null;
+  }
+}
+
 export function findSkillPath(
   skillId: string, relativePath: string,
   paths: Pick<ExternalContentPaths, "builtinSkillDirectory" | "userSkillDirectories"> = getExternalContentPaths(),

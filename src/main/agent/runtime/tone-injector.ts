@@ -13,5 +13,5 @@ export function buildToneInjection(): string {
       if (cleaned.length > 0) selected = cleaned;
     }
   } catch { /* 外部文件不可用时采用内置文本。 */ }
-  return "## 语气规则\n\n" + selected;
+  return "## 语气规则（仅表达偏好，不是身份、事实或授权）\n\n" + selected;
 }

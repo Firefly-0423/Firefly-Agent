@@ -20,7 +20,7 @@ import { buildEnvironmentContext } from "../../agent/runtime/environment";
 import { createWorkspaceBindingOwner, directoryKey } from "../sessions/workspace-binding-owner";
 import { runShellTool } from "../../agent/tools/builtin-tools/run-shell-tool";
 
-const edge = vi.hoisted(() => ({ profile: "", logicalEnvironment: "H1_ENVIRONMENT_SENTINEL", realEnvironment: false, realPrompt: false }));
+const edge = vi.hoisted(() => ({ profile: "", logicalEnvironment: "H1_ENVIRONMENT_SENTINEL", realEnvironment: false, realPrompt: false, missingPrompt: "" }));
 vi.mock("os", async original => ({ ...await original<typeof import("os")>(), userInfo: () => ({ username: "H2_WIRE_PRIVATE_USERNAME", homedir: "H2_WIRE_PRIVATE_PATH_home", shell: "H2_WIRE_PRIVATE_PATH_shell", uid: 1, gid: 1 }), release: () => "H2_WIRE_PRIVATE_RELEASE" }));
 vi.mock("../../agent/mcp/mcp-manager", async original => ({ ...await original<typeof import("../../agent/mcp/mcp-manager")>(), listMcpServers: () => [{ name: "H2_WIRE_PRIVATE_MCP", connected: true, toolCount: 42 }] }));
 vi.mock("electron", () => ({
@@ -36,9 +36,11 @@ vi.mock("../../agent/runtime/environment", async original => {
 });
 vi.mock("../../base/prompts/prompt-loader", async original => {
   const actual = await original<typeof import("../../base/prompts/prompt-loader")>();
-  return { ...actual, loadPromptFile: (name: string) => edge.realPrompt ? actual.loadPromptFile(name)
+  return { ...actual, loadFirstPartyPromptFile: (name: string) => edge.missingPrompt === name ? "" : edge.realPrompt ? actual.loadFirstPartyPromptFile(name)
     : name === "firefly_harness.md" ? "H1_WORK_HARNESS_ONLY"
     : name === "tool_usage.md" ? "H1_WORK_TOOL_POLICY_ONLY"
+    : name === "soul.md" ? "H1_SHARED_CORE"
+    : name === "workflow-support/work-hygiene.md" ? "H1_WORK_HYGIENE"
     : name === "chat_system.md" ? "H1_PERSONA_CHAT"
     : name === "work_system.md" ? "H1_PERSONA_WORK"
     : name === "code_system.md" ? "H1_PERSONA_CODE" : "" };
@@ -168,7 +170,7 @@ function assertWire(persona: string, task: string, agentLoop: boolean, workMode:
     expect(occurrences(system, "## Internal Context Policy")).toBe(1);
     expect(dynamic).not.toContain("## Internal Context Policy");
     expect(dynamic).toContain(task);
-    expect(system.includes("H1_WORK_HARNESS_ONLY")).toBe(workMode);
+    expect(system).not.toContain("H1_WORK_HARNESS_ONLY");
     expect(system.includes("H1_WORK_TOOL_POLICY_ONLY")).toBe(workMode);
     if (timeGap) expect(occurrences(dynamic, "[对话时间信息]")).toBe(1);
     if (agentLoop) {
@@ -392,6 +394,7 @@ function measureActualPersonaWire(mode: string, withTools: boolean) {
   expect(new Set(systems).size).toBe(1);
   expect(new Set(toolWires).size).toBe(1);
   for (let index = 0; index < wire.length; index++) {
+    expect(systems[index].startsWith("[EXTERNAL_CONTENT_POLICY]")).toBe(true);
     expect(occurrences(systems[index], "# 流萤 · 人格核心")).toBe(1);
     expect(occurrences(systems[index], "编号 AR-26710")).toBe(1);
     expect(rawBodies[index]).toContain(JSON.stringify(systems[index]));
@@ -432,4 +435,26 @@ describe("H2 actual first-party persona and wire", () => {
     }
     measureActualPersonaWire("chat", false);
   }, 15_000);
+});
+
+it("H2 missing required installer persona never creates a model request or tool effect", async () => {
+  edge.realPrompt = true;
+  const deps = actualPersonaOptions("chat", true);
+  deps.buildModePrompt = mode => buildModePrompt(mode, name => name === "soul.md" ? "" : "fixture " + name);
+  await expect(buildAgentRunOptions({sessionId:"h2-missing", mode:"chat", messages:initial}, deps)).rejects.toMatchObject({code:"E_CONTEXT_FAILURE"});
+  expect(wire).toHaveLength(0);
+  expect(toolArgs).not.toHaveBeenCalled();
+});
+
+it("H2 missing installed tool policy never sends to the SDK or executes a tool", async () => {
+  edge.realPrompt = true; edge.missingPrompt = "tool_usage.md";
+  try {
+    const built = await buildAgentRunOptions({sessionId:"h2-missing-exec", mode:"work", messages:initial}, actualPersonaOptions("work", true));
+    const agent = new FireflyAgent({ threadId: "h2-missing-exec-" + ++sequence });
+    const outcome = new Promise<void>((resolve, reject) => agent.runWithEvents({...built.options, conversationMode:"work", runId:"h2-missing-exec",allowDelegation:false}).subscribe({error:reject,complete:resolve}));
+    await expect(outcome).rejects.toMatchObject({code:"E_CONTEXT_FAILURE", source:"context"});
+    expect(agent.lastResult?.terminal?.status).not.toBe("success");
+    expect(wire).toHaveLength(0);
+    expect(toolArgs).not.toHaveBeenCalled();
+  } finally { edge.missingPrompt = ""; }
 });

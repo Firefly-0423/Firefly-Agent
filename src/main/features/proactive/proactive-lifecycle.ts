@@ -15,6 +15,7 @@ import { channelManager } from "../channels/manager";
 import { sendProactiveChannelMessage, canStartProactiveChannelDelivery, type ProactiveMobileChannel } from "../channels/proactive-delivery";
 import { resolveChatContextTimezone } from "../../model/text/chat-time-context";
 import { buildModePrompt } from "../../agent/runtime/mode-prompt-profile";
+import { buildRunPromptLayers } from "../../agent/runtime/adapter/prompt-builder";
 import type { GeneralSettings } from "../../platform/settings/general-settings";
 import { loadModelSettings, getDefaultModelProfile, resolveModelSettingsProfile } from "../../model/config/model-settings";
 import { resolveRunContextWindow } from "../../model/config/ollama-show";
@@ -72,7 +73,7 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
 
   /** 与普通和侧边 Chat 使用同一人格入口；主动触发协议仍由原 prompt owner 负责。 */
   function assemblePersona(): string {
-    return buildModePrompt("chat");
+    return buildRunPromptLayers({soulSystemBaseContent: buildModePrompt("chat"), toolSystemContent:"", conversationMode:"chat"}, "chat").stablePrefix;
   }
 
   function currentSnapshot(): ProactiveRuntimeSnapshot {

@@ -10,7 +10,7 @@ vi.mock("../channels/history-log", () => ({ appendHistory: mocks.history }));
 vi.mock("../channels/message-log", () => ({ appendLog: mocks.log }));
 vi.mock("../../agent/runtime", () => ({ buildAlwaysOnContext: async () => "", buildMemoryInjection: async () => "", buildWorldbookContext: async () => "" }));
 vi.mock("../../knowledge/rag", () => ({ searchMemory: async () => [] }));
-vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: () => "persona" }));
+vi.mock("../../base/prompts/prompt-loader", async original => ({ ...await original<typeof import("../../base/prompts/prompt-loader")>(), loadFirstPartyPromptFile: () => "persona" }));
 vi.mock("../../model/config/model-settings", () => ({ loadModelSettings: () => ({ provider: "fixture", apiKey: "synthetic" }), getDefaultModelProfile: () => ({ id: "fixture" }), resolveModelSettingsProfile: (settings: unknown) => settings }));
 vi.mock("../../base/storage/settings-store", () => ({ loadUserProfile: () => ({ timezone: "UTC" }) }));
 vi.mock("./proactive-state-store", () => ({ loadProactiveState: () => mocks.state, saveProactiveState: vi.fn() }));

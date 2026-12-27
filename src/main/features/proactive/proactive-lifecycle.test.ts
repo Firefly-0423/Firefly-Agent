@@ -10,7 +10,7 @@ vi.mock("../channels/manager", () => ({ channelManager: {} }));
 vi.mock("../channels/proactive-delivery", () => ({ canStartProactiveChannelDelivery: vi.fn(), sendProactiveChannelMessage: vi.fn() }));
 vi.mock("../../agent/runtime", () => ({ buildAlwaysOnContext: mocks.legacy, buildMemoryInjection: mocks.legacy, buildWorldbookContext: mocks.worldbook }));
 vi.mock("../../knowledge/rag", () => ({ searchMemory: mocks.searchMemory }));
-vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: (name: string) => "[FIRST_PARTY:" + name + "]" }));
+vi.mock("../../base/prompts/prompt-loader", async original => ({ ...await original<typeof import("../../base/prompts/prompt-loader")>(), loadFirstPartyPromptFile: (name: string) => "[FIRST_PARTY:" + name + "]" }));
 vi.mock("../../model/config/model-settings", () => ({ loadModelSettings: () => ({ ...mocks.profile, modelProfiles: [mocks.profile], defaultModelProfileId: mocks.profile.id }), getDefaultModelProfile: () => mocks.profile, resolveModelSettingsProfile: () => mocks.profile }));
 vi.mock("../../base/storage/settings-store", () => ({ loadUserProfile: () => ({ timezone: "UTC" }) }));
 vi.mock("./proactive-state-store", () => ({ loadProactiveState: () => mocks.state, saveProactiveState: vi.fn() }));

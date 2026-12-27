@@ -22,7 +22,7 @@ vi.mock("../../tooling/registry/tool-registry", async original => ({
   ...await original<typeof import("../../tooling/registry/tool-registry")>(),
   toolRegistry: { getEnabledTools: () => [], getById: collaborators.getById },
 }));
-vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: () => "Auditing policy" }));
+vi.mock("../../base/prompts/prompt-loader", async original => ({ ...await original<typeof import("../../base/prompts/prompt-loader")>(), loadFirstPartyPromptFile: () => "Auditing policy" }));
 import { runAgentLoopWithAdapter } from "./agent-loop-adapter";
 import { DEFAULT_AGENT_LOOP_CONFIG, type AgentLoopInput } from "../loop/types";
 import { createDesktopControlTool } from "./desktop-control-tool";

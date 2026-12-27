@@ -91,7 +91,7 @@ describe("Prompt layering and run settings", () => {
   });
   it("keeps tools and persona separate, leaves raw history system-free, and retains the original last user", async () => {
     const original = { role: "user", content: "Next appointment" }, result = await build({ messages: [original] });
-    expect(result.options.toolSystemContent).toEqual("CALENDAR_TOOLS");
+    expect(result.options.toolSystemContent).not.toContain("CALENDAR_TOOLS"); expect(result.options.soulRuntimeContext).toContain("CALENDAR_TOOLS");
     expect(result.options.soulSystemBaseContent).not.toBe("CALENDAR_TOOLS"); expect(result.options.soulSystemBaseContent).toContain("CALENDAR_PERSONA");
     expect(result.options.messages.some(({ role }) => role === "system")).toEqual(false);
     expect(result.options.conversationId).toEqual("calendar-session"); expect(result.options.messages.at(-1)).toEqual(original);
@@ -99,8 +99,8 @@ describe("Prompt layering and run settings", () => {
   });
   it("adds channel-appropriate wording while preserving base persona and runtime relationship context", async () => {
     const wechat = await build({ channel: "wechat" });
-    expect(wechat.options.soulSystemBaseContent).toContain("你正在通过微信回复用户"); expect(wechat.options.soulSystemBaseContent).toContain("CALENDAR_PERSONA");
-    expect(wechat.options.soulRuntimeContext).toContain("CALENDAR_RELATIONSHIP"); expect(wechat.options.toolSystemContent).toEqual("CALENDAR_TOOLS");
+    expect(wechat.options.soulSystemBaseContent).not.toContain("你正在通过微信回复用户"); expect(wechat.options.soulRuntimeContext).toContain("你正在通过微信回复用户"); expect(wechat.options.soulSystemBaseContent).toContain("CALENDAR_PERSONA");
+    expect(wechat.options.soulRuntimeContext).toContain("CALENDAR_RELATIONSHIP"); expect(wechat.options.toolSystemContent).not.toContain("CALENDAR_TOOLS"); expect(wechat.options.soulRuntimeContext).toContain("CALENDAR_TOOLS");
     const desktop = await build();
     expect(desktop.options.soulSystemBaseContent).not.toContain("你正在通过微信回复用户"); expect(desktop.options.soulSystemBaseContent).not.toContain("你正在通过飞书回复用户");
     expect(buildChannelSystem("feishu")).toContain("你正在通过飞书回复用户"); expect(buildChannelSystem("feishu")).toContain("工作上下文");
@@ -168,7 +168,7 @@ describe("Capabilities, planning and workspace boundaries", () => {
     const deps = dependencies(), sessionId = "calendar-approved-plan", inventory = tools().slice(1);
     deps.toolRegistry.getEnabledToolsForMode = () => inventory;
     const getBody = vi.fn(() => null); deps.skillRegistry.getBody = getBody;
-    const loader = vi.spyOn(promptLoader, "loadPromptFile").mockReturnValue("CALENDAR_PLANNING_PROTOCOL");
+    const loader = vi.spyOn(promptLoader, "loadFirstPartyPromptFile").mockReturnValue("CALENDAR_PLANNING_PROTOCOL");
     enterPlanDiscussing(sessionId);
     const planning = await build({ sessionId, mode: "code" }, deps);
     expect(loader).toHaveBeenCalledWith("workflow-support/plan-mode.md");
@@ -186,7 +186,7 @@ describe("Capabilities, planning and workspace boundaries", () => {
     expect(plain.options.executionMode).toEqual("chat"); expect(plain.options.tools).toEqual([]); expect(plain.options.toolSystemContent).not.toContain("CALENDAR_TOOLS");
     deps.loadGeneralSettings = () => ({ chatToolsEnabled: true, toolModeOverrides: { calendar_read: { chat: true }, read_file: { chat: false } } });
     const enhanced = await build({ executionMode: "chat", mode: "chat" }, deps);
-    expect(enhanced.options.tools?.map(({ id }) => id)).toEqual(["calendar_read"]); expect(enhanced.options.toolSystemContent).toContain("CALENDAR_TOOLS");
+    expect(enhanced.options.tools?.map(({ id }) => id)).toEqual(["calendar_read"]); expect(enhanced.options.toolSystemContent).not.toContain("CALENDAR_TOOLS"); expect(enhanced.options.soulRuntimeContext).toContain("CALENDAR_TOOLS");
   });
   it("does not infer local required-tool routing from music requests or continuations", async () => {
     const deps = dependencies(); deps.toolRegistry.getEnabled = () => [{ id: "music_search" }, { id: "music_get_daily_recommendations" }];
@@ -220,13 +220,13 @@ describe("Capabilities, planning and workspace boundaries", () => {
     expect(isolated.options.runtimeEnvironmentContext).not.toContain("[当前项目工作区]");
   });
   it.each([false, true])("injects teaching only when a Vault has opted in with progress=%s", async (enabled) => {
-    const root = temporary(), deps = dependencies(), loader = vi.spyOn(promptLoader, "loadPromptFile").mockReturnValue("CALENDAR_TEACHING_PROTOCOL");
+    const root = temporary(), deps = dependencies(), loader = vi.spyOn(promptLoader, "loadFirstPartyPromptFile").mockReturnValue("CALENDAR_TEACHING_PROTOCOL");
     fs.mkdirSync(path.join(root, ".obsidian"));
     if (enabled) { fs.mkdirSync(path.join(root, "learn")); fs.writeFileSync(path.join(root, "learn", "progress.md"), "# Calendar learning progress"); }
     deps.captureWorkspaceBindingForRun = (_id,mode) => mode==="chat"?null:fixtureWorkspace(_id,mode,root);
     deps.toolRegistry.getEnabledToolsForMode = () => [{ id: "obsidian_read_file", enabled: true }];
     const result = await build({ mode: "work" }, deps);
-    expect(result.options.capabilities?.toolIds.has("obsidian_read_file")).toEqual(true); expect(result.options.soulSystemBaseContent.includes("CALENDAR_TEACHING_PROTOCOL")).toEqual(enabled);
+    expect(result.options.capabilities?.toolIds.has("obsidian_read_file")).toEqual(true); expect(result.options.soulSystemBaseContent).not.toContain("CALENDAR_TEACHING_PROTOCOL"); expect(result.options.soulRuntimeContext?.includes("CALENDAR_TEACHING_PROTOCOL")).toEqual(enabled);
     expect(fs.existsSync(path.join(root, "learn"))).toEqual(enabled); loader.mockRestore();
   });
   it("keeps Vault tools out of an ordinary workspace without creating Vault files", async () => {

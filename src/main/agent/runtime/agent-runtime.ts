@@ -8,7 +8,6 @@ import type {ChatRequest} from "../../model/providers/types";
 import type {RunResult} from "./firefly-agent";
 import {copyMainResponsesRequest} from "../../model/providers/response-request-snapshot";
 import type {MainSRuntimePort,MainSRuntimeInput,MainSRuntimeResult} from "../memory-runtime/main-s-runtime-port";
-import { loadPromptFile } from "../../base/prompts/prompt-loader";
 import type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext } from "./run-input-types";
 import type { ScheduledTask } from "../../platform/schedule/schedule-types";
 import type { ChannelId } from "../../conversation/channels/channel-types";

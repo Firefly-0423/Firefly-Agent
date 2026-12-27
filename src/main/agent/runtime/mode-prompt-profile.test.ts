@@ -40,3 +40,12 @@ describe("buildModePrompt", () => {
     }
   });
 });
+
+describe("required installed prompt bundle", () => {
+  it.each(["soul.md", "work_system.md", "workflow-support/work-hygiene.md"])("does not silently omit required %s", missing => {
+    expect(() => buildModePrompt("work", name => name === missing ? "" : marker(name))).toThrow(expect.objectContaining({code:"E_CONTEXT_FAILURE"}));
+  });
+  it("keeps optional voice and calibration documents optional", () => {
+    expect(buildModePrompt("chat", name => ["soul.md", "chat_system.md"].includes(name) ? marker(name) : "")).toContain(marker("soul.md"));
+  });
+});
