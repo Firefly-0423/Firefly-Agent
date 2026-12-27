@@ -13,8 +13,12 @@ export const runtimeProfile = resolveRuntimeProfile({
   applicationVersion,
   productionAppData: app.getPath("appData"),
 });
-if(runtimeProfile.kind==="production"&&app.isPackaged&&usesV13DataDirectory(applicationVersion)){
-  prepareProductionMigration({appData:runtimeProfile.appData,appVersion:applicationVersion!,resourcesPath:process.resourcesPath});
+const productionMigration=runtimeProfile.kind==="production"&&app.isPackaged&&usesV13DataDirectory(applicationVersion)
+  ?prepareProductionMigration({appData:runtimeProfile.appData,appVersion:applicationVersion!,resourcesPath:process.resourcesPath}):undefined;
+/** Invoked only after actual Main Global ownership and Electron ready. */
+export function finishProductionMigrationCredentials(review:Parameters<ReturnType<typeof prepareProductionMigration>["reviewCredentials"]>[0]){
+  if(!productionMigration||!app.isReady())throw Error("FIREFLY_MIGRATION_CREDENTIAL_REVIEW");
+  return productionMigration.reviewCredentials(review);
 }
 applyElectronPaths(app, runtimeProfile);
 export const storageContext = initializeStorageContext(runtimeProfile);

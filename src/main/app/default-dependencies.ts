@@ -474,7 +474,7 @@ function readSkillModeOverrides() {
   return loadGeneralSettings().skillModeOverrides;
 }
 
-export function createDefaultApplicationDependencies(): ApplicationDependencies {
+export function createDefaultApplicationDependencies(options?:{finishMigrationCredentialReview:()=>{cleared:number}}): ApplicationDependencies {
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
   let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
@@ -1384,6 +1384,11 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       const restartCredentials=productionRestart?createPackagedWorkspaceRestartCredentials({resourcesPath:process.resourcesPath,profile,assertPrimary})
         :hasSwitch("firefly-workspace-restart-probe")&&!app.isPackaged&&(profile.kind==="test"||profile.kind==="smoke")
           ?createIsolatedWorkspaceRestartCredentials({appRoot:app.getAppPath(),profile,assertPrimary}):undefined;
+      if(productionRestart){
+        if(!options)throw Error("FIREFLY_MIGRATION_CREDENTIAL_REVIEW");
+        const reviewed=options.finishMigrationCredentialReview();
+        if(reviewed.cleared)logger.warn(LogTag.Runtime,"migration credentials require re-entry",{fields:reviewed.cleared});
+      }
       startTranscriptPersistence({
         dataRoot, shutdown,
         assertPrimary,
