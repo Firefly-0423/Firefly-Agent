@@ -380,3 +380,19 @@ it("does not reinterpret ambiguous writer targets as work-relative filenames; or
   }
   expect(fs.readdirSync(fixture.root)).toEqual([]);
 });
+
+
+it("ordinary structured read/write/list cannot access managed project lessons, but sibling notes remain normal",async()=>{
+ const folder=join(fixture.root,".firefly");fs.mkdirSync(folder);
+ const rule=join(folder,"learned-rules.md"),note=join(folder,"notes.md");
+ fs.writeFileSync(rule,"H3_INTERNAL_LESSON");fs.writeFileSync(note,"H3_PUBLIC_NOTE");
+ const alias=join(fixture.root,"linked-firefly");fs.symlinkSync(folder,alias,process.platform==="win32"?"junction":"dir");
+ for(const candidate of [rule,join(alias,"learned-rules.md")]){
+   await expect(read(candidate)).rejects.toMatchObject({code:"E_PROTECTED_TARGET",category:"permission_denied"});
+   await expect(write(candidate,"forged lesson")).rejects.toMatchObject({code:"E_PROTECTED_TARGET",effectState:"not_applied"});
+ }
+ const listing=await tool("list_dir").execute({path:folder,showHidden:true});
+ expect(listing).toContain("notes.md");expect(listing).not.toContain("learned-rules.md");
+ expect((await read(note)).content).toContain("H3_PUBLIC_NOTE");
+ expect(fs.readFileSync(rule,"utf8")).toBe("H3_INTERNAL_LESSON");
+});

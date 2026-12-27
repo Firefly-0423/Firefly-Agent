@@ -355,3 +355,20 @@ it("reuses coordinates through the real dispatcher only under the same live work
  expect(events).toHaveLength(3);
  }finally{bindingOwner.dispose();}
 });
+
+for(const backend of process.platform==="win32"?(["native","async-node"] as const):(["async-node"] as const)){
+ it("H3 "+backend+" real search rejects explicit managed lesson and physical alias, retains public sibling",async()=>{
+   const folder=path.join(dir,".firefly");await fs.mkdir(folder);
+   await fs.writeFile(path.join(folder,"learned-rules.md"),"h3needle H3_PRIVATE_RULE");
+   await fs.writeFile(path.join(folder,"notes.md"),"h3needle H3_PUBLIC_NOTE");
+   await fs.symlink(folder,path.join(dir,"linked-firefly"),process.platform==="win32"?"junction":"dir");
+   for(const location of [".firefly/learned-rules.md","linked-firefly/learned-rules.md"]){
+    const used:string[]=[];
+    const result=await run({query:"h3needle",paths:[location]},options(backend,x=>used.push(x)));
+    expect(result.matches).toEqual([]);expect(result.totalMatches).toBe(0);expect(result.rejectedPaths).toEqual([location]);expect(JSON.stringify(result)).not.toContain("H3_PRIVATE_RULE");expect(used).toEqual([backend]);
+   }
+   const used:string[]=[];
+   const allowed=await run({query:"h3needle",paths:[".firefly/notes.md"]},options(backend,x=>used.push(x)));
+   expect(JSON.stringify(allowed)).toContain("H3_PUBLIC_NOTE");expect(used).toEqual([backend]);
+ });
+}

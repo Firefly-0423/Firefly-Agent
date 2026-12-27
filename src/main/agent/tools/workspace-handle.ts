@@ -5,7 +5,7 @@ import { app } from "electron";
 import type { StrictWorkspacePolicy, ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { assertWorkspaceBoundary, workspaceRestriction } from "./workspace-boundary";
-import { assertUnprotectedFileTargets } from "./protected-file-targets";
+import { assertUnprotectedFileTargets, assertUnprotectedLessonTarget } from "./protected-file-targets";
 
 const MAX_BYTES = 32 * 1024 * 1024;
 /** Largest file body one strict commit may carry; callers preflight against it. */
@@ -417,12 +417,16 @@ export function createWorkspaceHandleBridge(options: {
   async function withLessonPins<T>(
     files: readonly string[], context: ToolContext, maxBytes: number,
     consume: (pinned: readonly WorkspaceSnapshot[], s: Session, root: string) => Promise<T>,
+    ownRuleRead=false,
   ): Promise<T> {
     const scoped = scopeStrictRoot("read", context);
     if (!scoped || !files.length || files.length > 16 || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 262144) {
       throw boundary(false, "budget");
     }
-    assertUnprotectedFileTargets(files);
+    const fixed=path.win32.join(scoped.root,".firefly","learned-rules.md");
+    if(ownRuleRead&&files.length===1&&localPath(files[0]).toLowerCase()===fixed.toLowerCase())
+      assertUnprotectedLessonTarget(scoped.root,files[0]);
+    else assertUnprotectedFileTargets(files);
     const sources = files.map(file => target(scoped.root, file).components);
     return using(scoped.root, context, scoped.strict, async s => {
       const frame = await s.request({ type: "pin-lesson-sources", version: 2, sources, maxBytes }, "lesson-sources");
@@ -435,7 +439,7 @@ export function createWorkspaceHandleBridge(options: {
   return {
     support,
     readLessonFile(file: string, context: ToolContext, maxBytes: number) {
-      return withLessonPins([file], context, maxBytes, async ([pinned]) => pinned);
+      return withLessonPins([file], context, maxBytes, async ([pinned]) => pinned,true);
     },
     async writeLessonRules(files: readonly string[], context: ToolContext, bytes: Buffer,
       verify: (pinned: readonly WorkspaceSnapshot[]) => Promise<boolean>,
@@ -445,13 +449,18 @@ export function createWorkspaceHandleBridge(options: {
       if (bytes.length > 16384) throw boundary(false, "budget");
       return withLessonPins(files, context, 262144, async (pinned, s, root) => {
         const fixed = path.win32.join(root, ".firefly", "learned-rules.md");
-        scope(fixed, "write", context);
+        const checkRuleWrite=()=>{
+          const scoped=scopeStrictRoot("write",context);
+          if(!scoped||context.codeWritePilot||scoped.root.toLowerCase()!==root.toLowerCase())throw boundary(false,"outside-root");
+          assertUnprotectedLessonTarget(root,fixed);
+        };
+        checkRuleWrite();
         if (!await verify(pinned)) return false;
         const before = snapshot((await s.request({ type: "prepare-lesson-rules", version: 2 }, "snapshot")).snapshot, 16384, true);
         if (!before.canonicalPath || before.canonicalPath.toLowerCase() !== fixed.toLowerCase() || before.kind === "directory") throw boundary();
         const decision = await admit(before);
         if (decision !== "commit") return decision === "unchanged" ? seal(before) : false;
-        scope(fixed, "write", context);
+        checkRuleWrite();
         const result = await s.request({ type: "commit", version: 2, mode: "replace", bytesHex: bytes.toString("hex") }, "snapshot");
         const after = snapshot(result.snapshot, 16384, true);
         if (after.kind !== "file" || !after.bytes?.equals(bytes)) throw boundary(true);
