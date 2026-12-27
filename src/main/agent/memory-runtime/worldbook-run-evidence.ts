@@ -22,6 +22,7 @@ function snapshot(resolve:()=>string|null):{root:string;revision:string}|null{
 type WorldbookMode="chat"|"work";
 const omission="[世界书：部分匹配条目未送出（完整条目/预算限制）。]";
 export function worldbookRunEvidence(resolve:()=>string|null,query:string,mode:WorldbookMode,admit:(id:string)=>boolean):PrepareRunEvidence{
+ if(mode!=="chat"&&mode!=="work")return async()=>[];
  const selected=mode==="work"?(/^@世界书(?=\s|$)/u.test(query)?query.slice("@世界书".length).trim():""):query;
  const trigger=selected.split(/【本轮文件】|【文档内容】|【图片视觉信息】|【图片附件】/u,1)[0].slice(0,4000);
  return async(target,signal)=>{

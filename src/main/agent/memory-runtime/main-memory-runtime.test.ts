@@ -1244,7 +1244,7 @@ it("cannot borrow a nonempty Worldbook handle issued to another Work run in that
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-owner-"));
   cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 常驻: yes\n- 触发词: quartz\n\nSynthetic note owned by the first Work run");
-  const prepare = worldbookRunEvidence(() => root, "quartz", "", id => id === "session-a");
+  const prepare = worldbookRunEvidence(() => root, "@世界书 quartz", "work", id => id === "session-a");
   const work = { mode: "work" as const };
   let issued: readonly PreparedEvidenceV1[] = [];
   const first = await f.runtime.openRun(f.grant("session-a", "work-owner"), { compactTarget: work, prepareRunEvidence: async (...args) => issued = await prepare(...args) });

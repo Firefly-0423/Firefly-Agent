@@ -3868,3 +3868,41 @@ it("H3 actual cold-reopened SQLite owner does not carry an earlier user or model
    await turn(2,"quartz again");expect(f.sent[2]).toContain("H3_ONLY_CURRENT_BOOK");
  }finally{locate.mockRestore()}
 });
+
+it("H3 actual Work worldbook retires the original same-root binding during a real request, a fresh run may use the new binding",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook"),workspace=path.join(f.root,"h3-workspace");
+ fs.mkdirSync(book);fs.mkdirSync(workspace);
+ fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_BINDING_BOOK");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ const {createWorkspaceBindingOwner}=await import("../../features/sessions/workspace-binding-owner");
+ const {selectFixtureWorkspace,captureFixtureWorkspace}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
+ const owner=createWorkspaceBindingOwner(),id="session-a",root=fs.realpathSync.native(workspace),session=f.sessions.get(id);
+ owner.created(id,"work",false);
+ const bind=()=>{session.workspaceBinding=selectFixtureWorkspace(owner,id,root,Date.now(),"Synthetic workspace");};
+ try{
+  bind();const original=captureFixtureWorkspace(owner,id,"work")!;
+  await f.user(id,"@世界书 quartz","h3-bound-user");
+  const admission=f.memory.authorizeRun(f.event,id);
+  const first=await f.memory.openRun({...f.input(id,"h3-bound-stale"),workspaceAuthority:original});
+  try{
+   f.respond(async()=>{
+     if(f.sent.length===1){
+      expect(f.sent[0]).toContain("H3_BINDING_BOOK");bind();bind();expect(original.directoryCurrent()).toBe(false);
+      return new Response("synthetic temporary provider failure",{status:503,headers:{"Retry-After":"0"}});
+     }
+     return Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]});
+   });
+   await expect(first.call(f.call())).rejects.toThrow();
+   expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("H3_BINDING_BOOK");
+   expect(original.directoryCurrent()).toBe(false);
+  }finally{await first.close();admission.release()}
+  const current=captureFixtureWorkspace(owner,id,"work")!;
+  expect(current.directoryCurrent()).toBe(true);expect(current.binding.bindingId).not.toBe(original.binding.bindingId);
+  f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+  await f.user(id,"@世界书 quartz","h3-bound-user-fresh");
+  const renewed=f.memory.authorizeRun(f.event,id),second=await f.memory.openRun({...f.input(id,"h3-bound-fresh"),workspaceAuthority:current});
+  try{await second.call(f.call());expect(f.sent).toHaveLength(2);expect(f.sent[1]).toContain("H3_BINDING_BOOK");expect(original.directoryCurrent()).toBe(false)}
+  finally{await second.close();renewed.release()}
+ }finally{owner.dispose();locate.mockRestore()}
+});

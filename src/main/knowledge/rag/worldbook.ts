@@ -377,7 +377,7 @@ export class WorldbookManager {
       return;
     }
 
-    const files = readdirSync(this.worldbookDir).filter((f) => f.endsWith(".md")).sort();
+    const files = readdirSync(this.worldbookDir).filter((f) => f.endsWith(".md"));
     if (files.length === 0) {
       console.warn("[Worldbook] no .md files found in:", this.worldbookDir);
       return;
@@ -493,15 +493,16 @@ export class WorldbookManager {
    * one level of linked material. Does not read, mutate or wake legacy DMAE state. */
   selectCurrentUserEntries(userText:string):{entries:readonly WorldbookEntry[];truncated:boolean} {
     const direct:WorldbookEntry[]=[],seen=new Set<string>();
+    const ordered=[...this.entries].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
     let truncated=false;
-    for(const entry of this.entries){
+    for(const entry of ordered){
       if(!entry.enabled||seen.has(entry.id)||!entry.keywords.some(word=>word.length>0&&userText.includes(word)))continue;
       seen.add(entry.id);
       if(direct.length<8)direct.push(entry);else truncated=true;
     }
     const links=new Set(direct.filter(entry=>!entry.permanent).flatMap(entry=>entry.linkTriggers));
     const selected=[...direct];
-    if(links.size)for(const entry of this.entries){
+    if(links.size)for(const entry of ordered){
       if(!entry.enabled||entry.permanent||seen.has(entry.id)||!entry.keywords.some(word=>links.has(word)))continue;
       seen.add(entry.id);
       if(selected.length<8)selected.push(entry);else truncated=true;

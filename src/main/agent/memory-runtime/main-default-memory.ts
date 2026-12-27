@@ -743,6 +743,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const admission = requireAdmission(id);
     const runMode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
     const receiver=runMode?historyClaim(id,runMode,input.workspaceAuthority):undefined;
+    const boundWorldbookWork=runMode==="work"&&!!input.workspaceAuthority;
     if (!input.runId || !input.transcriptSink) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
     const target = readTranscriptSinkBinding(input.transcriptSink, options.store);
     if (target.conversationId !== id || target.runId !== input.runId) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
@@ -855,7 +856,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       // its canonical text and revision. No naked renderer history or attachment grant is a trigger.
       const worldbook:import("./run-evidence-source").PrepareRunEvidence|undefined=runMode==="chat"||runMode==="work"?async(t,signal)=>{
         const query=run&&runCaptures.get(run)?.verifiedCurrentUserText();
-        return query===undefined?[]:configuredWorldbookEvidence(query,runMode,session=>session===id)(t,signal);
+        return query===undefined?[]:configuredWorldbookEvidence(query,runMode,session=>session===id&&(!boundWorldbookWork||receiver?.check()===true))(t,signal);
       }:undefined;
       const memoryRun = await core.runtime.openRun(grant, { historyAffiliation,evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence,worldbook),localRunWindow: input.settings.contextWindowTokens,
         ollamaRunCapacity: input.settings.ollamaRunCapacity, lifecycleHooks: input.lifecycleHooks, compactTarget: {

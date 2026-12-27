@@ -8,6 +8,7 @@ import {createMainAttachmentProjectionAuthority} from "../../memory/context/main
 import {attachmentRunEvidence} from "../runtime/attachment-run-evidence";
 import {worldbookRunEvidence} from "./worldbook-run-evidence";
 import {skillTokens} from "../../model/prompt/skill-budget";
+import {WorldbookManager,type WorldbookEntry} from "../../knowledge/rag/worldbook";
 const storageFixture=fs.mkdtempSync(path.join(os.tmpdir(),"p31-book-profile-"));
 beforeAll(()=>{
  const testRoot=path.join(storageFixture,"test"),production=path.join(storageFixture,"unused");fs.mkdirSync(testRoot);fs.mkdirSync(production);
@@ -97,4 +98,20 @@ it.each([["chat",1500],["work",800]] as const)("uses complete escaped and masked
   expect(starts).toEqual(ends);expect(starts.length).toBeLessThanOrEqual(8);
   expect(body).toContain("部分匹配条目");
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
+});
+
+it("unknown or Code direct callers cannot select any worldbook evidence or even resolve the catalog",async()=>{
+ const resolve=vi.fn(()=>{throw Error("not an admitted mode")});
+ for(const mode of ["","code","learn",undefined]){
+   expect(await worldbookRunEvidence(resolve,"quartz",mode as never,()=>true)(audience,new AbortController().signal)).toEqual([]);
+ }
+ expect(resolve).not.toHaveBeenCalled();
+});
+it("new current-user selection is deterministic regardless of legacy catalog order without reordering the catalog",()=>{
+ const entry=(id:string):WorldbookEntry=>({id,enabled:true,keywords:["quartz"],content:id,priority:5,permanent:false,intrinsicValue:1,linkTriggers:[]});
+ const book=new WorldbookManager("fixture-only",{debug:false});
+ book.loadFromEntries([entry("wb_z_last"),entry("wb_a_first")]);
+ expect(book.getEntries().map(e=>e.id)).toEqual(["wb_z_last","wb_a_first"]);
+ expect(book.selectCurrentUserEntries("quartz").entries.map(e=>e.id)).toEqual(["wb_a_first","wb_z_last"]);
+ expect(book.getEntries().map(e=>e.id)).toEqual(["wb_z_last","wb_a_first"]);
 });
