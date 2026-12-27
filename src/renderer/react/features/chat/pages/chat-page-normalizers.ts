@@ -148,16 +148,23 @@ export function formatRunFailureNotice(failure: RunFailure, runId?: string): str
 // Main keeps a finite error code in its canonical terminal process record.
 // Localize only the matching, authoritative finished run, not an editable
 // history row or the interrupted/model text that may surround its error.
-function canonicalFailureProcess(stored: ChatMessage, sessionId: string, status?: RunStatusItem): ChatMessage["processMessages"] {
+export function isMatchingCanonicalFailure(stored: ChatMessage, sessionId: string, status?: RunStatusItem): status is Extract<RunStatusItem, { phase: "finished" }> {
   if (status?.phase !== "finished" || status.sessionId !== sessionId
     || status.assistantTurnId !== stored.id || stored.role !== "model"
+    || stored.runSnapshot?.status !== "terminal" || stored.runSnapshot.terminalStatus !== "runtime_error"
+    || stored.runSnapshot.runId !== status.runId
     || status.message.role !== "model" || status.message.id !== stored.id
     || status.message.runSnapshot?.status !== "terminal"
     || status.message.runSnapshot.terminalStatus !== "runtime_error"
-    || status.message.runSnapshot.runId !== status.runId) return stored.processMessages;
-  const entries=status.message.processMessages;
-  const index=entries?.findLastIndex(entry => !entry.interrupted) ?? -1;
-  if (!entries || index < 0 || !isRunFailureCode(entries[index].content)) return stored.processMessages;
+    || status.message.runSnapshot.runId !== status.runId) return false;
+  const code = status.message.processMessages?.findLast(entry => !entry.interrupted)?.content;
+  return isRunFailureCode(code) && stored.processMessages?.findLast(entry => !entry.interrupted)?.content === code;
+}
+
+function canonicalFailureProcess(stored: ChatMessage, sessionId: string, status?: RunStatusItem): ChatMessage["processMessages"] {
+  if (!isMatchingCanonicalFailure(stored, sessionId, status)) return stored.processMessages;
+  const entries=status.message.processMessages!;
+  const index=entries.findLastIndex(entry => !entry.interrupted);
   return entries.map((entry, i) => i === index ? {
     ...entry, content: formatRunFailureNotice(publicRunFailure({ code:entry.content }), status.runId),
   } : entry);

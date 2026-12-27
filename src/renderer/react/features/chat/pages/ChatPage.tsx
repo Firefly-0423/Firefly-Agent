@@ -66,6 +66,7 @@ import { isRunStatusCandidate, observeSessionRunStatus } from "./session-run-sta
 import {
   getInitialMode,
   isConversationMode,
+  isMatchingCanonicalFailure,
   LAST_MODE_STORAGE_KEY,
   toUiMessages,
 } from "./chat-page-normalizers";
@@ -753,7 +754,17 @@ export function ChatPage() {
     backgroundRunWatchersRef.current.get(sessionId)?.();
     const api = aguiApi();
     const query = api?.getRunStatus;
-    let statusMessages = toUiMessages(session, query ? [] : undefined);
+    // Keep only the last already observed, still matching Chat failure. This is presentation
+    // evidence, never a new run-status candidate, queue guard, or historical lookup.
+    const withObservedFailure = (view: ChatSession, statuses: import("../../../../../shared/run-status").RunStatusItem[]) => {
+      if (view.mode !== "chat") return statuses;
+      const previous = observedRunStatusesRef.current[sessionId]?.findLast(item => item.phase === "finished"
+        && item.message.runSnapshot?.terminalStatus === "runtime_error");
+      if (!previous || statuses.some(item => item.assistantTurnId === previous.assistantTurnId)) return statuses;
+      const stored = view.messages.find(message => message.id === previous.assistantTurnId);
+      return stored && isMatchingCanonicalFailure(stored, sessionId, previous) ? [...statuses, previous] : statuses;
+    };
+    let statusMessages = toUiMessages(session, query ? withObservedFailure(session, []) : undefined);
     let presentationSession = session;
     let unresolvedRunStatus = false;
     const bindActiveSession = async () => {
@@ -797,8 +808,9 @@ export function ChatPage() {
             .filter(item => item.phase === "running" || item.phase === "settling").map(item => item.assistantTurnId));
           const busy = statuses.some(item => item.phase === "running" || item.phase === "settling");
           observedRunBusyRef.current[sessionId] = busy;
-          observedRunStatusesRef.current[sessionId] = statuses;
-          statusMessages = toUiMessages(presentationSession, statuses);
+          const viewStatuses = withObservedFailure(presentationSession, statuses);
+          observedRunStatusesRef.current[sessionId] = viewStatuses;
+          statusMessages = toUiMessages(presentationSession, viewStatuses);
           if (!hasActiveRunForSession(activeRunsBySession.current, sessionId)) hydrateMessages(sessionId, statusMessages, false);
           else for (const status of statuses) {
             if (status.phase !== "finished") continue;
@@ -933,6 +945,14 @@ export function ChatPage() {
     let browserRunId: string | undefined;
     await startAgentRun(input, {
       host: {
+        observeMainFailure: status => {
+          const active = activeRunsBySession.current[status.sessionId];
+          if (input.targetMode !== "chat" || input.sessionId !== status.sessionId || input.assistantId !== status.assistantTurnId
+            || active?.assistantId !== status.assistantTurnId || active.runId !== status.runId) return;
+          const previous = observedRunStatusesRef.current[status.sessionId] ?? [];
+          observedRunStatusesRef.current[status.sessionId] = [...previous.filter(item => item.assistantTurnId !== status.assistantTurnId
+            && !(item.phase === "finished" && item.message.runSnapshot?.terminalStatus === "runtime_error")), status];
+        },
         patchMessage: (sessionId, messageId, patch) => {
           updateMessage(sessionId, messageId, patch);
           if (!patch.toolExecutions) return;

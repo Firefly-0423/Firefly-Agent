@@ -28,7 +28,7 @@ vi.mock("../components/ChatMessageList", async () => {
           insertionBubbles: item.insertionBubbles,
         }).map(step => createElement("div", { key: step.key, "data-timeline-step": step.kind },
           step.insertion?.content ?? step.tool?.name)) : [];
-        return createElement("li", { key: item.id, "data-id": item.id, "data-role": item.role }, item.content, ...timeline);
+        return createElement("li", { key: item.id, "data-id": item.id, "data-role": item.role, "data-process": JSON.stringify(item.processMessages?.map(entry => entry.content) ?? []) }, item.content, ...timeline);
       })),
   };
 });
@@ -59,7 +59,7 @@ vi.mock("../components/ChatPagePanelHost", () => ({ ChatPagePanelHost: () => nul
 import { ChatPage } from "./ChatPage";
 import { FeedbackProvider } from "../../../components/feedback/FeedbackProvider";
 
-type Ack = { success: boolean; runId?: string; error?: string };
+type Ack = { success: boolean; runId?: string; error?: string; mainOwnsTerminal?: boolean };
 /** The renderer bridges ChatPage reads from window (the preload exposes them; the renderer has no global types). */
 const page = window as typeof window & { agui: AguiApi; chatStore: ChatStoreApi };
 const nextFiles: File[] = [];
@@ -205,6 +205,43 @@ beforeEach(() => {
 });
 
 describe("C7 read-only run status recovery", () => {
+  test.each([false,true])("a current Main-owned Chat HTTP failure stays localized after real store change reselection (concurrent=%s)", async concurrent=>{
+    sessions={"session-a":session("session-a","chat")};
+    acks=[{success:true,runId:"run-http-current",mainOwnsTerminal:true}];
+    let finished:ChatMessage|undefined;
+    const query=vi.fn<NonNullable<AguiApi["getRunStatus"]>>(async request=>{
+      if(!finished)return [];
+      if(request.sessionId!=="session-a"||!request.candidates.some(c=>c.assistantTurnId===finished!.id&&c.runId==="run-http-current"))return [];
+      return [{sessionId:"session-a",assistantTurnId:finished.id,runId:"run-http-current",seq:5,phase:"finished",message:finished}];
+    });
+    await mount("chat",()=>{page.agui.getRunStatus=query;});
+    await type("ordinary model request");await click("#send");await flush();
+    expect(runCalls).toHaveLength(1);
+    const assistantId=runCalls[0].assistantTurnId,userId=runCalls[0].userTurnId;
+    finished={id:assistantId,role:"model",at:2,content:"",answersUserMessageId:userId,
+      processMessages:[{id:"main-note",content:"Main interrupted candidate",interrupted:true},{id:"main-error",content:"E_MODEL_HTTP_ERROR"}],
+      runSnapshot:{runId:"run-http-current",status:"terminal",terminalStatus:"runtime_error",updatedAt:3}};
+    const rows=sessions["session-a"].messages;const index=rows.findIndex(row=>row.id===assistantId);
+    if(index>=0)rows[index]=finished;else rows.push(finished);
+    await act(async()=>{if(concurrent)historyChange?.();emit({type:"RUN_ERROR",runId:"run-http-current",code:"E_MODEL_HTTP_ERROR",errorSource:"model"});});await flush();
+    const notice=t("chatPage.errorModelRequestFailedWith",{message:"E_MODEL_HTTP_ERROR"})+"\n"+t("chatPage.errorRunSupport",{runId:"run-http-current"});
+    const process=()=>JSON.parse($<HTMLElement>('#messages li[data-id="'+assistantId+'"]')!.getAttribute("data-process")!);
+    expect(query).toHaveBeenCalledExactlyOnceWith({sessionId:"session-a",candidates:[{assistantTurnId:assistantId,runId:"run-http-current"}]});
+    await act(async()=>historyChange?.());await flush();
+    expect(process()).toEqual(["Main interrupted candidate",notice]);
+    await act(async()=>historyChange?.());await flush();
+    expect(process()).toEqual(["Main interrupted candidate",notice]);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(runCalls).toHaveLength(1);
+    expect(page.agui.reportRunPersisted).not.toHaveBeenCalled();
+    expect(sessions["session-a"].messages.at(-1)?.processMessages?.at(-1)?.content).toBe("E_MODEL_HTTP_ERROR");
+    // An edited/stale snapshot cannot borrow the observed terminal status.
+    sessions["session-a"].messages[sessions["session-a"].messages.length-1]={...finished,runSnapshot:{...finished.runSnapshot!,runId:"changed-run"}};
+    await act(async()=>historyChange?.());await flush();
+    expect(process()).toEqual(["Main interrupted candidate","E_MODEL_HTTP_ERROR"]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   test.each(["chat", "work", "code"] as const)("%s reload before ack finds the same assistant row, waits through settling, fills the terminal and then resumes the queue", async mode => {
     const partial: ChatMessage = { id: "original-assistant", role: "model", at: 2, content: "partial",
       toolExecutions: [{ id: "tool", name: "ask_user", status: "running" }] };

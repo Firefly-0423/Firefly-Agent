@@ -1,6 +1,7 @@
 import {holdCodeCandidate,scopedCodeStatus,unavailableCodeStatus,type CodeTurnStatus} from "../../../../../../shared/code-turn-observation";
 import { WORK_CODE_TURN_EDIT_NO_PROOF,type WorkCodeTurnEdit } from "../../../../../../shared/work-code-turn-edit";
 import { publicRunFailure } from "../../../../../../shared/run-failure";
+import type { RunStatusItem } from "../../../../../../shared/run-status";
 import type {
   AgentRoundRecord, ChatMessage, ChatSession, ConversationMode, ProcessMessageRecord, ReasoningBlock,
   RunActivityRecord, TaskDelegationDisplayRecord, ToolExecutionRecord, WorkReadReport,
@@ -18,7 +19,7 @@ import { applyAgentRoundBoundary, createRoundProcessMessage } from "../../compon
 import { applyTaskDelegationEvent, normalizeTaskDelegationEvent } from "../../components/task-delegations";
 import { t } from "../../../../i18n";
 import type { AguiApi, AguiEvent, CandidateTextEventValue, ChatStoreApi } from "../chat-page-bridge";
-import { formatRunFailureNotice, normalizeWeatherData, parseSessionRunActiveError, stageForStep, toUiMessages } from "../chat-page-normalizers";
+import { formatRunFailureNotice, isMatchingCanonicalFailure, normalizeWeatherData, parseSessionRunActiveError, stageForStep, toUiMessages } from "../chat-page-normalizers";
 import { RunEventGate } from "../run-event-gate";
 import { FrameCoalescer, isMotionReduced, PacedTextReveal } from "../message-reveal";
 import { buildTodoRecoveryContext, mergeAgentLoopTodosForSession, startSessionTodos, type TodoStateBySession } from "../session-runtime-state";
@@ -41,6 +42,7 @@ export type AgentRunInput = {
 };
 export type AgentRunHost = {
   onRunFinished(input: { mode: ConversationMode; sessionId: string; queuePaused: boolean }): void;
+  observeMainFailure?(status: Extract<RunStatusItem, { phase: "finished" }>): void;
   clearTakeover(sessionId: string): void;
   publishWorkCodeTurn?(sessionId: string, messages: ChatMessageItem[]): void;
   onWorkCodeTurnUnavailable?(sessionId:string):void;
@@ -352,8 +354,8 @@ export class AgentRunController {
     if (this.mainOwnsTerminal) {
       if (this.saveTimer !== undefined) { window.clearTimeout(this.saveTimer); this.saveTimer = undefined; }
       await this.saves.catch(() => null);
-      await this.waitForMainSettlement();
-      await this.refreshCanonicalSettlement();
+      const status = await this.waitForMainSettlement();
+      await this.refreshCanonicalSettlement(status);
       return;
     }
     if (!await this.persistTerminal()) { this.showTerminalSaveFailure(); return; }
@@ -366,7 +368,7 @@ export class AgentRunController {
    * controller (and resuming the queue) before that would start the next queued message into SESSION_RUN_ACTIVE.
    * Wait, bounded, until Main no longer reports this turn as running or settling.
    */
-  private async waitForMainSettlement(): Promise<void> {
+  private async waitForMainSettlement(): Promise<RunStatusItem | undefined> {
     const query = this.ports.api?.getRunStatus;
     if (typeof query !== "function") return;
     const runId = this.ports.registries.activeRuns.current[this.request.sessionId]?.runId;
@@ -375,8 +377,11 @@ export class AgentRunController {
       try {
         const statuses = await query({ sessionId: this.request.sessionId,
           candidates: [{ assistantTurnId: this.request.assistantId, ...(runId ? { runId } : {}) }] });
-        const phase = statuses.find(item => item.assistantTurnId === this.request.assistantId)?.phase;
-        if (phase !== "running" && phase !== "settling") return;
+        const status = statuses.find(item => item.assistantTurnId === this.request.assistantId);
+        if (status?.phase !== "running" && status?.phase !== "settling") {
+          return status?.phase === "finished" && status.sessionId === this.request.sessionId
+            && runId && status.runId === runId ? status : undefined;
+        }
       } catch { return; }
       if (Date.now() >= deadline) return;
       await new Promise<void>((resume) => { window.setTimeout(resume, MAIN_SETTLEMENT_POLL_MS); });
@@ -415,7 +420,7 @@ export class AgentRunController {
     if (owner) this.ports.api?.reportRunPersisted?.({ runId: owner, finalMessageId: this.request.assistantId });
   }
 
-  private async refreshCanonicalSettlement(): Promise<ChatMessage["sSettlement"]> {
+  private async refreshCanonicalSettlement(status?: RunStatusItem): Promise<ChatMessage["sSettlement"]> {
     const storage = this.ports.store;
     if (typeof storage?.get !== "function") return;
     try {
@@ -423,6 +428,13 @@ export class AgentRunController {
       const reply = conversation?.messages.find((entry) => entry.id === this.request.assistantId);
       const authority = reply?.sSettlement;
       const registered = this.ports.registries.activeRuns.current[this.request.sessionId];
+      if (this.request.targetMode === "chat" && conversation?.id === this.request.sessionId && reply
+        && registered?.assistantId === this.request.assistantId && isMatchingCanonicalFailure(reply, conversation.id, status)
+        && registered.runId === status.runId) {
+        this.ports.host.observeMainFailure?.(status);
+        this.patch(toUiMessages({ ...conversation, messages: [reply] }, [status])[0]);
+        return authority;
+      }
       if (!conversation || !authority || registered?.assistantId !== this.request.assistantId || authority.runId !== registered.runId) return;
       this.patch(toUiMessages({ ...conversation, messages: [reply!] })[0]);
       return authority;
