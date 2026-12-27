@@ -162,6 +162,10 @@ fn main_impl()->Result<(),()>{
     let args:Vec<String>=std::env::args().collect();
     if args.len()<3{return Err(())}
     if args[1]=="migration"{
+        if args[2]=="claim"&&args.len()==5&&hex(&args[3],64){
+            let domain=format!("Firefly.DataMigration.v1.{}.{}",session_sid()?,args[3]);
+            lock(&domain,args[4].parse().map_err(|_|())?)?;println!("locked");return Ok(())
+        }
         return if args[2]=="lock"&&args.len()==5{migration_lock(&args[4],args[3].parse().map_err(|_|())?)}
         else if args.len()==3{migration_protect(&args[2])}else{Err(())}
     }

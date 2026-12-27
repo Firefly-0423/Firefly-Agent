@@ -23,6 +23,8 @@ export interface DataMigrationInput {
   };
   /** Verify only the DPAPI-wrapped Chromium data key. */
   verifyCredentialKey?(wrapped: Buffer): boolean;
+  /** Process-lifetime exclusive claim for this migration target; no persistent PID or timeout lock file. */
+  claimMigration():void;
   /** The startup owner must prove the legacy application's writer exclusion is still held. */
   assertQuiescent(stage: "backup" | "publish"): void;
 }
@@ -32,7 +34,17 @@ export type DataMigrationResult =
   | { status: "migrated"; target: string; backup: string };
 
 type Entry = { relative: string; directory: boolean; size: number; identity: string };
-type Schema = { application: "Firefly"; schema_version: number; source: typeof FIREFLY_DATA_DIRECTORY | null; backup: string | null; backupSha256: string | null };
+const credentialDocuments=["app-settings.json","model-settings.json","tts-settings.json","channels-settings.json"] as const;
+export type MigratedCredentialDocument=typeof credentialDocuments[number];
+type PendingCredential={file:MigratedCredentialDocument;sha256:string};
+function isCredentialDocument(value:unknown):value is MigratedCredentialDocument {
+  return credentialDocuments.some(name=>name===value);
+}
+function validPending(value:unknown):value is PendingCredential[]{
+  return Array.isArray(value)&&value.length<=credentialDocuments.length&&value.every(row=>
+    row&&isCredentialDocument(row.file)&&typeof row.sha256==="string"&&/^[0-9a-f]{64}$/.test(row.sha256))&&new Set(value.map(row=>row.file)).size===value.length;
+}
+type Schema = { application: "Firefly"; schema_version: number; source: typeof FIREFLY_DATA_DIRECTORY | null; backup: string | null; backupSha256: string | null; pendingCredentials:PendingCredential[] };
 type Receipt = Schema & { proof: string };
 
 const fail = (code: string): never => { throw Error("FIREFLY_MIGRATION_" + code); };
@@ -48,9 +60,9 @@ function checkPlain(file: string, stats: Stats): void {
 }
 function receiptPayload(target: string, schema: Schema): Buffer {
   const slot = process.platform === "win32" ? target.toLowerCase() : target;
-  return Buffer.from(JSON.stringify(["Firefly-1.3-migration", slot, schema.application, schema.schema_version, schema.source, schema.backup, schema.backupSha256]));
+  return Buffer.from(JSON.stringify(["Firefly-1.3-migration", slot, schema.application, schema.schema_version, schema.source, schema.backup, schema.backupSha256, schema.pendingCredentials]));
 }
-function destinationSchema(target: string, appData: string, protection: DataMigrationInput["protection"]): Schema | undefined {
+function destinationSchema(target: string, protection: DataMigrationInput["protection"]): Receipt | undefined {
   const stats = present(target);
   if (!stats) return undefined;
   if (!stats.isDirectory()) fail("DESTINATION_CONFLICT");
@@ -61,20 +73,18 @@ function destinationSchema(target: string, appData: string, protection: DataMigr
     if (!stat.isFile() || stat.size > 4096) return fail("DESTINATION_CONFLICT");
     const schema = JSON.parse(fs.readFileSync(metadata, "utf8")) as Partial<Receipt> | null;
     if (!schema || schema.application !== "Firefly" || schema.schema_version !== schemaVersion
-      || typeof schema.proof !== "string") return fail("DESTINATION_CONFLICT");
+      || typeof schema.proof !== "string"||!validPending(schema.pendingCredentials)) return fail("DESTINATION_CONFLICT");
     const proof = Buffer.from(schema.proof, "base64");
     if (proof.length === 0 || proof.toString("base64") !== schema.proof) return fail("DESTINATION_CONFLICT");
     const known = schema as Receipt;
     const expected = receiptPayload(target, known);
     const actual = protection.unseal(proof);
     if (!Buffer.isBuffer(actual) || actual.length !== expected.length || !timingSafeEqual(actual, expected)) return fail("DESTINATION_CONFLICT");
-    if (schema.source === null && schema.backup === null && schema.backupSha256 === null) return known;
+    if (schema.source === null && schema.backup === null && schema.backupSha256 === null&&schema.pendingCredentials.length===0) return known;
     if (schema.source !== FIREFLY_DATA_DIRECTORY || typeof schema.backup !== "string" || !backupName.test(schema.backup)
       || typeof schema.backupSha256 !== "string" || !/^[0-9a-f]{64}$/.test(schema.backupSha256)) return fail("DESTINATION_CONFLICT");
-    const backup = path.join(appData, schema.backup), archive = fs.lstatSync(backup);
-    if (!archive.isFile() || archive.nlink !== 1 || archive.size <= archiveMagic.length) return fail("DESTINATION_CONFLICT");
-    checkPlain(backup, archive);
-    if (fileSha256(backup) !== schema.backupSha256) return fail("DESTINATION_CONFLICT");
+    // The authenticated publication receipt, not a removable cold backup, owns a normal live profile.
+    // Explicit recovery separately checks the complete archive digest before reading it.
     return known;
   } catch { return fail("DESTINATION_CONFLICT"); }
 }
@@ -89,6 +99,23 @@ function businessPath(relative: string): boolean {
   if(root==="memory")return child===undefined||child==="data";
   if(root==="channels")return child===undefined||["history","cache","log.jsonl"].includes(child);
   return child===undefined&&businessLeaves.has(root);
+}
+/** Explicit recovery has a separate full-byte gate; never use absent or damaged backup. */
+export function verifiedMigrationBackup(input:Pick<DataMigrationInput,"appData"|"protection">):string {
+  const root=fs.realpathSync.native(input.appData);
+  const schema=destinationSchema(path.join(root,targetName),input.protection);
+  if(!schema?.backup||!schema.backupSha256)return fail("BACKUP_UNAVAILABLE");
+  const file=path.join(root,schema.backup);
+  try{
+    const stat=present(file);
+    if(!stat)return fail("BACKUP_UNAVAILABLE");
+    checkPlain(file,stat);
+    if(!stat.isFile()||stat.nlink!==1||stat.size<=archiveMagic.length||fileSha256(file)!==schema.backupSha256)return fail("BACKUP_INVALID");
+    return file;
+  }catch(error){
+    if((error as Error).message==="FIREFLY_MIGRATION_BACKUP_UNAVAILABLE")throw error;
+    return fail("BACKUP_INVALID");
+  }
 }
 const fingerprint = (stat: Stats): string => [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 function inventory(source: string): Entry[] {
@@ -303,7 +330,8 @@ function transformedFile(relative:string):boolean {
   return ["app-settings.json","model-settings.json","tts-settings.json","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json"].includes(relative)||
     /^(?:firefly-tasks|firefly-runs)[\\/]sessions[\\/][^\\/]+\.json$/.test(relative);
 }
-function materialize(source:string,staged:string,target:string,entries:Entry[],contents:Map<string,string>,verifyCredentialKey:DataMigrationInput["verifyCredentialKey"]):void {
+function materialize(source:string,staged:string,target:string,entries:Entry[],contents:Map<string,string>,verifyCredentialKey:DataMigrationInput["verifyCredentialKey"]):PendingCredential[] {
+  const pending:PendingCredential[]=[];
   let chromeKey:string|undefined;
   const local=entries.find(entry=>entry.relative==="Local State");
   if(local){
@@ -327,7 +355,9 @@ function materialize(source:string,staged:string,target:string,entries:Entry[],c
     if(entry.relative==="host-credential-vault.json"&&verifyCredentialKey&&!chromeKey)continue;
     if(transformedFile(entry.relative)){
       const value=sanitizeBusiness(entry.relative,selectedJson(source,entry,contents),chromeKey!==undefined,source,target);
-      fs.writeFileSync(to,JSON.stringify(value),{flag:"wx",mode:0o600,flush:true});
+      const bytes=Buffer.from(JSON.stringify(value));
+      fs.writeFileSync(to,bytes,{flag:"wx",mode:0o600,flush:true});
+      if(isCredentialDocument(entry.relative))pending.push({file:entry.relative,sha256:createHash("sha256").update(bytes).digest("hex")});
       continue;
     }
     const out=fs.openSync(to,"wx",0o600);
@@ -337,8 +367,9 @@ function materialize(source:string,staged:string,target:string,entries:Entry[],c
       fs.fsyncSync(out);
     }finally{fs.closeSync(out);}
   }
+  return pending;
 }
-function persistSchema(staged: string, target: string, schema: Schema, protection: DataMigrationInput["protection"]): void {
+function encodeSchema(target:string,schema:Schema,protection:DataMigrationInput["protection"]):Buffer {
   let proof: Buffer;
   try {
     const expected = receiptPayload(target, schema);
@@ -349,9 +380,75 @@ function persistSchema(staged: string, target: string, schema: Schema, protectio
   } catch { return fail("PROTECTION_UNAVAILABLE"); }
   const record = Buffer.from(JSON.stringify({ ...schema, proof: proof.toString("base64") }) + "\n");
   if (record.length > 4096) return fail("PROTECTION_UNAVAILABLE");
+  return record;
+}
+function persistSchema(staged:string,target:string,schema:Schema,protection:DataMigrationInput["protection"]):void{
+  const record=encodeSchema(target,schema,protection);
   const fd = fs.openSync(path.join(staged, schemaFile), "wx", 0o600);
   try { writeAll(fd, record); fs.fsyncSync(fd); }
   finally { fs.closeSync(fd); }
+}
+const reviewLimit=32*1024*1024;
+const reviewHash=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
+function readReviewFile(root:string,name:string,limit:number):Buffer|undefined {
+  const file=path.join(root,name),stat=present(file);
+  if(!stat)return undefined;
+  checkPlain(file,stat);
+  if(!stat.isFile()||stat.size>limit)return undefined;
+  const chunks:Buffer[]=[];
+  readEntry(root,{relative:name,directory:false,size:stat.size,identity:fingerprint(stat)},chunk=>chunks.push(Buffer.from(chunk)));
+  return Buffer.concat(chunks);
+}
+/** Only replace a known file whose published bytes still match. No other profile or blanket backup. */
+function replaceReviewedFile(root:string,name:string,expected:Buffer,bytes:Buffer,checkRoot:()=>void):void {
+  const file=path.join(root,name),temporary=file+"."+randomUUID()+".tmp";
+  checkRoot();
+  if(!readReviewFile(root,name,reviewLimit)?.equals(expected))fail("SOURCE_CHANGED");
+  const fd=fs.openSync(temporary,"wx",0o600);
+  const identity=(stat:Stats)=>stat.isFile()&&stat.nlink===1&&stat.ino?[stat.dev,stat.ino].join(":"):undefined;
+  let owned:string|undefined;
+  try{
+    try{owned=identity(fs.fstatSync(fd));if(!owned)fail("PATH_NOT_OWNED");writeAll(fd,bytes);fs.fsyncSync(fd);}
+    finally{fs.closeSync(fd);}
+    checkRoot();
+    if(identity(fs.lstatSync(temporary))!==owned||!readReviewFile(root,name,reviewLimit)?.equals(expected))fail("SOURCE_CHANGED");
+    fs.renameSync(temporary,file);
+  }finally{
+    try{checkRoot();const now=present(temporary);if(now&&owned&&identity(now)===owned)fs.unlinkSync(temporary);}catch{/* do not clean an unproved identity */}
+  }
+}
+/** Main-only, after the actual new profile owns its Global handle and safeStorage is ready.
+ * A signed list refers only to initial migrated file bytes, not later user edits.
+ * Interrupted review retries untouched files; successfully rewritten files no longer match. */
+export function finalizeMigratedCredentialReview(input:Pick<DataMigrationInput,"appData"|"protection">&{
+  review(file:MigratedCredentialDocument,value:unknown):{value:unknown;invalid:number};
+}):{reviewed:number;cleared:number;skipped:number}{
+  const root=path.join(fs.realpathSync.native(input.appData),targetName);
+  const receipt=destinationSchema(root,input.protection);
+  if(!receipt)return fail("DESTINATION_CONFLICT");
+  let reviewed=0,cleared=0,skipped=0;
+  if(!receipt.pendingCredentials.length)return {reviewed,cleared,skipped};
+  const initial=fs.lstatSync(root);
+  const checkRoot=()=>{const stat=fs.lstatSync(root);checkPlain(root,stat);if(!stat.isDirectory()||stat.dev!==initial.dev||stat.ino!==initial.ino)fail("SOURCE_CHANGED");};
+  const originalReceipt=readReviewFile(root,schemaFile,4096);
+  if(!originalReceipt||JSON.stringify(JSON.parse(originalReceipt.toString("utf8")))!==JSON.stringify(receipt))return fail("SOURCE_CHANGED");
+  for(const item of receipt.pendingCredentials){
+    checkRoot();
+    const original=readReviewFile(root,item.file,reviewLimit);
+    if(!original||reviewHash(original)!==item.sha256){skipped++;continue;}
+    const result=input.review(item.file,JSON.parse(original.toString("utf8")));
+    if(!Number.isSafeInteger(result.invalid)||result.invalid<0)fail("SOURCE_INCOMPATIBLE");
+    reviewed++;
+    if(result.invalid){
+      const updated=Buffer.from(JSON.stringify(result.value));
+      if(updated.length>reviewLimit)fail("SOURCE_INCOMPATIBLE");
+      replaceReviewedFile(root,item.file,original,updated,checkRoot);
+      cleared+=result.invalid;
+    }
+  }
+  const {proof:_,...schema}=receipt;
+  replaceReviewedFile(root,schemaFile,originalReceipt,encodeSchema(root,{...schema,pendingCredentials:[]},input.protection),checkRoot);
+  return {reviewed,cleared,skipped};
 }
 function removeOwnedStage(appData: string, work: string): void {
   if (!samePath(path.dirname(work), appData) || !path.basename(work).startsWith(stem + "stage-")) fail("CLEANUP_UNSAFE");
@@ -367,16 +464,14 @@ export function migrateFireflyDataDirectorySync(input: DataMigrationInput): Data
   const appData = fs.realpathSync.native(input.appData);
   if (!samePath(appData, path.resolve(input.appData)) || !fs.statSync(appData).isDirectory()) return fail("ROOT_INVALID");
   const target = path.join(appData, targetName);
-  if (destinationSchema(target, appData, input.protection)) return { status: "current", target };
+  if (destinationSchema(target, input.protection)) return { status: "current", target };
   // Node's POSIX rename can replace an empty directory. Do not call it without a native no-replace guarantee.
   if (input.platform !== "win32" || process.platform !== "win32") return fail("PLATFORM_UNVERIFIED");
   const source = path.join(appData, FIREFLY_DATA_DIRECTORY);
-  const lockPath = path.join(appData, stem + "migration.lock");
-  const lock = fs.openSync(lockPath, "wx", 0o600);
-  const lockIdentity = fingerprint(fs.fstatSync(lock));
+  input.claimMigration(); // OS handle is reclaimed at actual process exit; old wx markers are never deleted or trusted.
   let work: string | undefined;
   try {
-    if (destinationSchema(target, appData, input.protection)) return { status: "current", target };
+    if (destinationSchema(target, input.protection)) return { status: "current", target };
     let entries: Entry[] | undefined;
     if (present(source)) {
       input.assertQuiescent("backup");
@@ -386,6 +481,7 @@ export function migrateFireflyDataDirectorySync(input: DataMigrationInput): Data
     const staged = path.join(work, "data");
     let backup: string | undefined;
     let backupSha256: string | null = null;
+    let pendingCredentials:PendingCredential[]=[];
     if (entries) {
       const temporary = path.join(work, "backup.tmp");
       const proof = writeBackup(temporary, source, entries, input.protection);
@@ -394,7 +490,7 @@ export function migrateFireflyDataDirectorySync(input: DataMigrationInput): Data
       fs.linkSync(temporary, backup); // Atomic exclusive backup publication. Never overwrite an existing file.
       fs.unlinkSync(temporary);
       fs.mkdirSync(staged, { mode: 0o700 });
-      materialize(source, staged, target, entries, proof.files, input.verifyCredentialKey);
+      pendingCredentials=materialize(source, staged, target, entries, proof.files, input.verifyCredentialKey);
       input.assertQuiescent("publish");
       if (JSON.stringify(inventory(source)) !== JSON.stringify(entries)) fail("SOURCE_CHANGED");
     } else {
@@ -402,18 +498,13 @@ export function migrateFireflyDataDirectorySync(input: DataMigrationInput): Data
       fs.mkdirSync(staged, { mode: 0o700 });
     }
     persistSchema(staged, target, { application: "Firefly", schema_version: schemaVersion, source: backup ? FIREFLY_DATA_DIRECTORY : null,
-      backup: backup ? path.basename(backup) : null, backupSha256 }, input.protection);
+      backup: backup ? path.basename(backup) : null, backupSha256,pendingCredentials }, input.protection);
     if (present(target)) fail("DESTINATION_CONFLICT");
     // Win32 rename cannot replace an existing directory; target and stage are on the same volume.
     publishColdDirectory(staged, target);
     return backup ? { status: "migrated", target, backup } : { status: "fresh", target };
   } finally {
-    try { if (work !== undefined) removeOwnedStage(appData, work); }
-    finally {
-      fs.closeSync(lock);
-      const actual = present(lockPath);
-      if (actual && fingerprint(actual) === lockIdentity) fs.unlinkSync(lockPath);
-    }
+    if (work !== undefined) removeOwnedStage(appData, work);
   }
 }
 
