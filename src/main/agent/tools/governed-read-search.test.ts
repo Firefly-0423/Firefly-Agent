@@ -243,7 +243,8 @@ describe("governed read search: real host permission and current content", () =>
     state.opened.length = 0; state.reads.length = 0;
     const fromOld = await dispatchToolCall({ id: "original-scope", name: "search_text",
       arguments: '{"query":"amber"}' }, ctx);
-    expect(fromOld).toMatchObject({outcome:"not_executed",category:"permission_denied",retryDecision:"no_retry",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false}});
+    // The subsequent search can use the still-authorized directory, but never the withdrawn path.
+    expect(fromOld.outcome,fromOld.message).toBe("success");
     expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
     expect(fromOld.output ?? "").not.toContain("amber front");
     expect(state.opened).not.toContain(file); expect(state.reads.some(e => e.file === file)).toBe(false);
@@ -253,6 +254,14 @@ describe("governed read search: real host permission and current content", () =>
     expect(state.opened).toContain(file);
   });
 
+  it("returns the typed denial on the first call observing an attachment withdrawal",async()=>{
+    const file=path.join(root,"note.md"),bytes="amber front\ncopper back";await af.writeFile(file,bytes);
+    let documents=[selectedDoc(file,bytes)];const ctx=own(()=>documents);documents=[];
+    const first=await dispatchToolCall({id:"first-observed-withdrawal",name:"search_text",arguments:'{"query":"amber"}'},ctx);
+    expect(first).toMatchObject({outcome:"not_executed",category:"permission_denied",retryDecision:"no_retry",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false}});
+    expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+    expect(state.opened).toEqual([]);expect(state.payloads).toEqual([]);
+  });
   it("denies a real selected attachment withdrawn while awaiting approval without reading the workspace",async()=>{
     const file=path.join(root,"note.md"),bytes="amber front\ncopper back";
     await af.writeFile(file,bytes);await af.writeFile(path.join(root,"ordinary.md"),"ordinary public note");
@@ -272,6 +281,31 @@ describe("governed read search: real host permission and current content", () =>
     expect(result.output??"").not.toContain("amber front");
     expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
     expect(starts).not.toHaveBeenCalled();expect(state.opened).toEqual([]);expect(state.reads).toEqual([]);expect(state.payloads).toEqual([]);
+    const prior=await dispatchToolCall({id:"withdrawn-during-approval",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+    expect(prior.outcome).not.toBe("success");expect(state.opened).toEqual([]);
+    const explicit=await dispatchToolCall({id:"new-explicit-withdrawn",name:"search_text",arguments:JSON.stringify({query:"amber",paths:[file]})},ctx);
+    expect(explicit).toMatchObject({outcome:"not_executed",category:"permission_denied",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED"}});
+    expect(state.opened).toEqual([]);
+    const ordinary=await dispatchToolCall({id:"new-ordinary",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+    expect(ordinary.outcome,ordinary.message).toBe("success");expect(JSON.parse(ordinary.output!).matches.map((m:{path:string})=>m.path)).toEqual(["ordinary.md"]);
+    expect(state.opened).toContain(path.join(root,"ordinary.md"));expect(state.opened).not.toContain(file);
+    await af.writeFile(path.join(root,".gitignore"),"ordinary.md");
+    // A fresh search still obeys current ordinary exclusion rules.
+    const ignored=await dispatchToolCall({id:"new-after-ignore",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+    expect(ignored.outcome,ignored.message).toBe("success");expect(JSON.parse(ignored.output!).matches).toEqual([]);
+  });
+  it("does not derive a new workspace view from an incomplete selection or retired workspace",async()=>{
+    const sibling=path.join(root,"ordinary.md");await af.writeFile(sibling,"ordinary public");
+    for(const missing of [true,false]){
+      const file=path.join(root,missing?"missing.md":"selected.md"),bytes="amber front\ncopper back";
+      if(!missing)await af.writeFile(file,bytes);
+      let documents=[selectedDoc(file,bytes)];const ctx=own(()=>documents);
+      documents=[];expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+      if(!missing)current=false;
+      state.opened.length=0;state.payloads.length=0;
+      const result=await dispatchToolCall({id:"invalid-source",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+      expect(result.outcome).not.toBe("success");expect(state.opened).toEqual([]);expect(state.payloads).toEqual([]);
+    }
   });
   it("does not translate an unexpected target exception or an attachment error on an unowned tool",async()=>{
     const ctx=own(),unexpected=new Error("unexpected synthetic target callback failure");

@@ -667,3 +667,50 @@ describe("approval requests carry the run id (ChatPage G2)", () => {
     expect(checkPermission).toHaveBeenCalledTimes(1);
   });
 });
+
+it("actual runtime permission callbacks retain the same search arguments when only the original attachment is withdrawn",async()=>{
+  const fs=await import("node:fs"),os=await import("node:os"),path=await import("node:path");
+  const {fixtureWorkspace,fixtureAttachments}=await import("../../../features/sessions/retrieval-fixture-grants.test-support");
+  const {createRunLocalRetrieval}=await import("../run-local-retrieval");
+  const {searchTargets,authorizedSearch}=await import("../../tools/authorized-text-search");
+  const {dispatchToolCall}=await import("../../loop/tool-dispatcher"),{ExecutionLedger}=await import("../../loop/execution-ledger");
+  const {createHash}=await import("node:crypto");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"runtime-retrieval-view-"));
+  try{
+    const attachment=path.join(root,"selected.md"),sibling=path.join(root,"sibling.md"),body="amber selected\nprivate second line";
+    fs.writeFileSync(attachment,body);fs.writeFileSync(sibling,"amber sibling");
+    const selected={kind:"document" as const,filePath:attachment,name:"selected.md",readScope:{path:attachment,name:"selected.md",endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(body).digest("hex")}},session="runtime-retrieval-view",runId="runtime-retrieval-run";
+    let docs=[selected];
+    const workspace=fixtureWorkspace(session,"work",root),lease=createRunLocalRetrieval({session,mode:"work",workspaceAuthority:workspace,attachmentGrant:fixtureAttachments(session,()=>docs),currentMode:()=>"work",available:id=>id==="search_text"});
+    const seen:Array<{args:object;owner:unknown}>=[],executed:Array<{args:object;owner:unknown}>=[];
+    const def={id:"search_text",name:"Search",description:"Synthetic public file search",enabled:true,risk:"safe" as const,effectKind:"read" as const,needsContext:true,inputSchema:{type:"object",properties:{query:{type:"string"},paths:{type:"array",items:{type:"string"}}},required:["query"]},
+      fileTargets(args:Record<string,unknown>,ctx?:import("../../../tooling/registry/tool-context").ToolContext){seen.push({args,owner:ctx?.localRetrieval});return searchTargets("search_text",args,ctx);},
+      async execute(args:Record<string,unknown>,ctx?:import("../../../tooling/registry/tool-context").ToolContext){executed.push({args,owner:ctx?.localRetrieval});return authorizedSearch("search_text",args,ctx,{native:"off"});}
+    };
+    getById.mockReset().mockReturnValue(def);getCurrentLevel.mockReset().mockReturnValue("read-only");checkPermission.mockReset().mockResolvedValue({allowed:true});
+    const runtime=prepareToolRuntime({options:{conversationId:session,conversationMode:"work",executionMode:"work",runId,settings:{},messages:[{role:"user",content:"search amber"}],permissionMode:"normal",allowDelegation:false,resolvedWorkspaceRoot:root,localRetrieval:lease,workspaceAuthority:workspace} as never,
+      prepared:{threadId:session,runId,systemPrompt:"test",vendorConfig:{},tools:[def],runStore:{}} as never,signal:new AbortController().signal,sendBaseEvent:vi.fn()});
+    const context={tools:[def],toolContext:runtime.toolContext,checkPermission:runtime.checkPermission,executionLedger:new ExecutionLedger(),state:{uncertainEffects:[],todoItems:[]}};
+    const request={id:"first-mixed",name:"search_text",arguments:'{"query":"amber"}'};
+    const first=await dispatchToolCall(request,context);
+    expect(first.outcome,first.message).toBe("success");
+    expect(seen.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(seen.map(x=>x.args)).size).toBe(1);expect(executed).toHaveLength(1);expect(executed[0].args).toBe(seen[0].args);
+    expect(seen.every(x=>x.owner===lease)).toBe(true);
+    docs=[];expect(()=>lease.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+    expect(first.retrievalCurrent?.()).toBe(false);seen.length=0;executed.length=0;
+    const replay=await dispatchToolCall(request,context);expect(replay.outcome).not.toBe("success");expect(executed).toHaveLength(0);
+    seen.length=0;
+    const next=await dispatchToolCall({...request,id:"fresh-ordinary"},context);
+    expect(next.outcome,next.message).toBe("success");
+    expect(JSON.parse(next.output!).matches.map((m:{path:string})=>m.path)).toEqual(["sibling.md"]);
+    expect(seen.length).toBeGreaterThanOrEqual(4);expect(new Set(seen.map(x=>x.args)).size).toBe(1);expect(executed).toHaveLength(1);expect(executed[0].args).toBe(seen[0].args);
+    expect(seen.every(x=>x.owner===lease)).toBe(true);expect(executed[0].owner).not.toBe(lease);
+    expect(()=>lease.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+    const explicit=await dispatchToolCall({...request,id:"withdrawn-exact",arguments:JSON.stringify({query:"amber",paths:[attachment]})},context);
+    expect(explicit).toMatchObject({outcome:"not_executed",category:"permission_denied",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED",toolExecuted:false}});
+    docs=[selected];const after=await dispatchToolCall({...request,id:"same-run-regrant"},context);
+    expect(after.outcome,after.message).toBe("success");expect(JSON.parse(after.output!).matches.map((m:{path:string})=>m.path)).toEqual(["sibling.md"]);
+    runtime.quiesceExecution();
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

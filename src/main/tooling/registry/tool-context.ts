@@ -75,7 +75,10 @@ export interface LocalRetrievalAccess {
   queryDocuments(query:string,max:number):Promise<string>;
 }
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
-type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined;observeHistoricalCandidate?:(id:string,file:string)=>{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean}};
+type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined;observeHistoricalCandidate?:(id:string,file:string)=>{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean};
+ selectSearchView?:(id:string)=>LocalRetrievalAccess|undefined;withdrawnPath?:(file:string)=>boolean;
+ calls?:Map<string,{id:string;args:WeakRef<Record<string,unknown>>;view:LocalRetrievalAccess}>;
+};
 const retrievalCacheScopes=new WeakMap<LocalRetrievalAccess,RetrievalScope>();
 function retrievalScope(access:LocalRetrievalAccess):RetrievalScope{
  let scope=retrievalCacheScopes.get(access);
@@ -100,6 +103,32 @@ export function installHistoricalReadObserver(access:LocalRetrievalAccess,observ
 }
 export function observeIssuedHistoricalCandidate(access:LocalRetrievalAccess,id:string,file:string):{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean}|undefined{
  return retrievalCacheScopes.get(access)?.observeHistoricalCandidate?.(id,file);
+}
+/** Bind one actual parsed call to the original lease or its narrower view.
+ * Runtime permission callbacks have the original run context and the same args identity. */
+export function installRetrievalSearchView(owner:LocalRetrievalAccess,select:NonNullable<RetrievalScope["selectSearchView"]>):void {
+ const scope=retrievalScope(owner);if(!scope.selectSearchView)scope.selectSearchView=select;
+}
+export function createNarrowedRetrievalSearchView(owner:LocalRetrievalAccess,view:LocalRetrievalAccess,withdrawnPath:(file:string)=>boolean):LocalRetrievalAccess {
+ retrievalCacheScopes.set(view,{partition:localRetrievalCacheScope(owner),withdrawnPath});return view;
+}
+export function beginLocalRetrievalCall(owner:LocalRetrievalAccess,id:string,callId:string,args:Record<string,unknown>):LocalRetrievalAccess|undefined {
+ const scope=retrievalCacheScopes.get(owner);
+ if(!scope?.selectSearchView)return owner;
+ const calls=scope.calls??=new Map();
+ // The same logical invocation never acquires a newer view, even after revocation.
+ if(calls.has(callId))return owner;
+ if(!callId||calls.size>=2048)return undefined;
+ const view=scope.selectSearchView(id)??owner;
+ calls.set(callId,{id,args:new WeakRef(args),view});return view;
+}
+export function retrievalSearchView(owner:LocalRetrievalAccess,id:string,args:Record<string,unknown>):LocalRetrievalAccess {
+ const calls=retrievalCacheScopes.get(owner)?.calls;
+ if(calls)for(const call of calls.values())if(call.id===id&&call.args.deref()===args)return call.view;
+ return owner;
+}
+export function isWithdrawnSearchPath(view:LocalRetrievalAccess,file:string):boolean {
+ return retrievalCacheScopes.get(view)?.withdrawnPath?.(file)===true;
 }
 export function observeLocalRetrievalAccess(owner:LocalRetrievalAccess,overlay:Partial<LocalRetrievalAccess>):LocalRetrievalAccess {
  const observed=Object.freeze({...owner,...overlay});

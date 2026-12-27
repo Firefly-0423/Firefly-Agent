@@ -6,8 +6,9 @@ import { searchPolicyFence } from "./search-observation-policy";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
-import { localRetrievalCacheScope, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState, type WorkspaceReadAuthority } from "../../tooling/registry/tool-context";
+import { localRetrievalCacheScope, retrievalSearchView, isWithdrawnSearchPath, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState, type WorkspaceReadAuthority } from "../../tooling/registry/tool-context";
 import { protectedFilePolicy } from "./protected-file-targets";
+import { contextFail } from "../../model/context/context-contracts";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
@@ -113,7 +114,8 @@ function checkedLimit(value: unknown, def: number, max: number, min: number) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : def;
 }
 export function searchTargets(id: string, args: Record<string, unknown>, ctx?: BoundContext): readonly string[] {
-  const owner = ctx?.localRetrieval;
+  const original = ctx?.localRetrieval;
+  const owner=original?retrievalSearchView(original,id,args):undefined;
   if (!owner?.current(id)) return [];
   const root = owner.workspaceRoot(id);
   const selected = owner.listDocuments(id);
@@ -121,7 +123,10 @@ export function searchTargets(id: string, args: Record<string, unknown>, ctx?: B
   if (args.paths !== undefined && !paths) return [];
   return (paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)])
     .map((p) => (path.isAbsolute(p) ? path.normalize(p) : root ? path.resolve(root, p) : ""))
-    .filter((p) => p && owner.assertCandidate(id, p));
+    .filter((p) => {
+      if(p&&paths&&isWithdrawnSearchPath(owner,p))contextFail("MEMORY_ATTACHMENT_DENIED");
+      return p&&owner.assertCandidate(id,p);
+    });
 }
 export async function authorizedSearch(
   id: string,

@@ -5,7 +5,7 @@ import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
 import { captureProtectedRootObservation, protectedFilePolicy } from "../tools/protected-file-targets";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
-import { installHistoricalReadObserver, installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
+import { createNarrowedRetrievalSearchView, installRetrievalSearchView, installHistoricalReadObserver, installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
 import { toolModeRevocation } from "../../platform/settings/tool-mode-revocations";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
@@ -77,14 +77,17 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  // These names may only constrain a candidate; they can never grant a read.
  const searchPathKey=(file:string)=>{const p=path.resolve(file);return process.platform==="win32"?p.toLowerCase():p;};
  const selectedSearchPaths=new Set<string>(),retiredSearchPaths=new Set<string>();
- const originals=new Map<string,string>();try{for(const d of ownedDocuments()){
+ let capturedSelection=false;
+ const originals=new Map<string,string>();try{const originalDocuments=ownedDocuments();for(const d of originalDocuments){
   selectedSearchPaths.add(searchPathKey(d.filePath));if(d.readScope)selectedSearchPaths.add(searchPathKey(d.readScope.path));
   const v=docVersion(d);if(v)originals.set(docKey(d),v);
- }}catch{/* No active source. */}
+ }capturedSelection=originalDocuments.length>0&&originals.size===originalDocuments.length;}catch{/* No active source. */}
  const documents=()=>ownedDocuments().filter(d=>{const k=docKey(d),v=originals.get(k);if(!v)return false;if(docVersion(d)===v)return true;originals.delete(k);return false;});
  const selectedFile=(filename:string)=>{const resolved=path.resolve(filename);return documents().find(d=>path.resolve(d.filePath)===resolved||d.readScope&&path.resolve(d.readScope.path)===resolved);};
  const nested=(base:string,candidate:string)=>{const rel=path.relative(base,candidate);return rel===""||(!path.isAbsolute(rel)&&rel!==".."&&!rel.startsWith(".."+path.sep));};
- const candidateKind=(id:string,filename:string):false|"selected"|"workspace-file"|"workspace-directory"=>{try{
+ const withdrawnPath=(file:string)=>selectedSearchPaths.has(searchPathKey(file))||retiredSearchPaths.has(searchPathKey(file));
+ const candidateKind=(id:string,filename:string,workspaceOnly=false):false|"selected"|"workspace-file"|"workspace-directory"=>{try{
+   if(workspaceOnly&&withdrawnPath(filename))return false;
    if(!valid(id)||!path.isAbsolute(filename)||/^(?:\\\\|\/\/)/.test(filename)||protectedPath(filename))return false;
    const actual=fs.realpathSync.native(filename);
    if(path.relative(actual,path.resolve(filename))!==""){
@@ -93,7 +96,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
       if(root&&nested(root,path.resolve(filename)))input.workspaceAuthority?.directoryCurrent();
       return false;
    }
-   const selected=(id==="read_file"||id==="search_text"||id==="imported_docs")?selectedFile(filename):undefined;
+   const selected=!workspaceOnly&&(id==="read_file"||id==="search_text"||id==="imported_docs")?selectedFile(filename):undefined;
    const key=searchPathKey(filename);
    if(selectedSearchPaths.has(key)){
     // A broader root, a different tool, or an obsolete selection cannot supersede
@@ -103,13 +106,13 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     if(retiredSearchPaths.has(key))return false;
    }
    if(selected)return "selected";
-   if(ownedDocuments().some(d=>path.resolve(d.filePath)===actual||d.readScope&&path.resolve(d.readScope.path)===actual))return false;
+   if(workspaceOnly?withdrawnPath(actual):ownedDocuments().some(d=>path.resolve(d.filePath)===actual||d.readScope&&path.resolve(d.readScope.path)===actual))return false;
    const active=workspace();if(!active||!nested(active,actual))return false;
    const observed=fs.lstatSync(actual,{bigint:true});return observed.isDirectory()?"workspace-directory":observed.isFile()&&observed.nlink===1n?"workspace-file":false;
   }catch{return false}};
  const assertCandidate=(id:string,filename:string):boolean=>candidateKind(id,filename)!==false;
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
- function captureWorkspaceReadAuthority(id:string):WorkspaceReadAuthority|undefined {
+ function captureWorkspaceReadAuthority(id:string,workspaceOnly=false):WorkspaceReadAuthority|undefined {
   const original=input.workspaceAuthority;
   if(!input.observeLocalReads||(id!=="read_file"&&id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
     (!original?.binding.bindingId&&!input.attachmentGrant))return undefined;
@@ -122,7 +125,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     if(budget&&!budget.debit(2))return false;
     try{
       // Re-read the original Main record, not the selected file or its parent.
-      if(input.attachmentGrant)selections();
+      if(input.attachmentGrant&&!workspaceOnly)selections();
       if(!valid(id)||(original && (input.workspaceCurrent?.()===false||!original.directoryCurrent()))){
         retired=true;return false;
       }
@@ -144,6 +147,22 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  });
  if(input.observeLocalReads&&(input.workspaceAuthority||input.attachmentGrant))
   installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority);
+ // Only a subsequent independent invocation may narrow to the original
+ // workspace, after the original complete selection has already retired.
+ // The old lease and every old receipt retain their exact denial.
+ if(capturedSelection&&input.workspaceAuthority)installRetrievalSearchView(access,id=>{
+  if(!selectionRetired||!(id==="search_text"||id==="search_code"&&mode==="code"))return undefined;
+  try{if(!valid(id)||!workspace()||!input.workspaceAuthority!.directoryCurrent())return undefined;}catch{return undefined;}
+  const sameTool=(tool:string)=>tool===id&&valid(tool)&&!!workspace();
+  const narrow=Object.freeze<LocalRetrievalAccess>({
+   current:sameTool,workspaceRoot:tool=>tool===id&&valid(tool)?workspace():undefined,
+   assertCandidate:(tool,file)=>tool===id&&candidateKind(tool,file,true)!==false,
+   listDocuments:()=>[],document:()=>undefined,async queryDocuments(){return deny();}
+  });
+  const view=createNarrowedRetrievalSearchView(access,narrow,withdrawnPath);
+  if(input.observeLocalReads)installWorkspaceReadIssuer(view,tool=>tool===id?captureWorkspaceReadAuthority(tool,true):undefined);
+  return view;
+ });
  if(input.observeLocalReads&&input.workspaceAuthority&&initiallyUnselected){
   installHistoricalReadObserver(access,(id,file)=>{
    const kind=candidateKind(id,file);

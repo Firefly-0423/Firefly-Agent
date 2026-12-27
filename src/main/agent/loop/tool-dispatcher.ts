@@ -31,7 +31,7 @@ import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
-import { createToolInvocationContext, type ToolContext } from "../../tooling/registry/tool-context";
+import { beginLocalRetrievalCall, createToolInvocationContext, type ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { ContextError } from "../../model/context/context-contracts";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
@@ -200,6 +200,9 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   if (isExternalDefinition(definition) && !ctx.checkPermission) return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"No authorization service is available for this external call.",retryDecision:"no_retry"};
   const attachmentDenial = (): ToolCallResult => ({ toolId:definition.id,args:parsed,status:"failed",
     output:"附件授权已失效，请重新选择附件后再执行。",category:"permission_denied",errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false });
+  const originalLocalOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
+  const localOwner=originalLocalOwner?beginLocalRetrievalCall(originalLocalOwner,definition.id,call.id,parsed):undefined;
+  if(originalLocalOwner&&!localOwner)return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"本次检索记录已达上限，请开启新的运行。",retryDecision:"no_retry"};
   const protectedTargetDenial = (): ToolCallResult | undefined => {
     if (!definition.fileTargets) return undefined;
     try {
@@ -277,7 +280,6 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     try { return revalidateToolPermission(ctx,definition,parsed,approvalRequired,governedAutoAllow)?undefined:denied(); }
     catch(error){if(revokedLocalAttachment(error,ctx,definition))return attachmentDenial();throw error;}
   };
-  const localOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
   // Only a real admitted Main builtin may return a prior read. Do not borrow a
   // scheduled permit, re-execute the tool, or consume a second approval at send.
   const registered=toolRegistry.getById(definition.id),execute=definition.execute,callContext=ctx.toolContext;
