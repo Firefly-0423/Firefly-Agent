@@ -510,9 +510,10 @@ it("keeps only the active run's exact scoped result and refuses its prepared pro
  const toolCalls=[{id:"live-read",name:"search_text",arguments:'{"query":"quarterly"}'}];
  const assistantEntryId=await sink.appendAssistant({message:{role:"assistant",content:"",toolCalls}});
  const root=path.join(f.root,"reader-project");fs.mkdirSync(root);const marker="current authorized quarterly report";fs.writeFileSync(path.join(root,"note.md"),marker);
+ const {fixtureWorkspace}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
  const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");const {observeRetrieval}=await import("../loop/observe-retrieval");
  const {authorizedSearch}=await import("../tools/authorized-text-search");const workspace={workspaceRoot:root,boundAt:1};
- const observed=observeRetrieval(createRunLocalRetrieval({session:"session-a",mode:"work",workspace,currentMode:()=>"work",liveWorkspace:()=>allowed?workspace:undefined,available:id=>id==="search_text",documents:()=>[]}),"search_text");
+ const observed=observeRetrieval(createRunLocalRetrieval({session:"session-a",mode:"work",workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),currentMode:()=>"work",workspaceCurrent:()=>allowed,available:id=>id==="search_text"}),"search_text");
  const raw=await authorizedSearch("search_text",{query:"quarterly",response_format:"concise"},{userQuery:"quarterly",localRetrieval:observed.access},{native:"off"});
  expect(JSON.parse(raw).matches[0].preview).toBe(marker);
  const message={role:"tool" as const,toolCallId:"live-read",name:"search_text",content:raw};

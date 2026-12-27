@@ -322,10 +322,11 @@ it("bounds overlapping cold document materialization, fully drains it and keeps 
 
 it("reuses coordinates through the real dispatcher only under the same live workspace grant", async()=>{
  const {dispatchToolCall}=await import("../loop/tool-dispatcher");
+ const {fixtureWorkspace}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
  const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
  await put("record.txt","local quarterly note");
  let bound={workspaceRoot:dir,boundAt:1},mode:"work"|"chat"="work";
- const owner=()=>createRunLocalRetrieval({mode:"work",session:"search-fixture",currentMode:()=>mode,workspace:bound,liveWorkspace:()=>bound,documents:()=>[],available:()=>true});
+ const owner=()=>createRunLocalRetrieval({mode:"work",session:"search-fixture",currentMode:()=>mode,workspaceAuthority:fixtureWorkspace("search-fixture","work",bound.workspaceRoot),available:()=>true});
  const events:string[]=[];
  const host={...options("async-node",value=>events.push(value)),onHitCache:()=>events.push("coordinates")};
  const context:ToolContext={mode:"work",userQuery:"quarterly",resolvedWorkspaceRoot:dir,localRetrieval:owner()};

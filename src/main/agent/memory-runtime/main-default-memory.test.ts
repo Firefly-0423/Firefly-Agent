@@ -3364,8 +3364,8 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
     const runId="combined-repair";
     await f.user(sid,"Verify and repair the isolated TS fixture.","repair-request");
     const localRetrieval=createRunLocalRetrieval({session:sid,mode:"work",currentMode:()=>"work",
-      workspace:f.sessions.get(sid).workspaceBinding,liveWorkspace:()=>f.sessions.get(sid).workspaceBinding,
-      available:id=>id==="read_file",documents:()=>[]});
+      workspaceAuthority:(await import("../../features/sessions/retrieval-fixture-grants.test-support")).fixtureWorkspace(sid,"work",root),
+      workspaceCurrent:()=>Boolean(f.sessions.get(sid)?.workspaceBinding), available:id=>id==="read_file"});
     const input:FireflyRunOptions={...f.input(sid,runId),resolvedWorkspaceRoot:root,executionMode:"work",backgroundMemory:f.memory,
       permissionMode:"normal",interactiveTools:false,localRetrieval,tools:[toolRegistry.getById("read_file")!,runVerificationTool,toolRegistry.getById("str_replace")!],
       soulSystemBaseContent:"Stable synthetic project-evidence fixture."};
@@ -3430,7 +3430,8 @@ async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId
  const admission=f.memory.authorizeRun(f.event,sessionId);
  const opts=f.input(sessionId,runId),run=await f.memory.openRun(opts);
  const lease=createRunLocalRetrieval({session:sessionId,mode:"work",currentMode:()=>f.sessions.get(sessionId)?.mode,
-   workspace:binding,liveWorkspace:()=>f.sessions.get(sessionId)?.workspaceBinding,available:id=>id==="search_text",documents:()=>[]});
+   workspaceAuthority:(await import("../../features/sessions/retrieval-fixture-grants.test-support")).fixtureWorkspace(sessionId,"work",binding.workspaceRoot),
+   workspaceCurrent:()=>Boolean(f.sessions.get(sessionId)?.workspaceBinding),available:id=>id==="search_text"});
  const begin=f.sent.length; let n=0;
  f.respond(async request=>{
    expect(request && new URL(request.url).hostname).toBe("synthetic.invalid");n++;

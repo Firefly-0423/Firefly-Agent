@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
+import {fixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import * as path from "node:path";
 import { buildAgentRunOptions, buildChannelSystem, onAgentRunFinished, type BuildOptionsDeps, type OnRunFinishedDeps } from "./build-options";
 import { buildEnvironmentContext } from "./environment";
@@ -191,7 +192,8 @@ describe("Capabilities, planning and workspace boundaries", () => {
     deps.buildEnvironmentContext = buildEnvironmentContext;
     deps.toolRegistry.getEnabledToolsForMode = () => tools().filter(tool => tool.id === "read_file");
     const legacy = await build({ executionMode: "work" }, deps);
-    expect(legacy.options.resolvedWorkspaceRoot).toEqual(binding.workspaceRoot);
+    expect(legacy.options.resolvedWorkspaceRoot).toBeUndefined();
+    expect(deps.getWorkspaceBinding).not.toHaveBeenCalled();
     expect(legacy.options.runtimeEnvironmentContext).not.toContain(binding.workspaceRoot);
     expect(legacy.options.soulRuntimeContext).not.toContain(binding.workspaceRoot);
     deps.captureWorkspaceBindingForRun = vi.fn(() => ({ binding, directoryCurrent: () => true, observedDirectoryKey: () => true }));
@@ -211,14 +213,14 @@ describe("Capabilities, planning and workspace boundaries", () => {
     const root = temporary(), deps = dependencies(), loader = vi.spyOn(promptLoader, "loadPromptFile").mockReturnValue("CALENDAR_TEACHING_PROTOCOL");
     fs.mkdirSync(path.join(root, ".obsidian"));
     if (enabled) { fs.mkdirSync(path.join(root, "learn")); fs.writeFileSync(path.join(root, "learn", "progress.md"), "# Calendar learning progress"); }
-    deps.getWorkspaceBinding = () => ({ workspaceRoot: root, displayName: "Calendar Vault", boundAt: 84 });
+    deps.captureWorkspaceBindingForRun = (_id,mode) => mode==="chat"?null:fixtureWorkspace(_id,mode,root);
     deps.toolRegistry.getEnabledToolsForMode = () => [{ id: "obsidian_read_file", enabled: true }];
     const result = await build({ mode: "work" }, deps);
     expect(result.options.capabilities?.toolIds.has("obsidian_read_file")).toEqual(true); expect(result.options.soulSystemBaseContent.includes("CALENDAR_TEACHING_PROTOCOL")).toEqual(enabled);
     expect(fs.existsSync(path.join(root, "learn"))).toEqual(enabled); loader.mockRestore();
   });
   it("keeps Vault tools out of an ordinary workspace without creating Vault files", async () => {
-    const root = temporary(), deps = dependencies(); deps.getWorkspaceBinding = () => ({ workspaceRoot: root, displayName: "Calendar workspace", boundAt: 84 });
+    const root = temporary(), deps = dependencies(); deps.captureWorkspaceBindingForRun = (_id,mode) => mode==="chat"?null:fixtureWorkspace(_id,mode,root);
     deps.toolRegistry.getEnabledToolsForMode = () => [{ id: "obsidian_read_file", enabled: true }];
     const result = await build({ mode: "work" }, deps);
     expect(result.options.tools?.map(({ id }) => id)).not.toContain("obsidian_read_file"); expect(result.options.capabilities?.toolIds.has("obsidian_read_file")).toEqual(false);

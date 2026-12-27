@@ -5,6 +5,7 @@ import type { PendingChatAttachment } from "../../../shared/chat-types";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {fixtureWorkspace,fixtureAttachments} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
 import { dispatchToolCall } from "../loop/tool-dispatcher";
 import { ExecutionLedger } from "../loop/execution-ledger";
@@ -80,8 +81,8 @@ describe("governed read search: real host permission and current content", () =>
   });
   function own(documents: () => PendingChatAttachment[] = () => [], mode: "work" | "code" = "work", id = "search_text") {
     const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-grant-1"};
-    const access=createRunLocalRetrieval({session:"fixture-work",mode,workspace:binding,
-      liveWorkspace:()=>current?binding:undefined,currentMode:()=>mode,available:tool=>tool===id,documents});
+    const access=createRunLocalRetrieval({session:"fixture-work",mode,workspaceAuthority:fixtureWorkspace("fixture-work",mode,binding.workspaceRoot),
+      workspaceCurrent:()=>current,currentMode:()=>mode,available:tool=>tool===id,attachmentGrant:fixtureAttachments("fixture-work",documents)});
     return {tools:[toolRegistry.getById(id)!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
       toolContext:{mode,userQuery:"Search the test material",resolvedWorkspaceRoot:root,runId:"fixture-run",conversationId:"fixture-work",localRetrieval:access}};
   }
@@ -312,8 +313,8 @@ describe("governed read search: real host permission and current content", () =>
     const file = path.join(root, "paper.md"), bytes = "amber front\ncopper back";
     await af.writeFile(file, bytes); const doc = selectedDoc(file, bytes);
     const binding = {workspaceRoot: root, boundAt: 1, bindingId: "separate-read-ids"};
-    const lease = createRunLocalRetrieval({session:"code-ids", mode:"code", workspace:binding,
-      currentMode:()=>"code", liveWorkspace:()=>binding, available:()=>true, documents:()=>[doc]});
+    const lease = createRunLocalRetrieval({session:"code-ids", mode:"code",workspaceAuthority:fixtureWorkspace("code-ids","code",root),
+      currentMode:()=>"code",available:()=>true,attachmentGrant:fixtureAttachments("code-ids",()=>[doc])});
     expect(lease.assertCandidate("search_code", file)).toBe(false);
     expect(lease.assertCandidate("search_text", file)).toBe(true);
   });
@@ -366,8 +367,8 @@ describe("governed read search: real host permission and current content", () =>
     const exact=path.join(root,"selected.md"),raw="amber excerpt\nanother line";await af.writeFile(exact,raw);
     await af.writeFile(path.join(root,"common.ts"),"// amber");
     const binding={workspaceRoot:root,boundAt:1,bindingId:"two-dispatches"},doc=selectedDoc(exact,raw);
-    const lease=createRunLocalRetrieval({session:"two-ids",mode:"code",currentMode:()=>"code",workspace:binding,
-      liveWorkspace:()=>binding,available:()=>true,documents:()=>[doc]});
+    const lease=createRunLocalRetrieval({session:"two-ids",mode:"code",currentMode:()=>"code",workspaceAuthority:fixtureWorkspace("two-ids","code",root),
+      available:()=>true,attachmentGrant:fixtureAttachments("two-ids",()=>[doc])});
     registerSearchCodeTool({native:"off"});const base=own(()=>[doc],"code");
     const ctx={...base,tools:[toolRegistry.getById("search_text")!,toolRegistry.getById("search_code")!],
       toolContext:{...base.toolContext,localRetrieval:lease}};

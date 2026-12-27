@@ -142,9 +142,9 @@ async function reader(h:ScopeFixture,sessionId:string) {
   const {toolRegistry}=await import("../../tooling/registry/tool-registry");
   const {registerSearchTextTool}=await import("../../agent/tools/search-code-tools");
   if(!toolRegistry.getById("search_text"))registerSearchTextTool({native:"off"});
-  return createRunLocalRetrieval({mode:"work",session:sessionId,workspace:h.store.getWorkspaceBinding(sessionId),
-    currentMode:()=>h.store.getSessionKind(sessionId)?.mode,liveWorkspace:()=>h.store.getWorkspaceBinding(sessionId),
-    workspaceCurrent:()=>epoch(sessionId)===capture,documents:()=>[],available:id=>Boolean(toolRegistry.getById(id))});
+  return createRunLocalRetrieval({mode:"work",session:sessionId,workspaceAuthority:h.store.captureWorkspaceBindingForRun(sessionId,"work")??undefined,
+    currentMode:()=>h.store.getSessionKind(sessionId)?.mode,
+    workspaceCurrent:()=>epoch(sessionId)===capture,available:id=>Boolean(toolRegistry.getById(id))});
 }
 
 describe("selection and session-owner boundaries before wiring",()=>{

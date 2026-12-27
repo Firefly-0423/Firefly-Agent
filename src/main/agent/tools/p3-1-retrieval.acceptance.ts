@@ -4,6 +4,7 @@ import { test, expect,vi } from "vitest";
 import { dispatchToolCall } from "../loop/tool-dispatcher";
 import { ExecutionLedger } from "../loop/execution-ledger";
 import net from "node:net";
+import {fixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import {createRunLocalRetrieval} from "../runtime/run-local-retrieval";
 import * as fs from "node:fs/promises";
 import path from "node:path";
@@ -32,7 +33,7 @@ test("pre-registered code/Markdown/Office-PDF/vault source and line, no pretrain
   const fetches=vi.spyOn(globalThis,"fetch").mockImplementation(async()=>{throw Error("offline fixture")});const netCalls=vi.spyOn(net.Socket.prototype,"connect").mockImplementation(function(){throw Error("offline fixture")});
   registerSearchTextTool({native:group==="no-native"?"off":"auto",application:{isPackaged:false,getAppPath:()=>process.cwd(),resources:path.join(base,"absentResources")},onBackend:v=>{flags[v]++},onHitCache:()=>{flags.cache++}});const tool=toolRegistry.getById("search_text")!;expect(tool).toBeDefined();
   const samples:{id:string;kind:string;phase:string;ms:number;hit:boolean}[]=[];
-  const binding={workspaceRoot:base,boundAt:1};const ctx:ToolContext={userQuery:"Find the cited source",resolvedWorkspaceRoot:base,mode,localRetrieval:createRunLocalRetrieval({mode,session:"offline-bench",currentMode:()=>mode,workspace:binding,liveWorkspace:()=>binding,available:()=>true,documents:()=>[]})};
+  const binding={workspaceRoot:base,boundAt:1};const ctx:ToolContext={userQuery:"Find the cited source",resolvedWorkspaceRoot:base,mode,localRetrieval:createRunLocalRetrieval({mode,session:"offline-bench",currentMode:()=>mode,workspaceAuthority:fixtureWorkspace("offline-bench",mode,binding.workspaceRoot),available:()=>true})};
   const throughDispatcher=process.env.FIREFLY_P31_DISPATCH==="1";
   const dispatchContext={tools:[tool],state:{uncertainEffects:[],todoItems:[]},toolContext:ctx,executionLedger:new ExecutionLedger()};
   for(let round=0;round<3;round++){for(const g of gold){

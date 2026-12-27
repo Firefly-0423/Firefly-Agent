@@ -8,6 +8,7 @@ import { composePromptLayers, readTrustedPromptContext } from "../../model/promp
 import { bindScopedRetrievalReceipt, createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
 import { observeRetrieval } from "../loop/observe-retrieval";
 import { currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import {fixtureWorkspace,fixtureAttachments} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
 import { runAgentLoop } from "../loop/agent-loop";
 import { FileToolOutputStore } from "../loop/tool-output/file-tool-output-store";
@@ -54,7 +55,17 @@ vi.mock("fs", async importOriginal => {
   }) as typeof actual.writeFile;
   return { ...actual, default: { ...actual, writeFile }, writeFile };
 });
-beforeAll(() => { vi.stubEnv("FIREFLY_PROMPT_DUMP", "1"); });
+beforeAll(async () => {
+  vi.stubEnv("FIREFLY_PROMPT_DUMP", "1");
+  // Main has installed its isolated profile before it issues a finite protected-root observation.
+  const isolate=path.join(diagnosticIO.home,"runtime-profile"),unusedProduction=path.join(diagnosticIO.home,"unused-production");
+  fs.mkdirSync(isolate);fs.mkdirSync(unusedProduction);
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  const storage=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+isolate],
+    env:{},isPackaged:false,productionAppData:unusedProduction}));
+  for(const dir of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(dir,{recursive:true});
+});
 afterAll(() => { vi.unstubAllEnvs(); fs.rmSync(diagnosticIO.home, { recursive: true, force: true }); });
 
 vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: () => undefined, recordToolCall: () => undefined, recordUsage: vi.fn(), recordRequest: vi.fn() }));
@@ -705,8 +716,8 @@ async function scopedWorkAtNextRound(withRule=false) {
   }
   const workspace = { workspaceRoot: root, boundAt: 1 };
   let authorized = true;
-  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
-    liveWorkspace: () => authorized ? workspace : undefined, available: id => id === "search_text", documents: () => [] });
+  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),
+    workspaceCurrent:()=>authorized, available: id => id === "search_text" });
   const observed = observeRetrieval(lease, "search_text");
   const compactTarget = { mode: "work" as const };
   const run = await f.runtime.openRun(f.grant(), { compactTarget });
@@ -804,8 +815,8 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
     vi.spyOn(permissionSettings, "getCurrentLevel").mockReturnValue("per-action");
     registerLifeTools();
     const tools = [toolRegistry.getById("read_file")!, toolRegistry.getById("str_replace")!];
-    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
-      liveWorkspace: () => workspace, available: id => id === "read_file", documents: () => [] });
+    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),
+      available: id => id === "read_file" });
     const read = (id: string) => ({ id, name: "read_file", args: { path: absolutePath, startLine: 1, maxLines: 10, response_format: "detailed" } });
     const replace = { id: "edit", name: "str_replace", args: { file_path: absolutePath, old_string: before, new_string: after } };
     const rounds = scenario === "stable-read" ? [[read("old")], []]
@@ -1193,7 +1204,7 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
   const {registerSearchTextTool}=await import("../tools/search-code-tools");const prev=toolRegistry.getById("search_text");
   registerSearchTextTool({native:"off"});cleanup.push(()=>{toolRegistry.unregister("search_text");if(prev)toolRegistry.register(prev)});
   const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-1"};
-  const localRetrieval=createRunLocalRetrieval({session:"session-a",mode:"work",workspace:binding,currentMode:()=>"work",liveWorkspace:()=>binding,available:id=>id==="search_text",documents:()=>[]});
+  const localRetrieval=createRunLocalRetrieval({session:"session-a",mode:"work",workspaceAuthority:fixtureWorkspace("session-a","work",binding.workspaceRoot),currentMode:()=>"work",observeLocalReads:true,available:id=>id==="search_text"});
   let n=0,committed=false;
   f.onFetch(async request=>{expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");const rq=await request.json();
     const first=n++===0,payload=first?{role:"assistant",tool_calls:[{index:0,id:"actual-search",type:"function",function:{name:"search_text",arguments:JSON.stringify({query:"paint",response_format:"concise"})}}]}:{role:"assistant",content:"done"},
@@ -1292,7 +1303,11 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const tools=temp?capabilities(scenario!=="temp-no-global",scenario!=="temp-no-tool").tools.filter(t=>t.id==="search_text"):[toolRegistry.getById("search_text")!];
   if(temp){expect(lookup(false,true)).toBe(false);expect(lookup(true,false)).toBe(false);expect(lookup(true,true)).toBe(true);}
   const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode, currentMode: () => mode,
-    workspace: binding, liveWorkspace: () => workspaceActive?binding:undefined, available: id => id === "search_text" && (!temp||lookup(scenario!=="temp-no-global",scenario!=="temp-no-tool")), documents: () => selectedNow ? [selected] : [] });
+    ...(temp?{}:{workspaceAuthority:fixtureWorkspace("session-a","work",binding.workspaceRoot)}), workspaceCurrent:()=>workspaceActive,
+    observeLocalReads:true, available: id => id === "search_text" && (!temp||lookup(scenario!=="temp-no-global",scenario!=="temp-no-tool")),
+    attachmentGrant:fixtureAttachments("session-a",()=>temp&&workspaceActive
+      ? [source,path.join(root,"next.md")].map(filePath=>({kind:"document" as const,filePath,name:path.basename(filePath)}))
+      : selectedNow?[selected]:[]) });
   const group = (second: boolean) => {
     const calls = second ? [["second-call", "canvas"]] : scenario === "siblings" ? [["first-call", "pigment"], ["second-call", "canvas"]] : [["first-call", scenario==="broad-none"?"unmatched-regular-paint":"pigment"]];
     return calls.map(([id, query], index) => ({ index, id, type: "function", function: { name: "search_text", arguments: JSON.stringify({ query, response_format: "concise" }) } }));
@@ -1478,7 +1493,7 @@ it("governed read S3-A: siblings share one cooperative deadline including each r
   const {authorizedSearch}=await import("../tools/authorized-text-search");
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"scope-batch-clock-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
   const ws={workspaceRoot:root,boundAt:1};fs.writeFileSync(path.join(root,"note.md"),"paper cotton");
-  const grant=createRunLocalRetrieval({session:"session-a",mode:"work",currentMode:()=>"work",workspace:ws,liveWorkspace:()=>ws,available:id=>id==="search_text",documents:()=>[]});
+  const grant=createRunLocalRetrieval({session:"session-a",mode:"work",currentMode:()=>"work",workspaceAuthority:fixtureWorkspace("session-a","work",ws.workspaceRoot),available:id=>id==="search_text"});
   const frame=createSearchSendFrame(Object.freeze({})),messages=[];let tick=0,charge=false;
   vi.spyOn(performance,"now").mockImplementation(()=>tick);
   for(const [id,query] of [["p","paper"],["c","cotton"]]){
