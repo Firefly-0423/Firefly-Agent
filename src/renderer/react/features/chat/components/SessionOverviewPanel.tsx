@@ -181,7 +181,6 @@ export interface OverviewEnvironment {
   mode: "chat" | "work" | "code";
   /** The bound project's display name, when the session has one. */
   workspaceName?: string;
-  temporary?: boolean;
 }
 
 export interface SessionOverviewPanelProps {
@@ -277,7 +276,6 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
   }, []);
 
   const environmentSummary = !environment ? undefined
-    : environment.temporary ? t("sessionOverview.environmentTemporary")
     : environment.workspaceName ?? t(environment.mode === "chat" ? "sessionOverview.environmentLocal" : "sessionOverview.environmentNoProject");
   const cards: Array<{ id: string; title: string; summary?: ReactNode; body?: ReactNode; onActivate?: () => void }> = [
     { id: "environment", title: t("sessionOverview.environment"), summary: environmentSummary, onActivate: onOpenEnvironment },

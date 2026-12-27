@@ -114,7 +114,6 @@ export function createChatStoreApi(ipcRenderer: AguiIpcRenderer, pageTargetKey: 
             title?: string;
             identityId?: string | null;
             mode?: ChatModeName;
-            temporary?: boolean;
         }) => {
             return ipcRenderer.invoke(IPC.CHATS_CREATE, message ?? {});
         },

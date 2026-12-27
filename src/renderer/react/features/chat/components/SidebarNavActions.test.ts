@@ -121,3 +121,15 @@ it("ignores only the retired Tools pin and never offers its page under More", as
   expect(menuItem("tool")).toBeNull();
   for (const id of ["plugin", "skill", "model", "scheduled"]) expect(menuItem(id)).not.toBeNull();
 });
+
+it.each(["chat", "work", "code"] as const)("retains one ordinary New action in %s", mode => {
+  const onNewTask = vi.fn(), onNewTemporaryChat = vi.fn();
+  const staleProps = { mode, activePanel: null, onNewTask, onOpenSearch: vi.fn(), onTogglePanel: vi.fn(), onNewTemporaryChat };
+  act(() => root.render(createElement(SidebarNavActions, staleProps)));
+  const row = host.querySelector(".ff-page-newtask")!;
+  const buttons = row.querySelectorAll<HTMLButtonElement>("button");
+  expect(buttons).toHaveLength(1);
+  act(() => buttons[0].click());
+  expect(onNewTask).toHaveBeenCalledTimes(1);
+  expect(onNewTemporaryChat).not.toHaveBeenCalled();
+});

@@ -85,7 +85,7 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   const {registerChatUiIpc}=await import("./chat-ui-ipc");registerChatUiIpc({windowManager:null,live2dWindowLifecycle:{getDiagnostics:()=>({})},onActiveTargetChanged:()=>memory.refresh()});
   const invoke=(channel:string,value?:unknown)=>edge.handlers.get(channel)!(event,value);
   const active=async(id:string,mode:Mode)=>{expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode,rendererTargetId:"f2-agui-main"})).toBe(true);};
-  const create=(mode:Mode,temporary=false)=>invoke(IPC.CHATS_CREATE,{mode,...(temporary?{temporary:true}:{})}).id as string;
+  const create=(mode:Mode)=>invoke(IPC.CHATS_CREATE,{mode}).id as string;
   async function bind(id:string,mode:"work"|"code",dir=project){
    await active(id,mode);edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[dir]});
    const pick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode,sessionId:id});
@@ -183,7 +183,12 @@ it("real AGUI foreground origin: cold ordinary Chat positive and legacy/project/
   await phase.transcript.append(partial,{id:"backfill:v1:"+oldAnswer,kind:"assistant",payload:{role:"assistant",content:topic+" "+partialMarker}});
   const projectSource=phase.create("work");await phase.bind(projectSource,"work");await phase.turn(projectSource,"work",topic+" project source",topic+" "+workMarker);
   const same=phase.create("code");await phase.bind(same,"code");const sameWire=await phase.turn(same,"code",topic+" same project","same answer");positive(sameWire,projectSource,workMarker);
-  const temporary=phase.create("chat",true);await phase.turn(temporary,"chat",topic+" temporary",topic+" "+tempMarker);
+  const beforeRetired=wires.length, beforeList=phase.invoke(IPC.CHATS_LIST);
+  expect(()=>phase!.invoke(IPC.CHATS_CREATE,{mode:"chat",temporary:true})).toThrow("TEMPORARY_CHAT_RETIRED");
+  expect(wires).toHaveLength(beforeRetired);expect(phase.invoke(IPC.CHATS_LIST)).toEqual(beforeList);
+  // Main-only ephemeral creation still exists for internal isolated flows. Keep the F2 negative.
+  const temporary=phase.store.createSession({mode:"chat",temporary:true,modelProfileId:"offline-f2"}).id;
+  await phase.turn(temporary,"chat",topic+" temporary",topic+" "+tempMarker);
   await phase.close();phase=undefined;
   phase=await boot();
   expect(phase.store.getSession(source)?.messages.some(m=>m.content.includes(global))).toBe(true);

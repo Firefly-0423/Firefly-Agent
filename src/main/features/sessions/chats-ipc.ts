@@ -137,8 +137,6 @@ type ChatsIpcOptions = {
   memory?: Pick<MainDesktopMemory, "appendUser" | "mutate" | "ownsSession"> & {
     readonly usesCanonicalUserContent?: boolean;
     noteFreshHistorySession?(id:string,mode:ConversationMode):void;
-    /** Only a memory owner that honours the session's temporary mode may host a temporary chat. */
-    readonly supportsTemporarySessions?: boolean;
     compactConversation?(event: Pick<import("electron").IpcMainInvokeEvent,"sender" | "senderFrame">,
       id:string, action?:ConversationCompactionAction):Promise<ConversationCompactionResult>;
   };
@@ -345,20 +343,20 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
 
   ipc.handle(
     IPC.CHATS_CREATE,
-    (event, payload?: { title?: string; identityId?: string | null; mode?: ConversationMode; temporary?: boolean; workspaceSelectionRef?:string; inheritWorkspaceFrom?:{sessionId:string;bindingId:string} }) => {
-      const temporary = payload?.temporary === true;
-      if (temporary && memory && memory.supportsTemporarySessions !== true) {
-        throw new Error("TEMPORARY_CHAT_UNAVAILABLE");
+    (event, payload?: { title?: string; identityId?: string | null; mode?: ConversationMode; temporary?: unknown; workspaceSelectionRef?:string; inheritWorkspaceFrom?:{sessionId:string;bindingId:string} }) => {
+      // Older renderers must not turn a retired private request into persisted history.
+      // Explicit false is the old ordinary-create shape; any other supplied value fails closed.
+      if (payload && Object.prototype.hasOwnProperty.call(payload,"temporary") && payload.temporary !== false) {
+        throw new Error("TEMPORARY_CHAT_RETIRED");
       }
-      const source = !temporary && !payload?.workspaceSelectionRef ? choices?.inherit(event,payload?.mode,payload?.inheritWorkspaceFrom) : undefined;
+      const source = !payload?.workspaceSelectionRef ? choices?.inherit(event,payload?.mode,payload?.inheritWorkspaceFrom) : undefined;
       const created = chatsStore.createSession({
         title: payload?.title,
         identityId: payload?.identityId ?? null,
         mode: payload?.mode,
         modelProfileId: getDefaultModelProfile()?.id,
-        ...(temporary ? { temporary: true } : {}),
       },choices?.trusted(event) ? options.workspaceBindingOwner : undefined);
-      if(choices && !temporary && choices.trusted(event)){
+      if(choices && choices.trusted(event)){
         memory?.noteFreshHistorySession?.(created.id,created.mode);
         if(payload?.workspaceSelectionRef)choices.reserveNew(event,payload.workspaceSelectionRef,created.id,created.mode);
         else if(source?.current() && source.binding && source.directory && source.directoryCurrent()){
