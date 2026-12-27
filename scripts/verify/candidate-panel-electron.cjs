@@ -92,15 +92,15 @@ async function close() {
   let timer; const status = await Promise.race([exit, new Promise((_, reject) => { timer = setTimeout(() => reject(Error("QA_OWN_PROCESS_DID_NOT_EXIT")), 15000); })]).finally(() => clearTimeout(timer));
   assert.equal(status.code, 0); application = undefined; record("owned-process-and-worker-closed", status);
 }
-async function turn(text, { temporary = false } = {}) {
+async function turn(text) {
   const mode = chat.locator(".ff-mode-menu__trigger:visible").first();
   if (!(await mode.innerText()).includes("Chat")) {
     await mode.click(); await chat.getByRole("menuitemradio", { name: /^Chat/ }).click();
     await eventually(() => mode.innerText(), label => label.includes("Chat"), "explicit Chat mode selection");
   }
-  console.log("STEP", temporary ? "new temporary chat" : "new Chat draft");
+  console.log("STEP", "new Chat draft");
   const previous = await application.evaluate(() => global.__memoryQa.target()?.sessionId);
-  await chat.getByRole("button", { name: temporary ? "临时聊天" : "新对话", exact: true }).click();
+  await chat.getByRole("button", { name: "新对话", exact: true }).click();
   // New-chat opens a draft; the real session and its Main target exist only after first submit.
   await chat.evaluate(() => { window.__phase3Events = []; });
   const before = await application.evaluate(() => global.__memoryQa.requests.length);
@@ -112,7 +112,7 @@ async function turn(text, { temporary = false } = {}) {
   const session = { id: target.sessionId }; await chat.evaluate(({ id, title }) => window.chatStore.rename(id, title), { id: session.id, title: `Offline phase3 ${evidence.checks.length}` });
   const requests = await eventually(() => application.evaluate((_electron, start) => global.__memoryQa.requests.slice(start), before), requests => requests.some(request => request.kind === "chat"), "actual model request");
   const request = requests.find(request => request.kind === "chat").body;
-  record("real-ui-turn-finished", { sessionId: session.id, temporary, runId: terminal.runId }); return request;
+  record("real-ui-turn-finished", { sessionId: session.id, temporary: false, runId: terminal.runId }); return request;
 }
 function selected(request, assertion) {
   const messages = request.messages || [], memory = messages.find(message => typeof message.content === "string" && message.content.startsWith("User-stated memory with source and time metadata") && message.content.includes(assertion));
