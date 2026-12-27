@@ -18,7 +18,7 @@ import { applyAgentRoundBoundary, createRoundProcessMessage } from "../../compon
 import { applyTaskDelegationEvent, normalizeTaskDelegationEvent } from "../../components/task-delegations";
 import { t } from "../../../../i18n";
 import type { AguiApi, AguiEvent, CandidateTextEventValue, ChatStoreApi } from "../chat-page-bridge";
-import { normalizeWeatherData, parseSessionRunActiveError, stageForStep, toUiMessages } from "../chat-page-normalizers";
+import { formatRunFailureNotice, normalizeWeatherData, parseSessionRunActiveError, stageForStep, toUiMessages } from "../chat-page-normalizers";
 import { RunEventGate } from "../run-event-gate";
 import { FrameCoalescer, isMotionReduced, PacedTextReveal } from "../message-reveal";
 import { buildTodoRecoveryContext, mergeAgentLoopTodosForSession, startSessionTodos, type TodoStateBySession } from "../session-runtime-state";
@@ -304,39 +304,8 @@ export class AgentRunController {
         if (!await this.persistTerminal("interrupted")) this.showTerminalSaveFailure();
         return;
       }
-      const publicFailure = publicRunFailure(failure);
-      const labels = {
-        context: "chatPage.errorContextFailedWith", model: "chatPage.errorModelRequestFailedWith",
-        tool: "chatPage.errorToolFailedWith", runtime: "chatPage.errorRuntimeFailedWith",
-      } as const;
-      // Only a failure Main classified as a dropped connection or a silent provider is the network; an HTTP
-      // rejection (bad key, bad request) keeps the generic model notice. A Chat attachment too long to read
-      // without an index tells the user to switch to Work. The code stays for support.
-      const plainNotices = {
-        E_MODEL_CONNECTION_LOST: "chatPage.errorNetworkInterrupted", E_MODEL_REQUEST_TIMEOUT: "chatPage.errorModelTimedOut",
-        MEMORY_ATTACHMENT_NEEDS_WORK_MODE: "chatPage.errorAttachmentNeedsWorkMode",
-        MEMORY_ATTACHMENT_DENIED:"chatPage.errorAttachmentDenied",
-        MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE:"chatPage.errorAttachmentDocumentUnavailable",
-        MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE: "chatPage.errorProviderContinuation",
-        MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE: "chatPage.errorOllamaWindowTooLarge",
-        MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED: "chatPage.errorOllamaWindowUnverified",
-        E_DESKTOP_BACKGROUND_NOT_APPROVED: "chatPage.errorDesktopBackgroundNotApproved",
-        E_DESKTOP_WINDOW_SELECTION_CANCELLED: "chatPage.errorDesktopNoWindowSelected",
-        E_DESKTOP_WINDOW_SELECTION_CHANGED: "chatPage.errorDesktopWindowChanged",
-        E_DESKTOP_WINDOW_LIST_UNAVAILABLE: "chatPage.errorDesktopWindowListUnavailable",
-        E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE: "chatPage.errorDesktopWindowReadUnavailable",
-        E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED: "chatPage.errorDesktopActionObservationFailed",
-        E_DESKTOP_BACKGROUND_ACTION_UNKNOWN: "chatPage.errorDesktopActionUnknown",
-      } as Partial<Record<string, "chatPage.errorProviderContinuation" | "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut"
-        | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorAttachmentDenied" | "chatPage.errorAttachmentDocumentUnavailable" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified"
-        | "chatPage.errorDesktopBackgroundNotApproved" | "chatPage.errorDesktopNoWindowSelected" | "chatPage.errorDesktopWindowChanged"
-        | "chatPage.errorDesktopWindowListUnavailable" | "chatPage.errorDesktopWindowReadUnavailable"
-        | "chatPage.errorDesktopActionObservationFailed" | "chatPage.errorDesktopActionUnknown">>;
-      const plain = plainNotices[publicFailure.code];
       const registered=this.ports.registries.activeRuns.current[this.request.sessionId];
-      const reference=registered?.assistantId===this.request.assistantId&&registered.runId&&/^[A-Za-z0-9_-]{1,128}$/.test(registered.runId)
-        ? "\n"+t("chatPage.errorRunSupport",{runId:registered.runId}):"";
-      const notice = (plain ? t(plain, { code: publicFailure.code }) : t(labels[publicFailure.source], { message: publicFailure.code }))+reference;
+      const notice=formatRunFailureNotice(publicRunFailure(failure),registered?.assistantId===this.request.assistantId?registered.runId:undefined);
       this.moveCandidateToInterruptedProcess();
       this.progressEntries = [...this.progressEntries, createRoundProcessMessage(
         "process-" + this.nextProcessNumber++, notice, this.tools.length, this.roundKey, this.nextSeq(),
