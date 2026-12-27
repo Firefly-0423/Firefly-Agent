@@ -61,7 +61,12 @@ async function main() {
   assert.equal(process.platform,"win32");
   const [mode,dir,id,action]=process.argv.slice(2);
   if(mode==="stage"){
-    const a=io(dir,id), app=boot(a,randomUUID());
+    const a=io(dir,id);
+    if(action.startsWith("owner-")){
+      const {runOwnerStage}=await import("./windows-owner-stage.mjs");
+      console.log(JSON.stringify({restored:runOwnerStage(a,dir,action),pid:process.pid}));return;
+    }
+    const app=boot(a,randomUUID());
     if(action==="select")app.stop("synthetic-project-A");
     else if(action==="revoke")app.stop(null);
     else assert.equal(action,"no-seal");
@@ -75,6 +80,7 @@ async function main() {
     const out=JSON.parse(run(process.execPath,[here,"stage",root,subject,action]));
     coverage.push(out.pid);return out.restored;
   };
+  const project=path.join(root,"project"), moved=path.join(root,"moved");
   let canCleanTargets=false;
   try {
     const cc=path.join(process.env.SystemRoot,"Microsoft.NET","Framework64","v4.0.30319","csc.exe");
@@ -91,8 +97,14 @@ async function main() {
     assert.equal(stage("no-seal"),null);
     assert.equal(a.get("seal"),null);
     assert.equal(stage("no-seal"),null);
-    assert.equal(new Set(coverage).size,4);
-    console.log(JSON.stringify({freshProcesses:4,normalReopen:true,oldStateAfterRevoke:"refused",unsealedReopen:"refused",lock,otherTerminalSession:"not tested",productGui:"not tested"}));
+    fs.mkdirSync(project);fs.writeFileSync(path.join(project,"marker.txt"),"isolated-marker");
+    assert.deepEqual(stage("owner-select"),[]);
+    assert.deepEqual(stage("owner-clear-work"),["work","code"]);
+    assert.deepEqual(stage("owner-code-only"),["code"]);
+    fs.renameSync(project,moved);fs.mkdirSync(project);
+    assert.deepEqual(stage("owner-replaced"),[]);
+    assert.equal(new Set(coverage).size,8);
+    console.log(JSON.stringify({freshProcesses:8,normalReopen:true,oldStateAfterRevoke:"refused",unsealedReopen:"refused",realOwner:{workAndCode:"restored",clearedWork:"refused",untouchedCode:"restored",replacement:"refused",sessionWitness:"synthetic"},lock,otherTerminalSession:"not tested",productGui:"not tested"}));
   } finally {
     try {
       if(canCleanTargets){
@@ -101,6 +113,11 @@ async function main() {
       }
     } finally {
       // Only our two exact files; do not recursively remove a computed path.
+      for(const dir of [project,moved]){
+        if(!fs.existsSync(dir))continue;
+        const f=path.join(dir,"marker.txt");if(fs.existsSync(f))fs.unlinkSync(f);
+        fs.rmdirSync(dir);
+      }
       for(const f of [a.file,a.exe])if(fs.existsSync(f))fs.unlinkSync(f);
       fs.rmdirSync(root);
     }
