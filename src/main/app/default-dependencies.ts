@@ -50,6 +50,8 @@ import { getConversationTranscriptStore } from "../conversation/transcript/conve
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { startTranscriptPersistence } from "./transcript-startup";
 import { createWorkspaceBindingOwner, type WorkspaceBindingOwner } from "../features/sessions/workspace-binding-owner";
+import { createWorkspaceRestartLifecycle } from "../features/sessions/workspace-restart-lifecycle";
+import { createIsolatedWorkspaceRestartCredentials } from "../platform/security/workspace-restart-credentials";
 import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell, type IpcMainInvokeEvent } from "electron";
@@ -476,6 +478,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
   let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
+  let workspaceRestart:ReturnType<typeof createWorkspaceRestartLifecycle>|undefined;
   const externalHost: ExternalHostSession = { runId: randomUUID(), isPrimaryProcess: () => primaryProcess };
   let externalSkillsIpc: ReturnType<typeof registerExternalSkillsIpc> | undefined;
   let workspaceFiles: ReturnType<typeof registerWorkspaceFilesIpc> | undefined;
@@ -523,9 +526,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     readiness,
     timeoutMs: SHUTDOWN_TIMEOUT_MS,
     beforeShutdown: () => workspaceFiles?.confirmBeforeShutdown() ?? Promise.resolve(true),
+    prepareCleanShutdown: reason=>workspaceRestart?.prepareCleanQuit(reason),
   });
   // Confirmed quit closes grants before any later quiesce resource can run.
-  shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => workspaceBindingOwner?.dispose() });
+  shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => {if(workspaceRestart)workspaceRestart.freeze();else workspaceBindingOwner?.dispose();} });
 
   // ---- 电脑操作安全门与急停（C1：总开关默认关闭，输入保持禁用） ----
   let computerUseDriver: ComputerUseDriver | null = null;
@@ -1381,8 +1385,16 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         onWillQuit: close => { app.once("will-quit", close); },
       });
       if (workspaceBindingOwner) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
-      workspaceBindingOwner = createWorkspaceBindingOwner();
-      try { chatsStore.initialize(workspaceBindingOwner); }
+      // Explicitly isolated engineering candidate only; production/default behavior is unchanged.
+      if(hasSwitch("firefly-workspace-restart-probe")&&!app.isPackaged&&(profile.kind==="test"||profile.kind==="smoke")){
+        workspaceRestart=createWorkspaceRestartLifecycle({
+          root:dataRoot, transcript:getConversationTranscriptStore(dataRoot),
+          credentials:createIsolatedWorkspaceRestartCredentials({appRoot:app.getAppPath(),profile,
+            assertPrimary:()=>primaryProcess&&app.hasSingleInstanceLock()})
+        });
+      }
+      workspaceBindingOwner = workspaceRestart?.owner??createWorkspaceBindingOwner();
+      try { chatsStore.initialize(workspaceBindingOwner); workspaceRestart?.restore(); }
       catch (error) { workspaceBindingOwner.dispose(); throw error; }
       const telemetryDb = storage.files?.telemetryDb;
       if (telemetryDb) {

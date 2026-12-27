@@ -2,17 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { directoryKey, matchesWorkspaceDirectory } from "./workspace-binding-owner";
+import type { WorkspaceRestartCredentials } from "../../platform/security/workspace-restart-credentials";
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const sealPattern=/^([a-f0-9-]{36}):([a-f0-9]{64})$/;
 const hash=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
 export const WORKSPACE_RESTART_MAX_BYTES=1024*1024+128;
-export type WorkspaceRestartCredentialSlot="active"|"seal";
-export interface WorkspaceRestartCredentials {
-  get(slot:WorkspaceRestartCredentialSlot):string|null;
-  set(slot:WorkspaceRestartCredentialSlot,value:string):void;
-  remove(slot:WorkspaceRestartCredentialSlot):void;
-}
 interface Snapshot {
   read():Buffer|null;
   write(bytes:Buffer):void;
