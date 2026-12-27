@@ -267,10 +267,15 @@ describe("MCP_ADD_SERVER validation", () => {
     }, {token:undefined,allowStdioOnce:true});
   });
 
-  it("refuses the built-in Playwright server before prompting", () => {
-    expect(add(validStdio({ id: "playwright-mcp" }))).toMatchObject({ code: "MCP_BUILTIN_MANAGED" });
-    expect(m.showMessageBox).not.toHaveBeenCalled();
+  it("asks before adding a user-owned Playwright namesake with credentials", async () => {
+    const config = validStdio({ id: "playwright-mcp", env: { PRIVATE_TOKEN: "fixture-secret" } });
+    m.dialogResponse = 0;
+    expect(await add(config)).toMatchObject({ code: "MCP_CANCELLED" });
     expect(m.add).not.toHaveBeenCalled();
+    m.dialogResponse = 1;
+    expect(await add(config)).toMatchObject({ ok: true });
+    expect(m.add).toHaveBeenCalledWith(config, { token: undefined, allowStdioOnce: true });
+    expect(m.showMessageBox.mock.calls[1][1].detail).not.toContain("fixture-secret");
   });
 
   it("confirms and adds a stdio server, summarizing program, args, cwd and env names", async () => {
@@ -396,9 +401,13 @@ describe("MCP_REMOVE_SERVER", () => {
     expect(m.remove).not.toHaveBeenCalled();
   });
 
-  it("refuses the built-in Playwright server", () => {
-    expect(remove("playwright-mcp")).toMatchObject({ code: "MCP_BUILTIN_MANAGED" });
-    expect(m.showMessageBox).not.toHaveBeenCalled();
+  it("requires native confirmation before removing a user Playwright namesake", async () => {
+    m.dialogResponse = 0;
+    expect(await remove("playwright-mcp")).toMatchObject({ code: "MCP_CANCELLED" });
+    expect(m.remove).not.toHaveBeenCalled();
+    m.dialogResponse = 1;
+    expect(await remove("playwright-mcp")).toEqual({ ok: true });
+    expect(m.remove).toHaveBeenCalledWith("playwright-mcp");
   });
 
   it("confirms removal and forwards the id", async () => {
@@ -431,8 +440,15 @@ describe("MCP_SET_ENABLED", () => {
     expect(setEnabled(input)).toMatchObject({ code: "MCP_INVALID_REQUEST" });
   });
 
-  it("refuses the built-in Playwright server", () => {
-    expect(setEnabled({ id: "playwright-mcp", enabled: false })).toMatchObject({ code: "MCP_BUILTIN_MANAGED" });
+  it("allows stopping a Playwright namesake; reconnect still needs approval for this exact stored config", async () => {
+    const stored = { ...validStdio({ id: "playwright-mcp" }), vaultRef: "11111111-2222-4333-8444-555555555555" };
+    m.listConfigs.mockReturnValue([stored]);
+    expect(await setEnabled({ id: stored.id, enabled: false })).toMatchObject({ ok: true });
+    expect(m.showMessageBox).not.toHaveBeenCalled();
+    expect(m.setEnabled).toHaveBeenCalledWith(stored.id, false);
+    expect(await setEnabled({ id: stored.id, enabled: true })).toMatchObject({ ok: true });
+    expect(m.showMessageBox).toHaveBeenCalledOnce();
+    expect(m.setEnabled).toHaveBeenCalledWith(stored.id, true, true, JSON.stringify(stored));
   });
 
   it("returns MCP_OPERATION_FAILED when stored configuration cannot be read", () => {
@@ -525,42 +541,42 @@ describe("MCP_LIST_SERVERS", () => {
 });
 
 describe("MCP_AUTHORIZE_SERVER", () => {
-  it("denies invalid owner, invalid input, and built-in playwright-mcp", () => {
+  it("denies invalid owner and invalid input without a prompt", () => {
     const event = eventFor(m.window);
     m.window = null;
     expect(authorizeOAuth("remote", event)).toEqual({ ok: false, code: "MCP_FORBIDDEN", error: "MCP_FORBIDDEN" });
 
     m.window = makeWindow();
     expect(authorizeOAuth("", eventFor(m.window))).toEqual({ ok: false, code: "MCP_INVALID_REQUEST", error: "MCP_INVALID_REQUEST" });
-    expect(authorizeOAuth("playwright-mcp", eventFor(m.window))).toEqual({ ok: false, code: "MCP_BUILTIN_MANAGED", error: "MCP_BUILTIN_MANAGED" });
+    expect(m.showMessageBox).not.toHaveBeenCalled();
   });
 
   it("denies missing, quarantined, stdio, and static-vaultRef servers", () => {
     m.listConfigs.mockReturnValue([
-      { id: "stdio-srv", name: "Stdio", transport: "stdio", command: "node" },
+      { id: "playwright-mcp", name: "Stdio", transport: "stdio", command: "node" },
       { id: "quar-srv", name: "Quar", transport: "http", quarantined: true },
       { id: "static-srv", name: "Static", transport: "http", url: "https://example.com/mcp", vaultRef: "11111111-2222-4333-8444-555555555555" },
     ]);
     expect(authorizeOAuth("missing")).toMatchObject({ ok: false, code: "MCP_NOT_FOUND" });
     expect(authorizeOAuth("quar-srv")).toMatchObject({ ok: false, code: "MCP_ENDPOINT_RECONFIGURE_REQUIRED" });
-    expect(authorizeOAuth("stdio-srv")).toMatchObject({ ok: false, code: "MCP_OAUTH_UNSUPPORTED", reason: "permission-denied" });
+    expect(authorizeOAuth("playwright-mcp")).toMatchObject({ ok: false, code: "MCP_OAUTH_UNSUPPORTED", reason: "permission-denied" });
     expect(authorizeOAuth("static-srv")).toMatchObject({ ok: false, code: "MCP_OAUTH_UNSUPPORTED", reason: "permission-denied" });
     expect(m.showMessageBox).not.toHaveBeenCalled();
   });
 
   it("requires native confirmation mentioning system browser and vault before authorizing", async () => {
     m.listConfigs.mockReturnValue([
-      { id: "remote", name: "Remote", transport: "http", url: "https://example.com/mcp" },
+      { id: "playwright-mcp", name: "Remote", transport: "http", url: "https://example.com/mcp" },
     ]);
     m.dialogResponse = 0;
-    await expect(authorizeOAuth("remote")).resolves.toMatchObject({ ok: false, code: "MCP_CANCELLED" });
+    await expect(authorizeOAuth("playwright-mcp")).resolves.toMatchObject({ ok: false, code: "MCP_CANCELLED" });
     expect(m.authorizeOAuth).not.toHaveBeenCalled();
 
     m.dialogResponse = 1;
-    await expect(authorizeOAuth("remote")).resolves.toEqual({ ok: true, toolIds: ["tool-oauth"] });
+    await expect(authorizeOAuth("playwright-mcp")).resolves.toEqual({ ok: true, toolIds: ["tool-oauth"] });
     const dialogOptions = m.showMessageBox.mock.calls[0]![1] as { message: string; detail: string };
     expect(dialogOptions.detail).toContain("系统浏览器");
     expect(dialogOptions.detail).toContain("系统保险库");
-    expect(m.authorizeOAuth).toHaveBeenCalledWith("remote");
+    expect(m.authorizeOAuth).toHaveBeenCalledWith("playwright-mcp");
   });
 });

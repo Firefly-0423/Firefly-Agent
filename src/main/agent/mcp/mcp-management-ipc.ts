@@ -120,7 +120,6 @@ export function registerMcpManagementIpc(deps: {
     try { request = parseConfig(input); } catch { return failure("MCP_INVALID_REQUEST"); }
     if (!request) return failure("MCP_INVALID_REQUEST");
     const { config: approved, token } = request;
-    if (approved.id === "playwright-mcp") return failure("MCP_BUILTIN_MANAGED");
     const needsStdio = mcpStdioNeedsGrant(approved);
     const detail = describeConfig(approved) + (needsStdio ? "\n\n" + stdioWarning : token ? "\n\n凭证仅由主进程发送至此 HTTPS 服务。" : "");
     return mutate(event, `添加并连接 MCP：${JSON.stringify(approved.name)}`, detail, () => (token || needsStdio)
@@ -129,14 +128,12 @@ export function registerMcpManagementIpc(deps: {
   deps.ipc.handle(IPC.MCP_REMOVE_SERVER, (event: IpcMainInvokeEvent, input: unknown) => {
     if (!safeOwner(event)) return failure("MCP_FORBIDDEN");
     if (!text(input, 128)) return failure("MCP_INVALID_REQUEST");
-    if (input === "playwright-mcp") return failure("MCP_BUILTIN_MANAGED");
     return mutate(event, `移除并断开 MCP：${JSON.stringify(input)}`, "移除后不会再按这份配置自动连接。", () => removeMcpServer(input));
   });
   deps.ipc.handle(IPC.MCP_SET_ENABLED, (event: IpcMainInvokeEvent, input: unknown) => {
     if (!safeOwner(event)) return failure("MCP_FORBIDDEN");
     if (!record(input) || Object.keys(input).length !== 2 || !text(input.id, 128) || typeof input.enabled !== "boolean") return failure("MCP_INVALID_REQUEST");
     const id = input.id, enabled = input.enabled;
-    if (id === "playwright-mcp") return failure("MCP_BUILTIN_MANAGED");
     let stored: McpServerConfig | undefined;
     try { stored = listMcpServerConfigs().find(config => config.id === id); } catch { return failure("MCP_OPERATION_FAILED"); }
     if (!stored) return failure("MCP_NOT_FOUND");
@@ -153,7 +150,6 @@ export function registerMcpManagementIpc(deps: {
     if (!safeOwner(event)) return failure("MCP_FORBIDDEN");
     if (!text(input, 128)) return failure("MCP_INVALID_REQUEST");
     const id = input;
-    if (id === "playwright-mcp") return failure("MCP_BUILTIN_MANAGED");
     let stored: McpServerConfig | undefined;
     try { stored = listMcpServerConfigs().find(config => config.id === id); } catch { return failure("MCP_OPERATION_FAILED"); }
     if (!stored) return failure("MCP_NOT_FOUND");

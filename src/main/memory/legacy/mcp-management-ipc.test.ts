@@ -142,12 +142,13 @@ describe("MCP Main management boundary", () => {
     await expect(f.invoke(IPC.MCP_LIST_SERVERS)).rejects.toThrow("MCP_LIST_FAILED");
   });
 
-  it("preserves safe list reads and protects the built-in MCP management route", async () => {
+  it("preserves safe list reads and confirms before removing a user Playwright namesake", async () => {
     const f = fixture();
     expect(await f.invoke(IPC.MCP_LIST_SERVERS)).toHaveLength(1);
     expect(mocks.confirm).not.toHaveBeenCalled();
-    expect(await f.invoke(IPC.MCP_REMOVE_SERVER, "playwright-mcp")).toMatchObject({ ok: false, code: "MCP_BUILTIN_MANAGED" });
-    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(await f.invoke(IPC.MCP_REMOVE_SERVER, "playwright-mcp")).toMatchObject({ ok: true });
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(mocks.remove).toHaveBeenCalledWith("playwright-mcp");
   });
 });
 
@@ -171,9 +172,9 @@ describe("MCP enable and disable boundary", () => {
       expect(mocks.confirm).not.toHaveBeenCalled(); expect(mocks.setEnabled).not.toHaveBeenCalled();
     });
 
-  it("leaves the built-in Playwright server to its own toggle", async () => {
+  it("reports an unregistered Playwright namesake just like another unknown server", async () => {
     const f = fixture();
-    expect(await f.invoke(IPC.MCP_SET_ENABLED, request(false, "playwright-mcp"))).toMatchObject({ ok: false, code: "MCP_BUILTIN_MANAGED" });
+    expect(await f.invoke(IPC.MCP_SET_ENABLED, request(false, "playwright-mcp"))).toMatchObject({ ok: false, code: "MCP_NOT_FOUND" });
     expect(mocks.setEnabled).not.toHaveBeenCalled();
   });
 

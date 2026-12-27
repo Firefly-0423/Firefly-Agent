@@ -171,3 +171,19 @@ it("preserves and restores a user-managed MCP even with the retired entry's ID a
   expect(st.connect.mock.calls.map(([entry]) => entry.id)).toEqual(["playwright-mcp"]);
   expect(manager.listMcpServerConfigs()).toEqual([custom]);
 });
+
+it("keeps a user Playwright namesake's stdio secret in the vault and does not inherit consent", async () => {
+  const { state, manager } = await fixture();
+  const custom = { ...local, id: "playwright-mcp", name: "Playwright 浏览器" };
+  fs.writeFileSync(state.files.mcp, JSON.stringify([custom]));
+  await manager.initMcpManager();
+  expect(st.connect).not.toHaveBeenCalled();
+  expect(manager.listMcpServerConfigs()).toEqual([{ id: custom.id, name: custom.name,
+    transport: custom.transport, command: custom.command, vaultRef: expect.any(String) }]);
+  expect(fs.readFileSync(state.files.mcp, "utf8")).not.toContain(fake);
+  expect(await manager.setMcpServerEnabled(custom.id, true)).toMatchObject({ ok: false, reason: "permission-denied" });
+  expect(await manager.setMcpServerEnabled(custom.id, true, true)).toMatchObject({ ok: true });
+  const access = st.connect.mock.lastCall?.[2];
+  expect(access.prepareStdio()).toEqual(local.env);
+  expect(() => access.prepareStdio()).toThrow("MCP_STDIO_CREDENTIAL_GRANT_REQUIRED");
+});
