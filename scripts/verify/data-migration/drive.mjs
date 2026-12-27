@@ -64,7 +64,10 @@ function runFixture(base, build) {
       assert.equal(report.pid, child.pid);
       return report;
     }
-    const source = path.join(root, "Firefly-1.2.0"), target = path.join(root, "Firefly");
+    const source = path.join(root,"Firefly-1.2.0"), target=path.join(root,"Firefly-1.3");
+    const resources=path.join(root,"native-resources","bin");fs.mkdirSync(resources,{recursive:true});
+    fs.copyFileSync(path.join(repo,"native","target","release","firefly-workspace-restart.exe"),path.join(resources,"firefly-workspace-restart.exe"));
+    const historical=path.join(root,"Firefly");fs.mkdirSync(historical);fs.writeFileSync(path.join(historical,"historical.txt"),"synthetic old 1.1");
     const seed = run("seed");
     const original = inventory(source);
     assert.equal(fs.existsSync(target), false);
@@ -73,26 +76,35 @@ function runFixture(base, build) {
     const migrated = inventory(target);
     assert.ok(migrated["schema_version.json"]);
     delete migrated["schema_version.json"];
-    assert.deepEqual(migrated, original);
+    assert.ok(migrated["Local State"]);
+    assert.ok(migrated["host-credential-vault.json"]);
+    assert.equal(migrated[path.join("memory","data","memory.sqlite")],original[path.join("memory","data","memory.sqlite")]);
+    const oldKey=JSON.parse(fs.readFileSync(path.join(source,"Local State"),"utf8")).os_crypt.encrypted_key;
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(target,"Local State"),"utf8")),{os_crypt:{encrypted_key:oldKey}});
+    assert.equal(Object.keys(migrated).some(name=>/^(?:Cache|GPUCache|Network|Partitions|logs|browser)(?:[\\/]|$)/.test(name)),false);
     run("target");
     const reopened = run("recheck");
     assert.equal(reopened.status, "current");
     assert.match(reopened.recovery, /^restored-[A-Za-z0-9]{6}$/);
-    assert.deepEqual(inventory(path.join(root, reopened.recovery)), original);
+    const restored=inventory(path.join(root,reopened.recovery));
+    for(const [leaf,digest] of Object.entries(restored))assert.equal(digest,original[leaf]);
+    assert.ok(restored["model-settings.json"]);
+    assert.equal(restored[path.join("memory","data","memory.sqlite")],original[path.join("memory","data","memory.sqlite")]);
     run("restart");
     run("restored");
     assert.deepEqual(inventory(source), original);
+    assert.equal(fs.readFileSync(path.join(historical,"historical.txt"),"utf8"),"synthetic old 1.1");
     assert.equal(fs.readdirSync(root).filter(name => name.endsWith(".ffbackup")).length, 1);
     return { drive: path.parse(base).root, electron: seed.electron, entryCount: Object.keys(original).length,
       isolatedBootstrap: true, targetOpened: true, restartVerified: true, originalPreserved: true,
-      restoredFromArchive: true, memoryRow: true, chatSession: true, vaultValue: true };
+      restoredFromArchive: true, memoryRow: true, chatSession: true, vaultValue: true, modelKey: true, historical11Preserved:true, preReadyNativeProtection:true,canonicalSqliteChat:true,oldWorkspaceAuthorizationNotRestored:true };
   } finally { removeFixture(root, base, "firefly-data-migration-"); }
 }
 
 const build = fs.mkdtempSync(path.join(output, "firefly-migration-build-"));
 try {
   const compiled = spawnSync(process.execPath, [
-    require.resolve("typescript/bin/tsc"), "-p", "tsconfig.main.json", "--outDir", build, "--sourceMap", "false",
+    require.resolve("typescript/bin/tsc"), "-p", process.env.FIREFLY_MIGRATION_TEST_TSCONFIG || "tsconfig.main.json", "--noEmit","false","--outDir", build, "--sourceMap", "false",
   ], { stdio: "inherit", windowsHide: true });
   assert.equal(compiled.status, 0, "Main compilation failed");
   for (const base of [fs.realpathSync.native(os.tmpdir()), output]) {

@@ -21,7 +21,7 @@ function pathsBeforeReady() {
   assert.match(path.basename(build), /^firefly-migration-build-[A-Za-z0-9]{6}$/);
   assert.equal(fs.realpathSync.native(build), build);
   const bootstrap = stage === "bootstrap" || stage === "recheck";
-  let leaf = bootstrap ? "isolated-bootstrap" : stage === "seed" ? "Firefly-1.2.0" : "Firefly";
+  let leaf = bootstrap ? "isolated-bootstrap" : stage === "seed" ? "Firefly-1.2.0" : "Firefly-1.3";
   if (stage === "restored") {
     leaf = readReport("recheck").recovery;
     assert.match(leaf, /^restored-[A-Za-z0-9]{6}$/);
@@ -32,36 +32,36 @@ function pathsBeforeReady() {
     appData: root, userData, sessionData: userData, logs: path.join(userData, "logs") };
   moduleAt("base/identity/runtime-profile").applyElectronPaths(app, profile);
   app.disableHardwareAcceleration();
+  if(!bootstrap)assert.equal(app.requestSingleInstanceLock(),true);
   assert.equal(app.isReady(), false);
   return { profile, bootstrap };
 }
 
-async function migrate(protection) {
-  checkpoint = "cold-check";
-  const { migrateFireflyDataDirectory } = moduleAt("base/identity/data-migration");
-  const { acquireMemoryOpenLease } = moduleAt("memory/core/windows-open-lock");
-  const oldData = path.join(root, "Firefly-1.2.0/memory/data");
-  // The synthetic seed process exited before this launch. A memory lease alone is not production writer exclusion.
-  const lease = stage === "bootstrap" ? await acquireMemoryOpenLease(oldData, path.join(root, "lease")) : null;
-  try {
-    checkpoint = "publish";
-    const result = await migrateFireflyDataDirectory({ appData: root, appVersion: "1.3.0", platform: process.platform,
-      protection, assertQuiescent() { assert.ok(lease); lease.assertHeld(); } });
-    assert.equal(result.target, path.join(root, "Firefly"));
-    assert.equal(app.getPath("userData"), path.join(root, "isolated-bootstrap"));
-    if (stage === "bootstrap") {
-      assert.equal(result.status, "migrated");
-      return { status: result.status };
-    }
-    assert.equal(result.status, "current");
-    checkpoint = "restore";
-    const backups = fs.readdirSync(root).filter(name => name.endsWith(".ffbackup"));
-    assert.equal(backups.length, 1);
-    const recovery = restoreSyntheticBackup(path.join(root, backups[0]), protection.unseal);
-    return { status: result.status, recovery: path.basename(recovery) };
-  } finally { await lease?.release(); }
+// The actual Main pre-ready Windows migration adapter (fixed helper, DPAPI and legacy lock).
+function migrateBeforeReady() {
+  assert.equal(app.isReady(),false);
+  checkpoint="cold-check";
+  const {prepareProductionMigration}=moduleAt("base/identity/production-migration-bootstrap");
+  const resourcesPath=path.join(root,"native-resources");
+  const result=prepareProductionMigration({appData:root,appVersion:"1.3.0",resourcesPath});
+  assert.equal(result.target,path.join(root,"Firefly-1.3"));
+  assert.equal(app.getPath("userData"),path.join(root,"isolated-bootstrap"));
+  if(stage==="bootstrap") {
+    assert.equal(result.status,"migrated");
+    return {status:result.status};
+  }
+  assert.equal(result.status,"current");
+  checkpoint="restore";
+  const {invokeWorkspaceRestartNative,packagedWorkspaceRestartHelper}=moduleAt("base/identity/workspace-restart-native");
+  const backups=fs.readdirSync(root).filter(name=>name.endsWith(".ffbackup"));
+  assert.equal(backups.length,1);
+  const recovery=restoreSyntheticBackup(path.join(root,backups[0]),bytes=>{
+    const result=invokeWorkspaceRestartNative(packagedWorkspaceRestartHelper(resourcesPath),["migration","unprotect"],bytes);
+    assert.equal(result.status,0);
+    return result.stdout;
+  });
+  return {status:result.status,recovery:path.basename(recovery)};
 }
-
 async function verifyProfile(profile, protection) {
   const seed = stage === "seed";
   checkpoint = "storage";
@@ -79,12 +79,39 @@ async function verifyProfile(profile, protection) {
   const secret = { token: "synthetic-only-" + marker };
   const ref = seed ? vault.put("synthetic-profile", secret) : original.ref;
   assert.deepEqual(vault.get("synthetic-profile", ref), secret);
+  const modelFile=path.join(storage.dataRoot,"model-settings.json");
+  if(seed)fs.writeFileSync(modelFile,JSON.stringify({modelProfiles:[{id:"synthetic",apiKey:vault.seal("fixture-api-"+marker)}]}));
+  assert.equal(vault.unseal(JSON.parse(fs.readFileSync(modelFile,"utf8")).modelProfiles[0].apiKey),"fixture-api-"+marker);
   checkpoint = "chat";
-  const chats = moduleAt("features/sessions/chats-store");
-  chats.initialize();
-  const messages = [{ id: "sample", role: "user", content: "synthetic chat " + marker, at: 17 }];
-  const id = seed ? chats.createSession({ mode: "chat", initialMessages: messages }).id : original.id;
-  assert.deepEqual(chats.getSession(id)?.messages, messages);
+  const chats=moduleAt("features/sessions/chats-store");
+  const {createWorkspaceBindingOwner,directoryKey}=moduleAt("features/sessions/workspace-binding-owner");
+  const owner=createWorkspaceBindingOwner();
+  chats.initialize(owner);
+  const {ConversationTranscriptStore}=moduleAt("conversation/transcript/conversation-transcript-store");
+  const transcript=new ConversationTranscriptStore(storage.dataRoot);
+  const ledger=transcript.startSqliteOwner({legacyDataRoot:storage.dataRoot,assertPrimary:()=>app.hasSingleInstanceLock()});
+  const messages=[{id:"sample",role:"user",content:"synthetic chat "+marker,at:17}];
+  const id=seed?chats.createSession({mode:"chat",initialMessages:messages},owner).id:original.id;
+  const project=path.join(root,"workspace-history");
+  let workId;
+  try{
+    assert.deepEqual(chats.getSession(id)?.messages,messages);
+    if(seed){
+      await transcript.append(id,{id:"canonical",kind:"user",turnId:"canonical",revision:1,payload:{text:"synthetic canonical "+marker}});
+      fs.mkdirSync(project);fs.writeFileSync(path.join(project,"sample.txt"),marker);
+      workId=chats.createSession({mode:"work",identityId:"synthetic-identity"},owner).id;
+      assert.ok(chats.setWorkspaceBinding(workId,{workspaceRoot:project,displayName:"synthetic",boundAt:17},{root:project,key:directoryKey(project)}));
+      assert.ok(chats.getWorkspaceBinding(workId)?.workspaceRoot===project);
+    }else{
+      workId=original.workId;
+      assert.ok(chats.getSession(workId));
+      assert.equal(chats.getSessionForWorkspaceAccess(workId)?.workspaceBinding,undefined);
+    }
+    const canonical=(await transcript.read(id)).entries;
+    assert.equal(canonical.length,1);
+    assert.equal(canonical[0].id,"canonical");
+    assert.equal(canonical[0].payload.text,"synthetic canonical "+marker);
+  }finally{ledger.close();owner.dispose();}
   checkpoint = "memory-key";
   const { loadOrCreateMemoryKey } = moduleAt("memory/core/protected-key");
   const handle = await loadOrCreateMemoryKey({ roots: storage.memory, protection: {
@@ -109,11 +136,12 @@ async function verifyProfile(profile, protection) {
       } finally { repository.close(); }
     } finally { key.fill(0); }
   } finally { await handle.destroy(); }
-  return { ref, id };
+  return { ref, id, workId };
 }
 
 async function main() {
   const { profile, bootstrap } = pathsBeforeReady();
+  const migration=bootstrap?migrateBeforeReady():null;
   await app.whenReady();
   checkpoint = "system-protection";
   const { hostCredentialProtection: vault } = moduleAt("platform/security/host-credential-vault");
@@ -122,7 +150,7 @@ async function main() {
     seal: bytes => vault.encryptString(Buffer.from(bytes).toString("base64")),
     unseal: blob => Buffer.from(vault.decryptString(blob), "base64"),
   };
-  const evidence = bootstrap ? await migrate(protection) : await verifyProfile(profile, protection);
+  const evidence = migration ?? await verifyProfile(profile, protection);
   fs.writeFileSync(path.join(root, stage + ".json"), JSON.stringify({
     marker, stage, pid: process.pid, electron: process.versions.electron, ...evidence,
   }), { flag: "wx" });
