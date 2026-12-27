@@ -107,6 +107,26 @@ export function createMainAttachmentProjectionAuthority() {
  });
 }
 export function readMainAttachmentGrant(grant: MainAttachmentGrant): Readonly<MainAttachmentSource> { return requireGrant(grant).source; }
+/** Owned by one run's projection, not by the session transcript or the process.
+ * All queued materialization uses this grant's existing close/drain fence. */
+export function createMainRunDocumentProjection(grant:MainAttachmentGrant) {
+ const record=requireGrant(grant);
+ let lifetime:AbortSignal|undefined;
+ const documents:Array<Promise<string>|undefined>=[];
+ return async(index:number,runSignal:AbortSignal,read:()=>Promise<string>):Promise<string>=>{
+  record.assertCurrent();
+  if(runSignal.aborted||lifetime&&lifetime!==runSignal||record.source.attachments[index]?.kind!=="document")return deny();
+  if(!lifetime){
+   lifetime=runSignal;
+   lifetime.addEventListener("abort",()=>{documents.length=0;},{once:true});
+  }
+  const value=await(documents[index]??=record.track(async()=>{
+   record.assertCurrent();if(runSignal.aborted)return deny();
+   const text=await read();record.assertCurrent();if(runSignal.aborted)return deny();return text;
+  }));
+  record.assertCurrent();if(runSignal.aborted)return deny();return value;
+ };
+}
 function projectedMessage(record: GrantRecord, blocks: OpenAIContentBlock[], captionOnly = false): ContextMessage {
  const copy = copyResponseJson(blocks, false, deny);
  if (!Array.isArray(copy) || copy.some(block => !block || typeof block !== "object" || !["text", "image_url"].includes(block.type)

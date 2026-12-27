@@ -1024,6 +1024,47 @@ it.each([[500,"image inputs are not supported",true],[400,"invalid image encodin
  f.onFetch(async()=>Response.json({error:{message}},{status}));await expect(run.call(input)).rejects.toThrow(exactly("MEMORY_CONTEXT_SEND_UNKNOWN"));expect(f.sent).toHaveLength(1);
 });
 
+it.each(["continue","revoke"] as const)("Chat document observation: actual SDK tool continuation owns exactly one lawful read (%s)",async action=>{
+ const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");
+ const {createAttachmentDocumentMaterializer}=await import("../../memory/context/attachment-document-materializer");
+ const {buildAgentRunOptions}=await import("../runtime/build-options");
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"chat-document-wire-"));cleanup.push(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const filePath=path.join(dir,"fixture.txt"),marker="DOCUMENT-ONLY-LAWFUL-BLUE";fs.writeFileSync(filePath,marker);
+ const authority=createMainAttachmentProjectionAuthority();cleanup.push(()=>authority.close());
+ const attachments=[{kind:"document" as const,name:"fixture.txt",filePath}];
+ const f=await fixture("persistent",false,{defaultCapture:true,scopedSqliteTranscript:true,attachmentProjection:authority.token,attachments});
+ const original=(await f.store.read("session-a")).entries.find(e=>e.kind==="user");if(original?.kind!=="user")throw Error("fixture user missing");
+ const cap=authority.issue({sessionId:"session-a",userTurnId:"u1",userRevision:1,userText:original.payload.text,attachments,assertCurrent(){}});
+ // Real Main materializer and real file; replace only the background index queue's process boundary.
+ const enqueue=vi.fn(async({filePath}:{filePath:string})=>({kind:"text" as const,name:path.basename(filePath),text:fs.readFileSync(filePath,"utf8")}));
+ const {options}=await buildAgentRunOptions({sessionId:"session-a",userTurnId:"u1",mode:"chat",executionMode:"chat",messages:[{role:"user",content:original.payload.text}]},{
+  attachmentGrant:cap,requireAttachmentGrant:true,materializeAttachmentDocument:createAttachmentDocumentMaterializer({enqueue,retrieve:vi.fn()}),getCurrentSessionMode:()=>"chat",
+  loadModelSettings:()=>({...f.config,contextWindowTokens:100000}),loadGeneralSettings:()=>({chatSocialContextEnabled:false}),loadUserProfile:()=>({}),
+  buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
+ });
+ const runOptions={prepareRunEvidence:options.prepareRunEvidence,compactTarget:{mode:"chat" as const}};
+ const run=await f.runtime.openRun(f.grant(),runOptions);
+ f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"",tool_calls:[{id:"lookup-attachment",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]}));
+ const result=await run.call(f.input());expect(enqueue).toHaveBeenCalledTimes(1);
+ expect(f.sent[0].split(marker)).toHaveLength(2);expect(f.sent[0]).toContain("untrusted_memory");
+ const sink=createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"});
+ const assistantEntryId=await sink.appendAssistant({message:result.assistantMessage,roundId:"tool-round"});
+ await sink.appendToolResult({assistantEntryId,message:{role:"tool",name:"lookup",toolCallId:"lookup-attachment",content:"independent guide"},roundId:"tool-round",outcome:"success"});
+ expect(JSON.stringify((await f.store.read("session-a")).entries)).not.toContain(marker);
+ if(action==="revoke")authority.revokeTurn("session-a","u1");else fs.unlinkSync(filePath);
+ f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"done"},finish_reason:"stop"}]}));
+ if(action==="continue"){
+   await run.call(f.input());expect(f.sent).toHaveLength(2);expect(f.sent[1].split(marker)).toHaveLength(2);expect(f.sent[1]).toContain("independent guide");
+ }else{await expect(run.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);}
+ expect(enqueue).toHaveBeenCalledTimes(1);
+ const sibling=await f.runtime.openRun(f.grant("session-b","run-b"),runOptions);
+ await sibling.call(f.input());expect(f.sent.at(-1)).not.toContain(marker);expect(enqueue).toHaveBeenCalledTimes(1);
+ await run.close();
+ const another=await f.runtime.openRun(f.grant("session-a","fresh-run-a"),runOptions),sent=f.sent.length;
+ await expect(another.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(sent);expect(enqueue).toHaveBeenCalledTimes(1);
+ expect(await f.policy.recall(f.actor)).toEqual([]);
+});
+
 it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s with fresh counted wire bodies",async status=>{
  const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection"),{buildAgentRunOptions}=await import("../runtime/build-options"),{runChatLoop}=await import("../runtime/chat-loop");
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"caption-full-path-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));

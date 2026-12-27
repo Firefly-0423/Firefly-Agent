@@ -271,7 +271,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     async function readExtra(validate:()=>void){
       const frame=active;if(!frame||!runOptions.prepareRunEvidence)return;
             const hostActor=options.actorAuthority.requireActor(run.actorToken),projectKey=hostActor.project?.()??null;
-            const target=Object.freeze({evidenceEpoch:runOptions.evidenceEpoch,accountKey:run.accountKey??hostActor.scopeKey,actorKey:hostActor.actorKey,sessionId:run.identity.sessionId,projectKey,runId:run.identity.runId,modelProfileId:run.identity.modelProfileId,grantEpoch:run.grantGeneration,assertCurrent(){validate();if((options.actorAuthority.requireActor(run.actorToken).project?.()??null)!==projectKey)contextFail("MEMORY_RUN_READ_DENIED");}});
+            const target=Object.freeze({runSignal:signal,evidenceEpoch:runOptions.evidenceEpoch,accountKey:run.accountKey??hostActor.scopeKey,actorKey:hostActor.actorKey,sessionId:run.identity.sessionId,projectKey,runId:run.identity.runId,modelProfileId:run.identity.modelProfileId,grantEpoch:run.grantGeneration,assertCurrent(){validate();if((options.actorAuthority.requireActor(run.actorToken).project?.()??null)!==projectKey)contextFail("MEMORY_RUN_READ_DENIED");}});
             frame.extra=await runOptions.prepareRunEvidence(target,frame.signal);target.assertCurrent();
             for(const prepared of frame.extra){const original=evidenceAuthority.get(prepared);if(original&&original!==grant)contextFail("MEMORY_RUN_READ_DENIED");evidenceAuthority.set(prepared,grant);}
             const before=frame.extra.filter(p=>p.atSend()!==null);
