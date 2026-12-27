@@ -3,18 +3,22 @@ import {createEvidenceProjector,type PreparedEvidenceV1} from "../../../shared/e
 import type {ConversationMode,PendingChatAttachment} from "../../../shared/chat-types";
 import type {PrepareRunEvidence} from "../memory-runtime/run-evidence-source";
 import {readMainAttachmentGrant,type MainAttachmentGrant} from "../../memory/context/main-attachment-projection";
+import {captureProtectedRootObservation} from "../tools/protected-file-targets";
 import {retrievalFileVersion} from "./retrieval-file-version";
 import {createHash} from "node:crypto";
 export function attachmentRunEvidence(grant:MainAttachmentGrant,mode:ConversationMode,liveMode:()=>ConversationMode|undefined,materialize?: (d:PendingChatAttachment,q:string)=>Promise<string>):PrepareRunEvidence{
  const initial=readMainAttachmentGrant(grant);
  const version=(d:PendingChatAttachment)=>{const f=retrievalFileVersion(d.filePath),scope=d.readScope?retrievalFileVersion(d.readScope.path):f;return f&&scope?f+"|"+scope:null;};
+ // Work/Code disclose only the user's selected locator here. The tool that actually
+ // opens the file enforces identity, original content and the selected line limit.
+ const locatorPolicy=mode==="chat"?undefined:captureProtectedRootObservation();
  const pins=initial.attachments.map(d=>d.kind==="document"?version(d):null);
  return async(target,signal)=>{
   target.assertCurrent();if(target.sessionId!==initial.sessionId||liveMode()!==mode)return [];
   const output:PreparedEvidenceV1[]=[];
   for(const [i,d] of initial.attachments.entries()){
    if(d.kind!=="document")continue;
-   const v=pins[i],owner=()=>{target.assertCurrent();return !signal.aborted&&liveMode()===mode&&readMainAttachmentGrant(grant)===initial&&!!v&&version(d)===v;};
+   const v=pins[i],owner=()=>{target.assertCurrent();return !signal.aborted&&liveMode()===mode&&readMainAttachmentGrant(grant)===initial&&!!v&&(locatorPolicy?locatorPolicy()==="allowed":version(d)===v);};
    if(!owner())throw Error("MEMORY_ATTACHMENT_DENIED");
    const scope={kind:"session" as const,accountKey:target.accountKey,actorKey:target.actorKey,sessionKey:target.sessionId,projectKey:null};
    const ref={v:1 as const,source:"attachment" as const,sourceId:createHash("sha256").update(initial.userTurnId+":"+i).digest("hex"),revision:createHash("sha256").update(v!).digest("hex"),sourceGeneration:initial.userRevision,grantEpoch:target.grantEpoch,scope};

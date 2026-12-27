@@ -741,10 +741,8 @@ export async function authorizedSearch(
           policy:fence(applicable,[{file:first.file,scope:first.scope}])};
       }
       // A lower bound from the same actual reads, not a permission decision or another I/O.
-      // Only the positive, complete ordinary-root result is relaxed. The
-      // exact row/count/diagnostic proof is still required at read time.
-      // Zero, partial, mixed, rejected, or lookahead bodies stay strict until
-      // independently proved; no discarding rows to qualify a result.
+      // Complete results retain their read-time body. An incomplete or mixed result
+      // can disclose only a proved returned row, never a reconstructed aggregate.
       const completeObservation=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum;
       const scopedExcerpt=mixed||needsCoverage||hits.length>maximum;
       owner.recordReadObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),

@@ -72,8 +72,8 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
   const b=d.readScope&&!(path.isAbsolute(d.filePath)&&d.filePath===d.readScope.path)?retrievalFileVersion(d.readScope.path,protectedPath):a;
   return a&&b?a+"|"+b:undefined;
  };
- // A run's exact selection is a narrower source than its workspace. These
- // names may only constrain the two search tools; they can never grant a read.
+ // An explicit file selection narrows the broader workspace for every tool.
+ // These names may only constrain a candidate; they can never grant a read.
  const searchPathKey=(file:string)=>{const p=path.resolve(file);return process.platform==="win32"?p.toLowerCase():p;};
  const selectedSearchPaths=new Set<string>(),retiredSearchPaths=new Set<string>();
  const originals=new Map<string,string>();try{for(const d of ownedDocuments()){

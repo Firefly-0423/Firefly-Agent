@@ -266,10 +266,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const denied = (): ToolCallResult => ({ toolId: definition.id, args: parsed, status: "failed",
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
   const localOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
-  // W1 only: a real ordinary desktop safe/read builtin with an allow verdict,
-  // not a special per-call approval or a borrowed workspace permit. Its
-  // current risk policy is the frozen policyForTool allow intersection. Do
-  // not repeat fileTargets/approval consumption to disclose a prior read.
+  // Only a real admitted Main builtin may return a prior read. Do not borrow a
+  // scheduled permit, re-execute the tool, or consume a second approval at send.
   const registered=toolRegistry.getById(definition.id),execute=definition.execute,callContext=ctx.toolContext;
   const fileRead=definition.id==="read_file",risk=fileRead?"fs-read":"safe";
   // A one-call approval permits that already-read result, not a second execution. A permission-level change invalidates it.

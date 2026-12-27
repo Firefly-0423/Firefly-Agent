@@ -178,8 +178,14 @@ async function setup(){
   const attachmentGrant=attachments.length?attachmentOwner.issue({sessionId:id,userTurnId:"user-w1",userRevision:1,userText:"Find pigment.",
     attachments,signal:selectedAuthority.signal,assertCurrent(){if(store.getSessionKind(id)?.mode!==activeMode)throw Error("scope closed");}}):undefined;
   await transcript.append(id,{id:"user-w1",at:1000,kind:"user",turnId:"user-w1",revision:1,payload:{text:"Find pigment.",...(attachments.length?{attachments}: {})}});
+  let desktopDocuments:import("../../agent/memory-runtime/run-evidence-source").PrepareRunEvidence|undefined;
+  const verifyDesktopDocs=scenario==="selected-snapshot-edit"||scenario==="selected-snapshot-delete";
   const memoryRun=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:profile.id,sessionMode:"persistent"},
-    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode}});
+    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode},
+      ...(verifyDesktopDocs?{prepareRunEvidence:((target,signal)=>{
+        if(!desktopDocuments)throw Error("missing actual Main document-evidence preparation");
+        return desktopDocuments(target,signal);
+      }) as import("../../agent/memory-runtime/run-evidence-source").PrepareRunEvidence}:{})});
   cleanup.push(()=>memoryRun.close());
   const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:settings.loadGeneralSettings,
@@ -191,6 +197,7 @@ async function setup(){
     const original=store.captureWorkspaceBindingForRun(target,activeMode);if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
     const {options}=await runtime.buildOptions({sessionId:target,mode:activeMode,executionMode:activeMode,userTurnId,messages:[{role:"user",content:"Find pigment."}]},
       {workspaceAuthority:original,...(target===id&&attachmentGrant?{attachmentGrant}:{})});
+    if(target===id&&verifyDesktopDocs){expect(options.prepareRunEvidence).toBeTypeOf("function");desktopDocuments=options.prepareRunEvidence;}
     expect(options.localRetrieval).toBeDefined();return options.localRetrieval!;
   };
   const lease=await build();
