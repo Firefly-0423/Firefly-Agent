@@ -1233,8 +1233,8 @@ async function attachmentUser(f:Awaited<ReturnType<typeof fixture>>,text='I pref
  return {message,attachment};
 }
 // Observe the original host session getter, not the grant result. Keep a
-// different count for the independent complete attachment fingerprint check.
-function traceAttachmentSessionReads(f:Awaited<ReturnType<typeof fixture>>,duringRetainedRead?:()=>void){
+// different count for any direct read by the attachment fingerprint check.
+function traceAttachmentSessionReads(f:Awaited<ReturnType<typeof fixture>>,duringRetainedRead?:(actual:any)=>any){
  const get=f.sessions.get.bind(f.sessions);const reads={retained:0,fingerprint:0,total:0};
  const spy=vi.spyOn(f.sessions,"get").mockImplementation(id=>{
    const actual=get(id);
@@ -1243,7 +1243,7 @@ function traceAttachmentSessionReads(f:Awaited<ReturnType<typeof fixture>>,durin
    const getter=frames.findIndex(line=>/getSession.*main-default-memory\.test\.ts:/u.test(line));
    const caller=getter>=0?frames[getter+1]??"":"";
    if(id==="session-a"&&/\bat check \([^\n]*main-desktop-session-authority\.ts:/u.test(caller)){
-    if(++reads.retained===1)duringRetainedRead?.();
+    if(++reads.retained===1)return duringRetainedRead?.(actual)??actual;
    }
    if(id==="session-a"&&/assertCurrent.*main-default-memory\.ts:/u.test(caller))reads.fingerprint++;
    return actual;
@@ -1256,9 +1256,24 @@ it("checks the same retained attachment grant only once, independently proving t
  const trace=traceAttachmentSessionReads(f);
  try{
   expect(readMainAttachmentGrant(grant!).userText).toBe("I prefer English");
-  expect(trace.reads).toEqual({retained:1,fingerprint:1,total:4});
+  expect(trace.reads).toEqual({retained:1,fingerprint:0,total:3});
+  expect(readMainAttachmentGrant(grant!).userText).toBe("I prefer English");
+  expect(trace.reads).toEqual({retained:2,fingerprint:0,total:6});
  }finally{trace.restore();}
  expect(f.sent).toHaveLength(0);
+});
+it("uses the same freshly verified session for the attachment fingerprint rather than rereading a different version",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+ let materialized=0;
+ // The host getter returns one changed snapshot during the retained run check.
+ // A redundant second read would return the unchanged stored message and hide this mismatch.
+ const trace=traceAttachmentSessionReads(f,actual=>({...actual,messages:actual.messages.map((message:any)=>message.id==="attachment-user"?{...message,attachments:[{...message.attachments[0],filePath:"/synthetic/changed.png"}]}:message)}));
+ try{
+  await expect(prepareMainAttachmentProjection(grant!,async()=>{materialized++;return [{type:"text",text:"forbidden"}];})).rejects.toThrow(exactly("MEMORY_ATTACHMENT_DENIED"));
+  expect(trace.reads).toEqual({retained:1,fingerprint:0,total:3});
+ }finally{trace.restore();}
+ expect(materialized).toBe(0);expect(f.sent).toHaveLength(0);
 });
 it("denies a reentrant cancellation inside the retained attachment session check before any materializer starts",async()=>{
  const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
