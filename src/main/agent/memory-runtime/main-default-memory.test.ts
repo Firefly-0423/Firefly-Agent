@@ -67,6 +67,8 @@ const separateOwner=separateOwnerFixture();
 const isolation = separateOwner?path.join(separateOwner.root,"application"):fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
 if(separateOwner?.phase==="seed")fs.mkdirSync(isolation);
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
+// Match applyElectronPaths: the isolated profile directories already exist when Main starts.
+for(const root of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(root,{recursive:true});
 const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 let trustedHistoryOwner: WorkspaceBindingOwner | undefined;
