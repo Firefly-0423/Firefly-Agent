@@ -53,8 +53,8 @@ it("keeps the confirmed model and current workspace when an older real model-pic
   };
   const model = () => host.querySelector(".ff-model-effort__model")?.textContent;
   const choose = async (name: string) => {
-    await click(".ff-model-effort");
-    await click(".ff-effort__model");
+    // The unified model-and-effort panel stays open after a selection.
+    if (!document.querySelector(".ff-model-effort.is-open")) await click(".ff-model-effort");
     await click(".ff-model-list__item", name);
   };
   try {
