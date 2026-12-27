@@ -93,15 +93,13 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
       return false;
    }
    const selected=(id==="read_file"||id==="search_text"||id==="imported_docs")?selectedFile(filename):undefined;
-   if(id==="search_text"||id==="search_code"){
-    const key=searchPathKey(filename);
-    if(selectedSearchPaths.has(key)){
-     // The compatibility alias has no exact-attachment grant of its own.
-     // Its normal rejection must never retire another tool's live selection.
-     if(id==="search_code")return false;
-     if(!selected)retiredSearchPaths.add(key);
-     if(retiredSearchPaths.has(key))return false;
-    }
+   const key=searchPathKey(filename);
+   if(selectedSearchPaths.has(key)){
+    // A broader root, a different tool, or an obsolete selection cannot supersede
+    // the user's explicit narrower grant. A different tool cannot retire the selection.
+    if(id!=="read_file"&&id!=="imported_docs"&&id!=="search_text")return false;
+    if(!selected)retiredSearchPaths.add(key);
+    if(retiredSearchPaths.has(key))return false;
    }
    if(selected)return "selected";
    if(ownedDocuments().some(d=>path.resolve(d.filePath)===actual||d.readScope&&path.resolve(d.readScope.path)===actual))return false;
@@ -112,7 +110,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
  function captureWorkspaceReadAuthority(id:string):WorkspaceReadAuthority|undefined {
   const original=input.workspaceAuthority;
-  if(!input.observeLocalReads||(id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
+  if(!input.observeLocalReads||(id!=="read_file"&&id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
     (!original?.binding.bindingId&&!input.attachmentGrant))return undefined;
   const policyCurrent=captureProtectedRootObservation();
   let retired=false;

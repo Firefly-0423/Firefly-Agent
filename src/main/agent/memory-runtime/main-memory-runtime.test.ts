@@ -791,7 +791,7 @@ it("does not send a counted SQLite Work search receipt if its workspace is revok
   expect(f.sent[0]).not.toContain(body);
 });
 
-it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as const)(
+it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write", "observed-read-then-edit"] as const)(
   "records the first provider boundary after a real Work read_file (%s)", async scenario => {
     const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-read-file-diagnostics-"));
@@ -816,11 +816,11 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
     registerLifeTools();
     const tools = [toolRegistry.getById("read_file")!, toolRegistry.getById("str_replace")!];
     const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),
-      available: id => id === "read_file" });
+      observeLocalReads:scenario==="observed-read-then-edit",available: id => id === "read_file" });
     const read = (id: string) => ({ id, name: "read_file", args: { path: absolutePath, startLine: 1, maxLines: 10, response_format: "detailed" } });
     const replace = { id: "edit", name: "str_replace", args: { file_path: absolutePath, old_string: before, new_string: after } };
     const rounds = scenario === "stable-read" ? [[read("old")], []]
-      : scenario === "same-tool-batch-write" ? [[read("old"), replace], [read("new")], []]
+      : scenario === "same-tool-batch-write" || scenario === "observed-read-then-edit" ? [[read("old"), replace], [read("new")], []]
         : [[read("old")], [replace], [read("new")], []];
     const atFetch: string[] = [];
     f.onFetch(async request => {
@@ -871,10 +871,16 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
       expect(edited.payload.outcome, String(edited.payload.message.content)).toBe("success");
       expect(updated.payload).toMatchObject({ outcome: "success", fileRead: { canonicalPath: fs.realpathSync.native(absolutePath) } });
       expect(updated.payload.fileRead?.sha256).not.toBe(original.payload.fileRead?.sha256);
-      if (scenario === "same-tool-batch-write") {
+      if (scenario === "same-tool-batch-write" || scenario === "observed-read-then-edit") {
         expect(edited.payload.assistantEntryId).toBe(original.payload.assistantEntryId);
         expect(atFetch).toEqual([initialText, revisedText, revisedText]);
-        expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+        if(scenario==="observed-read-then-edit"){
+          const sent=wire(1,"old")??"";
+          expect(sent).not.toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+          const content=JSON.parse(JSON.parse(sent.slice(sent.indexOf("\n")+1)).output).content;
+          expect(content).toContain(before);expect(content).not.toContain(after);
+        }
+        else expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
       } else {
         expect(edited.payload.assistantEntryId).not.toBe(original.payload.assistantEntryId);
         expect(atFetch).toEqual([initialText, initialText, revisedText, revisedText]);

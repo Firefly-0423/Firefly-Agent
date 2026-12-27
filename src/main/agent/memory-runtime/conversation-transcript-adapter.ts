@@ -1,6 +1,6 @@
 import { isContinuationOrigin } from "../../model/providers/native-continuation";
 import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
-import { type StoredRetrievalCheck, projectStoredSearch, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import { type StoredRetrievalCheck, projectStoredSearch, hasStoredFileObservation, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
@@ -331,9 +331,9 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   const priorName=priorCall?.kind==="assistant"?priorCall.payload.toolCalls?.find(call=>call.id===message.toolCallId)?.name:undefined;
   let observedText:string|undefined;
   if(message.role==="tool"&&entry.kind==="tool_result"&&scopedRetrieval&&isLocalRetrievalId(priorName??message.name??"")){
-   const adjacentSearch=!!searchFrame && priorName===message.name && searchTool(priorName) && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
-   let proof=retrievalProof?.(entry,adjacentSearch);
-   if(searchFrame && searchTool(priorName??message.name)){
+   const adjacentSearch=!!searchFrame && priorName===message.name && (searchTool(priorName)||priorName==="read_file") && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
+   let proof=retrievalProof?.(entry,adjacentSearch||!!searchFrame&&priorName==="read_file");
+   if(searchFrame && (searchTool(priorName??message.name)||hasStoredFileObservation(proof))){
     observedText=proof&&adjacentSearch && typeof message.content==="string" ? projectStoredSearch(proof,searchFrame,entry.payload.toolCallId,message.content):undefined;
     if(observedText===undefined)proof=undefined;
    }

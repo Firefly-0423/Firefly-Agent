@@ -66,7 +66,7 @@ export interface LocalRetrievalAccess {
   recordHistoricalFileRead?(file:string,output:string):void;
   captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
   /** Only the governed host reader supplies this; never taken from a tool result string. */
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
+  recordReadObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
   current(id:string):boolean;
   workspaceRoot(id:string):string|undefined;
   assertCandidate(id:string,file:string):boolean;

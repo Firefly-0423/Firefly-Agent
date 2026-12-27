@@ -91,6 +91,18 @@ describe("observable filesystem read contracts", () => {
     expect((await read("unbound/observations.txt")).error).toContain("绝对路径");
     expect((await read(fixture.root)).error).toContain("不是文件");
   });
+  it("uses the Main document selection when reading an attachment in its broader workspace", async () => {
+    const file=prepare("north\ncentre\nsouth");
+    const readScope={...inspectWorkReadFile(file),endLine:2,partialAccepted:true};
+    const {fixtureWorkspace,fixtureAttachments}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
+    const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
+    const localRetrieval=createRunLocalRetrieval({session:"selected-read",mode:"work",currentMode:()=>"work",available:id=>id==="read_file",
+      workspaceAuthority:fixtureWorkspace("selected-read","work",fixture.root),
+      attachmentGrant:fixtureAttachments("selected-read",()=>[{kind:"document",name:readScope.name,filePath:file,readScope}])});
+    const row=await read(file,{},{mode:"work",userQuery:"Read chosen lines",localRetrieval});
+    expect(row).toMatchObject({startLine:1,endLine:2,content:"    1 | north\n    2 | centre",scopeLimited:true});
+    expect((await read(file,{startLine:3},{mode:"work",userQuery:"Read chosen lines",localRetrieval})).errorCode).toBe("OUTSIDE_CONFIRMED_RANGE");
+  });
   it.each(["work", "code"] as const)("enforces the %s user-confirmed content version and line range", async (mode) => {
     const path = prepare("north\ncentre\nsouth\nlast");
     const confirmed = { ...inspectWorkReadFile(path), endLine: 2, partialAccepted: true };

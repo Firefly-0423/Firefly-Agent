@@ -9,10 +9,10 @@ type Excerpt="unavailable"|{row:SearchHitExcerpt["row"];current:Current};
 /** The ordinary variant carries the exact invocation-owned workspace proof.
  * Its policy is bounded by finite host roots, not by returned file/rule count. */
 type OrdinaryWorkspace={current:Current;policyCurrent:(budget?:SearchDisclosureBudget)=>SearchPolicyState};
-type Source={at:string;excerpt?:Excerpt;ordinary?:OrdinaryWorkspace;policy:(budget?:SearchDisclosureBudget)=>SearchPolicyState;logical?:object;spent:boolean;retired:boolean};
+type Source={at:string;fileRead:boolean;excerpt?:Excerpt;ordinary?:OrdinaryWorkspace;policy:(budget?:SearchDisclosureBudget)=>SearchPolicyState;logical?:object;spent:boolean;retired:boolean};
 const sources=new WeakMap<Current,Source>();
-export function recordSearchSource(owner:Current,at:number,policy:Source["policy"],excerpt?:Excerpt,ordinary?:OrdinaryWorkspace):void {
-  if(!sources.has(owner))sources.set(owner,{at:new Date(at).toISOString(),excerpt,ordinary,policy,spent:false,retired:false});
+export function recordSearchSource(owner:Current,at:number,policy:Source["policy"],excerpt?:Excerpt,ordinary?:OrdinaryWorkspace,fileRead=false):void {
+  if(!sources.has(owner))sources.set(owner,{at:new Date(at).toISOString(),fileRead,excerpt,ordinary,policy,spent:false,retired:false});
 }
 export const searchSource=(owner:Current)=>sources.get(owner);
 export interface SearchSendFrame {
@@ -52,7 +52,8 @@ export function createSearchSendFrame(logical?:object):SearchSendFrame{
       const old=rows.get(call);
       if(old)return old.source===source?old.text:undefined;
       if(source.spent||!policy(source))return undefined;
-      const text="Observed during this search; not a live filesystem assertion. "+source.at+(source.excerpt?" | 本次核实命中节选，不说明其他位置":"")+"\n"+body;
+      // A file result is already a numbered, versioned receipt; keep its canonical text for typed F2 provenance.
+      const text=source.fileRead?body:"Observed during this search; not a live filesystem assertion. "+source.at+(source.excerpt?" | 本次核实命中节选，不说明其他位置":"")+"\n"+body;
       rows.set(call,{text,source,current});return text;
     },
     release(messages){

@@ -271,15 +271,20 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   // current risk policy is the frozen policyForTool allow intersection. Do
   // not repeat fileTargets/approval consumption to disclose a prior read.
   const registered=toolRegistry.getById(definition.id),execute=definition.execute,callContext=ctx.toolContext;
-  const ordinaryPermission=localOwner&&(definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
-    definition.risk==="safe"&&!definition.risks?.length&&definition.effectKind==="read"&&
+  const fileRead=definition.id==="read_file",risk=fileRead?"fs-read":"safe";
+  // A one-call approval permits that already-read result, not a second execution. A permission-level change invalidates it.
+  const readLevel=fileRead&&localOwner?getCurrentLevel():undefined;
+  const admittedVerdict=(v:string)=>v==="allow"||fileRead&&v==="ask"&&approvalRequired;
+  const ordinaryPermission=localOwner&&(fileRead||definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
+    definition.risk===risk&&!definition.risks?.length&&definition.effectKind==="read"&&
     (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
     !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&
-    !!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow
-    ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk==="safe"&&
+    !!ctx.checkPermission&&admittedVerdict(governance.verdict)&&!governedAutoAllow
+    ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk===risk&&
       !registered.risks?.length&&registered.effectKind==="read"&&
-      policyForTool(getCurrentLevel(),toolPolicyTarget(registered))==="allow"&&
-      policyForTool(callContext.fileAccessLevel??getCurrentLevel(),toolPolicyTarget(registered))==="allow"
+      (!fileRead||getCurrentLevel()===readLevel)&&
+      admittedVerdict(policyForTool(getCurrentLevel(),toolPolicyTarget(registered)))&&
+      admittedVerdict(policyForTool(callContext.fileAccessLevel??getCurrentLevel(),toolPolicyTarget(registered)))
     :undefined;
   const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal,ordinaryPermission):undefined;
   const logicalInvocationId=`${ctx.toolContext?.runId ?? "unknown"}:${call.id}`;

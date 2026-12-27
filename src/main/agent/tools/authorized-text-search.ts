@@ -12,7 +12,7 @@ import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./t
 
 interface LocalPort {
   captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
+  recordReadObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -707,7 +707,7 @@ export async function authorizedSearch(
     check();
     if (contributing.some((d) => !allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope))
       throw Error("SEARCH_NOT_AUTHORIZED");
-    if (owner.recordSearchObservation) {
+    if (owner.recordReadObservation) {
       // Positive historical counts depend on every matching contributor, including the non-returned lookahead;
       // no claim is made about current membership of unrelated directories. Without a small proof for a
       // zero/partial result or diagnostic path list, do not silently project that aggregate.
@@ -747,7 +747,7 @@ export async function authorizedSearch(
       // independently proved; no discarding rows to qualify a result.
       const completeObservation=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum;
       const scopedExcerpt=mixed||needsCoverage||hits.length>maximum;
-      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),
+      owner.recordReadObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),
         completeObservation||scopedExcerpt&&excerpt?ordinary:undefined,scopedExcerpt?"mixed-excerpt":undefined);
     }
     if (reusable && !savedHits) {
