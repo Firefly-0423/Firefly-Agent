@@ -53,6 +53,8 @@ export interface CreateShutdownCoordinatorOptions {
   setTimeout?: typeof globalThis.setTimeout;
   timeoutMs?: number;
   beforeShutdown?: () => Promise<boolean>;
+  /** Capture an optional normal-quit receipt before persistence closes; publish only on clean completion. */
+  prepareCleanShutdown?: (reason:string)=>(()=>void)|undefined;
   readiness: StartupReadiness;
 }
 
@@ -73,11 +75,14 @@ export function createShutdownCoordinator(options: CreateShutdownCoordinatorOpti
   let running: Promise<boolean> | null = null;
   let asking: Promise<boolean> | null = null;
   let initiator: ShutdownRequest | null = null;
+  let failed=false;
+  let commitReceipt:(()=>void)|undefined;
 
   const runOne = async (entry: Registration, signal: AbortSignal, unfinished: Set<string>): Promise<void> => {
     try {
       await entry.dispose(signal);
     } catch (error) {
+      failed=true;
       log(`shutdown: dispose failed for ${entry.id} (${entry.phase})`, error);
     } finally {
       unfinished.delete(entry.id);
@@ -94,11 +99,12 @@ export function createShutdownCoordinator(options: CreateShutdownCoordinatorOpti
     }
   };
 
-  const finish = (): void => {
+  const finish = (clean:boolean): void => {
     if (flags.finalizing) return;
     try {
       if (readiness.getPhase() === "stopping") readiness.transition("stopped");
     } catch (error) {
+      failed=true;
       log("shutdown: readiness transition to stopped failed", error);
     }
     flags.finalizing = true;
@@ -116,6 +122,7 @@ export function createShutdownCoordinator(options: CreateShutdownCoordinatorOpti
     try {
       if (readiness.getPhase() !== "stopped") readiness.transition("stopping");
     } catch (error) {
+      failed=true;
       log("shutdown: readiness transition to stopping failed", error);
     }
 
@@ -132,7 +139,7 @@ export function createShutdownCoordinator(options: CreateShutdownCoordinatorOpti
 
     running = Promise.race([runAllPhases(abort.signal, unfinished), timedOut]).then(() => {
       if (timer !== undefined) unschedule(timer);
-      finish();
+      finish(!abort.signal.aborted);
       return true;
     });
     return running;
