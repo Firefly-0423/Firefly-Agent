@@ -3,19 +3,11 @@ import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.
 import { getHostCredentialVault } from "../../platform/security/host-credential-vault";
 import type { HostFetch } from "../../platform/security/public-egress-fetch";
 import type { McpServerConfig } from "./mcp-adapter";
-import { resolvePlaywrightMcpCliPath } from "./mcp-builtin-paths";
 
 export function hasMcpCredentialArgument(args: readonly string[]): boolean {
   return args.some(value => /^(?:--?|\/)(?:api[-_]?key|access[-_]?token|token|secret|authorization|password|cookie)(?:$|[=:])/i.test(value));
 }
 export const MCP_STDIO_GRANT_REQUIRED = "MCP_STDIO_CREDENTIAL_GRANT_REQUIRED";
-const BUILTIN_PLAYWRIGHT_ID = "playwright-mcp";
-const ownEnv = (config: McpServerConfig): boolean => config.id === BUILTIN_PLAYWRIGHT_ID
-  && config.transport === "stdio" && config.command === process.execPath
-  && config.env?.ELECTRON_RUN_AS_NODE === "1" && Object.keys(config.env).length === 1
-  && config.args?.length === 5 && config.args[0] === resolvePlaywrightMcpCliPath()
-  && config.args[1] === "--isolated" && config.args[2] === "--headless" && config.args[3] === "--browser" && config.args[4] === "msedge";
-
 /** Exact legacy built-in shape; a user-owned config with the same display ID is not removed. */
 export function isLegacyMiniMaxBuiltin(config: McpServerConfig): boolean {
   return config.id === "minimax-web-search" && config.name === "MiniMax搜索"
@@ -59,7 +51,7 @@ function hasUnsupportedCredentialFields(config: McpServerConfig): boolean {
 
 export function mcpHasUnprotectedValues(config: McpServerConfig): boolean {
   if (hasUnsupportedCredentialFields(config)) return true;
-  try { return Boolean((config.env && Object.keys(config.env).length && !ownEnv(config)) || (config.url && remoteEndpoint(config)?.search)); }
+  try { return Boolean((config.env && Object.keys(config.env).length) || (config.url && remoteEndpoint(config)?.search)); }
   catch { return true; }
 }
 
@@ -68,8 +60,7 @@ export function protectedMcpConfig(config: McpServerConfig, token?: string, migr
     if (token || mcpHasUnprotectedValues(config)) throw Error("MCP_CREDENTIAL_REFERENCE_CONFLICT");
     return { config };
   }
-  // Only this fixed Firefly-owned Electron/Playwright launcher keeps its non-secret runtime switch.
-  const env = config.env && Object.keys(config.env).length && !ownEnv(config) ? { ...config.env } : undefined;
+  const env = config.env && Object.keys(config.env).length ? { ...config.env } : undefined;
   let endpoint: URL | undefined;
   try {
     if (hasUnsupportedCredentialFields(config)) throw Error("MCP_CREDENTIAL_SETTINGS_REQUIRED");

@@ -1,5 +1,6 @@
 // MCP lifecycle and persistent configuration; paths belong to StorageContext.
 import { shell } from "electron";
+import { isLegacyPlaywrightBuiltin } from "./mcp-builtin-paths";
 import { isIP } from "node:net";
 import { AtomicJsonStore } from "../../base/storage/atomic-json-store";
 import { getStorageContext } from "../../base/storage/storage-context";
@@ -81,7 +82,7 @@ function releaseCredential(config: McpServerConfig): void {
 }
 function migrateMcpConfigs(configs: McpServerConfig[]): McpServerConfig[] {
   const created: McpServerConfig[] = [];
-  const remaining = configs.filter(config => !isLegacyMiniMaxBuiltin(config));
+  const remaining = configs.filter(config => !isLegacyMiniMaxBuiltin(config) && !isLegacyPlaywrightBuiltin(config));
   try {
     const protectedConfigs = remaining.map(config => {
       const next = protectedMcpConfig(config, undefined, true);

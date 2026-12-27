@@ -42,7 +42,6 @@ import { isFromHostDocument } from "../plugins/host/plugin-management-ipc-guard"
 import { getTimeoutSettings, saveTimeoutSettings } from "../../platform/settings/timeout-manager";
 import { getGovernanceSettings, saveGovernanceSettings, type GovernanceSettings } from "../../platform/settings/governance-settings";
 import type { syncVolcanoSearchMcp } from "./general-settings-lifecycle";
-import type { syncPlaywrightMcp } from "../../agent/mcp/sync-mcp-builtin";
 import { logger, LogTag } from "../../base/logging/logger";
 
 export interface SettingsIpcDependencies {
@@ -58,7 +57,6 @@ export interface SettingsIpcDependencies {
   reconcileUserMemoryIndex: () => Promise<void>;
   saveGeneralSettings: (settings: Partial<GeneralSettings>) => GeneralSettings;
   saveModelSettings: (settings: Partial<ModelSettings>) => ModelSettings;
-  syncPlaywrightMcp: typeof syncPlaywrightMcp;
   syncVolcanoSearchMcp: typeof syncVolcanoSearchMcp;
 }
 
@@ -141,7 +139,6 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
   const reconcileUserMemoryIndex = deps.reconcileUserMemoryIndex;
   const embeddingIndexService = deps.embeddingIndexService;
   const syncVolcanoSearchMcp = deps.syncVolcanoSearchMcp;
-  const syncPlaywrightMcp = deps.syncPlaywrightMcp;
 
   const isSettingsSender = (event: IpcMainInvokeEvent): boolean => {
     const settingsDoc = settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null;
@@ -335,9 +332,6 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     const has = (key: keyof GeneralSettings) => key in patch;
     if (has("searchMinimaxKey") || has("searchEngine")) {
       await syncVolcanoSearchMcp(saved);
-    }
-    if (has("playwrightMcpEnabled")) {
-      await syncPlaywrightMcp(saved);
     }
     if (has("proactiveChatMode") || has("proactiveDeliveryTarget")) {
       proactiveLifecycle.getProactiveChatService()?.invalidate();

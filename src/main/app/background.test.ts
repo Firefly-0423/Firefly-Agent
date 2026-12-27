@@ -15,7 +15,7 @@ function environment() {
     const deps: BackgroundDependencies = {
         readiness, shutdown: createShutdownCoordinator({ readiness }), core: {} as never,
         channels: channels as never, scheduler: scheduler as never,
-        restoreMcp: action("restore"), pruneRemovedMcp: action("prune"), syncBuiltInMcp: action("sync"),
+        restoreMcp: action("restore"), pruneRemovedMcp: action("prune"),
         reconcileMemory: action("memory"), scheduleEmbeddingRefresh: action("vectors"), initializeReranker: action("ranking"),
         prewarmScreenshot: action("capture"), scheduleUpdateCheck: action("updates"), startProactiveTrigger: action("trigger"),
     };

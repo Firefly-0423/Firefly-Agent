@@ -57,7 +57,6 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   petWindowX?: number;
   petWindowY?: number;
   /** Playwright MCP 浏览器自动化，默认关闭。 */
-  playwrightMcpEnabled: boolean;
   /** 功能插件启停表，键为 pluginId。 */
   plugins: Record<string, boolean>;
   proactiveChatMode: ProactiveChatMode;

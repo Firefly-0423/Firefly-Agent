@@ -129,7 +129,6 @@ export type GeneralSettings = ChatAppearanceSettings & {
   asrLanguage?: "zh" | "en" | "auto";
   weatherSource: "open-meteo" | "amap"; weatherEnabled: boolean;
   amapKey: string; travelEnabled: boolean; musicEnabled: boolean;
-  playwrightMcpEnabled: boolean;
   tunFakeIpCompatEnabled: boolean;
   searchEngine: "off" | "bocha" | "tavily" | "minimax" | "anySearch";
   searchBochaKey: string; searchTavilyKey: string;

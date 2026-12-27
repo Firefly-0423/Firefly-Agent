@@ -93,7 +93,7 @@ import { LspManager } from "../platform/lsp/manager";
 import { initSandbox } from "../agent/sandbox/sandbox-exec";
 import { assertPlanForRun, enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, } from "../agent/tools/plan-mode";
 import { initMcpManager, pruneMcpServersByIds } from "../agent/mcp/mcp-manager";
-import { syncPlaywrightMcp, REMOVED_BUILTIN_MCP_IDS } from "../agent/mcp/sync-mcp-builtin";
+import { REMOVED_BUILTIN_MCP_IDS } from "../agent/mcp/sync-mcp-builtin";
 import { registerAppUpdateIpc } from "../platform/updater/app-update-ipc";
 import { createGitHubAppUpdateService, scheduleStartupUpdateCheck } from "../platform/updater/github-app-updater";
 import { registerWindowSystemIpc } from "../features/sessions/window-system-ipc";
@@ -426,10 +426,6 @@ function buildBackgroundDeps(
       if (removedIds.length) {
         logger.info(LogTag.MCP, "已清理遗留的已下架内置 MCP:", removedIds.join(", "));
       }
-    },
-    // Playwright 内置 MCP 默认关闭，由设置项控制
-    syncBuiltInMcp: async () => {
-      await syncPlaywrightMcp(loadGeneralSettings());
     },
     restoreMcp: (signal) => initMcpManager({ signal }),
     reconcileMemory: async (signal) => {
@@ -1138,7 +1134,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       reconcileUserMemoryIndex:defaultMemory?async()=>{}:reconcileUserMemoryIndex,
       embeddingIndexService: services.embedding,
       syncVolcanoSearchMcp,
-      syncPlaywrightMcp,
     });
     shutdown.register({ id: "model-connection-listener", phase: "quiesce", dispose: releaseSettingsConnections });
 

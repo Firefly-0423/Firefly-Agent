@@ -338,7 +338,7 @@ vi.mock("../agent/mcp/mcp-manager", () => ({
   initMcpManager: vi.fn(async () => {}),
   pruneMcpServersByIds: vi.fn(async () => ["removed-a"]),
 }));
-vi.mock("../agent/mcp/sync-mcp-builtin", () => ({ syncPlaywrightMcp: vi.fn(async () => {}), REMOVED_BUILTIN_MCP_IDS: ["removed-a"] }));
+vi.mock("../agent/mcp/sync-mcp-builtin", () => ({ REMOVED_BUILTIN_MCP_IDS: ["removed-a"] }));
 vi.mock("../model/queue/llm-queue", () => ({ enqueueLLMTask: vi.fn() }));
 vi.mock("../agent/runtime/pop-quiz", () => ({ registerPopQuizIpc: vi.fn(), registerPopQuizTool: vi.fn() }));
 vi.mock("../platform/permission/bootstrap", () => ({ bootstrapPermission: vi.fn() }));
@@ -929,14 +929,11 @@ describe("background phase", () => {
   });
 
   it("syncs and restores MCP configuration", async () => {
-    const { syncPlaywrightMcp } = await import("../agent/mcp/sync-mcp-builtin");
     const { initMcpManager } = await import("../agent/mcp/mcp-manager");
     const deps = createDeps();
     await deps.startShell();
     await deps.startCore(m.shellResult);
     await deps.startBackground(m.coreResult);
-    await m.backgroundDeps.syncBuiltInMcp();
-    expect(syncPlaywrightMcp).toHaveBeenCalledWith(m.generalSettings);
     const signal = new AbortController().signal;
     m.backgroundDeps.restoreMcp(signal);
     expect(initMcpManager).toHaveBeenCalledWith({ signal });
