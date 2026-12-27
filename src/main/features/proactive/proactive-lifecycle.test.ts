@@ -27,7 +27,7 @@ it.each([false, true])("uses only its own trusted canonical S and uses only owne
     const ingress = requireBackgroundMemoryIngress(input.ingress);
     expect(ingress).toMatchObject({ entry: "proactive", sourceTrust: "system", sessionId: "proactive-memory-v1" });
     expect(input).not.toHaveProperty("readParentGrant");
-    expect(input.prepareRunEvidence).toBeTypeOf("function");expect(input.instructionText).toBe(ingress.instructionText);expect(input.instructionText).not.toMatch(/worldbook stays|imported stays/);
+    expect(input.prepareRunEvidence).toBeUndefined();expect(input.instructionText).toBe(ingress.instructionText);expect(input.instructionText).not.toMatch(/worldbook stays|imported stays/);
     return { sessionId: ingress.sessionId, signal: ingress.signal, transcriptSink: sink,
       openMemoryRun: async () => ({ call, bindSink: () => sink, close }), close };
   });

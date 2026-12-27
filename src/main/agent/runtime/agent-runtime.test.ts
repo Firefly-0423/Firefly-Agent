@@ -200,7 +200,7 @@ describe("Scheduled run assembly", () => {
   it("requires saved profile identity for memory runs and forwards the lazy background host", async () => {
     const prepareBackgroundRun = vi.fn(), options = await createAgentRuntime(dependencies({ defaultMemory: { openRun: vi.fn(), prepareBackgroundRun } })).buildSchedulerOptions(task());
     expect(options).toHaveProperty("modelProfileId", "calendar-profile"); expect(options.backgroundMemory?.prepareBackgroundRun).toBeTypeOf("function");
-    expect(prepareBackgroundRun).not.toHaveBeenCalled();
+    expect(prepareBackgroundRun).not.toHaveBeenCalled(); expect(options.prepareRunEvidence).toBeUndefined();
     const deps = dependencies({ defaultMemory: { openRun: vi.fn() }, loadModelSettings: () => ({ ...savedSettings(), modelProfiles: [] }) as any });
     await expect(createAgentRuntime(deps).buildSchedulerOptions(task())).rejects.toThrow(exactly("MEMORY_RUN_PROFILE_DENIED"));
   });
@@ -288,7 +288,7 @@ describe("Ordinary Main memory and attachment authority", () => {
     const built = await runtime.buildOptions({ sessionId: "calendar-session", messages: [{ role: "user", content: "Read the calendar" }], mode: "chat", modelProfileId: "calendar-profile" } as never);
     expect(openRun).not.toHaveBeenCalled(); expect(built.options.openMemoryRun).toBeTypeOf("function");
     expect(effects.legacy).not.toHaveBeenCalled();expect(effects.worldbook).not.toHaveBeenCalled();
-    expect(built.options.prepareRunEvidence).toBeTypeOf("function");expect(built.options.soulRuntimeContext).not.toContain("[CALENDAR_WORLDBOOK]");
+    expect(built.options.prepareRunEvidence).toBeUndefined();expect(built.options.soulRuntimeContext).not.toContain("[CALENDAR_WORLDBOOK]");
     const current = { ...built.options, runId: "calendar-run" }; await built.options.openMemoryRun!(current);
     expect(openRun).toHaveBeenCalledWith(current);
     effects.finish.mockResolvedValueOnce({ sticker: "calendar-sticker" });

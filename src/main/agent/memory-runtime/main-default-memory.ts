@@ -60,6 +60,7 @@ import { materializeTranscript, type TranscriptRunReader } from "../loop/convers
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
 import type { TranscriptMutation } from "../../conversation/transcript/conversation-transcript-store";
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
+import {configuredWorldbookEvidence} from "./worldbook-run-evidence";
 import { createMainMemoryRuntime, type MainMemoryRun } from "./main-memory-runtime";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import { createDefaultRunCapture, type DefaultRunSummaryProjection } from "./default-run-capture";
@@ -850,7 +851,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         return parentOwn=Object.freeze({actorToken:originalRun.actorToken,authority});
       };
       historyRunScopes.set(run,{others:historicalScopes,claimParentOwn});
-      const memoryRun = await core.runtime.openRun(grant, { historyAffiliation,evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence),localRunWindow: input.settings.contextWindowTokens,
+      // The existing capture already verifies the current direct-user source against
+      // its canonical text and revision. No naked renderer history or attachment grant is a trigger.
+      const worldbook:import("./run-evidence-source").PrepareRunEvidence|undefined=runMode==="chat"||runMode==="work"?async(t,signal)=>{
+        const query=run&&runCaptures.get(run)?.verifiedCurrentUserText();
+        return query===undefined?[]:configuredWorldbookEvidence(query,runMode,session=>session===id)(t,signal);
+      }:undefined;
+      const memoryRun = await core.runtime.openRun(grant, { historyAffiliation,evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence,worldbook),localRunWindow: input.settings.contextWindowTokens,
         ollamaRunCapacity: input.settings.ollamaRunCapacity, lifecycleHooks: input.lifecycleHooks, compactTarget: {
           mode: options.getSession(id)?.mode, runOverrideTokens: input.targetCompactWindowTokens,
           sessionTargetCompactTokens: options.getSession(id)?.targetCompactWindowTokens,

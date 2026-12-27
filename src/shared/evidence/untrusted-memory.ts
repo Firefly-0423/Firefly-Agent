@@ -64,6 +64,12 @@ function sameRef(a:EvidenceRefV1,b:EvidenceRefV1){
 // Reject strings XML 1.0 cannot represent; do not silently normalize the underlying evidence.
 const invalidXml=/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 const entities:Readonly<Record<string,string>>={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"};
+/** Same pure serializer used by the final projector and bounded evidence selection. */
+export function formatUntrustedMemory(source:EvidenceSourceV1,text:string):string|null {
+  return sources.has(source)&&typeof text==="string"&&text&&!invalidXml.test(text)
+    ? '<untrusted_memory source="'+source+'">'+text.replace(/[&<>"']/g,c=>entities[c])+"</untrusted_memory>"
+    : null;
+}
 export function createEvidenceProjector(owner:EvidenceReadOwnerV1) {
   const read=owner.readCurrent.bind(owner), current=owner.isCurrent.bind(owner), audience=owner.audience.bind(owner);
   return Object.freeze({
@@ -76,8 +82,9 @@ export function createEvidenceProjector(owner:EvidenceReadOwnerV1) {
         const receiver=Object.freeze({...active});
         const live=()=>!signal?.aborted&&sameAudience(audience(),receiver)&&current(ref)===true;
         const result=await read(ref,signal);
-        if(!result||!sameRef(result.ref,ref)||typeof result.text!=="string"||!result.text||invalidXml.test(result.text)||!live())return absent;
-        let content:string|null='<untrusted_memory source="'+ref.source+'">'+result.text.replace(/[&<>"']/g,c=>entities[c])+"</untrusted_memory>";
+        if(!result||!sameRef(result.ref,ref))return absent;
+        let content=formatUntrustedMemory(ref.source,result.text);
+        if(content===null||!live())return absent;
         return Object.freeze({atSend():DisplayMessage|null{
           try{if(content!==null&&live())return Object.freeze({role:"user",content});}catch{/* failed live owner check */}
           content=null;return null;

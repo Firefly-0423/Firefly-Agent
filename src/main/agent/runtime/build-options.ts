@@ -82,7 +82,6 @@ export type BuildOptionsDeps = {
   loadModelSettings: (modelProfileId?: string) => ModelSettingsLite;
   materializeAttachmentDocument?: (attachment: PendingChatAttachment, userText: string) => Promise<string>;
   requireAttachmentGrant?: boolean;
-  worldbookEvidence?(query:string,previous:string):import("../memory-runtime/run-evidence-source").PrepareRunEvidence;
   attachmentGrant?: MainAttachmentGrant;
 };
 
@@ -418,7 +417,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const route = resolveImageRoute("attachment", model);
   const direct = route.mode === "direct";
   if (input.imageAttachments?.length) logger.info(LogTag.Runtime, "image-send 直发判定:", { provider: model.provider, model: model.model, 多模态推断: model.multimodal === true, 图片数: input.imageAttachments.length, 结果: direct ? "直发 image 块" : "拒绝（当前型号不支持图片）" });
-  const preparedEvidence=combineRunEvidenceSources(deps.worldbookEvidence?.(query,slim.filter(m=>m.role==="assistant").at(-1)?.content??""),grant&&source?.attachments.some(a=>a.kind==="document")?attachmentRunEvidence(grant,mode,()=>deps.getCurrentSessionMode?.(conversation),deps.materializeAttachmentDocument):undefined);
+  const preparedEvidence=combineRunEvidenceSources(grant&&source?.attachments.some(a=>a.kind==="document")?attachmentRunEvidence(grant,mode,()=>deps.getCurrentSessionMode?.(conversation),deps.materializeAttachmentDocument):undefined);
   const materialize = async (authorized: Readonly<MainAttachmentSource>, caption = false): Promise<OpenAIContentBlock[]> => {
     const pieces: OpenAIContentBlock[] = [];
     for (const attachment of authorized.attachments) {

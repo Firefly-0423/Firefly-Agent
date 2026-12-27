@@ -24,10 +24,7 @@ import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext, needsCurrentClock } from "./environment";
 import { buildToneInjection } from "./tone-injector";
-import {createHash as evidenceHash} from "node:crypto";
-const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
 import {workspaceBindingEpochReader,type BoundWorkspace,type WorkspaceRunAuthority} from "./run-local-retrieval";
-import {configuredWorldbookEvidence} from "../memory-runtime/worldbook-run-evidence";
 import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
 import { buildRelationshipContext, recordRelationshipTurn } from "../../knowledge/relationship/relationship-log";
@@ -312,7 +309,6 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
     }
     if (rawDeps.defaultMemory) {
       dependencies.requireAttachmentGrant = true;
-      if(!controlled&&!mainContext?.codeWritePilot&&!input.channel&&input.promptSource!=="plugin-agent"&&input.sessionId)dependencies.worldbookEvidence=(query,previous)=>configuredWorldbookEvidence(query,previous,id=>id===input.sessionId);
       dependencies.attachmentGrant = mainContext?.attachmentGrant;
       dependencies.materializeAttachmentDocument = createAttachmentDocumentMaterializer();
       dependencies.buildRelationshipContext = async () => "";
@@ -398,7 +394,6 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
-        ...(!strict&&background?{prepareRunEvidence:configuredWorldbookEvidence(task.prompt,"",id=>id===scheduledEvidenceSession(task.id))}:{}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
           summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
           responsesNativeCompaction: configuration.responsesNativeCompaction,

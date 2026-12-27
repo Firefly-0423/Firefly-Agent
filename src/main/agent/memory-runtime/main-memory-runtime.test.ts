@@ -1197,8 +1197,8 @@ it("binds prepared evidence to the actual run, revalidates after counting, and n
 it("required Work worldbook evidence is checked once per stage and still revoked on a later delta",async()=>{
  const f=await fixture();
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"worldbook-stage-count-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
- const file=path.join(root,"book.md");fs.writeFileSync(file,"## Quartz\n- 常驻: yes\n\nWORK-BOOK-LEGAL STAGE");
- const tracked=countPreparedEvidenceChecks(worldbookRunEvidence(()=>root,"quartz","",id=>id==="session-a"));
+ const file=path.join(root,"book.md");fs.writeFileSync(file,"## Quartz\n- 常驻: yes\n- 触发词: quartz\n\nWORK-BOOK-LEGAL STAGE");
+ const tracked=countPreparedEvidenceChecks(worldbookRunEvidence(()=>root,"@世界书 quartz","work",id=>id==="session-a"));
  const run=await f.runtime.openRun(f.grant(),{prepareRunEvidence:tracked.prepare,compactTarget:{mode:"work"}});
  let deltas=0;const input=f.input();input.request.stream=true;
  f.onFetch(async()=>new Response([
@@ -1220,7 +1220,7 @@ it("sends two ordinary Work runs in one Main even when the configured Worldbook 
   fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 触发词: quartz-archive\n\nSynthetic archive note");
   const work = { mode: "work" as const };
   for (const [sessionId, runId] of [["session-a", "work-one"], ["session-b", "work-two"]]) {
-    const prepareRunEvidence = worldbookRunEvidence(() => root, "review holiday schedule", "", id => id === sessionId);
+    const prepareRunEvidence = worldbookRunEvidence(() => root, "@世界书 review holiday schedule", "work", id => id === sessionId);
     const run = await f.runtime.openRun(f.grant(sessionId, runId), { compactTarget: work, prepareRunEvidence });
     try { await expect(run.call(f.input())).resolves.toMatchObject({ text: "synthetic reply" }); }
     finally { await run.close(); }
@@ -1231,7 +1231,7 @@ it("sends two ordinary Work runs in one Main even when the configured Worldbook 
   for (const request of f.sent) expect(request).not.toContain("untrusted_memory");
 
   // Positive control: the same file/root is usable when a run actually selects an entry.
-  const prepareRunEvidence = worldbookRunEvidence(() => root, "quartz-archive", "", id => id === "session-a");
+  const prepareRunEvidence = worldbookRunEvidence(() => root, "@世界书 quartz-archive", "work", id => id === "session-a");
   const matched = await f.runtime.openRun(f.grant("session-a", "work-match"), { compactTarget: work, prepareRunEvidence });
   try { await matched.call(f.input()); } finally { await matched.close(); }
   expect(f.sent).toHaveLength(3);
@@ -1243,7 +1243,7 @@ it("cannot borrow a nonempty Worldbook handle issued to another Work run in that
   const f = await fixture();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-owner-"));
   cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 常驻: yes\n\nSynthetic note owned by the first Work run");
+  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 常驻: yes\n- 触发词: quartz\n\nSynthetic note owned by the first Work run");
   const prepare = worldbookRunEvidence(() => root, "quartz", "", id => id === "session-a");
   const work = { mode: "work" as const };
   let issued: readonly PreparedEvidenceV1[] = [];

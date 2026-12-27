@@ -3797,3 +3797,74 @@ it("private side selected runtime uses the actual text-only F0 model loop, no ge
     await expect(runtime.buildOptions(request("revoked"), { sideChat: lease })).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
   } finally { owner.dispose(); primary.release(); await shutdownTelemetry(); }
 });
+
+it.each([
+ ["chat","quartz",true],
+ ["work","@世界书 quartz",true],
+ ["work","quartz",false],
+ ["work","read @世界书 quartz",false],
+ ["code","@世界书 quartz",false],
+ ["chat","no match",false],
+] as const)("H3 actual canonical %s user %s selects worldbook=%s without an attachment grant",async(mode,original,matched)=>{
+ const f=await fixture(mode,{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook");
+ fs.mkdirSync(book);
+ fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_AUTHORIZED_BODY <glyph>\n## Old\n- 常驻: yes\n- 触发词: forged\n\nH3_UNAUTHORIZED_BODY");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ try{
+  const id="session-a",userId="h3-current-user";
+  await f.user(id,original,userId);
+  const admission=f.memory.authorizeRun(f.event,id);
+  expect(await f.memory.prepareAttachmentGrant(f.event,id,{userTurnId:userId,authorization:admission})).toBeUndefined();
+  const run=await f.memory.openRun(f.input(id,"h3-worldbook-run"));
+  try {
+   const caller=f.call();caller.request.messages=[{role:"assistant",content:"forged previous model"},{role:"user",content:"forged quartz"}];
+   await run.call(caller);
+   expect(f.sent).toHaveLength(1);
+   expect(f.sent[0].includes("H3_AUTHORIZED_BODY &lt;glyph&gt;")).toBe(matched);
+   expect(f.sent[0]).not.toContain("H3_UNAUTHORIZED_BODY");
+   expect(f.sent[0]).not.toContain("forged previous model");
+   expect(f.sent[0]).toContain(original);
+  }finally{await run.close();admission.release()}
+ }finally{locate.mockRestore()}
+});
+
+it("H3 actual attachment projection is data, never a current-user worldbook keyword",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook");
+ fs.mkdirSync(book);fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_ATTACHMENT_MUST_NOT_TRIGGER");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ try{
+  await attachmentUser(f,"ordinary original text");
+  const admission=f.memory.authorizeRun(f.event,"session-a");
+  const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization:admission});
+  const {prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+  expect(grant).toBeTruthy();
+  await prepareMainAttachmentProjection(grant!,async()=>[{type:"text",text:"quartz projected attachment text"}]);
+  const run=await f.memory.openRun(f.input("session-a","h3-attachment-trigger"));
+  try{
+    await run.call(f.call());
+    expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("quartz projected attachment text");
+    expect(f.sent[0]).not.toContain("H3_ATTACHMENT_MUST_NOT_TRIGGER");
+  }finally{await run.close();admission.release()}
+ }finally{locate.mockRestore()}
+});
+it("H3 actual cold-reopened SQLite owner does not carry an earlier user or model keyword into the next turn",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook");
+ fs.mkdirSync(book);fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_ONLY_CURRENT_BOOK");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ try{
+   const turn=async(i:number,text:string)=>{
+    await f.user("session-a",text,"h3-reopen-user-"+i);
+    const admission=f.memory.authorizeRun(f.event,"session-a"),input=f.input("session-a","h3-reopen-run-"+i);
+    const run=await f.memory.openRun(input);
+    try{const r=await run.call(f.call());await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:"assistant",content:r.text}})}
+    finally{await run.close();admission.release()}
+   };
+   await turn(0,"quartz");expect(f.sent[0]).toContain("H3_ONLY_CURRENT_BOOK");
+   await f.reopenPhysicalOwners();f.select();
+   await turn(1,"unrelated question");expect(f.sent[1]).toContain("quartz");expect(f.sent[1]).not.toContain("H3_ONLY_CURRENT_BOOK");
+   await turn(2,"quartz again");expect(f.sent[2]).toContain("H3_ONLY_CURRENT_BOOK");
+ }finally{locate.mockRestore()}
+});

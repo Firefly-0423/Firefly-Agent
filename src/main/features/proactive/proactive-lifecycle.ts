@@ -5,7 +5,6 @@ import { createBackgroundMemoryIngressIssuer, type BackgroundMemoryHost, type Ba
 import type { MainMemoryRun } from "../../agent/memory-runtime/main-memory-runtime";
 import type { ChatMessage } from "../../model/providers/types";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
-import {configuredWorldbookEvidence} from "../../agent/memory-runtime/worldbook-run-evidence";
 import { randomUUID } from "crypto";
 import { powerMonitor } from "electron";
 import * as chatsStore from "../sessions/chats-store";
@@ -226,7 +225,6 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
       prepared = await host.prepareBackgroundRun({
         ingress,
         modelProfileId: defaultProfile.id,
-        prepareRunEvidence:configuredWorldbookEvidence(ticket.candidate.sceneId,"",id=>id==="proactive-memory-v1"&&loadProactiveState().proactiveEpoch===ticket.epoch&&!signal.aborted&&!closing),
         runId,
         userTurnId: `${runId}-instruction`,
         assistantTurnId: `${runId}-assistant`,
