@@ -1,10 +1,19 @@
-import {it,expect,vi} from "vitest";
+import {it,expect,vi,beforeAll,afterAll} from "vitest";
+import {resolveRuntimeProfile} from "../../base/identity/runtime-profile";
+import {initializeStorageContext} from "../../base/storage/storage-context";
 import fs from "node:fs";import os from "node:os";import path from "node:path";
 import {OpenAICompatAdapter} from "../../model/providers/openai-adapter";
 import {dispatchPreparedModelCall,prepareModelCall} from "../../model/providers/prepared-model-call";
 import {createMainAttachmentProjectionAuthority} from "../../memory/context/main-attachment-projection";
 import {attachmentRunEvidence} from "../runtime/attachment-run-evidence";
 import {worldbookRunEvidence} from "./worldbook-run-evidence";
+const storageFixture=fs.mkdtempSync(path.join(os.tmpdir(),"p31-book-profile-"));
+beforeAll(()=>{
+ const testRoot=path.join(storageFixture,"test"),production=path.join(storageFixture,"unused");fs.mkdirSync(testRoot);fs.mkdirSync(production);
+ const profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+testRoot],env:{},isPackaged:false,productionAppData:production}));
+ for(const dir of [profile.dataRoot,profile.sessionRoot,profile.logsRoot])fs.mkdirSync(dir,{recursive:true});
+});
+afterAll(()=>fs.rmSync(storageFixture,{recursive:true,force:true}));
 it("projects a real current book only into its session and retires an old file selection",async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"p31-book-"));try{
   const file=path.join(dir,"book.md");fs.writeFileSync(file,"## Moon\n- 常驻: yes\n\nordinary <paper> passage");
