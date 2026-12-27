@@ -20,7 +20,7 @@ describe("buildModePrompt", () => {
     }
   });
   it.each([
-    ["chat", ["soul.md", "chat_system.md", "chat_identity.md", "canon_quotes_lite.md"], ["canon_quotes.md", "firefly_harness.md", "work_system.md", "learn_system.md", "code_system.md"]],
+    ["chat", ["soul.md", "chat_system.md", "chat_identity.md"], ["canon_quotes_lite.md", "canon_quotes.md", "firefly_harness.md", "work_system.md", "learn_system.md", "code_system.md"]],
     ["work", ["soul.md", "work_system.md", "work_identity.md", "workflow-support/work-hygiene.md"], ["work_remark.md", "canon_quotes.md", "canon_quotes_lite.md", "chat_system.md", "learn_system.md", "code_system.md"]],
     ["code", ["soul.md", "code_system.md", "code_identity.md"], ["code_remark.md", "canon_quotes.md", "canon_quotes_lite.md", "chat_system.md", "work_system.md", "learn_system.md"]],
   ] as const)("isolates %s prompt files", (mode, included, excluded) => {

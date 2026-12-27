@@ -1,8 +1,9 @@
+import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDefaultProactiveState } from "./proactive-policy";
 import { requireBackgroundMemoryIngress } from "../../agent/memory-runtime/background-memory-ingress";
 const mocks = vi.hoisted(() => ({ state: {} as any, listSessions: vi.fn(() => []), getSessionByPurpose: vi.fn(() => null), legacy: vi.fn(async () => "legacy forbidden"), worldbook: vi.fn(async () => "worldbook stays"), searchMemory: vi.fn(async () => ["imported stays"]), profile: { id: "saved-luna", provider: "fixture", baseUrl: "https://fixture.invalid", model: "luna", apiKey: "synthetic", contextWindowTokens: 128000 } }));
-vi.mock("electron", () => ({ powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 0 } }));
+vi.mock("electron", () => ({ app:{isPackaged:false,getAppPath:()=>path.resolve(__dirname,"../../../../")}, powerMonitor: { on: vi.fn(), getSystemIdleTime: () => 0 } }));
 vi.mock("../sessions/chats-store", () => ({ listSessions: mocks.listSessions, getSessionByPurpose: mocks.getSessionByPurpose }));
 vi.mock("../sessions/chats-ipc", () => ({ broadcastChatsChanged: vi.fn() }));
 vi.mock("../channels/init", () => ({ setChannelsConversationLifecycle: vi.fn() }));
@@ -10,7 +11,6 @@ vi.mock("../channels/manager", () => ({ channelManager: {} }));
 vi.mock("../channels/proactive-delivery", () => ({ canStartProactiveChannelDelivery: vi.fn(), sendProactiveChannelMessage: vi.fn() }));
 vi.mock("../../agent/runtime", () => ({ buildAlwaysOnContext: mocks.legacy, buildMemoryInjection: mocks.legacy, buildWorldbookContext: mocks.worldbook }));
 vi.mock("../../knowledge/rag", () => ({ searchMemory: mocks.searchMemory }));
-vi.mock("../../base/prompts/prompt-loader", async original => ({ ...await original<typeof import("../../base/prompts/prompt-loader")>(), loadFirstPartyPromptFile: (name: string) => "[FIRST_PARTY:" + name + "]" }));
 vi.mock("../../model/config/model-settings", () => ({ loadModelSettings: () => ({ ...mocks.profile, modelProfiles: [mocks.profile], defaultModelProfileId: mocks.profile.id }), getDefaultModelProfile: () => mocks.profile, resolveModelSettingsProfile: () => mocks.profile }));
 vi.mock("../../base/storage/settings-store", () => ({ loadUserProfile: () => ({ timezone: "UTC" }) }));
 vi.mock("./proactive-state-store", () => ({ loadProactiveState: () => mocks.state, saveProactiveState: vi.fn() }));
@@ -41,6 +41,9 @@ it.each([false, true])("uses only its own trusted canonical S and uses only owne
   expect(call.mock.calls[0][0].request.messages[0].content).not.toContain("imported stays");
   const system = call.mock.calls[0][0].request.messages[0].content as string;
   expect(system.split(buildModePrompt("chat")).length - 1).toBe(1);
+  expect(system.startsWith("[EXTERNAL_CONTENT_POLICY]")).toBe(true);
+  expect(system.split("# 流萤 · 人格核心")).toHaveLength(2);
+  console.info("H2_PROACTIVE_SYSTEM_BYTES",Buffer.byteLength(system,"utf8"));
   expect(system).toContain("[proactive_system]");
   expect(call.mock.calls[0][0].request.maxTokens).toBe(600);
   await lifecycle.close(); expect(close).toHaveBeenCalled();

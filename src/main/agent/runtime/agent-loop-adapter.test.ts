@@ -21,7 +21,7 @@ describe("Adapter facade prompt contracts", () => {
     const work = buildAgentLoopSystemPrompt({ ...base, conversationMode: "work" } as never);
     const code = buildAgentLoopSystemPrompt({ ...base, conversationMode: "code" } as never);
     expect(code).toBe(work);
-    for (const token of ["审查助手角色核心", "[TODO_WORKING_NOTEBOOK_POLICY]", "至少 2 个 execution step", "不得作为后续行动的强约束", "## 工具使用", "主动调用", "invoke_skill", "多个互不依赖的调查或执行方向"]) expect(work).toContain(token);
+    for (const token of ["审查助手角色核心", "[TODO_WORKING_NOTEBOOK_POLICY]", "至少 2 个 execution step", "不得作为后续行动的强约束", "# 执行与工具约定", "主动按需查、做、核验", "invoke_skill", "复杂独立分工且实际有 delegate_agent", "不绕过审批、权限或Plan", "单步成功不等于目标达成"]) expect(work).toContain(token);
     expect(work).not.toContain("Work / Learn / Code");
     expect(code).not.toContain("Work / Learn / Code");
   });
@@ -31,11 +31,12 @@ describe("Adapter facade prompt contracts", () => {
     const persona = layers.usageParts!.personaContent, tools = layers.usageParts!.toolLayerContent;
     expect(persona).toContain("审查助手角色核心");
     expect(persona).toContain("[TODO_WORKING_NOTEBOOK_POLICY]");
-    expect(persona).toContain("# 流萤 · 执行人设");
+    expect(persona.startsWith("[EXTERNAL_CONTENT_POLICY]")).toBe(true);
+    expect(persona).toContain("权限、审批与限制由宿主执行");
     expect(persona).not.toContain("审查工具目录");
-    expect(persona).not.toContain("## 工具使用");
+    expect(persona).not.toContain("# 执行与工具约定");
     expect(tools).toContain("审查工具目录");
-    expect(tools).toContain("## 工具使用");
+    expect(tools).toContain("# 执行与工具约定");
     expect(layers.stablePrefix).toBe([persona, tools].filter(Boolean).join("\n\n---\n\n"));
   });
 
@@ -45,7 +46,7 @@ describe("Adapter facade prompt contracts", () => {
     expect(layers.stablePrefix).toBe(layers.usageParts!.personaContent);
     expect(layers.stablePrefix).toContain("审查助手角色核心");
     expect(layers.stablePrefix).not.toContain("# 流萤 · 执行人设");
-    expect(buildAgentLoopSystemPrompt({ ...base, conversationMode: "chat" } as never)).not.toContain("## 工具使用");
+    expect(buildAgentLoopSystemPrompt({ ...base, conversationMode: "chat" } as never)).not.toContain("# 执行与工具约定");
   });
 
   it("materializes the runtime context and interrupted notebook in one internal recovery entry", () => {

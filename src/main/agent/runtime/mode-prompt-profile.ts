@@ -4,7 +4,7 @@ import { loadFirstPartyPromptFile, requirePromptContent } from "../../base/promp
 export type PromptLoader = (filename: string) => string;
 
 const MODE_FILES: Record<ConversationMode, readonly string[]> = {
-  chat: ["soul.md", "chat_system.md", "chat_identity.md", "canon_quotes_lite.md"],
+  chat: ["soul.md", "chat_system.md", "chat_identity.md"],
   work: ["soul.md", "work_system.md", "work_identity.md", "workflow-support/work-hygiene.md"],
   code: ["soul.md", "code_system.md", "code_identity.md"],
 };

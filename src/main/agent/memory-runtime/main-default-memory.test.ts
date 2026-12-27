@@ -3773,6 +3773,11 @@ it("private side selected runtime uses the actual text-only F0 model loop, no ge
       expect(wire).not.toContain("CALLER_");
       expect(wire).not.toContain("PRIVATE_THINKING_MARKER");
       expect(JSON.parse(wire).tools ?? []).toEqual([]);
+      const systems=JSON.parse(wire).messages.filter((message:{role:string})=>message.role==="system").map((message:{content:string})=>message.content);
+      expect(systems).toHaveLength(1);
+      expect(systems[0].startsWith("[EXTERNAL_CONTENT_POLICY]")).toBe(true);
+      expect(systems[0].split("# 流萤 · 人格核心")).toHaveLength(2);
+      expect(Buffer.byteLength(systems[0],"utf8")).toBeLessThanOrEqual(6500);
     }
     const third = await runTurn("third", "SIDE_RUNTIME_TOOL_RESPONSE", "UNEXPECTED_TOOL_TEXT", true);
     expect(JSON.parse(third.wire).tools ?? []).toEqual([]);

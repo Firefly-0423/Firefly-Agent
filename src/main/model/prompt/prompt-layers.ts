@@ -85,6 +85,11 @@ export function buildStableSystemPrefix(layers: Pick<PromptLayers, "stablePrefix
   return sections.filter(Boolean).join("\n\n---\n\n");
 }
 
+/** Same persisted stable prefix identity used by the existing run/catalog epoch. */
+export function stablePromptFingerprint(layers: Pick<PromptLayers, "stablePrefix" | "sessionPrefix">): string {
+  return createHash("sha256").update(JSON.stringify(buildStableSystemPrefix(layers))).digest("hex");
+}
+
 export function composePromptLayers(layers: PromptLayers, persistedMessages: readonly ChatMessage[]): { messages: ChatMessage[]; metadata: PromptLayerMetadata } {
   const prefix = buildStableSystemPrefix(layers);
   const prefixMessages: ChatMessage[] = prefix ? [{ role: "system", content: prefix }] : [];
