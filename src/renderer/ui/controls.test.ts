@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // Shared form controls: one height ladder, one action colour, the same states in the chat window and the settings window.
@@ -139,11 +139,11 @@ describe("shared controls", () => {
     expect(read("../react/features/chat/components/ExternalSkillsPanel.tsx")).toContain("external-skills__sources ff-segmented");
   });
 
-  it("unifies switches across ToolModePanel, settings toggles, and antd Switch", () => {
+  it("keeps shared settings switches aligned with antd and does not revive the retired tool panel", () => {
     const root = block(controls, ":root");
     expect([token(root, "--ff-switch-w"), token(root, "--ff-switch-h"), token(root, "--ff-switch-thumb"), token(root, "--ff-switch-pad")]).toEqual(["44px", "24px", "18px", "3px"]);
     expect(providers).toContain("Switch: { trackHeight: 24, trackMinWidth: 44, handleSize: 18 }");
-    expect(read("../react/features/chat/components/ToolModePanel.tsx")).toContain("tool-card__pill ff-switch");
+    expect(existsSync(new URL("../react/features/chat/components/ToolModePanel.tsx", import.meta.url))).toBe(false);
     expect(systemCss).toContain("var(--ff-switch-w, 44px)");
   });
 });

@@ -86,6 +86,7 @@ describe("Firefly character assets", () => {
 
   it("does not render old character artwork in the active chat and settings UI", () => {
     const activeFiles = [
+      "src/renderer/react/features/chat/components/SidebarNavActions.tsx",
       "src/renderer/react/features/chat/components/ChatComposer.tsx",
       "src/renderer/react/features/chat/components/ChatMessageList.tsx",
       "src/renderer/react/features/chat/components/ChatWorkspaceNotices.tsx",
@@ -93,7 +94,6 @@ describe("Firefly character assets", () => {
       "src/renderer/react/features/chat/components/InteractionPanel.tsx",
       "src/renderer/react/features/chat/components/ModelModePanel.tsx",
       "src/renderer/react/features/chat/components/PluginModePanel.tsx",
-      "src/renderer/react/features/chat/components/ToolModePanel.tsx",
       "src/renderer/react/components/ui/NewTaskButton.tsx",
       "src/renderer/settings/index.html",
       "src/renderer/settings/settings.ts",
