@@ -274,8 +274,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const ordinaryPermission=localOwner&&(definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
     definition.risk==="safe"&&!definition.risks?.length&&definition.effectKind==="read"&&
     (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
-    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&!callContext.workReadScopes?.length&&
-    parsed.paths===undefined&&!!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow
+    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&
+    !!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow
     ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk==="safe"&&
       !registered.risks?.length&&registered.effectKind==="read"&&
       policyForTool(getCurrentLevel(),toolPolicyTarget(registered))==="allow"&&

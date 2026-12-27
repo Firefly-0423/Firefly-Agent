@@ -55,10 +55,9 @@ export interface SearchHitExcerpt {
  readonly witnessPaths: readonly string[];
  readonly policy: (budget?:SearchDisclosureBudget)=>SearchPolicyState;
 }
-/** Opaque to the model; only the original Main lease may issue this per search.
- * The producer must prove the entire returned body is ordinary workspace material. */
+/** Host scope for one actual read. A file-only grant never acquires a directory root. */
 export interface WorkspaceReadAuthority {
-  readonly root:string;
+  readonly root:string|undefined;
   readonly current:(budget?:SearchDisclosureBudget)=>boolean;
   readonly policyCurrent:(budget?:SearchDisclosureBudget)=>SearchPolicyState;
 }

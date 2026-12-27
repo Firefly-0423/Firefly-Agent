@@ -181,10 +181,8 @@ export async function authorizedSearch(
       throw Error("SEARCH_NOT_AUTHORIZED");
     }
   };
-  // Capture only the original whole-root invocation. The real Main lease
-  // independently rejects originally selected/unknown attachments; an empty
-  // filtered list alone is not a proof.
-  const ordinary=root&&!paths&&!selected.length?owner.captureWorkspaceReadAuthority?.(id):undefined;
+  // Capture from this dispatch's Main lease, never derive grants from file locators or output.
+  const ordinary=owner.captureWorkspaceReadAuthority?.(id);
   const blocked = protectedFilePolicy();
   const allowed = (p: string) => {
     check();
@@ -747,9 +745,10 @@ export async function authorizedSearch(
       // exact row/count/diagnostic proof is still required at read time.
       // Zero, partial, mixed, rejected, or lookahead bodies stay strict until
       // independently proved; no discarding rows to qualify a result.
-      const pure=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum&&
-        docs.every(d=>d.source==="workspace"&&d.scope===null);
-      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),pure?ordinary:undefined,mixed?"mixed-excerpt":undefined);
+      const completeObservation=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum;
+      const scopedExcerpt=mixed||needsCoverage||hits.length>maximum;
+      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),
+        completeObservation||scopedExcerpt&&excerpt?ordinary:undefined,scopedExcerpt?"mixed-excerpt":undefined);
     }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);

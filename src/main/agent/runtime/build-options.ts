@@ -378,12 +378,10 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const localRetrieval = input.sessionId && deps.getCurrentSessionMode ? createRunLocalRetrieval({
     mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation),
     ...(workspaceAuthority?{workspaceAuthority}:{}),
-    // Initial W1 support: precisely the original trusted Main Work/Code admission,
-    // no explicit selections or other entry/continuation sources.
-    ...(original && (mode==="work"||mode==="code") && execution==="work" && bindingId===conversation &&
-      contextSourceKind==="user" && !input.resumeFromRunId && !input.takeoverFromRunId &&
-      !input.transcriptRewind && !grant && !input.attachments?.length && !input.imageAttachments?.length && !input.workDocuments?.length
-      ?{ordinaryWorkspace:true}:{}),
+    // Each build captures only its current Main-issued grants. Restoring a run
+    // never imports a prior tool receipt. Channel and scheduled runs do not borrow this route.
+    ...((workspaceAuthority||grant) && bindingId===conversation && contextSourceKind==="user"
+      ?{observeLocalReads:true}:{}),
     ...(bindingId&&observedWorkspaceEpoch?{workspaceCurrent:()=>deps.getWorkspaceBindingEpoch?.(bindingId)===observedWorkspaceEpoch}:{}),
     ...(grant?{attachmentGrant:grant}:{}),
     materialize:deps.materializeAttachmentDocument,

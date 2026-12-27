@@ -174,8 +174,9 @@ async function setup(){
   const attachments=usesSelectedFile(scenario)?[{kind:"document" as const,filePath:path.join(root,"old.md"),name:"old.md",readScope:{
     path:path.join(root,"old.md"),name:"old.md",endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(fs.readFileSync(path.join(root,"old.md"))).digest("hex")
   }}]:[];
+  const selectedAuthority=new AbortController();
   const attachmentGrant=attachments.length?attachmentOwner.issue({sessionId:id,userTurnId:"user-w1",userRevision:1,userText:"Find pigment.",
-    attachments,assertCurrent(){if(store.getSessionKind(id)?.mode!==activeMode)throw Error("scope closed");}}):undefined;
+    attachments,signal:selectedAuthority.signal,assertCurrent(){if(store.getSessionKind(id)?.mode!==activeMode)throw Error("scope closed");}}):undefined;
   await transcript.append(id,{id:"user-w1",at:1000,kind:"user",turnId:"user-w1",revision:1,payload:{text:"Find pigment.",...(attachments.length?{attachments}: {})}});
   const memoryRun=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:profile.id,sessionMode:"persistent"},
     actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode}});
@@ -207,7 +208,7 @@ async function setup(){
     const freshLease=await build(freshId,"user-fresh");expect(freshLease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
     return {id:freshId,runId:freshRunId,memoryRun:freshMemory,signal:freshSignal,lease:freshLease};
   }
-  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings,freshAdmission};
+  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings,freshAdmission,revokeSelection:()=>selectedAuthority.abort()};
 }
 
 async function exercise(kind:Scenario){
@@ -264,8 +265,9 @@ async function exercise(kind:Scenario){
     // receipt *after* this wrapped append returns; this is not a post-bind or final-send interposition.
     if(method==="appendToolResult"&&++committed===(kind==="protected-siblings"?2:1)){
       if(kind==="late-clear"||kind==="late-protected")lateArmed=true;
+      if(kind==="exact-selected")f.revokeSelection();
       if(kind==="selected-snapshot-delete")fs.unlinkSync(path.join(root,"old.md"));
-      if(kind==="changed-content"||kind==="selected-snapshot-edit"||kind==="exact-selected"||kind==="code-stable"||kind==="code-alias-stable")fs.writeFileSync(path.join(root,"old.md"),after);
+      if(kind==="changed-content"||kind==="selected-snapshot-edit"||kind==="code-stable"||kind==="code-alias-stable")fs.writeFileSync(path.join(root,"old.md"),after);
       if(kind==="changed-ignore")fs.writeFileSync(path.join(root,".gitignore"),"old.md\n");
       if(kind==="same-ms-rebind"||kind==="code-rebind"||kind==="code-alias-rebind"){
         const next=await f.select();

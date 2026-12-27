@@ -26,8 +26,8 @@ interface Inputs {
  mode:ConversationMode; session:string; currentMode(): ConversationMode | undefined;
  workspaceCurrent?:()=>boolean;
  workspaceAuthority?:WorkspaceRunAuthority;
- /** Only true for the original admitted ordinary desktop Work/Code input, not a recovered or selected-file source. */
- ordinaryWorkspace?:boolean;
+ /** The interactive run owns the original grants used by this read; never inherited from a receipt. */
+ observeLocalReads?:boolean;
  attachmentGrant?:MainAttachmentGrant;
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
@@ -111,14 +111,9 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  const assertCandidate=(id:string,filename:string):boolean=>candidateKind(id,filename)!==false;
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
  function captureWorkspaceReadAuthority(id:string):WorkspaceReadAuthority|undefined {
-  // The explicit Main-only admission marker is set only from the original
-  // scope in build-options, not from a reconstructed stored binding.
   const original=input.workspaceAuthority;
-  if((id!=="search_text"&&!(id==="search_code"&&mode==="code"))||(mode!=="work"&&mode!=="code")||!input.ordinaryWorkspace||!initiallyUnselected||!root||!original?.binding.bindingId)return undefined;
-  try{
-    const selected=selections();
-    if(selected.length!==0||!valid(id)||!original.directoryCurrent())return undefined;
-  }catch{return undefined;}
+  if(!input.observeLocalReads||(id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
+    (!original?.binding.bindingId&&!input.attachmentGrant))return undefined;
   const policyCurrent=captureProtectedRootObservation();
   let retired=false;
   const current=(budget?:SearchDisclosureBudget)=>{
@@ -127,14 +122,15 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     // never adopts today's unrelated cell or falls back to an attachment.
     if(budget&&!budget.debit(2))return false;
     try{
-      const selected=selections();
-      if(!valid(id)||input.workspaceCurrent?.()===false||selected.length!==0||!original.directoryCurrent()){
+      // Re-read the original Main record, not the selected file or its parent.
+      if(input.attachmentGrant)selections();
+      if(!valid(id)||(original && (input.workspaceCurrent?.()===false||!original.directoryCurrent()))){
         retired=true;return false;
       }
       return !budget||budget.debit(0);
     }catch{retired=true;return false;}
   };
-  return Object.freeze({root,current,policyCurrent});
+  return current()?Object.freeze({root,current,policyCurrent}):undefined;
  }
  const access=Object.freeze<LocalRetrievalAccess>({
   current, assertCandidate,
@@ -147,8 +143,9 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     if(!current("imported_docs")||!documents().some(d=>docKey(d)===docKey(doc)))return deny();if(value)out.push(value.slice(0,16000));}
    return out.join("\n\n");}
  });
- if(input.ordinaryWorkspace&&input.workspaceAuthority&&initiallyUnselected){
+ if(input.observeLocalReads&&(input.workspaceAuthority||input.attachmentGrant))
   installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority);
+ if(input.observeLocalReads&&input.workspaceAuthority&&initiallyUnselected){
   installHistoricalReadObserver(access,(id,file)=>{
    const kind=candidateKind(id,file);
    let retired=false;
