@@ -29,10 +29,10 @@ for (const component of ["panel", "selector"] as const) {
   describe(`${component} catalog load states`, () => {
     const render = () => root.render(component === "panel" ? createElement(ModelModePanel) : createElement(ModelEffortControl, { onSelectModelProfile: vi.fn() }));
     const emptyKey = component === "panel" ? "modelPanel.emptyHint" : "modelSelector.emptyHint";
-    /** The control opens on its effort panel; the model list is one click away. */
+    /** The unified popover exposes the catalog and effort controls together. */
     const show = async () => {
       await act(async () => render());
-      if (component === "selector") await act(async () => { host.querySelector<HTMLButtonElement>(".ff-effort__model")!.click(); });
+      if (component === "selector") expect(host.querySelector('[role="region"][aria-label="modelSelector.chooseModel"]')).not.toBeNull();
     };
     function bridge(listModelProfiles: () => Promise<unknown>) {
       Object.assign(window, { settings: { listModelProfiles } });
