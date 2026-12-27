@@ -33,7 +33,7 @@ const surfaces: [string, string, string][] = [
   ["ConversationSidebar", ".ff-session-rename-input input", "--ff-bg-workspace"],
   ["ConversationSidebar", ".ff-session-popover .ant-popover-inner", "--ff-bg-workspace"],
   ["ConversationSidebar", ".ff-session-context-menu", "--ff-bg-workspace"],
-  ["RightInspector", ".ff-right-inspector", "--ff-bg-page"],
+  ["RightInspector", ".ff-right-inspector", "--ff-bg-workspace"],
   ["RightInspector", ".ff-inspector-pane", "--ff-bg-workspace"],
   ["RunExperience", ".ff-task-plan-card", "--ff-bg-workspace"],
   ["RunExperience", ".ff-run-outcome", "--ff-bg-workspace"],

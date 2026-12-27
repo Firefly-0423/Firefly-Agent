@@ -11,13 +11,13 @@ const rule = (css: string, selector: string) => { const at = css.indexOf(`${sele
 describe("list sidebar heading row", () => {
   it("defines one height and one inset", () => {
     const rootBlock = rule(root, ":root");
-    expect(rootBlock).toContain("--ff-sidebar-head-h: 34px;");
+    expect(rootBlock).toContain("--ff-sidebar-head-h: 32px;");
     expect(rootBlock).toContain("--ff-sidebar-head-inset: 12px;");
   });
 
   it("makes the panel title row and the segmented mode switch share the same height", () => {
     expect(rule(panel, ".ff-panel-sidebar__head")).toMatch(/height: var\(--ff-sidebar-head-h\);[^}]*padding: 0 6px 0 var\(--ff-sidebar-head-inset\);/);
-    expect(rule(mode, ".ff-mode-switch")).toMatch(/height: var\(--ff-sidebar-head-h, 34px\);/);
+    expect(rule(mode, ".ff-mode-switch")).toMatch(/height: var\(--ff-sidebar-head-h, 32px\);/);
   });
 
   it("sets panel titles in 16px / 600 type", () => {

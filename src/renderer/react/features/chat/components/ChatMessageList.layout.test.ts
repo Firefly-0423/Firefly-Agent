@@ -11,10 +11,9 @@ describe("chat reading width", () => {
     expect(stylesheet).toMatch(/\.ff-message-list \.ant-bubble-list \{[^}]*max-width: var\(--ff-reading-width\);[^}]*margin-inline: auto;/);
     const root = readFileSync(resolve(__dirname, "../../../styles/react-root.css"), "utf8");
     expect(root).toMatch(/--ff-reading-width: clamp\(\d+px, \d+%, \d+px\);/);
-    // 最大化时对话栏和输入框有上限，但不能小到两侧留出大片空白：上限固定在 1080px 以内
+    // 对话区按新版设计收敛为 820px 舒适阅读列，保留 responsive clamp。
     const cap = Number(/--ff-reading-width: clamp\(\d+px, \d+%, (\d+)px\);/.exec(root)![1]);
-    expect(cap).toBeLessThanOrEqual(1080);
-    expect(cap).toBeGreaterThanOrEqual(960);
+    expect(cap).toBe(820);
     expect(stylesheet).toMatch(/\.ff-message--activity \{[\s\S]*width: var\(--ff-message-reading-width\)/);
   });
 
