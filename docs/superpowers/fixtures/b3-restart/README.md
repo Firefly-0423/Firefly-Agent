@@ -40,8 +40,8 @@ A1F80309FE2494EE605C6D7ACE47B43DBF45DDD211C9E94D6470EE98F137D21A actual-owner-re
 
 ## 2026-12-27 follow-up: real existing Main composition, isolated candidate only
 
-* Native candidate is deliberately outside Cargo auto-discovery/packaging: compile it using
-  `rustc --edition 2024 -C opt-level=2 native/experiments/firefly-workspace-restart.rs -o native/target/release/firefly-workspace-restart.exe`.
+* Earlier isolated candidate; now the binary is also an explicit locked Cargo packaging target. A small standalone compile for isolation uses
+  `rustc --edition 2024 -C opt-level=2 native/src/bin/firefly-workspace-restart.rs -o native/target/release/firefly-workspace-restart.exe`.
   It uses only fixed isolated Firefly WinCred targets with the actual Windows token SID and canonical isolated profile-path digest, and a Global event HANDLE duplicated non-inheritable into the exact live Main process. No package dependencies or admin elevation added.
 * Unpackaged Windows Main, explicit test/smoke profile and `--firefly-workspace-restart-probe` enable the candidate. It is NOT production/default and must be tested using a fresh dedicated isolation root, never an existing user profile, the same root with a baseline/non-probe build, or copied real chats/model secrets. Unknown credential/lock results block recovery; do not fall back to interpreting stale projections.
 * The launch path uses actual existing One Workspace Owner, existing chatsStore, SQLite generation (including a new empty canonical session with zero events), and real ShutdownCoordinator. The latter prepares cold bytes before SQLite closes but publishes only after clean controlled before-quit; emergency, failed, aborted or update exits do not seal. File is bounded before read; digest derives from Owner's frozen original bytes, not read-back. A batch of 129 grants is entirely rejected, not truncated; same safe reselect behavior on next launch.
