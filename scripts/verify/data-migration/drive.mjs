@@ -70,6 +70,7 @@ function runFixture(base, build) {
     const historical=path.join(root,"Firefly");fs.mkdirSync(historical);fs.writeFileSync(path.join(historical,"historical.txt"),"synthetic old 1.1");
     const seed = run("seed");
     const original = inventory(source);
+    const stale=path.join(root,".Firefly-1.3-migration.lock");fs.writeFileSync(stale,"synthetic interrupted marker");
     assert.equal(fs.existsSync(target), false);
     const initial = run("bootstrap");
     assert.equal(initial.status, "migrated");
@@ -82,7 +83,7 @@ function runFixture(base, build) {
     const oldKey=JSON.parse(fs.readFileSync(path.join(source,"Local State"),"utf8")).os_crypt.encrypted_key;
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(target,"Local State"),"utf8")),{os_crypt:{encrypted_key:oldKey}});
     assert.equal(Object.keys(migrated).some(name=>/^(?:Cache|GPUCache|Network|Partitions|logs|browser)(?:[\\/]|$)/.test(name)),false);
-    run("target");
+    const targetReport=run("target");assert.equal(targetReport.credentialReview.cleared,1);
     const reopened = run("recheck");
     assert.equal(reopened.status, "current");
     assert.match(reopened.recovery, /^restored-[A-Za-z0-9]{6}$/);
@@ -90,14 +91,17 @@ function runFixture(base, build) {
     for(const [leaf,digest] of Object.entries(restored))assert.equal(digest,original[leaf]);
     assert.ok(restored["model-settings.json"]);
     assert.equal(restored[path.join("memory","data","memory.sqlite")],original[path.join("memory","data","memory.sqlite")]);
-    run("restart");
+    const name=fs.readdirSync(root).find(name=>name.endsWith(".ffbackup"));const backup=path.join(root,name),holding=backup+".holding";
+    fs.renameSync(backup,holding);
+    try{const restarted=run("restart");assert.equal(restarted.credentialReview.cleared,0);}finally{fs.renameSync(holding,backup);}
     run("restored");
+    assert.equal(fs.readFileSync(stale,"utf8"),"synthetic interrupted marker");
     assert.deepEqual(inventory(source), original);
     assert.equal(fs.readFileSync(path.join(historical,"historical.txt"),"utf8"),"synthetic old 1.1");
     assert.equal(fs.readdirSync(root).filter(name => name.endsWith(".ffbackup")).length, 1);
     return { drive: path.parse(base).root, electron: seed.electron, entryCount: Object.keys(original).length,
       isolatedBootstrap: true, targetOpened: true, restartVerified: true, originalPreserved: true,
-      restoredFromArchive: true, memoryRow: true, chatSession: true, vaultValue: true, modelKey: true, historical11Preserved:true, preReadyNativeProtection:true,canonicalSqliteChat:true,oldWorkspaceAuthorizationNotRestored:true };
+      restoredFromArchive: true, memoryRow: true, chatSession: true, vaultValue: true, modelKey: true, historical11Preserved:true, preReadyNativeProtection:true,canonicalSqliteChat:true,oldWorkspaceAuthorizationNotRestored:true,legacyMarkerPreserved:true,actualModelLoaderReentry:true,normalStartupWithoutColdBackup:true };
   } finally { removeFixture(root, base, "firefly-data-migration-"); }
 }
 

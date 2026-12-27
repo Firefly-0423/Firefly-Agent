@@ -55,7 +55,7 @@ function migrateBeforeReady() {
   const {invokeWorkspaceRestartNative,packagedWorkspaceRestartHelper}=moduleAt("base/identity/workspace-restart-native");
   const backups=fs.readdirSync(root).filter(name=>name.endsWith(".ffbackup"));
   assert.equal(backups.length,1);
-  const recovery=restoreSyntheticBackup(path.join(root,backups[0]),bytes=>{
+  const recovery=restoreSyntheticBackup(result.backupForRecovery(),bytes=>{
     const result=invokeWorkspaceRestartNative(packagedWorkspaceRestartHelper(resourcesPath),["migration","unprotect"],bytes);
     assert.equal(result.status,0);
     return result.stdout;
@@ -162,6 +162,7 @@ async function verifyProfile(profile, protection) {
 async function main() {
   const { profile, bootstrap } = pathsBeforeReady();
   const migration=bootstrap?migrateBeforeReady():null;
+  const reviewTarget=stage==="target"||stage==="restart"?moduleAt("base/identity/production-migration-bootstrap").prepareProductionMigration({appData:root,appVersion:"1.3.0",resourcesPath:path.join(root,"native-resources")}):null;
   await app.whenReady();
   checkpoint = "system-protection";
   const { hostCredentialProtection: vault } = moduleAt("platform/security/host-credential-vault");
@@ -170,15 +171,22 @@ async function main() {
     seal: bytes => vault.encryptString(Buffer.from(bytes).toString("base64")),
     unseal: blob => Buffer.from(vault.decryptString(blob), "base64"),
   };
+  let credentialReview;
+  if(reviewTarget){
+    checkpoint="actual-credential-review";
+    moduleAt("platform/security/workspace-restart-credentials").createPackagedWorkspaceRestartCredentials({resourcesPath:path.join(root,"native-resources"),profile:{...profile,kind:"production",isolationRoot:undefined},assertPrimary:()=>app.hasSingleInstanceLock()});
+    credentialReview=reviewTarget.reviewCredentials(moduleAt("platform/settings/credential-storage").reviewMigratedCredentialDocument);
+    assert.equal(credentialReview.cleared,stage==="target"?1:0);
+  }
   const evidence = migration ?? await verifyProfile(profile, protection);
   fs.writeFileSync(path.join(root, stage + ".json"), JSON.stringify({
-    marker, stage, pid: process.pid, electron: process.versions.electron, ...evidence,
+    marker, stage, pid: process.pid, electron: process.versions.electron, ...evidence,credentialReview,
   }), { flag: "wx" });
 }
 
 main().then(() => app.exit(0)).catch(error => {
   const code = error?.code ?? error?.message;
-  const safe = typeof code === "string" && /^[A-Z_0-9]+$/.test(code) ? code : "UNEXPECTED";
+  const safe=typeof code==="string"?code.match(/^[A-Z_0-9]+(?=:|$)/)?.[0]??"UNEXPECTED":"UNEXPECTED";
   fs.writeSync(2, "FF_TEST_FAILURE " + checkpoint + " " + safe + "\n");
   app.exit(1);
 });
