@@ -8,7 +8,7 @@ name: SRT 0.0.83 isolated NTFS mini diagnostic
 permissions: {}
 jobs:
   ntfs-mini:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/srt-mini-20261227' && github.run_attempt == 1 && github.event.before == '1ecd26d5ff805e1825687fad7f0406706d898d98'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/srt-mini-20261227' && github.run_attempt == 1 && github.event.before == '5498ccb4c840269148636fb67362e41bdf8ecf69'
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
@@ -191,7 +191,7 @@ jobs:
           const cp = await import('node:child_process');
           const crypt = await import('node:crypto');
           const { pathToFileURL } = await import('node:url');
-          const [pkg, helper, lab, sublayer] = process.argv.slice(2);
+          const [pkg, helper, lab, sublayer, aclPwsh] = process.argv.slice(2);
           const A = p.join(lab, 'A');
           const B = p.join(lab, 'B');
           const file = p.join(A, 'session.txt');
@@ -218,9 +218,10 @@ jobs:
           const equalPath=(x,y)=>{const a=normalizeLocalDos(x), b=normalizeLocalDos(y);return a!==undefined&&b!==undefined&&a===b;};
           const sha = (s) => crypt.createHash('sha256').update(s).digest('hex');
           const normalized = value => value.replace(/\r?\n$/, '');
-          const sandboxShell = p.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+          const aclShell = aclPwsh;
           
           assert(process.platform === 'win32' && process.arch === 'x64', 'unexpected-node-platform');
+          assert(normalizeLocalDos(aclShell)!==undefined&&p.basename(aclShell).toLowerCase()==='pwsh.exe','acl-host-shell-identity');
           assert(/^[E-Z]:\\srt-mini$/i.test(lab) && equalPath(fs.realpathSync.native(lab),lab), 'lab-identity');
           for (const target of [A,B]) {
             assert(equalPath(fs.realpathSync.native(target),target) && fs.lstatSync(target).isDirectory(), 'fixture-directory');
@@ -250,13 +251,35 @@ jobs:
             if (want==='held') assert(q.state==='present' && q.roots.length===1 && hasA && q.pending.length===0,'not-held');
             return {raw,hasA,pendingA};
           }
+          function aclProbeArguments(target) {
+            // The only five targets are our already-validated synthetic VHD objects.
+            assert([lab,A,B,file,guard].includes(target)&&/^[E-Z]:\\srt-mini(?:\\(?:A(?:\\session\.txt)?|B(?:\\guard\.txt)?))?$/i.test(target),'acl-probe-path');
+            const command="$ErrorActionPreference='Stop'; try { $sddl=(Get-Acl -LiteralPath '"+target+"' -ErrorAction Stop).Sddl; if ([string]::IsNullOrWhiteSpace($sddl)) { exit 42 }; $null=[System.Security.AccessControl.RawSecurityDescriptor]::new($sddl); [Console]::Write($sddl); exit 0 } catch { $kind=if ($_.Exception -is [System.UnauthorizedAccessException]) { 'access-denied' } elseif ($_.Exception -is [System.Management.Automation.ItemNotFoundException]) { 'not-found' } elseif ($_.Exception -is [System.IO.IOException]) { 'io-error' } else { 'other' }; [Console]::Error.Write('SRT_ACL_QUERY_EXCEPTION='+$kind); exit 43 }";
+            return ['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(command,'utf16le').toString('base64')];
+          }
+          function classifyAclProbe(r, elapsedMs) {
+            const sddl=typeof r.stdout==='string'?r.stdout.trim():'';
+            const hasSDDL=sddl.length>0&&sddl.length<=131072&&/^(?:O:|G:|D:|S:)/.test(sddl)&&sddl.includes('D:')&&!/[\x00-\x1f\x7f]/.test(sddl);
+            const allowedErrorCodes=['ETIMEDOUT','ENOENT','EACCES','EPERM','EINVAL','ENOBUFS','EIO','ENOMEM'];
+            const errorCode=r.error?(allowedErrorCodes.includes(r.error.code)?r.error.code:'other-spawn-error'):null;
+            const timedOut=errorCode==='ETIMEDOUT';
+            const exit=Number.isInteger(r.status)?r.status:null;
+            const signalPresent=Boolean(r.signal);
+            // Match only the probe's closed diagnostic vocabulary, never emit child stderr.
+            const marker=typeof r.stderr==='string'?r.stderr.match(/(?:^|\r?\n)SRT_ACL_QUERY_EXCEPTION=(access-denied|not-found|io-error|other)(?:\r?\n|$)/):null;
+            const exceptionKind=exit===43&&marker?marker[1]:null;
+            const classification=timedOut?'timeout':r.error?'spawn-error':signalPresent?'signal':exit===null?'missing-exit':exit!==0?'nonzero-exit':!hasSDDL?'invalid-sddl':'ok';
+            return {sddl,details:{classification,exit,errorCode,timedOut,signalPresent,hasSDDL,elapsedMs,exceptionKind}};
+          }
           function acl(label,target) {
             if (!fs.existsSync(target)) { emit('acl',{phase,label,exists:false}); return {deny:false,exists:false,related:0,capCount:0}; }
             assert(equalPath(fs.realpathSync.native(target),target) && !fs.lstatSync(target).isSymbolicLink(), 'acl-path-identity');
-            const cmd = "$s=(Get-Acl -LiteralPath '"+ target +"').Sddl; [Console]::Write($s)";
-            const r=cp.spawnSync(sandboxShell,['-NoLogo','-NoProfile','-NonInteractive','-Command',cmd],{windowsHide:true,env:process.env,encoding:'utf8',timeout:20000});
-            assert(!r.error&&r.status===0&&r.stdout.includes('D:'),'acl-query');
-            const sddl=r.stdout.trim();
+            const args=aclProbeArguments(target);
+            const started=performance.now();
+            const r=cp.spawnSync(aclShell,args,{windowsHide:true,env:process.env,encoding:'utf8',timeout:20000});
+            const {sddl,details}=classifyAclProbe(r,Math.round(performance.now()-started));
+            emit('acl-probe',{phase,label,...details});
+            assert(details.classification==='ok','acl-query-'+details.classification);
             const entries=[...sddl.matchAll(/\(([^()]*)\)/g)].map(m=>m[1].split(';')).filter(a=>a.length>=6);
             const relevant=entries.filter(a => a[5]===sandboxSid||a[5]===groupSid||a[5].startsWith('S-1-0-1936880739-')).map(a=>({
               trustee:a[5]===sandboxSid?'sandbox-user':a[5]===groupSid?'sandbox-group':'cap-'+sha(a[5]).slice(0,12),
@@ -387,7 +410,9 @@ jobs:
           process.exitCode=finished&&safeCleanup?0:1;
           
           '@ | Set-Content -LiteralPath $jsFile -Encoding utf8NoBOM
-            $execution = Run-Captured $node @($jsFile,$pkg,$helper,$lab,$sublayer) (Join-Path $lab 'A') 300
+            $aclPwsh = Join-Path $PSHOME 'pwsh.exe'
+            Require ([IO.Path]::IsPathFullyQualified($aclPwsh) -and (Test-Path -LiteralPath $aclPwsh -PathType Leaf)) 'acl-host-shell-unavailable'
+            $execution = Run-Captured $node @($jsFile,$pkg,$helper,$lab,$sublayer,$aclPwsh) (Join-Path $lab 'A') 300
             $records = @($execution.out -split "\r?\n"|Where-Object { $_.StartsWith('SRT_DIAG ') })
             foreach ($row in $records) {
               Write-Host $row
