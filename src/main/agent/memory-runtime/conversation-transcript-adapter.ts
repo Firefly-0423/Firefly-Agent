@@ -1,5 +1,6 @@
+import { isContinuationOrigin } from "../../model/providers/native-continuation";
 import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
-import { type StoredRetrievalCheck, projectStoredSearch, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import { type StoredRetrievalCheck, projectStoredSearch, hasStoredFileObservation, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
 import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
@@ -325,14 +326,14 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   // A tool message is either a persisted result or materialize's unknown/not-executed placeholder for its own assistant's call.
   const placeholder=entry.kind==="assistant"&&message.role==="tool"&&entry.payload.toolCalls?.some(call=>call.id===message.toolCallId);
   if(message.role==="tool"&&!persistedTools.has(message)&&!placeholder)contextFail("MEMORY_CONTEXT_TOOL_PAIR_INVALID");
-  if(Object.keys(message).some(key=>!["role","content","toolCalls","toolCallId","name","thinking","rawAssistant","visibility","internal"].includes(key)))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+  if(Object.keys(message).some(key=>!["role","content","toolCalls","toolCallId","name","thinking","rawAssistant","continuationOrigin","visibility","internal"].includes(key)))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   const priorCall=entry.kind==="tool_result"?snapshot.entries.find(e=>e.kind==="assistant"&&e.id===entry.payload.assistantEntryId):undefined;
   const priorName=priorCall?.kind==="assistant"?priorCall.payload.toolCalls?.find(call=>call.id===message.toolCallId)?.name:undefined;
   let observedText:string|undefined;
   if(message.role==="tool"&&entry.kind==="tool_result"&&scopedRetrieval&&isLocalRetrievalId(priorName??message.name??"")){
-   const adjacentSearch=!!searchFrame && priorName===message.name && searchTool(priorName) && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
-   let proof=retrievalProof?.(entry,adjacentSearch);
-   if(searchFrame && searchTool(priorName??message.name)){
+   const adjacentSearch=!!searchFrame && priorName===message.name && (searchTool(priorName)||priorName==="read_file") && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
+   let proof=retrievalProof?.(entry,adjacentSearch||!!searchFrame&&priorName==="read_file");
+   if(searchFrame && (searchTool(priorName??message.name)||hasStoredFileObservation(proof))){
     observedText=proof&&adjacentSearch && typeof message.content==="string" ? projectStoredSearch(proof,searchFrame,entry.payload.toolCallId,message.content):undefined;
     if(observedText===undefined)proof=undefined;
    }
@@ -344,6 +345,7 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   const result:ContextMessage={role:message.role,text};
   if(message.content!==undefined&&typeof message.content!=="string")result.content=structuredClone(message.content);
   if(message.thinking!==undefined)result.thinking=message.thinking;
+  if(entry.kind==="assistant" && isContinuationOrigin(message.continuationOrigin) && message.continuationOrigin.row===entry.id) result.continuationOrigin={...message.continuationOrigin};
   if(message.rawAssistant!==undefined)result.rawAssistant=structuredClone(message.rawAssistant);
   if(message.visibility!==undefined)result.visibility=message.visibility;
   if(message.internal!==undefined)result.internal=structuredClone(message.internal);

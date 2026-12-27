@@ -164,7 +164,7 @@ function terminalFromCompletionReason(completionReason: "no_tool" | "max_rounds"
 }
 export function resolveExecutionMode(mode: unknown): AgentExecutionMode { return mode === "chat" ? "chat" : "work"; }
 
-export function toAguiEvent(event: RunEvent): BaseEvent {
+export function toAguiEvent(event: RunEvent): BaseEvent | undefined {
   const category = event.type;
   switch (category) {
     case "step_started": case "step_finished":
@@ -178,8 +178,9 @@ export function toAguiEvent(event: RunEvent): BaseEvent {
     case "tool_call_end": return { type: EventType.TOOL_CALL_END, toolCallId: event.toolCallId };
     case "text_message_start": case "reasoning_message_start":
       return { type: category === "text_message_start" ? EventType.TEXT_MESSAGE_START : EventType.REASONING_MESSAGE_START, messageId: event.messageId, role: event.role };
-    case "text_message_content": case "reasoning_message_content":
-      return { type: category === "text_message_content" ? EventType.TEXT_MESSAGE_CONTENT : EventType.REASONING_MESSAGE_CONTENT, messageId: event.messageId, delta: event.delta };
+    case "reasoning_message_content": return undefined;
+    case "text_message_content":
+      return { type: EventType.TEXT_MESSAGE_CONTENT, messageId: event.messageId, delta: event.delta };
     case "text_message_end": case "reasoning_message_end":
       return { type: category === "text_message_end" ? EventType.TEXT_MESSAGE_END : EventType.REASONING_MESSAGE_END, messageId: event.messageId };
     case "compressing_context": return { type: EventType.CUSTOM, name: "firefly.compressingContext", value: { text: "流萤正在压缩上下文…" } };
@@ -266,7 +267,8 @@ export class FireflyAgent extends AbstractAgent {
           const notify = (event: RunEvent) => {
             if (event.type === "tool_call_start") work.markToolStarted();
             if (unsubscribed) return;
-            observer.next(toAguiEvent(event));
+            const projected = toAguiEvent(event);
+            if (projected) observer.next(projected);
           };
           const chatTools = (options.tools ?? []).length;
           const toolChat = mode === "chat" && chatTools > 0;
@@ -281,7 +283,8 @@ export class FireflyAgent extends AbstractAgent {
             flowLog("3. Chat 模式：生成回复");
             completed = await perf.track("chat_loop", () => runChatLoop({
               settings: options.settings, adapter: vendor, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
-              runtimeContext: options.soulRuntimeContext ?? "", timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
+              runtimeContext: options.soulRuntimeContext ?? "", runtimeEnvironmentContext: options.runtimeEnvironmentContext,
+              timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
               runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
               ...(side ? { strictTextOnly: true as const } : {}),
               onEvent: notify, signal: cancellation.signal, mode: options.conversationMode, transcriptSink: current.transcriptSink, memoryRun: current.memoryRun,

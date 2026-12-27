@@ -59,3 +59,28 @@ it("unbounded text summarization is declined before sending in a governed task",
   expect(fetchMock).not.toHaveBeenCalled();
   expect(journal).toMatchObject({ attempts: 0, charged: 0 });
 });
+
+it("keeps nonstream LLM rejection payload, model and endpoint out of logs but preserves the private error",async()=>{
+  deps.stream.mockRejectedValue(Error("stream not supported"));
+  const url="https://private-log-endpoint.invalid/v1?token=PRIVATE_LOG_URL";
+  deps.build.mockReturnValue({url,headers:{},body:"{}"});
+  fetchMock.mockResolvedValue({ok:false,status:403,text:async()=>JSON.stringify({error:{message:"PRIVATE_LOG_LLM_BODY"}})});
+  await expect(callLLM({...vendor,model:"PRIVATE_LOG_MODEL"},layers,[],[],config)).rejects.toThrow("PRIVATE_LOG_LLM_BODY");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][0]).toBe(url);
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).toContain("403");
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("PRIVATE_LOG_");
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("private-log-endpoint");
+});
+
+it("keeps rejected summary body, model and endpoint private without changing HTTP classification",async()=>{
+  const url="https://private-log-endpoint.invalid/v1?token=PRIVATE_LOG_URL";
+  deps.build.mockReturnValue({url,headers:{},body:"{}"});
+  fetchMock.mockResolvedValue({ok:false,status:500,text:async()=>"PRIVATE_LOG_SUMMARY_BODY"});
+  await expect(summarizeHistory({...vendor,model:"PRIVATE_LOG_MODEL"},"",[],[])).rejects.toThrow("HTTP 500");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][0]).toBe(url);
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).toContain("500");
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("PRIVATE_LOG_");
+  expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("private-log-endpoint");
+});

@@ -23,7 +23,7 @@ import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
-import { buildEnvironmentContext } from "./environment";
+import { buildEnvironmentContext, needsCurrentClock } from "./environment";
 import { buildToneInjection } from "./tone-injector";
 import {createHash as evidenceHash} from "node:crypto";
 const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
@@ -104,6 +104,7 @@ export type AgentRunFinishedContext = {
 
 export type SchedulerOptionsContext = {
   strictWorkspaceAuto?: boolean;
+  effectiveTools?: readonly ToolDefinition[];
 };
 
 export type AgentRuntime = {
@@ -113,7 +114,7 @@ export type AgentRuntime = {
   runSContext(input:MainSRuntimeInput):Promise<MainSRuntimeResult>;
 };
 
-type SchedulerRunOptions = Omit<FireflyRunOptions, "toolSystemContent" | "soulSystemBaseContent">;
+type SchedulerRunOptions = FireflyRunOptions & { modelProfileId?: string };
 
 export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
   const chatsStore = rawDeps.chatsStore;
@@ -181,7 +182,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       loadModelSettings: (profile?: string) => resolveModelSettingsProfile(rawDeps.loadModelSettings(), profile),
       loadGeneralSettings: () => rawDeps.loadGeneralSettings(),
       loadUserProfile: () => rawDeps.loadUserProfile(),
-      buildEnvironmentContext: ((model, profile) => buildEnvironmentContext(model, profile as Parameters<typeof buildEnvironmentContext>[1])) as BuildOptionsDeps["buildEnvironmentContext"],
+      buildEnvironmentContext,
       buildSkillCatalog: ((entries) => buildSkillCatalog(entries as Parameters<typeof buildSkillCatalog>[0])) as BuildOptionsDeps["buildSkillCatalog"],
       buildAutoInjectedSkillContext: ((entries) => buildAutoInjectedSkillContext(entries as Parameters<typeof buildAutoInjectedSkillContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSkillContext"],
       buildAutoInjectedSoulContext: ((entries) => buildAutoInjectedSoulContext(entries as Parameters<typeof buildAutoInjectedSoulContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSoulContext"],
@@ -389,9 +390,12 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const pluginPromptContext = strict
         ? ""
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
-      const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
-        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)),
-        pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
+      const soulSystemBaseContent = buildModePrompt(mode);
+      const runtimeEnvironmentContext = buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal },
+        { nickname: profile.nickname, callPreference: profile.callPreference, timezone: profile.timezone },
+        { mode, tools: options?.effectiveTools ?? [], includeCurrentTime: needsCurrentClock(task.prompt) });
+      const toolSystemContent = strict ? "" : scopedSkillSections(buildSkillCatalog(skills));
+      const soulRuntimeContext = [pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
@@ -402,7 +406,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
           googleContextCaching: configuration.googleContextCaching, ollamaNative: configuration.ollamaNative, anthropicNative: configuration.anthropicNative, profileId: configuration.profileId,
           explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: capacity.tokens,
           ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}) },
-        messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0,
+        messages: history, soulSystemBaseContent, toolSystemContent, runtimeEnvironmentContext, soulRuntimeContext, timeoutMs: 0,
         ...(strict ? {} : { onToolFinished: toolFinished }),
       };
     },

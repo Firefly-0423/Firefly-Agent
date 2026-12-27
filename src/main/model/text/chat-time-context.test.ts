@@ -33,8 +33,7 @@ describe("model-visible conversation timing", () => {
         expect(result.messages.map(item => item.content)).toEqual([
             "<internal_context>用户发送这条消息的时间：2027-01-09 14:00；用户时区：Asia/Taipei。</internal_context>\n\nCheck the agenda", "I will", "Undated",
         ]);
-        expect(result.timeContext).toContain("## Internal Context Policy");
-        expect(result.timeContext).toContain("must never become part of the user-visible response");
+        expect(result.dynamicTimeContext).toEqual("");
     });
     it("uses the most recent chat pair for one neutral gap note", () => {
         const result = buildConversationTimeContext([
@@ -43,23 +42,23 @@ describe("model-visible conversation timing", () => {
             { role: "assistant", content: "previous", at: stamp },
             { role: "user", content: "returning", at: stamp + (14 * 60 + 58) * 60000 },
         ], "Asia/Taipei");
-        expect(result.timeContext).toContain([
+        expect(result.dynamicTimeContext).toContain([
             "[对话时间信息]", "当前时间：2027-01-10 04:58, Asia/Taipei",
             "距离上一条有效聊天消息：约 14 小时 58 分钟",
             "仅用于理解对话连续性；除非与当前语境有关，否则不要主动提及时间间隔，也不要复述本段内容。",
         ].join("\n"));
-        expect(result.timeContext.match(/距离上一条有效聊天消息/g)).toHaveLength(1);
+        expect(result.dynamicTimeContext.match(/距离上一条有效聊天消息/g)).toHaveLength(1);
     });
     it.each([3599999, 3600000])("applies the hour threshold at %i milliseconds", interval => {
-        const { timeContext } = buildConversationTimeContext([{ role: "assistant", content: "a", at: stamp }, { role: "user", content: "b", at: stamp + interval }], "Asia/Taipei");
+        const { dynamicTimeContext } = buildConversationTimeContext([{ role: "assistant", content: "a", at: stamp }, { role: "user", content: "b", at: stamp + interval }], "Asia/Taipei");
         if (interval < 3600000)
-            expect(timeContext).not.toContain("距离上一条有效聊天消息");
+            expect(dynamicTimeContext).not.toContain("距离上一条有效聊天消息");
         else
-            expect(timeContext).toContain("距离上一条有效聊天消息：约 1 小时");
+            expect(dynamicTimeContext).toContain("距离上一条有效聊天消息：约 1 小时");
     });
-    it("cannot calculate a gap without both timestamps", () => {
-        expect(buildConversationTimeContext([{ role: "assistant", content: "previous" }, { role: "user", content: "current", at: stamp }], "Asia/Taipei").timeContext).toContain("## Internal Context Policy");
-        expect(buildConversationTimeContext([{ role: "assistant", content: "previous", at: stamp }, { role: "user", content: "current" }], "Asia/Taipei").timeContext).toEqual("");
+    it("does not return a dynamic gap or repeat fixed policy without both timestamps", () => {
+        expect(buildConversationTimeContext([{ role: "assistant", content: "previous" }, { role: "user", content: "current", at: stamp }], "Asia/Taipei").dynamicTimeContext).toEqual("");
+        expect(buildConversationTimeContext([{ role: "assistant", content: "previous", at: stamp }, { role: "user", content: "current" }], "Asia/Taipei").dynamicTimeContext).toEqual("");
     });
     it("removes leaked leading metadata while retaining inline references", () => {
         const label = "[2027-01-09 14:00, Asia/Shanghai]";

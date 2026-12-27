@@ -1,3 +1,4 @@
+import { nativeContinuationAuthorized } from "./native-continuation";
 import { projectSkillRequest } from "../prompt/skill-budget";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
@@ -63,7 +64,7 @@ function messagesFor(messages: ChatMessage[], cfg: VendorConfig): { system: Reco
     if (outstanding.size) throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Gemini 工具调用尚未收到完整结果");
     const parts = inputParts(message.content);
     if (message.role === "assistant") {
-      const saved = array(message.rawAssistant).map(record);
+      const saved = nativeContinuationAuthorized(message) ? array(message.rawAssistant).map(record) : [];
       const current = saved.length > 0 && saved.every(item =>
         item?.type === REPLAY_TYPE && item.owner === owner && record(item.part) !== undefined);
       if (current) {

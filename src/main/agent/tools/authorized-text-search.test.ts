@@ -322,10 +322,19 @@ it("bounds overlapping cold document materialization, fully drains it and keeps 
 
 it("reuses coordinates through the real dispatcher only under the same live workspace grant", async()=>{
  const {dispatchToolCall}=await import("../loop/tool-dispatcher");
+ const {createWorkspaceBindingOwner,directoryKey}=await import("../../features/sessions/workspace-binding-owner");
  const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
  await put("record.txt","local quarterly note");
- let bound={workspaceRoot:dir,boundAt:1},mode:"work"|"chat"="work";
- const owner=()=>createRunLocalRetrieval({mode:"work",session:"search-fixture",currentMode:()=>mode,workspace:bound,liveWorkspace:()=>bound,documents:()=>[],available:()=>true});
+ const session="search-fixture",bindingOwner=createWorkspaceBindingOwner(),key=directoryKey(dir);
+ if(!key)throw Error("test workspace identity unavailable");
+ bindingOwner.created(session,"work",false);
+ let mode:"work"|"chat"="work";
+ const initial=bindingOwner.begin(session)!;
+ const first=initial.newBinding({workspaceRoot:dir,boundAt:1});expect(initial.publish(first,{root:dir,key})).toBe(true);
+ const originalScope=bindingOwner.scope(session)!;
+ const owner=()=>{const scope=bindingOwner.scope(session)!;if(!scope.binding)throw Error("test workspace not admitted");
+  return createRunLocalRetrieval({mode:"work",session,currentMode:()=>mode,workspaceAuthority:{binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey},available:()=>true});};
+ try{
  const events:string[]=[];
  const host={...options("async-node",value=>events.push(value)),onHitCache:()=>events.push("coordinates")};
  const context:ToolContext={mode:"work",userQuery:"quarterly",resolvedWorkspaceRoot:dir,localRetrieval:owner()};
@@ -333,13 +342,16 @@ it("reuses coordinates through the real dispatcher only under the same live work
  const search=(id:string)=>dispatchToolCall({id,name:"search_text",arguments:JSON.stringify({query:"quarterly"})},config);
  for(const id of ["first","warm"])expect(JSON.parse((await search(id)).output!).matches[0].path).toBe("record.txt");
  expect(events).toEqual(["async-node","coordinates"]);
- bound={workspaceRoot:dir,boundAt:2};
+ const pending=bindingOwner.begin(session)!;expect(originalScope.directoryCurrent()).toBe(false);
  const stale=await search("old-scope");
  expect(stale.category).toBe("permission_denied");expect(stale.output).toBeUndefined();expect(events).toHaveLength(2);
+ const next=pending.newBinding({workspaceRoot:dir,boundAt:2});expect(next.bindingId).not.toBe(first.bindingId);
+ expect(pending.publish(next,{root:dir,key})).toBe(true);expect(originalScope.directoryCurrent()).toBe(false);
  context.localRetrieval=owner();
  expect((await search("new-scope")).outcome).toBe("success");
  expect(events).toEqual(["async-node","coordinates","async-node"]);
  mode="chat";
  expect((await search("wrong-mode")).category).toBe("permission_denied");
  expect(events).toHaveLength(3);
+ }finally{bindingOwner.dispose();}
 });

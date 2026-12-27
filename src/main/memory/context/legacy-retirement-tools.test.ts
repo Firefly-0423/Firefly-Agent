@@ -9,6 +9,7 @@ vi.mock("../../base/identity/locale-context", () => ({ getDateLocale: () => "en-
 import { ToolRegistry, toolRegistry } from "../../tooling/registry/tool-registry";
 import "../../agent/tools/legacy-memory-tools"; // 早期记忆工具在这里登记到全局注册表
 import { indexConversationTurn, registerRecallHistoryTool } from "../../agent/tools/history-tools";
+import {fixtureAttachments} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createRunLocalRetrieval } from "../../agent/runtime/run-local-retrieval";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
 
@@ -38,8 +39,8 @@ describe("Main SMH tool execution retirement", () => {
       const document = { kind: "document" as const, filePath, name: "book.md" };
       const materialize = vi.fn((attachment: PendingChatAttachment) => readFile(attachment.filePath, "utf8"));
       const localRetrieval = createRunLocalRetrieval({
-        session: "smh-chat", mode: "chat", currentMode: () => "chat", liveWorkspace: () => undefined,
-        available: id => id === "imported_docs", documents: () => [document], materialize,
+        session: "smh-chat", mode: "chat", currentMode: () => "chat",
+        available: id => id === "imported_docs", attachmentGrant:fixtureAttachments("smh-chat",()=>[document]), materialize,
       });
       await expect(imported.execute(args, chat)).rejects.toThrow("RETRIEVAL_SCOPE_UNAVAILABLE");
       expect(materialize).not.toHaveBeenCalled();

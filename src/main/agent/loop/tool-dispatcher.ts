@@ -31,8 +31,9 @@ import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
-import { createToolInvocationContext, type ToolContext } from "../../tooling/registry/tool-context";
+import { beginLocalRetrievalCall, createToolInvocationContext, type ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
+import { ContextError } from "../../model/context/context-contracts";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 import { evaluateToolDispatchGovernance } from "../governance/governance-engine";
 
@@ -82,6 +83,10 @@ function deniedByPreToolUse(call: ToolCall): ToolDispatchResult {
 
 function toolPolicyTarget(tool: ToolDefinition) {
   return { risk: tool.risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
+}
+function revokedLocalAttachment(error: unknown, ctx: ToolDispatchContext, definition:ToolDefinition): boolean {
+  return error instanceof ContextError && error.code==="MEMORY_ATTACHMENT_DENIED" && !!ctx.toolContext?.localRetrieval &&
+    isLocalRetrievalId(definition.id) && !isExternalDefinition(definition);
 }
 function revalidateToolPermission(
   ctx: ToolDispatchContext,
@@ -193,11 +198,17 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     }
   }
   if (isExternalDefinition(definition) && !ctx.checkPermission) return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"No authorization service is available for this external call.",retryDecision:"no_retry"};
+  const attachmentDenial = (): ToolCallResult => ({ toolId:definition.id,args:parsed,status:"failed",
+    output:"附件授权已失效，请重新选择附件后再执行。",category:"permission_denied",errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false });
+  const originalLocalOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
+  const localOwner=originalLocalOwner?beginLocalRetrievalCall(originalLocalOwner,definition.id,call.id,parsed):undefined;
+  if(originalLocalOwner&&!localOwner)return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"本次检索记录已达上限，请开启新的运行。",retryDecision:"no_retry"};
   const protectedTargetDenial = (): ToolCallResult | undefined => {
     if (!definition.fileTargets) return undefined;
     try {
       assertUnprotectedFileTargets(definition.fileTargets(parsed, ctx.toolContext));
     } catch (error) {
+      if (revokedLocalAttachment(error,ctx,definition))return attachmentDenial();
       if (!(error instanceof ToolExecutionError) || error.code !== "E_PROTECTED_TARGET") throw error;
       return { toolId: definition.id, args: parsed, status: "failed", output: error.message,
         category: error.category, errorCode: error.code, effectState: "not_applied", toolExecuted: false };
@@ -265,21 +276,27 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const scope = owner ? { ...owner.scope, toolCallId: call.id } : undefined;
   const denied = (): ToolCallResult => ({ toolId: definition.id, args: parsed, status: "failed",
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
-  const localOwner=!isExternalDefinition(definition)&&isLocalRetrievalId(definition.id)?ctx.toolContext?.localRetrieval:undefined;
-  // W1 only: a real ordinary desktop safe/read builtin with an allow verdict,
-  // not a special per-call approval or a borrowed workspace permit. Its
-  // current risk policy is the frozen policyForTool allow intersection. Do
-  // not repeat fileTargets/approval consumption to disclose a prior read.
+  const revalidationDenial = (): ToolCallResult | undefined => {
+    try { return revalidateToolPermission(ctx,definition,parsed,approvalRequired,governedAutoAllow)?undefined:denied(); }
+    catch(error){if(revokedLocalAttachment(error,ctx,definition))return attachmentDenial();throw error;}
+  };
+  // Only a real admitted Main builtin may return a prior read. Do not borrow a
+  // scheduled permit, re-execute the tool, or consume a second approval at send.
   const registered=toolRegistry.getById(definition.id),execute=definition.execute,callContext=ctx.toolContext;
-  const ordinaryPermission=localOwner&&(definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
-    definition.risk==="safe"&&!definition.risks?.length&&definition.effectKind==="read"&&
+  const fileRead=definition.id==="read_file",risk=fileRead?"fs-read":"safe";
+  // A one-call approval permits that already-read result, not a second execution. A permission-level change invalidates it.
+  const readLevel=fileRead&&localOwner?getCurrentLevel():undefined;
+  const admittedVerdict=(v:string)=>v==="allow"||fileRead&&v==="ask"&&approvalRequired;
+  const ordinaryPermission=localOwner&&(fileRead||definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
+    definition.risk===risk&&!definition.risks?.length&&definition.effectKind==="read"&&
     (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
-    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&!callContext.workReadScopes?.length&&
-    parsed.paths===undefined&&!!ctx.checkPermission&&governance.verdict==="allow"&&!approvalRequired&&!governedAutoAllow
-    ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk==="safe"&&
+    !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&
+    !!ctx.checkPermission&&admittedVerdict(governance.verdict)&&!governedAutoAllow
+    ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk===risk&&
       !registered.risks?.length&&registered.effectKind==="read"&&
-      policyForTool(getCurrentLevel(),toolPolicyTarget(registered))==="allow"&&
-      policyForTool(callContext.fileAccessLevel??getCurrentLevel(),toolPolicyTarget(registered))==="allow"
+      (!fileRead||getCurrentLevel()===readLevel)&&
+      admittedVerdict(policyForTool(getCurrentLevel(),toolPolicyTarget(registered)))&&
+      admittedVerdict(policyForTool(callContext.fileAccessLevel??getCurrentLevel(),toolPolicyTarget(registered)))
     :undefined;
   const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal,ordinaryPermission):undefined;
   const logicalInvocationId=`${ctx.toolContext?.runId ?? "unknown"}:${call.id}`;
@@ -288,7 +305,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if (ctx.toolContext?.signal?.aborted) return { status: "failed", output: "aborted_before_dispatch", category: "runtime_safety", effectState: "not_applied" };
     const beforeExecution = protectedTargetDenial();
     if (beforeExecution) return beforeExecution;
-    if (!revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow)) return denied();
+    const afterApproval=revalidationDenial();
+    if(afterApproval)return afterApproval;
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(retrieval ? {localRetrieval:retrieval.access} : {}),
       ...(ctx.recommendedPluginTools ? {recommendedPluginTools:ctx.recommendedPluginTools}:{}),
@@ -318,8 +336,9 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     return owner.coordinator.runLeaf(scope, classifyToolExecutionMode(call, ctx.tools) === "parallel" ? "shared" : "exclusive", ctx.toolContext?.signal, invoke);
   };
   // A cached success can contain output. Recheck the live target before looking it up, not just when executing.
-  if ((isExternalDefinition(definition) || (ctx.toolContext?.localRetrieval && isLocalRetrievalId(definition.id))) && !revalidateToolPermission(ctx, definition, parsed, approvalRequired, governedAutoAllow))
-    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"External tool is no longer authorized.",retryDecision:"no_retry"};
+  const beforeLookup=(isExternalDefinition(definition)||ctx.toolContext?.localRetrieval&&isLocalRetrievalId(definition.id))?revalidationDenial():undefined;
+  if(beforeLookup)return {outcome:"not_executed",category:"permission_denied",tool:call.name,retryDecision:"no_retry",
+    ...(beforeLookup.errorCode==="MEMORY_ATTACHMENT_DENIED"?{message:beforeLookup.output,rawResult:beforeLookup}:{message:"External tool is no longer authorized."})};
   if (ctx.executionLedger) {
     const cached = await ctx.executionLedger.execute({ logicalInvocationId,
       ...(isExternalDefinition(definition)?{ownerGeneration:externalOwnerGeneration(definition,ctx.toolContext?.mode)}:{}),capability: definition.id, targetRefs: targets, args: parsed }, coordinate);

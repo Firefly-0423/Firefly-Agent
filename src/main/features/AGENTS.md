@@ -56,3 +56,5 @@
 - P2-1 多工作树宿主只读预检：[施工计划](../../../docs/superpowers/plans/p2-1-mainline-contract-plan-effort.md#coder-多工作树宿主只读预检不切写入)。
 - P2-1 双 Code 任务试点：[施工计划](../../../docs/superpowers/plans/p2-1-code-write-pilot.md)。
 - 检查器 A/B：[终端独立施工](../../../docs/superpowers/plans/ui-user-terminal.md)、[侧聊独立施工](../../../docs/superpowers/plans/2026-12-26-side-chat-v1.md)。
+- FireflyHarness H1：[施工计划](../../../docs/superpowers/plans/harness-h1-prompt-owner.md) · [进度](../../../docs/superpowers/plans/harness-h1-prompt-owner-progress.md)。
+- FireflyHarness H1-3A：[公开推理状态隔离施工计划](../../../docs/superpowers/plans/harness-h1-public-reasoning.md)。

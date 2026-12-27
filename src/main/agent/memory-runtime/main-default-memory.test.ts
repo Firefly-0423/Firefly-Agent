@@ -740,6 +740,61 @@ async function adjustment(f: Awaited<ReturnType<typeof fixture>>, options: { ses
  },{appendUser:async ({turnId,text})=>{await f.store.append(sessionId,{id:`user:v1:${turnId}:r1`,kind:'user',turnId,revision:1,at:1001,payload:{text}});return {text}}});
  return {poller,queue,recover(){failure=undefined},get commits(){return commits},history:()=>f.sessions.get(sessionId).messages.filter((message:any)=>message.id==='adjust-user')};
 }
+it.each([false,true])("H1-3B: replays only exact native DeepSeek field; tool continuation stream=%s", async stream => {
+  const f = await fixture("code", { reopenedSqlite: true });
+  const ds = (await import("../../model/providers/capabilities")).PROVIDER_CAPABILITIES.find(cap => cap.id === "deepseek")!;
+  const target = { provider: ds.displayName, model: ds.defaultModel, baseUrl: ds.baseUrl, reasoning: { mode: "on" as const } };
+  Object.assign(f.config, target); Object.assign(f.settings, target); Object.assign(f.settings.modelProfiles![0], target);
+  await f.user("session-a", "Read the synthetic calendar", "continuity-user");
+  const admission = f.memory.authorizeRun(f.event, "session-a"), input = f.input("session-a", "continuity-run");
+  const run = await f.memory.openRun(input), sink = run.bindSink(input.transcriptSink!);
+  const request = (stream=false) => {
+    const base = f.call();
+    return { ...base, request: { ...base.request, stream, tools: [{ name: "lookup", description: "Synthetic calendar", parameters: { type: "object" } }] } };
+  };
+  try {
+    f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Looking.", reasoning_content: "fixture-native-only",
+      thinking: "fixture-generic-only", tool_calls: [{ id: "calendar-fixture", type: "function", function: { name: "lookup", arguments: "{}" } }] }, finish_reason: "tool_calls" }] }));
+    if (stream) f.respond(async () => {
+      const frames=[
+        {index:0,delta:{role:"assistant",reasoning_content:"fixture-",thinking:"fixture-generic-only"}},
+        {index:0,delta:{reasoning_content:"native-only",content:"Looking."}},
+        {index:0,delta:{tool_calls:[{index:0,id:"calendar-fixture",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"},
+      ];
+      return new Response(frames.map(choice=>"data: "+JSON.stringify({choices:[choice]})+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
+    });
+    const reply = await run.call(request(stream));
+    const assistantEntryId = await sink.appendAssistant({ roundId: "round-1", message: reply.assistantMessage });
+    await sink.appendToolResult({ assistantEntryId, roundId: "round-1", outcome: "success",
+      message: { role: "tool", toolCallId: "calendar-fixture", name: "lookup", content: "Tuesday" } });
+    f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Tuesday is free.", reasoning_content: "fixture-final" }, finish_reason: "stop" }] }));
+    const last=await run.call(request());
+    expect(f.sent).toHaveLength(2);
+    const body = JSON.parse(f.sent[1]);
+    expect(body.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: "assistant", reasoning_content: "fixture-native-only", tool_calls: [expect.objectContaining({ id: "calendar-fixture" })] }),
+      expect.objectContaining({ role: "tool", tool_call_id: "calendar-fixture", content: "Tuesday" }),
+    ]));
+    expect(f.sent[1]).not.toContain("fixture-generic-only");
+    const snapshot=await f.store.read("session-a"), m=snapshot.entries.find(e=>e.id===assistantEntryId);
+    expect(m?.kind==="assistant" && m.payload.continuationOrigin).toEqual({v:1,row:assistantEntryId,seal:expect.stringMatching(/^[0-9a-f]{64}$/)});
+    expect(JSON.stringify(m).split("fixture-native-only")).toHaveLength(2);
+    await sink.appendAssistant({ message:last.assistantMessage });
+  } finally { await run.close(); admission.release(); }
+  await f.reopenPhysicalOwners();
+  await f.user("session-a","Continue the calendar.","continuity-after-restart");
+  const next=f.memory.authorizeRun(f.event,"session-a"), run2=await f.memory.openRun(f.input("session-a","continuity-restored"));
+  try {
+    await expect(run2.call(request())).rejects.toThrow("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+    expect(f.sent).toHaveLength(2);
+    await run2.call(f.call());
+    expect(f.sent).toHaveLength(3);
+    expect(f.sent[2]).not.toContain("fixture-native-only");
+    expect(f.sent[2]).toContain("Tuesday is free.");
+    expect(f.sent[2]).toContain("calendar-fixture");
+  } finally {await run2.close();next.release();}
+});
+
 async function completeToolRound(f: Awaited<ReturnType<typeof fixture>>,run: Awaited<ReturnType<typeof f.memory.openRun>>,input:FireflyRunOptions){
  const sink=run.bindSink(input.transcriptSink!);await run.call(f.call());
  const assistantEntryId=await sink.appendAssistant({roundId:'r1',message:{role:'assistant',content:'checking',toolCalls:[{id:'tool-one',name:'lookup',arguments:'{}'}]}});
@@ -1177,6 +1232,44 @@ async function attachmentUser(f:Awaited<ReturnType<typeof fixture>>,text='I pref
  await f.store.append('session-a',{id:'attachment-user',kind:'user',turnId:'attachment-user',revision:1,payload:{text,attachments:[attachment]}});
  return {message,attachment};
 }
+// Observe the original host session getter, not the grant result. Keep a
+// different count for the independent complete attachment fingerprint check.
+function traceAttachmentSessionReads(f:Awaited<ReturnType<typeof fixture>>,duringRetainedRead?:()=>void){
+ const get=f.sessions.get.bind(f.sessions);const reads={retained:0,fingerprint:0,total:0};
+ const spy=vi.spyOn(f.sessions,"get").mockImplementation(id=>{
+   const actual=get(id);
+   if(id==="session-a")reads.total++;
+   const frames=(new Error().stack??"").split("\n");
+   const getter=frames.findIndex(line=>/getSession.*main-default-memory\.test\.ts:/u.test(line));
+   const caller=getter>=0?frames[getter+1]??"":"";
+   if(id==="session-a"&&/\bat check \([^\n]*main-desktop-session-authority\.ts:/u.test(caller)){
+    if(++reads.retained===1)duringRetainedRead?.();
+   }
+   if(id==="session-a"&&/assertCurrent.*main-default-memory\.ts:/u.test(caller))reads.fingerprint++;
+   return actual;
+ });
+ return {reads,restore:()=>spy.mockRestore()};
+}
+it("checks the same retained attachment grant only once, independently proving the original metadata",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{readMainAttachmentGrant}=await import("../../memory/context/main-attachment-projection");
+ const trace=traceAttachmentSessionReads(f);
+ try{
+  expect(readMainAttachmentGrant(grant!).userText).toBe("I prefer English");
+  expect(trace.reads).toEqual({retained:1,fingerprint:1,total:4});
+ }finally{trace.restore();}
+ expect(f.sent).toHaveLength(0);
+});
+it("denies a reentrant cancellation inside the retained attachment session check before any materializer starts",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+ let released=false,materialized=0;const trace=traceAttachmentSessionReads(f,()=>{authorization.release();released=true;});
+ try{
+  await expect(prepareMainAttachmentProjection(grant!,async()=>{materialized++;return [{type:"text",text:"forbidden after revoke"}];})).rejects.toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+  expect(released).toBe(true);expect(authorization.signal.aborted).toBe(true);expect(trace.reads.fingerprint).toBe(0);
+ }finally{trace.restore();}
+ expect(materialized).toBe(0);expect(f.sent).toHaveLength(0);
+});
 it('admits an authorized attachment projection into S while only the original user text can become M',async()=>{
  const f=await fixture();await attachmentUser(f);f.memory.authorizeRun(f.event,'session-a');
  expect(f.memory.usesCanonicalUserContent).toBe(true);
@@ -3309,8 +3402,8 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
     const runId="combined-repair";
     await f.user(sid,"Verify and repair the isolated TS fixture.","repair-request");
     const localRetrieval=createRunLocalRetrieval({session:sid,mode:"work",currentMode:()=>"work",
-      workspace:f.sessions.get(sid).workspaceBinding,liveWorkspace:()=>f.sessions.get(sid).workspaceBinding,
-      available:id=>id==="read_file",documents:()=>[]});
+      workspaceAuthority:(await import("../../features/sessions/retrieval-fixture-grants.test-support")).fixtureWorkspace(sid,"work",root),
+      workspaceCurrent:()=>Boolean(f.sessions.get(sid)?.workspaceBinding), available:id=>id==="read_file"});
     const input:FireflyRunOptions={...f.input(sid,runId),resolvedWorkspaceRoot:root,executionMode:"work",backgroundMemory:f.memory,
       permissionMode:"normal",interactiveTools:false,localRetrieval,tools:[toolRegistry.getById("read_file")!,runVerificationTool,toolRegistry.getById("str_replace")!],
       soulSystemBaseContent:"Stable synthetic project-evidence fixture."};
@@ -3375,7 +3468,8 @@ async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId
  const admission=f.memory.authorizeRun(f.event,sessionId);
  const opts=f.input(sessionId,runId),run=await f.memory.openRun(opts);
  const lease=createRunLocalRetrieval({session:sessionId,mode:"work",currentMode:()=>f.sessions.get(sessionId)?.mode,
-   workspace:binding,liveWorkspace:()=>f.sessions.get(sessionId)?.workspaceBinding,available:id=>id==="search_text",documents:()=>[]});
+   workspaceAuthority:(await import("../../features/sessions/retrieval-fixture-grants.test-support")).fixtureWorkspace(sessionId,"work",binding.workspaceRoot),
+   workspaceCurrent:()=>Boolean(f.sessions.get(sessionId)?.workspaceBinding),available:id=>id==="search_text"});
  const begin=f.sent.length; let n=0;
  f.respond(async request=>{
    expect(request && new URL(request.url).hostname).toBe("synthetic.invalid");n++;

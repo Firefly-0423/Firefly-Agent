@@ -1,3 +1,4 @@
+import { authorizeDetachedContinuations, nativeContinuationAuthorized } from "./native-continuation";
 import { canUseOpaqueSkillCompaction,projectSkillRequest,sealEmptySkillWindow,skillWindowClass } from "../prompt/skill-budget";
 import { isOfficialOpenAIEndpoint, isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
 import { createHash } from "node:crypto";
@@ -56,7 +57,7 @@ function replayRawAssistant(items: OutputItem[]): Array<Record<string, unknown>>
  */
 function replayableOutputItems(message: ChatMessage, includeEncryptedReasoning: boolean): OutputItem[] | undefined {
   const raw = message.rawAssistant;
-  if (!Array.isArray(raw)) return undefined;
+  if (!nativeContinuationAuthorized(message) || !Array.isArray(raw)) return undefined;
   const replayable: OutputItem[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
@@ -149,7 +150,7 @@ export function supportsNativeResponsesCompaction(adapter: ChatVendorAdapter, cf
 export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: VendorConfig, request: ChatRequest,
   signal?: AbortSignal, guardSend?: (send: () => Promise<Response>, attempt: number) => Promise<Response>,
   admit?: (body: string) => void,
-  onUsage?: (usage?: ChatResponse["usage"]) => void): Promise<ChatMessage[]> {
+  onUsage?: (usage?: ChatResponse["usage"]) => void, verifyContinuation?: (message:ChatMessage)=>boolean): Promise<ChatMessage[]> {
   // /compact cannot enforce a provider output cap. Do not silently spend
   // from an admitted Work/Code task or use a different provider for it.
   if (currentTaskModelBudget()) contextFail(TASK_TOKEN_OUTPUT_UNVERIFIED);
@@ -159,7 +160,9 @@ export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: V
   endpoint.pathname += "/compact";
   if(!canUseOpaqueSkillCompaction(request))throw Error("E_SKILL_BUDGET_UNPROVABLE");
   const skillSource=skillWindowClass(request);
-  const { input, instructions } = toWireInput(request.messages, true, scopeFor(cfg));
+  const history=structuredClone(request.messages);
+  authorizeDetachedContinuations(history, verifyContinuation);
+  const { input, instructions } = toWireInput(history, true, scopeFor(cfg));
   signal?.throwIfAborted();
   const url = endpoint.toString();
   const body = JSON.stringify({ model: request.model, input, instructions });

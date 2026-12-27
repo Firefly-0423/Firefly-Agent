@@ -21,3 +21,8 @@ describe("Private task trace projection", () => {
     expect(project({ type: "ask_user", card: {} }, 21, () => "unused-id")).toBeUndefined();
   });
 });
+it("keeps reasoning state but never projects provider reasoning delta content",()=>{
+  expect(project({type:"reasoning_start",messageId:"r"},1,()=>"start")).toMatchObject({kind:"reasoning",phase:"start",label:"r"});
+  expect(project({type:"reasoning_delta",messageId:"r",delta:"PRIVATE_TRACE_FIXTURE"})).toBeUndefined();
+  expect(project({type:"reasoning_end",messageId:"r"},9,()=>"end")).toMatchObject({kind:"reasoning",phase:"end",label:"r",at:9});
+});

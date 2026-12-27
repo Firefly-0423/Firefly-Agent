@@ -1,4 +1,6 @@
 import {p24FixtureWire} from "../../model/providers/p24-wire.test-support";
+import { composePromptLayers } from "../../model/prompt/prompt-layers";
+import { buildAgentLoopPromptLayers } from "./adapter/prompt-builder";
 import {skillTokens} from "../../model/prompt/skill-budget";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
@@ -11,6 +13,7 @@ import { exactly } from "../../../shared/testing/error-code.test-support";
 
 const effects = vi.hoisted(() => ({ finish: vi.fn(), legacy: vi.fn(), worldbook: vi.fn(), write: vi.fn(), root: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => effects.root } }));
+vi.mock("./environment", async original => ({ ...await original<typeof import("./environment")>(), buildEnvironmentContext: () => "CALENDAR_ENVIRONMENT" }));
 vi.mock("./build-options", async (original) => ({ ...await original<typeof import("./build-options")>(), onAgentRunFinished: effects.finish }));
 vi.mock("./index", async (original) => ({ ...await original<typeof import("./index")>(), buildAlwaysOnContext: effects.legacy, buildWorldbookContext: effects.worldbook, scheduleMemoryWrite: effects.write }));
 const directories: string[] = [];
@@ -163,21 +166,24 @@ describe("Scheduled run assembly", () => {
     deps.skillRegistry.getEnabledForMode=vi.fn(()=>[item]) as typeof deps.skillRegistry.getEnabledForMode;
     const runtime=createAgentRuntime(deps);
     const normal=await runtime.buildSchedulerOptions(task()),strict=await runtime.buildSchedulerOptions(task(),{strictWorkspaceAuto:true});
-    const wire=p24FixtureWire(normal.messages!);const sys=wire.messages[0].content;
+    const wire=p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...normal, conversationMode: "work" }), normal.messages).messages);const sys=wire.messages[0].content;
     const start=sys.indexOf("## Skill 选择"),end=sys.indexOf("[skill tail omitted]",start);expect(start).toBeGreaterThan(-1);expect(end).toBeGreaterThan(start);
     expect(skillTokens(sys.slice(start,end+"[skill tail omitted]".length))).toBeLessThanOrEqual(25000);
     expect(sys).toContain("不能降低目标工具");expect(sys).not.toContain("[firefly.skill.v1:");
-    expect(p24FixtureWire(strict.messages!).messages[0].content).not.toContain("p24-scheduler");
+    expect(p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...strict, conversationMode: "work" }), strict.messages).messages).messages[0].content).not.toContain("p24-scheduler");
   });
   it("expands the saved profile and builds ordered work context with frozen mode and unlimited run duration", async () => {
     const deps = dependencies(), options = await createAgentRuntime(deps).buildSchedulerOptions(task());
     expect(options.settings).toMatchObject({ provider: "Calendar provider", baseUrl: "https://calendar-profile.invalid/v1", model: "calendar-model", apiKey: "calendar-profile-key", explicitTransport: "anthropic" });
     expect(deps.skillRegistry.getEnabledForMode).toHaveBeenCalledWith("work", { chat: ["calendar-skill"] });
-    expect(options.messages[0].role).toEqual("system");
-    expect(options.messages[0].content).not.toContain("[CALENDAR_LEGACY]");
-    for (const fragment of ["[CALENDAR_PLUGIN]", "---"]) expect(options.messages[0].content).toContain(fragment);
+    expect(options.messages).toEqual([{ role: "user", content: "Find Tuesday appointments" }]);
+    expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_LEGACY]");
+    expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_PLUGIN]");
+    expect(options.toolSystemContent).not.toContain("[CALENDAR_PLUGIN]");
+    expect(options.soulRuntimeContext).toContain("[CALENDAR_PLUGIN]");
+    expect(options.runtimeEnvironmentContext).toBe("CALENDAR_ENVIRONMENT");
+    expect(options.soulSystemBaseContent).not.toContain("CALENDAR_ENVIRONMENT");
     expect(deps.buildPluginPromptContext).toHaveBeenCalledWith({ source: "scheduler", mode: "work", userText: "Find Tuesday appointments" });
-    expect(options.messages[1]).toEqual({ role: "user", content: "Find Tuesday appointments" });
     expect(options.timeoutMs).toEqual(0); expect(options.onToolFinished).toBeUndefined();
   });
   it("omits skills in scheduled chat and forwards the configured tool observer", async () => {

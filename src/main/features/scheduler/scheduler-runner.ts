@@ -8,6 +8,7 @@ import type { PluginPromptMode, PluginTurnStatus } from "../../../shared/plugin-
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { FireflyAgent, type FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 import type { LifecyclePublisher } from "../../agent/runtime/lifecycle-publisher";
+import type { SchedulerOptionsContext } from "../../agent/runtime/agent-runtime";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { STRICT_WORKSPACE_AUTO_TOOL_IDS, type WorkspaceAutoRunPermit } from "../../tooling/registry/tool-context";
 import { RETIRED_MEMORY_TOOL_IDS } from "../../tooling/registry/retired-memory-tools";
@@ -15,15 +16,7 @@ import { toastEvents } from "../../platform/interaction/toast-events";
 import { filterToolsForTask } from "./tool-filter";
 import { WORKSPACE_AUTO_CONTAINMENT_POLICY_VERSION, type RunReservationRequest, type RunReservationResult, type ScheduledRunContext, type ScheduledRunResult, type ScheduledTask, type ScheduledTaskHistoryEntry } from "../../platform/schedule/schedule-types";
 
-/**
- * 第一期：scheduler 的 buildOptions 返回"传统"形式（包含 system 消息）。
- * FireflyAgent 暂时通过 fallback 兼容：检测 options.messages[0].role === "system" 时，
- * 用它作为 soulSystemBaseContent（重复一次），toolSystemContent 用同一个串（暂时不拆分）。
- *
- * 第二期：scheduler 同步迁移到 tool_system / soul_system 分阶段，buildOptions 改为返回
- * 带 toolSystemContent / soulSystemBaseContent 的 FireflyRunOptions。
- */
-type LegacyRunOptions = Omit<FireflyRunOptions, "toolSystemContent" | "soulSystemBaseContent"> & { modelProfileId?: string };
+type SchedulerRunOptions = FireflyRunOptions & { modelProfileId?: string };
 
 type RunnerDeps = {
   /** 生命周期事件发布器；缺省时不发布（早期装配和纯策略测试会用到）。 */
@@ -37,7 +30,7 @@ type RunnerDeps = {
   /** Test-only strict run permit issuer. Production assembly MUST NOT inject this in 1.2.0. */
   issueWorkspaceAutoPermit?: (input: { task: ScheduledTask; runId: string }) => WorkspaceAutoRunPermit | undefined;
   getChatWebContents: () => WebContents | null;
-  buildOptions: (task: ScheduledTask, options?: { strictWorkspaceAuto?: boolean }) => Promise<LegacyRunOptions>;
+  buildOptions: (task: ScheduledTask, options?: SchedulerOptionsContext) => Promise<SchedulerRunOptions>;
   memoryHost?: BackgroundMemoryHost;
 };
 
@@ -180,29 +173,19 @@ export function createSchedulerRunner(deps: RunnerDeps) {
       if (strictPermit) {
         validateStrictPermit(strictPermit, task, historyId);
       }
-      const legacyOptions = strictPermit
-        ? await deps.buildOptions(task, { strictWorkspaceAuto: true })
-        : await deps.buildOptions(task);
-      legacyOptions.tools = effectiveTools;
-
-      // 第一期兼容：把 messages 里的 system 消息拆出来，作为 soulSystemBaseContent。
-      // toolSystemContent 暂时与它保持同一份内容，留到第二期再分开。
-      const systemIndex = legacyOptions.messages.findIndex((m) => m.role === "system");
-      const systemMessage = systemIndex >= 0 ? legacyOptions.messages[systemIndex] : undefined;
-      const soulSystemBaseContent = systemMessage && typeof systemMessage.content === "string" ? systemMessage.content : "";
-      const messages = systemIndex >= 0 ? legacyOptions.messages.filter((_, i) => i !== systemIndex) : legacyOptions.messages;
-      const toolSystemContent = soulSystemBaseContent;
-
+      const builtOptions = strictPermit
+        ? await deps.buildOptions(task, { strictWorkspaceAuto: true, effectiveTools })
+        : await deps.buildOptions(task, { effectiveTools });
       if (deps.memoryHost) {
-        if (!legacyOptions.modelProfileId) throw Error("MEMORY_RUN_PROFILE_DENIED");
+        if (!builtOptions.modelProfileId) throw Error("MEMORY_RUN_PROFILE_DENIED");
         const key = createHash("sha256").update(task.id).digest("hex");
         const ingress = issuer.capture({ source, sessionId: `scheduler-${key}`, sourceKey: `scheduler-task-${key}`, instructionText: task.prompt, signal });
-        prepared = await deps.memoryHost.prepareBackgroundRun({ ingress, prepareRunEvidence:legacyOptions.prepareRunEvidence,modelProfileId: legacyOptions.modelProfileId,
+        prepared = await deps.memoryHost.prepareBackgroundRun({ ingress, prepareRunEvidence:builtOptions.prepareRunEvidence,modelProfileId: builtOptions.modelProfileId,
           runId: historyId, userTurnId: `${historyId}-instruction`, assistantTurnId: `${historyId}-assistant`, instructionText: task.prompt, signal });
       }
       const runSignal = prepared?.signal ?? signal;
       const options = applyScheduledExecutionPolicy({
-        ...legacyOptions, messages, toolSystemContent, soulSystemBaseContent, signal: runSignal, runId: historyId,
+        ...builtOptions, tools: effectiveTools, signal: runSignal, runId: historyId,
         ...(prepared ? { conversationId: prepared.sessionId, transcriptSink: prepared.transcriptSink,
           openMemoryRun: prepared.openMemoryRun, backgroundMemory: deps.memoryHost } : {}),
       }, task.mode ?? "work", strictPermit);

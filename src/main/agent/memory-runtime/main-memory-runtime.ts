@@ -1,3 +1,5 @@
+import { createNativeContinuity } from "../../model/providers/native-continuation";
+import { bindAssistantOrigin } from "../loop/transcript-sink";
 import { recordLlmSpan } from "../../base/telemetry";
 import {probeInboundEvidence,mergeInboundTaint,type InboundProbeResult} from "../governance/inbound-injection-probe";
 import {prepareRecallWireEvidence,factSelectionKey,type RecallWireSet,type RecallSelection} from "./recall-wire-evidence";
@@ -32,6 +34,7 @@ import { isTaskModelBudgetError } from "../../model/context/task-model-budget";
 import {factContextMessages as memoryMessages} from "../../memory/context/fact-context-messages";
 
 export interface MainMemoryModelBinding {
+  signContinuation?(scope: readonly string[]): string;
   readonly policy?: import("../../../shared/context-policy").ContextPolicy;
   readonly profileId: string;
   readonly revision: number;
@@ -77,12 +80,13 @@ export interface MainMemoryTemporaryCapture extends Pick<MainMemoryCapture, "bin
   captureTemporary(request: Readonly<ChatRequest>, signal: AbortSignal,logical?:object): Promise<{ units: ContextUnit[]; searchFrame?:SearchSendFrame; assertCurrent(): void }>;
 }
 export interface MainMemoryRuntimeOptions {
+  transcriptLineage?(session: string): string | undefined;
   actorAuthority: MainActorAuthority;
   registry: ReturnType<typeof createMainSourceRegistry>;
   transport: ContextTransport;
   runAuthority: MemoryRunAuthority;
   resolveModel(grant: MemoryRunGrant, localRunWindow?: number, ollamaRunCapacity?: import("../../model/config/ollama-show").RunContextCapacity, target?: import("./production-model-registry").RunCompactTarget): MainMemoryModelBinding;
-  createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext>; modelBudget: ContextBudget; policy?: import("../../../shared/context-policy").ContextPolicy; runOptions: MainMemoryRunOptions }): MainMemoryCapture;
+  createCapture(input: { context: ReturnType<typeof createMainContext>; run: Readonly<MemoryRunContext>; modelBudget: ContextBudget; policy?: import("../../../shared/context-policy").ContextPolicy; runOptions: MainMemoryRunOptions; verifyContinuation: (message:ChatMessage)=>boolean }): MainMemoryCapture;
   createTemporaryCapture?(input: { run: Readonly<MemoryRunContext> }): MainMemoryTemporaryCapture;
   clock?: () => number;
   onModelExecution?: PreparedModelCallInput["onModelExecution"];
@@ -171,6 +175,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     if (supplied.profileId !== run.identity.modelProfileId || !Number.isSafeInteger(supplied.revision) || supplied.revision < 1) contextFail("MEMORY_RUN_PROFILE_DENIED");
     if (supplied.revision !== run.profileRevision) contextFail("MEMORY_RUN_PROFILE_CHANGED");
     const profileRevision = supplied.revision;
+    const sign = supplied.signContinuation, session = run.identity.sessionId;
+    const lineage = options.transcriptLineage?.(session);
+    const continuity = createNativeContinuity(supplied.adapter, sign && lineage
+      ? (row,digest) => sign([run.accountKey ?? actor.scopeKey, actor.scopeKey, actor.actorKey, session, lineage, row, digest]) : undefined);
     const config = frozen(copyResponseJson(supplied.config, true)), configJson = canonicalJson(config);
     const budget = frozen(copyResponseJson(supplied.budget, true));
     const capability = frozen(copyResponseJson(supplied.counter.capability, true));
@@ -188,6 +196,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
       recallWire?:RecallWireSet;
       extra?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
+      requiredEvidence?:import("../../model/providers/prepared-model-call").PreparedModelCallOptions["requiredEvidence"];
       meterToolTokens?: number;
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
@@ -249,7 +258,8 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         budget.maxContextTokens,
       ) : undefined;
       const included=[...selectedEvidence,...(sOnly?[]:frame.extra??[])];
-      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
+      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { authorizeContinuation:continuity.authorize, evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
+        ...(!sOnly && !selectedEvidence.length && frame.requiredEvidence ? { requiredEvidence:frame.requiredEvidence } : {}),
         ...(dynamicTail ? { dynamicTail } : {}),
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
       const observationGate=!sOnly && frame.searchFrame?.release(request.messages);
@@ -263,11 +273,15 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     async function readExtra(validate:()=>void){
       const frame=active;if(!frame||!runOptions.prepareRunEvidence)return;
             const hostActor=options.actorAuthority.requireActor(run.actorToken),projectKey=hostActor.project?.()??null;
-            const target=Object.freeze({evidenceEpoch:runOptions.evidenceEpoch,accountKey:run.accountKey??hostActor.scopeKey,actorKey:hostActor.actorKey,sessionId:run.identity.sessionId,projectKey,runId:run.identity.runId,modelProfileId:run.identity.modelProfileId,grantEpoch:run.grantGeneration,assertCurrent(){validate();if((options.actorAuthority.requireActor(run.actorToken).project?.()??null)!==projectKey)contextFail("MEMORY_RUN_READ_DENIED");}});
+            const target=Object.freeze({runSignal:signal,evidenceEpoch:runOptions.evidenceEpoch,accountKey:run.accountKey??hostActor.scopeKey,actorKey:hostActor.actorKey,sessionId:run.identity.sessionId,projectKey,runId:run.identity.runId,modelProfileId:run.identity.modelProfileId,grantEpoch:run.grantGeneration,assertCurrent(){validate();if((options.actorAuthority.requireActor(run.actorToken).project?.()??null)!==projectKey)contextFail("MEMORY_RUN_READ_DENIED");}});
             frame.extra=await runOptions.prepareRunEvidence(target,frame.signal);target.assertCurrent();
             for(const prepared of frame.extra){const original=evidenceAuthority.get(prepared);if(original&&original!==grant)contextFail("MEMORY_RUN_READ_DENIED");evidenceAuthority.set(prepared,grant);}
             const before=frame.extra.filter(p=>p.atSend()!==null);
             frame.validateCurrent=()=>{target.assertCurrent();if(before.some(p=>!p.atSend()))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");};
+            // S-only, deltas and other direct frame checks keep the full guard.
+            // The prepared request may delegate the same required permit reads
+            // to its admitted body witnesses, once in each synchronous check.
+            if(before.length)frame.requiredEvidence={permits:before,validateIndependentCurrent:target.assertCurrent};
 
     }
     function authorizeRead(target: { providerId: string; sessionId: string }) {
@@ -290,7 +304,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       prepare: (units: ContextUnit[], facts: ContextFact[]) => prepare(units, facts), prepareS: (units: ContextUnit[]) => prepare(units, [], true) };
     const context = temporary ? undefined : createMainContext(contextOptions);
     let capture: MainMemoryCapture | MainMemoryTemporaryCapture;
-    try { capture = temporary ? options.createTemporaryCapture!({ run }) : options.createCapture({ context: context!, run, modelBudget: budget, policy: supplied.policy, runOptions });
+    try { capture = temporary ? options.createTemporaryCapture!({ run }) : options.createCapture({ context: context!, run, modelBudget: budget, policy: supplied.policy, runOptions, verifyContinuation:continuity.authorize });
       if (!capture || (temporary ? typeof (capture as MainMemoryTemporaryCapture).captureTemporary : typeof (capture as MainMemoryCapture).capture) !== "function") contextFail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED"); assertCurrent(); }
     catch (error) { return safeFailure(error, "MEMORY_CONTEXT_CAPTURE_UNSUPPORTED", signal); }
     usedRuns.add(key);
@@ -358,7 +372,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           },
           onDiagnostic,
           guardSend, ...(observationGates.has(prepared)?{beforeActualDelivery:observationGates.get(prepared),allowRetries:false}:{}),
-        }).then(result=>{recallTaint=mergeInboundTaint(recallTaint,probed.get(prepared));return result;}).catch(error => {
+        }).then(result=>{continuity.received(result);recallTaint=mergeInboundTaint(recallTaint,probed.get(prepared));return result;}).catch(error => {
           if (boundaryFailure !== undefined) { providerFailure = boundaryFailure; throw boundaryFailure; }
           // Explicit capability refusal is the only safe retry signal; do not expose provider text.
           if (!callSignal.aborted && !receivedDelta) {
@@ -532,6 +546,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       try {
         const bound = capture.bindSink(sink, lifecycle);
         if (!bound || typeof bound !== "object" || bound === sink) contextFail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
+        if (sign && lineage) bindAssistantOrigin(bound, continuity.append);
         boundSinks.set(sink, bound); ownFacades.add(bound); return bound;
       } catch (error) { return safeFailure(error, "MEMORY_CONTEXT_STREAM_SINK_DENIED", signal); }
     }, close: () => owner.close() });

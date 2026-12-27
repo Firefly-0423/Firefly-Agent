@@ -5,8 +5,10 @@ import type { BaseEvent } from "@ag-ui/core";
 
 describe("Adapter facade prompt contracts", () => {
   const base = { soulSystemBaseContent: "审查助手角色核心", toolSystemContent: "审查工具目录" };
-  it("deduplicates environment facts and keeps recovery separate from the stable prefix", () => {
-    expect(buildAgentLoopSystemPrompt({ ...base, soulSystemBaseContent: "[WORKSPACE_FACTS]", runtimeEnvironmentContext: "[WORKSPACE_FACTS]" } as never).split("[WORKSPACE_FACTS]").length - 1).toBe(1);
+  it("preserves independent typed dynamic facts even when the identity contains the same text", () => {
+    const shared = buildAgentLoopPromptLayers({ ...base, soulSystemBaseContent: "Identity mentions [WORKSPACE_FACTS]", runtimeEnvironmentContext: "[WORKSPACE_FACTS]" } as never);
+    expect(shared.stablePrefix).toContain("Identity mentions [WORKSPACE_FACTS]");
+    expect(shared.runtimeContext).toBe("[WORKSPACE_FACTS]");
     const layers = buildAgentLoopPromptLayers({ ...base, recoveryContext: "已检查持久化边界" } as never);
     expect(layers.stablePrefix).not.toContain("RECOVERY_CONTEXT");
     expect(layers.runtimeContext).toBe("[RECOVERY_CONTEXT]\n已检查持久化边界");
@@ -83,7 +85,7 @@ describe("Adapter facade public event stream", () => {
     sendAgentLoopEventAsAgui(input, "answer-coral", stamp.threadId, stamp.runId, value => sent.push(value));
     return sent as unknown as Record<string, unknown>[];
   }
-  it("projects process text, round boundaries and public reasoning with canonical run identity", () => {
+  it("projects process text, round boundaries and only public reasoning state with canonical run identity", () => {
     expect(events({ type: "progress_text", content: "核对中" })).toEqual([{ ...stamp, type: "CUSTOM", name: "firefly.process_text", value: { content: "核对中" } }]);
     for (const [type, action] of [["round_end", "end"], ["round_start", "start"]] as const) {
       expect(events({ type, roundId: "iteration-coral" })).toEqual([{ ...stamp, type: "CUSTOM", name: "firefly.round", value: { action, roundId: "iteration-coral" } }]);
@@ -95,7 +97,6 @@ describe("Adapter facade public event stream", () => {
     ] as AgentLoopEvent[]).flatMap(events);
     expect(reasoning).toEqual([
       { ...stamp, type: "REASONING_MESSAGE_START", messageId: "thought-coral", role: "assistant" },
-      { ...stamp, type: "REASONING_MESSAGE_CONTENT", messageId: "thought-coral", delta: "验证顺序" },
       { ...stamp, type: "REASONING_MESSAGE_END", messageId: "thought-coral" },
     ]);
   });

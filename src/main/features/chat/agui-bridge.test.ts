@@ -237,14 +237,14 @@ describe("run identity and terminal presentation", () => {
     });
 });
 describe("stream content and interactions", () => {
-    it("delivers reasoning before assistant text boundaries with one shared identity", async () => {
+    it("delivers only embedded reasoning state before assistant text boundaries with one shared identity", async () => {
         session();
         wire.events = [{ type: "TEXT_MESSAGE_START", messageId: "reasoned-answer", role: "assistant" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "reasoned-answer", delta: "<think>Map" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "reasoned-answer", delta: " it</think>Route" }, { type: "TEXT_MESSAGE_END", messageId: "reasoned-answer" }];
         const f = await bridge();
         await f.run();
         await f.idle();
-        expect(f.sent.map(event => event.type)).toEqual(["RUN_STARTED", "REASONING_MESSAGE_START", "REASONING_MESSAGE_CONTENT", "REASONING_MESSAGE_END", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
-        expect(f.sent.find(event => event.type === "REASONING_MESSAGE_CONTENT").delta).toEqual("Map it");
+        expect(f.sent.map(event => event.type)).toEqual(["RUN_STARTED", "REASONING_MESSAGE_START", "REASONING_MESSAGE_END", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"]);
+        expect(JSON.stringify(f.sent)).not.toContain("Map it");
         expect(f.sent.find(event => event.type === "TEXT_MESSAGE_CONTENT").delta).toEqual("Route");
         const runId = f.sent[0].runId;
         expect(runId).toEqual(expect.any(String));
@@ -1497,7 +1497,7 @@ describe("private side admitted AGUI", () => {
             expect(packets.some(packet => packet.type === "RUN_STARTED")).toBe(true);
             expect(f.sent.some(packet => packet.runId === side.runId)).toBe(false);
             wire.subscriptions[0].next({ type: "REASONING_MESSAGE_START", messageId: "primary-thinking", runId: primary.runId });
-            wire.subscriptions[0].next({ type: "REASONING_MESSAGE_CONTENT", messageId: "primary-thinking", runId: primary.runId, delta: "PRIMARY_REASONING_MUST_STAY" });
+            wire.subscriptions[0].next({ type: "REASONING_MESSAGE_CONTENT", messageId: "primary-thinking", runId: primary.runId, delta: "PRIVATE_PRIMARY_REASONING" });
             wire.subscriptions[0].next({ type: "REASONING_MESSAGE_END", messageId: "primary-thinking", runId: primary.runId });
             wire.subscriptions[1].next({ type: "REASONING_MESSAGE_START", messageId: "side-thinking", runId: side.runId });
             wire.subscriptions[1].next({ type: "REASONING_MESSAGE_CONTENT", messageId: "side-thinking", runId: side.runId, delta: "PRIVATE_SIDE_REASONING_NOT_RETAINED" });
@@ -1518,7 +1518,9 @@ describe("private side admitted AGUI", () => {
             const sideDisplay = wire.terminalWrites.mock.calls.find(([identity]) => identity.runId === side.runId)?.[1];
             expect(primaryDisplay).toBeDefined();
             expect(sideDisplay).toBeDefined();
-            expect(JSON.stringify(primaryDisplay)).toContain("PRIMARY_REASONING_MUST_STAY");
+            // H1 now protects primary reasoning too; status/timing remains available without exposing the thought.
+            expect(JSON.stringify(primaryDisplay)).not.toContain("PRIVATE_PRIMARY_REASONING");
+            expect(primaryDisplay).toMatchObject({runActivity:{reasoningMs:expect.any(Number)}});
             expect(JSON.stringify(sideDisplay)).toContain("SIDE_VISIBLE_TEXT");
             expect(JSON.stringify(sideDisplay)).not.toContain("PRIVATE_SIDE_REASONING_NOT_RETAINED");
             expect(JSON.stringify(sideDisplay)).not.toContain("PRIVATE_SIDE_PROCESS_NOT_RETAINED");
@@ -1529,4 +1531,24 @@ describe("private side admitted AGUI", () => {
             await f.idle();
         } finally { owner.dispose(); targets.dispose(); ephemeralConversations.release("side-agui-own-run-fixture"); }
     });
+});
+
+it("drops native private reasoning packets before renderer broadcast and Main checkpoint/final", async()=>{
+  session("conversation","chat",[user("input"),{...answer("output",""),answersUserMessageId:"input"}]);
+  wire.events=[
+    {type:"REASONING_MESSAGE_START",messageId:"native-state",role:"assistant",signature:"PRIVATE_NATIVE_SIGNATURE"},
+    {type:"REASONING_MESSAGE_CONTENT",messageId:"native-state",delta:"PRIVATE_NATIVE_THOUGHT",rawAssistant:["PRIVATE_NATIVE_RAW"]},
+    {type:"REASONING_MESSAGE_END",messageId:"native-state",encrypted_content:"PRIVATE_NATIVE_ENCRYPTED"},
+    {type:"TEXT_MESSAGE_START",messageId:"output",role:"assistant"},
+    {type:"TEXT_MESSAGE_CONTENT",messageId:"output",delta:"Visible native answer"},
+    {type:"TEXT_MESSAGE_END",messageId:"output"}
+  ];
+  const f=await bridge();const ack=await f.run("conversation",{userTurnId:"input",assistantTurnId:"output"});
+  await f.idle();
+  expect(f.sent.filter(event=>event.type.startsWith("REASONING_")).map(event=>event.type)).toEqual(["REASONING_MESSAGE_START","REASONING_MESSAGE_END"]);
+  expect(f.sent.filter(event=>event.type.startsWith("REASONING_")).every(event=>event.runId===ack.runId)).toBe(true);
+  expect(JSON.stringify(f.sent)).not.toContain("PRIVATE_NATIVE_");
+  expect(wire.terminalWrites).toHaveBeenCalledTimes(1);
+  expect(wire.terminalWrites.mock.calls[0][1]).toMatchObject({content:"Visible native answer",runActivity:{reasoningMs:expect.any(Number)}});
+  expect(JSON.stringify(wire.terminalWrites.mock.calls)).not.toContain("PRIVATE_NATIVE_");
 });

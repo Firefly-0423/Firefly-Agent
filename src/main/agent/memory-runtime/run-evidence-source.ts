@@ -4,6 +4,8 @@ import type {PreparedEvidenceV1} from "../../../shared/evidence/untrusted-memory
 export type RunEvidenceTarget=Readonly<{
   accountKey:string; actorKey:string; sessionId:string; projectKey:string|null;
   runId:string; modelProfileId:string; grantEpoch:number; assertCurrent():void;
+  /** Stable for this authenticated run only; aborts synchronously on quiesce/close. */
+  runSignal?:AbortSignal;
   evidenceEpoch?:import("./desktop-evidence-epoch").DesktopEvidenceEpoch;
 }>;
 export type PrepareRunEvidence=(target:RunEvidenceTarget,signal:AbortSignal)=>Promise<readonly PreparedEvidenceV1[]>;

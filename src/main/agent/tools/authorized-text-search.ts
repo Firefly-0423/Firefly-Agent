@@ -6,13 +6,14 @@ import { searchPolicyFence } from "./search-observation-policy";
 import { extractSearchDocument } from "./text-search-document";
 import { isExtractedDocumentExt } from "../../knowledge/rag/document-text";
 import type { PendingChatAttachment } from "../../../shared/chat-types";
-import { localRetrievalCacheScope, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState, type WorkspaceReadAuthority } from "../../tooling/registry/tool-context";
+import { localRetrievalCacheScope, retrievalSearchView, isWithdrawnSearchPath, type ToolContext, type SearchHitExcerpt, type SearchDisclosureBudget, type SearchPolicyState, type WorkspaceReadAuthority } from "../../tooling/registry/tool-context";
 import { protectedFilePolicy } from "./protected-file-targets";
+import { contextFail } from "../../model/context/context-contracts";
 import { matchAuthorizedText, type SearchHit, type SearchHostOptions } from "./text-search-backend";
 
 interface LocalPort {
   captureWorkspaceReadAuthority?(id:string):WorkspaceReadAuthority|undefined;
-  recordSearchObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
+  recordReadObservation?(observedAt: number, policyCurrent: (budget?:SearchDisclosureBudget) => SearchPolicyState, excerpt?: SearchHitExcerpt, fullRuleBytes?:number, ordinary?:WorkspaceReadAuthority, projection?:"mixed-excerpt"): void;
   current(id: string): boolean;
   workspaceRoot(id: string): string | undefined;
   assertCandidate(id: string, file: string): boolean;
@@ -113,7 +114,8 @@ function checkedLimit(value: unknown, def: number, max: number, min: number) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value))) : def;
 }
 export function searchTargets(id: string, args: Record<string, unknown>, ctx?: BoundContext): readonly string[] {
-  const owner = ctx?.localRetrieval;
+  const original = ctx?.localRetrieval;
+  const owner=original?retrievalSearchView(original,id,args):undefined;
   if (!owner?.current(id)) return [];
   const root = owner.workspaceRoot(id);
   const selected = owner.listDocuments(id);
@@ -121,7 +123,10 @@ export function searchTargets(id: string, args: Record<string, unknown>, ctx?: B
   if (args.paths !== undefined && !paths) return [];
   return (paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)])
     .map((p) => (path.isAbsolute(p) ? path.normalize(p) : root ? path.resolve(root, p) : ""))
-    .filter((p) => p && owner.assertCandidate(id, p));
+    .filter((p) => {
+      if(p&&paths&&isWithdrawnSearchPath(owner,p))contextFail("MEMORY_ATTACHMENT_DENIED");
+      return p&&owner.assertCandidate(id,p);
+    });
 }
 export async function authorizedSearch(
   id: string,
@@ -181,10 +186,8 @@ export async function authorizedSearch(
       throw Error("SEARCH_NOT_AUTHORIZED");
     }
   };
-  // Capture only the original whole-root invocation. The real Main lease
-  // independently rejects originally selected/unknown attachments; an empty
-  // filtered list alone is not a proof.
-  const ordinary=root&&!paths&&!selected.length?owner.captureWorkspaceReadAuthority?.(id):undefined;
+  // Capture from this dispatch's Main lease, never derive grants from file locators or output.
+  const ordinary=owner.captureWorkspaceReadAuthority?.(id);
   const blocked = protectedFilePolicy();
   const allowed = (p: string) => {
     check();
@@ -672,8 +675,7 @@ export async function authorizedSearch(
             },
       );
     }
-    // Revalidate every source contributing a returned line OR lookahead/count at the last boundary.
-    // The other sources were scoped/versioned before matching and send no evidence or count.
+    // Include every matching contributor, including lookahead used only for a count.
     check();
     const contributing = [...new Set(hits.map(([i]) => docs[i]))];
     const proofDirs = new Map<string, string>();
@@ -690,30 +692,38 @@ export async function authorizedSearch(
       check();
       return JSON.stringify({ matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content" });
     };
-    for (const [ruleKey, dir] of proofDirs) {
-      if (!debitWork()) return unverified();
-      const budgetBefore = rejectedReadBudgets;
-      const now = await readRuleInput(dir);
-      if (rejectedReadBudgets > budgetBefore) return unverified();
-      if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null, bytes:now.data?.bytes.length??0 }))
-        throw Error("SEARCH_NOT_AUTHORIZED");
-    }
-    for (const d of contributing) {
-      if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope) throw Error("SEARCH_NOT_AUTHORIZED");
-      if (!debitWork()) return unverified();
-      const budgetBefore = rejectedReadBudgets;
-      const again = await readBytes(d.file, isExtractedDocumentExt(path.extname(d.file).toLowerCase()) ? DOC_FILE : MAX_FILE);
-      if (rejectedReadBudgets > budgetBefore) return unverified();
-      if (!again || again.version !== d.version || again.digest !== d.contentDigest) throw Error("SEARCH_NOT_AUTHORIZED");
+    const needsCoverage = !contributing.length || !!rejectedPaths.length || !!skippedDirs.size || limited || oversized || incomplete;
+    // These bytes, scopes and inherited ordinary ignore rules were already verified while reading.
+    // Only an actual Main-issued observation may carry that historical result across the matcher.
+    const completeObservation=ordinary && owner.recordReadObservation && ordinary.root===root && !needsCoverage && hits.length<=maximum &&
+      [...proofDirs.keys()].every(dir=>ruleFacts.has(dir));
+    if (completeObservation) {
+      if (!ordinary.current() || ordinary.policyCurrent()!=="allowed") throw Error("SEARCH_NOT_AUTHORIZED");
+    } else {
+      for (const [ruleKey, dir] of proofDirs) {
+        if (!debitWork()) return unverified();
+        const budgetBefore = rejectedReadBudgets;
+        const now = await readRuleInput(dir);
+        if (rejectedReadBudgets > budgetBefore) return unverified();
+        if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null, bytes:now.data?.bytes.length??0 }))
+          throw Error("SEARCH_NOT_AUTHORIZED");
+      }
+      for (const d of contributing) {
+        if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope) throw Error("SEARCH_NOT_AUTHORIZED");
+        if (!debitWork()) return unverified();
+        const budgetBefore = rejectedReadBudgets;
+        const again = await readBytes(d.file, isExtractedDocumentExt(path.extname(d.file).toLowerCase()) ? DOC_FILE : MAX_FILE);
+        if (rejectedReadBudgets > budgetBefore) return unverified();
+        if (!again || again.version !== d.version || again.digest !== d.contentDigest) throw Error("SEARCH_NOT_AUTHORIZED");
+      }
     }
     check();
     if (contributing.some((d) => !allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope))
       throw Error("SEARCH_NOT_AUTHORIZED");
-    if (owner.recordSearchObservation) {
+    if (owner.recordReadObservation) {
       // Positive historical counts depend on every matching contributor, including the non-returned lookahead;
       // no claim is made about current membership of unrelated directories. Without a small proof for a
       // zero/partial result or diagnostic path list, do not silently project that aggregate.
-      const needsCoverage = !contributing.length || !!rejectedPaths.length || !!skippedDirs.size || limited || oversized || incomplete;
       const rules = needsCoverage ? Array.from(ruleFacts.values()) : [...proofDirs.keys()].map(k=>ruleFacts.get(k)!);
       const sources = contributing.map(({file,scope})=>({file,scope}));
       const fence=(facts:typeof rules,inputs:typeof sources)=>searchPolicyFence(owner,id,facts,inputs,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal);
@@ -743,13 +753,11 @@ export async function authorizedSearch(
           policy:fence(applicable,[{file:first.file,scope:first.scope}])};
       }
       // A lower bound from the same actual reads, not a permission decision or another I/O.
-      // Only the positive, complete ordinary-root result is relaxed. The
-      // exact row/count/diagnostic proof is still required at read time.
-      // Zero, partial, mixed, rejected, or lookahead bodies stay strict until
-      // independently proved; no discarding rows to qualify a result.
-      const pure=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum&&
-        docs.every(d=>d.source==="workspace"&&d.scope===null);
-      owner.recordSearchObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),pure?ordinary:undefined,mixed?"mixed-excerpt":undefined);
+      // Complete results retain their read-time body. An incomplete or mixed result
+      // can disclose only a proved returned row, never a reconstructed aggregate.
+      const scopedExcerpt=mixed||needsCoverage||hits.length>maximum;
+      owner.recordReadObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),
+        completeObservation||scopedExcerpt&&excerpt?ordinary:undefined,scopedExcerpt?"mixed-excerpt":undefined);
     }
     if (reusable && !savedHits) {
       if (reusable.hitCache.size >= 32) reusable.hitCache.delete(reusable.hitCache.keys().next().value!);

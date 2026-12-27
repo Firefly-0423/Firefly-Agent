@@ -566,3 +566,19 @@ describe("private side session cannot enter the ordinary session IPC", () => {
     });
 
 });
+
+it("only projects old private reasoning out of real history IPC without rewriting saved records", async () => {
+  const store=await register();
+  const session=invoke(IPC.CHATS_CREATE,{mode:"chat"});
+  const stored={id:"old-answer",role:"model" as const,content:"Visible old answer",at:7,reasoning:"PRIVATE_OLD_HISTORY",reasoningBlocks:[{id:"thought",content:"PRIVATE_OLD_BLOCK",afterToolCount:0}],runActivity:{startedAt:2,reasoningMs:4,completedAt:7}};
+  store.appendMessage(session.id,stored);
+  const before=store.getSession(session.id)!.messages;
+  const projected=await invoke(IPC.CHATS_GET,session.id);
+  expect(projected.messages[0]).toMatchObject({id:"old-answer",content:"Visible old answer",runActivity:stored.runActivity});
+  expect(JSON.stringify(projected)).not.toContain("PRIVATE_OLD_");
+  expect(store.getSession(session.id)!.messages).toEqual(before);
+  expect(before[0].reasoning).toBe("PRIVATE_OLD_HISTORY");
+  const appended=await invoke(IPC.CHATS_APPEND,{id:session.id,message:{id:"next",role:"user",content:"Continue",at:8}});
+  expect(JSON.stringify(appended)).not.toContain("PRIVATE_OLD_");
+  expect(store.getSession(session.id)!.messages[0].reasoningBlocks?.[0].content).toBe("PRIVATE_OLD_BLOCK");
+});

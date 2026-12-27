@@ -1,8 +1,10 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
+import {fixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import * as path from "node:path";
 import { buildAgentRunOptions, buildChannelSystem, onAgentRunFinished, type BuildOptionsDeps, type OnRunFinishedDeps } from "./build-options";
+import { buildEnvironmentContext } from "./environment";
 import { enterPlanDiscussing, markPlanWritten, moveToReview, resetPlanSessionsForTest } from "../tools/plan-mode";
 import { approveFixturePlan } from "../tools/plan-mode.test-support";
 import type { SocialAtom } from "../../knowledge/social/types";
@@ -74,6 +76,7 @@ describe("Prompt layering and run settings", () => {
     deps.loadUserProfile = () => ({ nickname: "日程伙伴", callPreference: "同行者", gender: "male", birthday: "1998-04-12", defaultCity: "杭州" });
     const result = await build({}, deps), options = result.options as typeof result.options & { askSystemContent?: unknown; trustedAskUserProfile?: unknown };
     expect(options.settings.reasoning).toEqual({ mode: "off" }); expect(options.runtimeEnvironmentContext).toEqual("CALENDAR_ENVIRONMENT");
+    expect(options.soulRuntimeContext).not.toContain("CALENDAR_ENVIRONMENT");
     expect(options.askSystemContent).toBeUndefined(); expect(options.trustedAskUserProfile).toBeUndefined();
   });
   it("keeps tools and persona separate, leaves raw history system-free, and retains the original last user", async () => {
@@ -104,7 +107,8 @@ describe("Prompt layering and run settings", () => {
     ] }, deps);
     expect(result.options.messages[0].content).toContain("<internal_context>用户发送这条消息的时间：2026-10-04 20:00");
     expect(result.options.messages[2].content).toContain("<internal_context>用户发送这条消息的时间：2026-10-05 11:00");
-    expect(result.options.soulRuntimeContext).toContain("## Internal Context Policy"); expect(result.options.toolSystemContent).toContain("## Internal Context Policy");
+    expect(result.options.soulRuntimeContext).not.toContain("## Internal Context Policy");
+    expect(result.options.toolSystemContent).not.toContain("## Internal Context Policy");
     expect(result.options.soulRuntimeContext).toContain("[对话时间信息]"); expect(result.options.soulRuntimeContext).toContain("距离上一条有效聊天消息：约 14 小时 58 分钟");
     expect(result.options.soulRuntimeContext?.match(/距离上一条有效聊天消息/g)).toHaveLength(1); expect(result.options.toolSystemContent).not.toContain("[对话时间信息]");
   });
@@ -181,26 +185,42 @@ describe("Capabilities, planning and workspace boundaries", () => {
       expect(result.options).not.toHaveProperty("requiredToolName"); expect(result.options).not.toHaveProperty("requiredToolArgs");
     }
   });
-  it("uses only the Main-bound workspace and honors disabled inheritance", async () => {
-    const deps = dependencies(); deps.getWorkspaceBinding = vi.fn(() => ({ workspaceRoot: "E:\\calendar-workspace", displayName: "Calendar", boundAt: 84 }));
+  it("keeps legacy host execution metadata internal and projects a live Main-bound workspace only for a real locator", async () => {
+    const deps = dependencies();
+    const binding = { workspaceRoot: "E:\\calendar-workspace", displayName: "Calendar", boundAt: 84, bindingId: "calendar-host-binding" };
+    deps.getWorkspaceBinding = vi.fn(() => binding);
+    deps.buildEnvironmentContext = buildEnvironmentContext;
+    deps.toolRegistry.getEnabledToolsForMode = () => tools().filter(tool => tool.id === "read_file");
+    const legacy = await build({ executionMode: "work" }, deps);
+    expect(legacy.options.resolvedWorkspaceRoot).toBeUndefined();
+    expect(deps.getWorkspaceBinding).not.toHaveBeenCalled();
+    expect(legacy.options.runtimeEnvironmentContext).not.toContain(binding.workspaceRoot);
+    expect(legacy.options.soulRuntimeContext).not.toContain(binding.workspaceRoot);
+    deps.captureWorkspaceBindingForRun = vi.fn(() => ({ binding, directoryCurrent: () => true, observedDirectoryKey: () => true }));
     const bound = await build({ executionMode: "work" }, deps);
-    expect(bound.options.resolvedWorkspaceRoot).toEqual("E:\\calendar-workspace"); expect(bound.options.toolSystemContent).not.toContain("E:\\calendar-workspace"); expect(bound.options.soulRuntimeContext).toContain("可信根目录：E:\\calendar-workspace"); expect(bound.options.soulRuntimeContext).toContain("不得写入桌面");
-    vi.mocked(deps.getWorkspaceBinding).mockClear();
+    expect(bound.options.resolvedWorkspaceRoot).toEqual(binding.workspaceRoot);
+    expect(bound.options.toolSystemContent).not.toContain(binding.workspaceRoot);
+    expect(bound.options.soulRuntimeContext).not.toContain(binding.workspaceRoot);
+    expect(bound.options.runtimeEnvironmentContext).toContain("可信根目录：" + binding.workspaceRoot);
+    expect(bound.options.runtimeEnvironmentContext).toContain("不得写入桌面");
+    vi.mocked(deps.getWorkspaceBinding).mockClear(); vi.mocked(deps.captureWorkspaceBindingForRun).mockClear();
     const isolated = await build({ executionMode: "work", workspaceBindingSessionId: null }, deps);
-    expect(deps.getWorkspaceBinding).not.toHaveBeenCalled(); expect(isolated.options.resolvedWorkspaceRoot).toBeUndefined(); expect(isolated.options.soulRuntimeContext).not.toContain("[当前项目工作区]");
+    expect(deps.getWorkspaceBinding).not.toHaveBeenCalled(); expect(deps.captureWorkspaceBindingForRun).not.toHaveBeenCalled();
+    expect(isolated.options.resolvedWorkspaceRoot).toBeUndefined();
+    expect(isolated.options.runtimeEnvironmentContext).not.toContain("[当前项目工作区]");
   });
   it.each([false, true])("injects teaching only when a Vault has opted in with progress=%s", async (enabled) => {
     const root = temporary(), deps = dependencies(), loader = vi.spyOn(promptLoader, "loadPromptFile").mockReturnValue("CALENDAR_TEACHING_PROTOCOL");
     fs.mkdirSync(path.join(root, ".obsidian"));
     if (enabled) { fs.mkdirSync(path.join(root, "learn")); fs.writeFileSync(path.join(root, "learn", "progress.md"), "# Calendar learning progress"); }
-    deps.getWorkspaceBinding = () => ({ workspaceRoot: root, displayName: "Calendar Vault", boundAt: 84 });
+    deps.captureWorkspaceBindingForRun = (_id,mode) => mode==="chat"?null:fixtureWorkspace(_id,mode,root);
     deps.toolRegistry.getEnabledToolsForMode = () => [{ id: "obsidian_read_file", enabled: true }];
     const result = await build({ mode: "work" }, deps);
     expect(result.options.capabilities?.toolIds.has("obsidian_read_file")).toEqual(true); expect(result.options.soulSystemBaseContent.includes("CALENDAR_TEACHING_PROTOCOL")).toEqual(enabled);
     expect(fs.existsSync(path.join(root, "learn"))).toEqual(enabled); loader.mockRestore();
   });
   it("keeps Vault tools out of an ordinary workspace without creating Vault files", async () => {
-    const root = temporary(), deps = dependencies(); deps.getWorkspaceBinding = () => ({ workspaceRoot: root, displayName: "Calendar workspace", boundAt: 84 });
+    const root = temporary(), deps = dependencies(); deps.captureWorkspaceBindingForRun = (_id,mode) => mode==="chat"?null:fixtureWorkspace(_id,mode,root);
     deps.toolRegistry.getEnabledToolsForMode = () => [{ id: "obsidian_read_file", enabled: true }];
     const result = await build({ mode: "work" }, deps);
     expect(result.options.tools?.map(({ id }) => id)).not.toContain("obsidian_read_file"); expect(result.options.capabilities?.toolIds.has("obsidian_read_file")).toEqual(false);

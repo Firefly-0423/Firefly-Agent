@@ -354,6 +354,15 @@ describe("Formal answer commitment and failure reporting", () => {
   });
 });
 
+test("missing provider continuation gives actionable guidance without exposing private text or internal codes",async()=>{
+  const s=runScenario(); await s.ready();
+  await s.fail("synthetic untrusted provider error",{code:"MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE",errorSource:"context"});
+  const visible=JSON.stringify(s.disk.upsert.mock.calls.at(-1));
+  expect(visible).toContain("请新建对话"); expect(visible).toContain("手动更改");
+  expect(visible).toContain("后续请求已停止"); expect(visible).toContain("未自动重跑工具");
+  expect(visible).not.toContain("synthetic untrusted provider error");
+  expect(visible).not.toContain("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+});
 test.each([
   ["MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE", "调低对应模型档案的 num_ctx"],
   ["MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED", "无法确认 Ollama 模型的上下文上限"],

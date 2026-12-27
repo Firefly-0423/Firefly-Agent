@@ -1,7 +1,7 @@
 import { resolveContextPolicy, validContextTokenTarget } from "../../../shared/context-policy";
 import { compactionStrategy } from "../../model/context/compaction-strategy";
 import {getCustomEndpointMode,getCustomEndpointPresentation,isLocalModelEndpoint,isLoopbackBaseUrl} from "../../../shared/custom-endpoint-state";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { ModelSettings } from "../../model/config/model-settings";
 import { readNativeOllamaCapacity, resolveRunContextCapacity, type RunContextCapacity } from "../../model/config/ollama-show";
 import { getAdapterForConfig } from "../../model/providers";
@@ -73,7 +73,9 @@ export function createProductionModelRegistry(options:Options) {
    minRecentCompleteTurns:compactionStrategy(target.mode).protectedRecentTurns});
   // No verified output-limit contract is inferred from a model name. Exact adapters
   // remain available separately; production defaults to honestly labeled estimates.
-  return Object.freeze({profileId:id,revision:value.revision,config,adapter:getAdapterForConfig(config),budget,policy,
+  const signContinuation = (scope: readonly string[]) => createHmac("sha256", salt)
+    .update(JSON.stringify(["firefly-native-continuation:v1", id, value.fingerprint, value.revision, ...scope])).digest("hex");
+  return Object.freeze({signContinuation,profileId:id,revision:value.revision,config,adapter:getAdapterForConfig(config),budget,policy,
    counter:resolveMemoryCounter(config,value.revision,{mode:"estimate",validateCurrent:assertCurrent,...(nativeOllama ? {maxContextTokens:window,reservedOutputTokens} : {})}),assertCurrent});
  }
  /** Background work has no authenticated chat run window. Resolve the Main-owned

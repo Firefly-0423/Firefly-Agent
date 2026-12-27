@@ -1,6 +1,7 @@
 import type { IpcMainInvokeEvent } from "electron";
 import type { ChatSession } from "../../../shared/chat-types";
 import type { RunStatusItem, RunStatusRequest } from "../../../shared/run-status";
+import { withoutPrivateReasoning } from "../../../shared/run-display";
 import type { GetChatWindowFn } from "./agui-bridge";
 import type { ActiveChatTarget } from "../../platform/interaction/active-chat-target";
 import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
@@ -31,7 +32,7 @@ export function queryRunStatus(event: Pick<IpcMainInvokeEvent, "sender" | "sende
     return request.candidates.map(({ assistantTurnId, runId }) => {
       const status = context.getStatus(request.sessionId, assistantTurnId, session);
       if (!status || status.phase === "unavailable" || status.sessionId !== request.sessionId || status.assistantTurnId !== assistantTurnId || (runId !== undefined && runId !== status.runId)) return { assistantTurnId, phase: "unavailable" };
-      return status;
+      return status.phase === "finished" ? { ...status, message: withoutPrivateReasoning(status.message) } : status;
     });
   } catch { return unavailable(); }
 }

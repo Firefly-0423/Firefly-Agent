@@ -9,6 +9,26 @@ it("binds the saved nondefault model without mutating settings or using diagnost
  expect(binding.budget).toMatchObject({admissionMode:"bounded",maxContextTokens:128000,reservedOutputTokens:8192,safetyMarginTokens:512});
  expect(binding.counter.capability.mode).toBe("estimate");expect(JSON.stringify(value)).toBe(before);
 });
+it("continuation scope binds the actual credential, profile epoch, endpoint, account, session, origin row and payload",()=>{
+ const value=settings(),registry=createProductionModelRegistry({settings:()=>value}),other=createProductionModelRegistry({settings:()=>value});
+ const tuple=["account","actor","session","physical-lineage","row","material"], profile=value.modelProfiles![0];
+ const first=registry.bind("luna").signContinuation!(tuple);
+ expect(first).toMatch(/^[0-9a-f]{64}$/);
+ expect(registry.bind("luna").signContinuation!(tuple)).toBe(first);
+ expect(other.bind("luna").signContinuation!(tuple)).not.toBe(first);
+ for (const i of tuple.keys()) {
+   expect(registry.bind("luna").signContinuation!(tuple.map((v,j)=>i===j?v+"-other":v))).not.toBe(first);
+ }
+ value.modelProfiles!.push({...profile,id:"other"});
+ expect(registry.bind("other").signContinuation!(tuple)).not.toBe(first);
+ for (const change of [{model:"other-model"},{apiKey:"synthetic-other"},{baseUrl:"https://other-fixture.invalid/v1"},{provider:"other-fixture"}]) {
+   const prev={...profile},before=registry.bind("luna").signContinuation!(tuple); Object.assign(profile,change);
+   expect(registry.bind("luna").signContinuation!(tuple)).not.toBe(before);
+   Object.assign(profile,prev);
+   expect(registry.bind("luna").signContinuation!(tuple)).not.toBe(before);
+ }
+ registry.close();other.close();
+});
 it("keeps the 367K summary trigger separate from the measured 1M hard budget and preserves override precedence",()=>{
  const value=settings(); value.contextWindowTokens=1_000_000;
  const registry=createProductionModelRegistry({settings:()=>value});

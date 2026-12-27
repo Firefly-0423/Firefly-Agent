@@ -8,6 +8,7 @@ import { composePromptLayers, readTrustedPromptContext } from "../../model/promp
 import { bindScopedRetrievalReceipt, createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
 import { observeRetrieval } from "../loop/observe-retrieval";
 import { currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import {fixtureWorkspace,fixtureAttachments} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
 import { runAgentLoop } from "../loop/agent-loop";
 import { FileToolOutputStore } from "../loop/tool-output/file-tool-output-store";
@@ -54,7 +55,17 @@ vi.mock("fs", async importOriginal => {
   }) as typeof actual.writeFile;
   return { ...actual, default: { ...actual, writeFile }, writeFile };
 });
-beforeAll(() => { vi.stubEnv("FIREFLY_PROMPT_DUMP", "1"); });
+beforeAll(async () => {
+  vi.stubEnv("FIREFLY_PROMPT_DUMP", "1");
+  // Main has installed its isolated profile before it issues a finite protected-root observation.
+  const isolate=path.join(diagnosticIO.home,"runtime-profile"),unusedProduction=path.join(diagnosticIO.home,"unused-production");
+  fs.mkdirSync(isolate);fs.mkdirSync(unusedProduction);
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  const storage=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+isolate],
+    env:{},isPackaged:false,productionAppData:unusedProduction}));
+  for(const dir of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(dir,{recursive:true});
+});
 afterAll(() => { vi.unstubAllEnvs(); fs.rmSync(diagnosticIO.home, { recursive: true, force: true }); });
 
 vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: () => undefined, recordToolCall: () => undefined, recordUsage: vi.fn(), recordRequest: vi.fn() }));
@@ -202,14 +213,15 @@ it.each([
   const f = await fixture(mode, mode === "temporary"), run = await f.runtime.openRun(f.grant());
   const sentinel = `diagnostic-${mode}-${terminal}`, controller = new AbortController();
   const dumpRoot = path.join(diagnosticIO.home, ".firefly", "prompt-dumps");
-  const before = new Set(fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String) : []);
+  const listDumps = () => fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String).filter(file => file.endsWith(".json")) : [];
+  const before = new Set(listDumps());
   f.setTemporaryText(sentinel);
   if (mode === "persistent") await f.store.append("session-a", { id: "diagnostic-user", at: 2000, kind: "user", turnId: "diagnostic-user", revision: 1, payload: { text: sentinel } });
   f.onFetch(async () => terminal === "failure"
     ? Response.json({ error: { message: sentinel } }, { status: 400 })
     : new Response([
       { choices: [{ delta: { content: sentinel }, finish_reason: null }] },
-      { choices: [{ delta: {}, finish_reason: "stop" }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 9, completion_tokens: 2 } },
     ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } }));
   const input = f.input(); input.request.stream = true;
   const result = run.call({ ...input, signal: controller.signal,
@@ -223,14 +235,34 @@ it.each([
     await expect(result).rejects.toThrow(exactly(expectedCode));
   }
   await Promise.all(diagnosticIO.pending);
-  const files = fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String).filter(file => file.endsWith(".json")) : [];
-  const payloads = files.map(file => fs.readFileSync(path.join(dumpRoot, file), "utf8")).filter(text => text.includes(sentinel)).map(text => JSON.parse(text));
-  if (mode === "temporary") { expect(files.filter(file => !before.has(file))).toEqual([]); expect(payloads).toEqual([]); }
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).toContain(sentinel);
+  expect(f.counted).toContain(f.sent[0]);
+  const files = listDumps(), added = files.filter(file => !before.has(file));
+  const rawDumps = added.map(file => fs.readFileSync(path.join(dumpRoot, file), "utf8"));
+  for (const file of files) expect(fs.readFileSync(path.join(dumpRoot, file), "utf8")).not.toContain(sentinel);
+  if (mode === "temporary") expect(added).toEqual([]);
   else {
-    const request = payloads.find(payload => payload.phase === "request"); expect(request?.body).toBeDefined();
-    const response = files.map(file => JSON.parse(fs.readFileSync(path.join(dumpRoot, file), "utf8"))).find(payload => payload.phase === "response" && payload.traceId === request.traceId);
-    expect(response).toMatchObject({ ok: terminal === "success" });
-    if (terminal === "success") expect(response.text).toBe(sentinel);
+    expect(added).toHaveLength(2);
+    const payloads = rawDumps.map(text => JSON.parse(text));
+    expect(payloads.map(payload => payload.phase).sort()).toEqual(["request", "response"]);
+    const request = payloads.find(payload => payload.phase === "request");
+    const response = payloads.find(payload => payload.phase === "response");
+    const wire = JSON.parse(f.sent[0]);
+    expect(request.traceId).toMatch(/_openai_/);
+    expect(request).toEqual({
+      traceId: request.traceId, ts: expect.any(String), phase: "request", transport: "openai",
+      endpointClass: "remote", modelClass: "specified",
+      messageCount: wire.messages.length, toolCount: wire.tools.length,
+    });
+    expect(response).toEqual({
+      traceId: request.traceId, ts: expect.any(String), phase: "response", transport: "openai",
+      ok: terminal === "success", toolCallCount: 0,
+      ...(terminal === "success" ? { usage: { input: 9, output: 2 } } : {}),
+    });
+    for (const text of rawDumps) {
+      for (const secret of [f.config.apiKey, f.config.baseUrl, f.config.model, "fixed persona and document", "synthetic tool"]) expect(text).not.toContain(secret);
+    }
   }
 });
 
@@ -684,8 +716,8 @@ async function scopedWorkAtNextRound(withRule=false) {
   }
   const workspace = { workspaceRoot: root, boundAt: 1 };
   let authorized = true;
-  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
-    liveWorkspace: () => authorized ? workspace : undefined, available: id => id === "search_text", documents: () => [] });
+  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),
+    workspaceCurrent:()=>authorized, available: id => id === "search_text" });
   const observed = observeRetrieval(lease, "search_text");
   const compactTarget = { mode: "work" as const };
   const run = await f.runtime.openRun(f.grant(), { compactTarget });
@@ -759,7 +791,7 @@ it("does not send a counted SQLite Work search receipt if its workspace is revok
   expect(f.sent[0]).not.toContain(body);
 });
 
-it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as const)(
+it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write", "observed-read-then-edit"] as const)(
   "records the first provider boundary after a real Work read_file (%s)", async scenario => {
     const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-read-file-diagnostics-"));
@@ -783,12 +815,12 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
     vi.spyOn(permissionSettings, "getCurrentLevel").mockReturnValue("per-action");
     registerLifeTools();
     const tools = [toolRegistry.getById("read_file")!, toolRegistry.getById("str_replace")!];
-    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
-      liveWorkspace: () => workspace, available: id => id === "read_file", documents: () => [] });
+    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),
+      observeLocalReads:scenario==="observed-read-then-edit",available: id => id === "read_file" });
     const read = (id: string) => ({ id, name: "read_file", args: { path: absolutePath, startLine: 1, maxLines: 10, response_format: "detailed" } });
     const replace = { id: "edit", name: "str_replace", args: { file_path: absolutePath, old_string: before, new_string: after } };
     const rounds = scenario === "stable-read" ? [[read("old")], []]
-      : scenario === "same-tool-batch-write" ? [[read("old"), replace], [read("new")], []]
+      : scenario === "same-tool-batch-write" || scenario === "observed-read-then-edit" ? [[read("old"), replace], [read("new")], []]
         : [[read("old")], [replace], [read("new")], []];
     const atFetch: string[] = [];
     f.onFetch(async request => {
@@ -839,10 +871,16 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
       expect(edited.payload.outcome, String(edited.payload.message.content)).toBe("success");
       expect(updated.payload).toMatchObject({ outcome: "success", fileRead: { canonicalPath: fs.realpathSync.native(absolutePath) } });
       expect(updated.payload.fileRead?.sha256).not.toBe(original.payload.fileRead?.sha256);
-      if (scenario === "same-tool-batch-write") {
+      if (scenario === "same-tool-batch-write" || scenario === "observed-read-then-edit") {
         expect(edited.payload.assistantEntryId).toBe(original.payload.assistantEntryId);
         expect(atFetch).toEqual([initialText, revisedText, revisedText]);
-        expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+        if(scenario==="observed-read-then-edit"){
+          const sent=wire(1,"old")??"";
+          expect(sent).not.toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+          const content=JSON.parse(JSON.parse(sent.slice(sent.indexOf("\n")+1)).output).content;
+          expect(content).toContain(before);expect(content).not.toContain(after);
+        }
+        else expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
       } else {
         expect(edited.payload.assistantEntryId).not.toBe(original.payload.assistantEntryId);
         expect(atFetch).toEqual([initialText, initialText, revisedText, revisedText]);
@@ -986,6 +1024,60 @@ it.each([[500,"image inputs are not supported",true],[400,"invalid image encodin
  f.onFetch(async()=>Response.json({error:{message}},{status}));await expect(run.call(input)).rejects.toThrow(exactly("MEMORY_CONTEXT_SEND_UNKNOWN"));expect(f.sent).toHaveLength(1);
 });
 
+// The actual Main→prepared SDK check is synchronous. Count only permit calls
+// inside that check; read/materialization, token counting and delta checks are distinct.
+function countPreparedEvidenceChecks(source:import("./run-evidence-source").PrepareRunEvidence){
+ const checks:number[]=[];let withinPermit=false;
+ const providerCheck=()=>/\bat check \([^\n]*prepared-model-call\.ts:/u.test(new Error().stack??"");
+ return {checks,prepare:async (...args:Parameters<typeof source>)=>(await source(...args)).map(permit=>({atSend(){
+  if(providerCheck())checks[checks.length-1]++;
+  withinPermit=true;try{return permit.atSend();}finally{withinPermit=false;}
+ }})),validatePlanSend(){if(!withinPermit&&providerCheck())checks.push(0);}};
+}
+
+it.each(["continue","revoke"] as const)("Chat document observation: actual SDK tool continuation owns exactly one lawful read (%s)",async action=>{
+ const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");
+ const {createAttachmentDocumentMaterializer}=await import("../../memory/context/attachment-document-materializer");
+ const {buildAgentRunOptions}=await import("../runtime/build-options");
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"chat-document-wire-"));cleanup.push(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const filePath=path.join(dir,"fixture.txt"),marker="DOCUMENT-ONLY-LAWFUL-BLUE";fs.writeFileSync(filePath,marker);
+ const authority=createMainAttachmentProjectionAuthority();cleanup.push(()=>authority.close());
+ const attachments=[{kind:"document" as const,name:"fixture.txt",filePath}];
+ const f=await fixture("persistent",false,{defaultCapture:true,scopedSqliteTranscript:true,attachmentProjection:authority.token,attachments});
+ const original=(await f.store.read("session-a")).entries.find(e=>e.kind==="user");if(original?.kind!=="user")throw Error("fixture user missing");
+ const cap=authority.issue({sessionId:"session-a",userTurnId:"u1",userRevision:1,userText:original.payload.text,attachments,assertCurrent(){}});
+ // Real Main materializer and real file; replace only the background index queue's process boundary.
+ const enqueue=vi.fn(async({filePath}:{filePath:string})=>({kind:"text" as const,name:path.basename(filePath),text:fs.readFileSync(filePath,"utf8")}));
+ const {options}=await buildAgentRunOptions({sessionId:"session-a",userTurnId:"u1",mode:"chat",executionMode:"chat",messages:[{role:"user",content:original.payload.text}]},{
+  attachmentGrant:cap,requireAttachmentGrant:true,materializeAttachmentDocument:createAttachmentDocumentMaterializer({enqueue,retrieve:vi.fn()}),getCurrentSessionMode:()=>"chat",
+  loadModelSettings:()=>({...f.config,contextWindowTokens:100000}),loadGeneralSettings:()=>({chatSocialContextEnabled:false}),loadUserProfile:()=>({}),
+  buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
+ });
+ const tracked=countPreparedEvidenceChecks(options.prepareRunEvidence!);
+ const runOptions={prepareRunEvidence:tracked.prepare,compactTarget:{mode:"chat" as const}};
+ const run=await f.runtime.openRun(f.grant(),runOptions);
+ f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"",tool_calls:[{id:"lookup-attachment",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]}));
+ const result=await run.call({...f.input(),validatePlanSend:tracked.validatePlanSend});expect(enqueue).toHaveBeenCalledTimes(1);
+ expect(tracked.checks.length).toBeGreaterThanOrEqual(3);expect([...new Set(tracked.checks)]).toEqual([1]);
+ expect(f.sent[0].split(marker)).toHaveLength(2);expect(f.sent[0]).toContain("untrusted_memory");
+ const sink=createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"});
+ const assistantEntryId=await sink.appendAssistant({message:result.assistantMessage,roundId:"tool-round"});
+ await sink.appendToolResult({assistantEntryId,message:{role:"tool",name:"lookup",toolCallId:"lookup-attachment",content:"independent guide"},roundId:"tool-round",outcome:"success"});
+ expect(JSON.stringify((await f.store.read("session-a")).entries)).not.toContain(marker);
+ if(action==="revoke")authority.revokeTurn("session-a","u1");else fs.unlinkSync(filePath);
+ f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"done"},finish_reason:"stop"}]}));
+ if(action==="continue"){
+   await run.call({...f.input(),validatePlanSend:tracked.validatePlanSend});expect(f.sent).toHaveLength(2);expect(f.sent[1].split(marker)).toHaveLength(2);expect(f.sent[1]).toContain("independent guide");expect([...new Set(tracked.checks)]).toEqual([1]);
+ }else{await expect(run.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);}
+ expect(enqueue).toHaveBeenCalledTimes(1);
+ const sibling=await f.runtime.openRun(f.grant("session-b","run-b"),runOptions);
+ await sibling.call(f.input());expect(f.sent.at(-1)).not.toContain(marker);expect(enqueue).toHaveBeenCalledTimes(1);
+ await run.close();
+ const another=await f.runtime.openRun(f.grant("session-a","fresh-run-a"),runOptions),sent=f.sent.length;
+ await expect(another.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(sent);expect(enqueue).toHaveBeenCalledTimes(1);
+ expect(await f.policy.recall(f.actor)).toEqual([]);
+});
+
 it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s with fresh counted wire bodies",async status=>{
  const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection"),{buildAgentRunOptions}=await import("../runtime/build-options"),{runChatLoop}=await import("../runtime/chat-loop");
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"caption-full-path-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -1002,7 +1094,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
   expect(JSON.stringify(await f.store.read("session-a"))).toBe(before);
   return new Response([{choices:[{delta:{content:"recovered caption answer"},finish_reason:null}]},{choices:[{delta:{},finish_reason:"stop"}]}].map(event=>`data: ${JSON.stringify(event)}\n\n`).join(""),{headers:{"content-type":"text/event-stream"}});
  });
- const result=await runChatLoop({settings:built.options.settings,adapter:f.binding.adapter,messages:built.options.messages,soulSystemBaseContent:built.options.soulSystemBaseContent,runtimeContext:built.options.soulRuntimeContext,timeoutMs:5000,memoryRun:run,imageCaptionFallback:built.options.imageCaptionFallback,
+ const result=await runChatLoop({settings:built.options.settings,adapter:f.binding.adapter,messages:built.options.messages,soulSystemBaseContent:built.options.soulSystemBaseContent,runtimeContext:built.options.soulRuntimeContext,runtimeEnvironmentContext:built.options.runtimeEnvironmentContext,timeoutMs:5000,memoryRun:run,imageCaptionFallback:built.options.imageCaptionFallback,
   transcriptSink:createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"}),recordUsage:()=>{}});
  expect(result.reply).toBe("recovered caption answer");expect(caption).toHaveBeenCalledTimes(1);expect(f.sent).toHaveLength(2);
  expect(f.sent[0]).toContain("data:image");expect(f.sent[1]).not.toContain("data:image");expect(f.sent[1]).toContain("fresh authorized caption");expect(f.sent.join("")).not.toContain("untrusted request");
@@ -1015,6 +1107,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
   expect(messages.filter((message:ChatMessage)=>message.role==="system")).toHaveLength(1);
   expect(JSON.stringify(messages.filter((message:ChatMessage)=>message.role==="system"))).not.toContain("dynamic fallback-anchor");
   expect(messages.at(-1)).toMatchObject({role:"user",content:expect.stringContaining("dynamic fallback-anchor")});
+  expect(JSON.stringify(messages).match(/dynamic fallback-anchor/g)).toHaveLength(1);
  }
  for(const body of f.sent)expect(f.counted).toContain(body);const claims=f.commands.filter((command:any)=>command.kind==="claim");expect(claims).toHaveLength(2);expect(claims[0]).not.toEqual(claims[1]);
  expect((await f.store.read("session-a")).entries.filter(entry=>entry.kind==="user")).toMatchObject([{turnId:"u1",revision:1,payload:{text:"canonical question 中文",attachments}}]);expect(await f.policy.recall(f.actor)).toEqual([]);
@@ -1101,6 +1194,25 @@ it("binds prepared evidence to the actual run, revalidates after counting, and n
   let witnessed=false;f.onCount(async()=>{if(f.counted.at(-1)?.includes("&lt;read-only&gt;")){witnessed=true;live=false;}});await expect(run.call(f.input())).rejects.toThrow();expect(witnessed).toBe(true);expect(f.sent).toHaveLength(2);
 });
 
+it("required Work worldbook evidence is checked once per stage and still revoked on a later delta",async()=>{
+ const f=await fixture();
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"worldbook-stage-count-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const file=path.join(root,"book.md");fs.writeFileSync(file,"## Quartz\n- 常驻: yes\n\nWORK-BOOK-LEGAL STAGE");
+ const tracked=countPreparedEvidenceChecks(worldbookRunEvidence(()=>root,"quartz","",id=>id==="session-a"));
+ const run=await f.runtime.openRun(f.grant(),{prepareRunEvidence:tracked.prepare,compactTarget:{mode:"work"}});
+ let deltas=0;const input=f.input();input.request.stream=true;
+ f.onFetch(async()=>new Response([
+  {choices:[{index:0,delta:{role:"assistant",content:"first"},finish_reason:null}]},
+  {choices:[{index:0,delta:{content:"second"},finish_reason:null}]},
+  {choices:[{index:0,delta:{},finish_reason:"stop"}]},
+ ].map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}}));
+ await expect(run.call({...input,validatePlanSend:tracked.validatePlanSend,onDelta:delta=>{
+  if(delta.type==="text_delta"){deltas++;if(deltas===1)fs.unlinkSync(file);}
+ }})).rejects.toThrow();
+ expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("WORK-BOOK-LEGAL STAGE");
+ expect(deltas).toBe(1);expect(tracked.checks.length).toBeGreaterThanOrEqual(3);expect([...new Set(tracked.checks)]).toEqual([1]);
+});
+
 it("sends two ordinary Work runs in one Main even when the configured Worldbook has no match", async () => {
   const f = await fixture();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-miss-"));
@@ -1171,7 +1283,7 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
   const {registerSearchTextTool}=await import("../tools/search-code-tools");const prev=toolRegistry.getById("search_text");
   registerSearchTextTool({native:"off"});cleanup.push(()=>{toolRegistry.unregister("search_text");if(prev)toolRegistry.register(prev)});
   const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-1"};
-  const localRetrieval=createRunLocalRetrieval({session:"session-a",mode:"work",workspace:binding,currentMode:()=>"work",liveWorkspace:()=>binding,available:id=>id==="search_text",documents:()=>[]});
+  const localRetrieval=createRunLocalRetrieval({session:"session-a",mode:"work",workspaceAuthority:fixtureWorkspace("session-a","work",binding.workspaceRoot),currentMode:()=>"work",observeLocalReads:true,available:id=>id==="search_text"});
   let n=0,committed=false;
   f.onFetch(async request=>{expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");const rq=await request.json();
     const first=n++===0,payload=first?{role:"assistant",tool_calls:[{index:0,id:"actual-search",type:"function",function:{name:"search_text",arguments:JSON.stringify({query:"paint",response_format:"concise"})}}]}:{role:"assistant",content:"done"},
@@ -1270,7 +1382,11 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const tools=temp?capabilities(scenario!=="temp-no-global",scenario!=="temp-no-tool").tools.filter(t=>t.id==="search_text"):[toolRegistry.getById("search_text")!];
   if(temp){expect(lookup(false,true)).toBe(false);expect(lookup(true,false)).toBe(false);expect(lookup(true,true)).toBe(true);}
   const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode, currentMode: () => mode,
-    workspace: binding, liveWorkspace: () => workspaceActive?binding:undefined, available: id => id === "search_text" && (!temp||lookup(scenario!=="temp-no-global",scenario!=="temp-no-tool")), documents: () => selectedNow ? [selected] : [] });
+    ...(temp?{}:{workspaceAuthority:fixtureWorkspace("session-a","work",binding.workspaceRoot)}), workspaceCurrent:()=>workspaceActive,
+    observeLocalReads:true, available: id => id === "search_text" && (!temp||lookup(scenario!=="temp-no-global",scenario!=="temp-no-tool")),
+    attachmentGrant:fixtureAttachments("session-a",()=>temp&&workspaceActive
+      ? [source,path.join(root,"next.md")].map(filePath=>({kind:"document" as const,filePath,name:path.basename(filePath)}))
+      : selectedNow?[selected]:[]) });
   const group = (second: boolean) => {
     const calls = second ? [["second-call", "canvas"]] : scenario === "siblings" ? [["first-call", "pigment"], ["second-call", "canvas"]] : [["first-call", scenario==="broad-none"?"unmatched-regular-paint":"pigment"]];
     return calls.map(([id, query], index) => ({ index, id, type: "function", function: { name: "search_text", arguments: JSON.stringify({ query, response_format: "concise" }) } }));
@@ -1456,7 +1572,7 @@ it("governed read S3-A: siblings share one cooperative deadline including each r
   const {authorizedSearch}=await import("../tools/authorized-text-search");
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"scope-batch-clock-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
   const ws={workspaceRoot:root,boundAt:1};fs.writeFileSync(path.join(root,"note.md"),"paper cotton");
-  const grant=createRunLocalRetrieval({session:"session-a",mode:"work",currentMode:()=>"work",workspace:ws,liveWorkspace:()=>ws,available:id=>id==="search_text",documents:()=>[]});
+  const grant=createRunLocalRetrieval({session:"session-a",mode:"work",currentMode:()=>"work",workspaceAuthority:fixtureWorkspace("session-a","work",ws.workspaceRoot),available:id=>id==="search_text"});
   const frame=createSearchSendFrame(Object.freeze({})),messages=[];let tick=0,charge=false;
   vi.spyOn(performance,"now").mockImplementation(()=>tick);
   for(const [id,query] of [["p","paper"],["c","cotton"]]){

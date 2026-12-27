@@ -1,3 +1,4 @@
+import { isContinuationOrigin } from "../../model/providers/native-continuation";
 import {createHash} from "node:crypto";
 import {canonicalJson} from "./repository-types";
 import {ContextError,contextFail,type BudgetInput,type BudgetResult,type ContextBudget,type ContextMessage,type ContextUnit,type PreparedRequest,type TokenCounter} from "../../model/context/context-contracts";
@@ -49,7 +50,7 @@ export function countPreparedForAdmission(counter:TokenCounter,request:PreparedR
  if(budget.admissionMode!==undefined&&budget.admissionMode!=="bounded")contextFail("MEMORY_CONTEXT_INPUT_INVALID");
  return count(counter,freezeRequest(request),signal,budget.admissionMode==="bounded"?"estimate":"exact");
 }
-export const CONTEXT_MESSAGE_FIELDS=["role","text","content","toolCallIds","toolCallId","toolCalls","name","thinking","rawAssistant","visibility","internal"];
+export const CONTEXT_MESSAGE_FIELDS=["role","text","content","toolCallIds","toolCallId","toolCalls","name","thinking","rawAssistant","continuationOrigin","visibility","internal"];
 function fields(value:unknown,allowed:readonly string[],required:readonly string[]=allowed):value is Record<string,unknown> {
  return value!==null&&typeof value==="object"&&!Array.isArray(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value))
   &&Reflect.ownKeys(value).every(key=>typeof key==="string"&&allowed.includes(key))&&required.every(key=>Object.hasOwn(value,key));
@@ -70,6 +71,7 @@ function validateMessagePayload(message:ContextMessage):void {
    if(texts.join("\n")!==message.text)contextFail("MEMORY_CONTEXT_INPUT_INVALID");
   }
  }
+ if(message.continuationOrigin!==undefined && (message.role!=="assistant"||!isContinuationOrigin(message.continuationOrigin)))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
  if(message.thinking!==undefined&&(message.role!=="assistant"||typeof message.thinking!=="string"))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
  if(message.visibility!==undefined&&!["user","internal"].includes(message.visibility))contextFail("MEMORY_CONTEXT_INPUT_INVALID");
  if(message.internal!==undefined){

@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import { OpenAICompatAdapter } from "../openai-adapter";
 import { AnthropicAdapter } from "../anthropic-adapter";
 import { ResponsesAdapter } from "../responses-adapter";
-import { streamChatWithSdk, type SdkStreamRuntimeDeps } from "./runtime";
+import { streamChatWithSdk, streamPreparedChatWithSdk, type SdkStreamRuntimeDeps } from "./runtime";
 import type { ChatRequest, ProviderCapability, VendorConfig } from "../types";
 import type { UnifiedStreamDelta } from "./types";
 
@@ -130,4 +130,26 @@ describe("Request deadlines and caller cancellation", () => {
     await started.promise; caller.abort(cancelled);
     await expect(pending).rejects.toBe(cancelled);
   });
+});
+
+it.each([false,true])("logs only safe streaming failure metadata (prepared=%s), retaining the original cause",async(prepared)=>{
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  try{
+    const baseUrl="https://private-log-endpoint.invalid/v1";
+    const model="PRIVATE_LOG_MODEL";
+    const failure=Object.assign(Error("PRIVATE_LOG_STREAM_BODY"),{name:"PrivateLogName",code:"EPRIVATE_LOG_CODE",type:"PRIVATE_LOG_TYPE"});
+    const openAI=vi.fn(async()=>{throw failure});
+    const adapter=new OpenAICompatAdapter(provider.id,provider);
+    const input={adapter,config:{...config,baseUrl,model},request:{...request,model},timeoutMs:900,persistDiagnostics:false};
+    const deps={openAI,responses:unexpected,anthropic:unexpected};
+    const pending=prepared
+      ? streamPreparedChatWithSdk({...input,prepared:{endpoint:baseUrl+"/chat/completions",body:{model,messages:request.messages,stream:true}},model,fetch:vi.fn(async()=>{throw Error("unexpected external request")})},deps)
+      : streamChatWithSdk(input,deps);
+    await expect(pending).rejects.toMatchObject({code:"E_MODEL_REQUEST_FAILED",cause:failure});
+    expect(openAI).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(log.mock.calls)).toContain("E_MODEL_REQUEST_FAILED");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_LOG_");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-log-endpoint");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("PrivateLogName");
+  }finally{log.mockRestore()}
 });

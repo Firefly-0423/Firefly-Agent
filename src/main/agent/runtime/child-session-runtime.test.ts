@@ -199,23 +199,25 @@ const traceWrites = (tasks: TaskSessionStore) => {
   return writes;
 };
 
-it("saves a long child thought in a few task writes and keeps every delta in order", async () => {
+it("saves only public reasoning boundaries for a long child thought in a few task writes", async () => {
   const f = fixture({ reasoningDeltas: 100 });
   const writes = traceWrites(f.tasks);
   expect((await f.execute()).status).toBe("completed");
   const trace = new TaskSessionStore(f.root).get(f.session.id)!.trace;
   const deltas = trace.filter(record => record.kind === "reasoning" && record.phase === "delta");
-  expect(deltas.map(record => record.content)).toEqual(Array.from({ length: 100 }, (_, n) => `thought-${n}`));
+  expect(deltas).toEqual([]);
+  expect(JSON.stringify(trace)).not.toContain("thought-");
   const reasoning = trace.filter(record => record.kind === "reasoning").map(record => record.phase);
   expect(reasoning[0]).toBe("start"); expect(reasoning[reasoning.length - 1]).toBe("end");
-  // Before: one task rewrite per delta (100+). Now: 64-delta batches plus the structural records.
+  // Structural records only; no private reasoning delta writes.
   expect(writes.length).toBeLessThan(15);
 });
 
-it("keeps the thought saved so far when the model call fails", async () => {
+it("keeps public reasoning completion state when the model call fails", async () => {
   const f = fixture({ reasoningDeltas: 5, failAfterReasoning: true });
   expect((await f.execute()).status).toBe("failed");
   const trace = new TaskSessionStore(f.root).get(f.session.id)!.trace;
-  expect(trace.filter(record => record.kind === "reasoning" && record.phase === "delta")).toHaveLength(5);
+  expect(trace.filter(record => record.kind === "reasoning" && record.phase === "delta")).toHaveLength(0);
+  expect(JSON.stringify(trace)).not.toContain("thought-");
   expect(trace.some(record => record.kind === "reasoning" && record.phase === "end")).toBe(true);
 });

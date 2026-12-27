@@ -2,7 +2,7 @@ import {CodeCommitWitnesses,type CodeCommandMark} from "./observed-command-commi
 import { openSqliteTranscriptOwner, type TranscriptOwner } from "./sqlite-transcript-owner";
 import type { ColdTranscriptOptions } from "./sqlite-transcript-restore";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 /**
  * 会话轨迹的权威存储，属于 CTA 第一阶段。
  *
@@ -276,11 +276,11 @@ export class ConversationTranscriptStore {
    * A temporary conversation (see ephemeral-conversations) is kept in this process's memory
    * and never touches disk. The same log and snapshot semantics apply to the in-memory text.
    */
-  private readonly ephemeralState = new Map<string, { log: string; snapshot: string | null }>();
-  private memoryOf(conversationId: string): { log: string; snapshot: string | null } | undefined {
+  private readonly ephemeralState = new Map<string, { log: string; snapshot: string | null; incarnation:string }>();
+  private memoryOf(conversationId: string): { log: string; snapshot: string | null; incarnation:string } | undefined {
     if (!ephemeralConversations.has(conversationId)) return undefined;
     let state = this.ephemeralState.get(conversationId);
-    if (!state) { state = { log: "", snapshot: null }; this.ephemeralState.set(conversationId, state); }
+    if (!state) { state = { log: "", snapshot: null, incarnation:randomUUID() }; this.ephemeralState.set(conversationId, state); }
     return state;
   }
 
@@ -438,6 +438,10 @@ export class ConversationTranscriptStore {
   }
 
   /** Main-only physical identity of a committed canonical session. Never a workspace grant. */
+  continuationLineage(conversationId:string):string|undefined {
+    return this.memoryOf(conversationId)?.incarnation ?? this.historyOriginIncarnation(conversationId);
+  }
+
   historyOriginIncarnation(conversationId:string):string|undefined {
     if(this.memoryOf(conversationId)||!this.sqlite)return undefined;
     try{return this.sqlite.incarnation(conversationId);}catch{return undefined;}

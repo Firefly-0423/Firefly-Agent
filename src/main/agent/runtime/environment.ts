@@ -1,96 +1,89 @@
-import { app } from "electron";
-import * as os from "os";
-import { listMcpServers } from "../mcp/mcp-manager";
-import { ACCESS_LEVEL_LABEL, getCurrentLevel } from "../../platform/permission/permission";
+import type { ConversationMode } from "../../../shared/chat-types";
+import type { WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
+import type { ToolDefinition } from "../../tooling/registry/tool-registry";
+import { getCurrentLevel } from "../../platform/permission/permission";
+import { policyForTool } from "../../platform/permission/permission-policy";
 import { resolveChatContextTimezone } from "../../model/text/chat-time-context";
 import { getDateLocale } from "../../base/identity/locale-context";
 import { resolveUserAddress } from "../../../shared/user-address";
-import { logger, LogTag } from "../../base/logging/logger";
 
 export interface ModelInfo { multimodal?: boolean; model: string; provider: string }
-export interface UserInfoContext { gender?: string; timezone?: string; defaultCity?: string; birthday?: string; callPreference?: string; nickname?: string }
-
-function safeGetPath(name: "desktop" | "documents" | "downloads" | "home"): string {
-  try { return app.getPath(name); }
-  catch (failure) { console.warn("[Env]", "getPath 失败:", name, failure); return ""; }
+export interface UserInfoContext { timezone?: string; callPreference?: string; nickname?: string }
+export interface EnvironmentContextScope {
+  mode: ConversationMode;
+  tools: readonly ToolDefinition[];
+  workspaceAuthority?: WorkspaceRunAuthority | null;
+  includeCurrentTime?: boolean;
+  includeImageCapability?: boolean;
 }
+
+// A date-relative request needs the clock; a general conversation does not.
+// Existing conversation timestamps and elapsed intervals have their own owner.
+export function needsCurrentClock(text: string): boolean {
+  return /(?:当前(?:时间|日期|时区)|现在.{0,8}(?:几点|日期|星期几|周几|时间)|今天|明天|昨天|后天|本周|上周|下周|本月|上月|下月|今年|去年|明年|\b(?:today|tomorrow|yesterday|current (?:date|time|time zone)|what time is it|what day is it|this (?:week|month|year)|next (?:week|month|year)|last (?:week|month|year))\b)/iu.test(text);
+}
+
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 function formatDate(d: Date, tz: string): string {
+  const options: Intl.DateTimeFormatOptions = {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  };
   let fields: Intl.DateTimeFormatPart[];
-  try {
-    fields = new Intl.DateTimeFormat(getDateLocale(), {
-      timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    }).formatToParts(d);
-  } catch (failure) {
-    console.warn("[Env]", "formatToParts 失败，回退系统本地时间:", failure);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    const weekday = weekdays[d.getDay()];
-    const hour = String(d.getHours()).padStart(2, "0");
-    const minute = String(d.getMinutes()).padStart(2, "0");
-    return `${year}-${month}-${day} ${weekday} ${hour}:${minute}`;
-  }
-  const field = (kind: Intl.DateTimeFormatPartTypes): string => fields.find((part) => part.type === kind)?.value ?? "";
+  try { fields = new Intl.DateTimeFormat(getDateLocale(), options).formatToParts(d); }
+  catch { fields = new Intl.DateTimeFormat("zh-CN", options).formatToParts(d); }
+  const field = (kind: Intl.DateTimeFormatPartTypes) => fields.find(part => part.type === kind)?.value ?? "";
   const year = field("year"), month = field("month"), day = field("day");
   const localizedWeekday = field("weekday");
-  const weekday = localizedWeekday && /[周星期]/.test(localizedWeekday) ? localizedWeekday : weekdays[d.getDay()];
-  const hour = field("hour"), minute = field("minute");
-  return `${year}-${month}-${day} ${weekday} ${hour}:${minute}`;
+  const weekday = localizedWeekday && /[周星期]/.test(localizedWeekday)
+    ? localizedWeekday : weekdays[new Date(Date.UTC(+year, +month - 1, +day)).getUTCDay()];
+  return `${year}-${month}-${day} ${weekday} ${field("hour")}:${field("minute")}`;
 }
-function platformLabel(): string {
-  const platform = process.platform;
-  switch (platform) {
-    case "win32": return `Windows (${os.release()})`;
-    case "darwin": return `macOS (${os.release()})`;
-    case "linux": return `Linux (${os.release()})`;
-    default: return `${platform} (${os.release()})`;
+function platformFamily(): string {
+  switch (process.platform) {
+    case "win32": return "Windows";
+    case "darwin": return "macOS";
+    case "linux": return "Linux";
+    default: return process.platform;
   }
 }
 
-export function buildEnvironmentContext(modelInfo?: ModelInfo, userInfo?: UserInfoContext): string {
-  const access = getCurrentLevel();
-  const accessLabel = ACCESS_LEVEL_LABEL[access];
-  const desktopPath = safeGetPath("desktop");
-  const documentPath = safeGetPath("documents");
-  const downloadPath = safeGetPath("downloads");
-  const homePath = safeGetPath("home");
-  const userName = os.userInfo().username;
-  const timezone = resolveChatContextTimezone(userInfo?.timezone);
-  const timestamp = formatDate(new Date(), timezone);
-  let serverSummary = "未连接任何 MCP server";
-  try {
-    const available = listMcpServers();
-    if (available.length > 0) serverSummary = available.map((server) => `${server.name}[${server.connected ? "已连接" : "未连接"}, ${server.toolCount} 工具]`).join(", ");
-  } catch (failure) { console.warn("[Env]", "列 MCP server 失败:", failure); }
+// These native tools have absolute path arguments in the existing contract.
+// write_file/apply_patch/search_text already support workspace-relative inputs.
+const absoluteLocators = new Set(["read_file", "list_dir", "read_image", "str_replace"]);
+function hasEffectiveNativeTool(tools: readonly ToolDefinition[], name: string): boolean {
+  return tools.some(tool => tool.id === name && tool.enabled && !tool.pluginMeta && !tool.mcpServerId
+    && policyForTool(getCurrentLevel(), tool) !== "deny");
+}
 
-  const sections: string[] = ["## 运行环境（机器实际状态，不要再凭印象猜）", "", `- 当前时间：${timestamp}（时区 ${timezone}）`, `- 操作系统：${platformLabel()}`, `- 当前用户名：${userName}`];
-  if (homePath) sections.push(`- 用户主目录：${homePath}`);
-  if (desktopPath) sections.push(`- 桌面路径：${desktopPath}`);
-  if (documentPath) sections.push(`- 文档路径：${documentPath}`);
-  if (downloadPath) sections.push(`- 下载路径：${downloadPath}`);
-  sections.push("", `- 文件权限档位：${accessLabel}（${access}）`, "- 工具能否调用以本轮提供的工具清单为准；fs-write / shell 等高风险操作可能触发审批确认。", `- MCP 服务：${serverSummary}`, "");
-  const vision = modelInfo?.multimodal === true;
-  sections.push(`- 当前模型是否支持查看图片：${vision ? "支持（可调 read_image 看图）" : "不支持（看不了图片，遇到图片问题必须如实说明，不许编造图片内容）"}`, "");
-  if (userInfo) {
-    sections.push("## 用户信息", "");
-    if (userInfo.callPreference?.trim()) sections.push(`- 称呼偏好：${userInfo.callPreference.trim()}（称呼用户时优先用这个）`);
-    else if (userInfo.nickname?.trim()) sections.push(`- 昵称：${userInfo.nickname.trim()}（称呼用户时用这个）`);
-    if (userInfo.birthday) sections.push(`- 生日：${userInfo.birthday}`);
-    if (userInfo.defaultCity) sections.push(`- 默认城市：${userInfo.defaultCity}（用户问天气/位置且没指定其他城市时，默认用这个）`);
-    if (userInfo.gender === "male") sections.push("- 性别：男");
-    else if (userInfo.gender === "female") sections.push("- 性别：女");
-    const address = resolveUserAddress(userInfo);
-    sections.push(`- 称呼使用：在重要提问或确认时，可以自然使用一次「${address}」；不要每句话重复称呼。`);
-    switch (userInfo.gender) {
-      case "male": sections.push("- 性别约束：不得使用女性指向称呼；性别只用于防止误称，不要求主动提及。"); break;
-      case "female": sections.push("- 性别约束：不得使用男性指向称呼；性别只用于防止误称，不要求主动提及。"); break;
-      default: sections.push("- 性别约束：性别未知或保密时只使用中性称呼，不得根据昵称、头像或语气推断。");
+/** Main alone selects the model-visible subset. Never read OS usernames, home paths, MCP inventory,
+ * or arbitrary profile fields to write a prompt. The execution owner still checks all permissions. */
+export function buildEnvironmentContext(modelInfo: ModelInfo | undefined, userInfo: UserInfoContext | undefined, scope: EnvironmentContextScope): string {
+  const sections: string[] = [];
+  if (scope.mode !== "chat") {
+    sections.push(`- 操作系统：${platformFamily()}`);
+    const shell = scope.mode === "code" && hasEffectiveNativeTool(scope.tools, "run_shell");
+    const authority = scope.workspaceAuthority;
+    if (authority?.binding.bindingId && authority.directoryCurrent()) {
+      const { displayName, workspaceRoot } = authority.binding;
+      // A display label is data, not a second path or an instruction.
+      const logicalName = displayName.trim().replace(/[\r\n]/g, " ");
+      const name = logicalName && !/[\\/]/.test(logicalName) ? logicalName : "当前授权项目";
+      sections.push("[当前项目工作区]", `项目名称：${name}`);
+      if (shell || [...absoluteLocators].some(id => hasEffectiveNativeTool(scope.tools, id))) sections.push(`可信根目录：${workspaceRoot}`);
+      sections.push("所有本地文件的读取、创建与生成都必须遵守宿主当前授权的工作区范围；不得写入桌面、下载目录或其他目录。没有可信路径时不要猜测。");
     }
-    sections.push("", "> 用户时区仅用于时间计算，不代表用户所在地，不得根据时区推断用户所在城市。默认城市仅用于天气等需要定位的工具。", "");
+    if (shell) sections.push("- 命令解释器：cmd（默认）；仅显式请求 bash 且宿主实际确认可用时才使用 bash。");
   }
-  sections.push("用户只说“桌面”“文档”“下载”这类位置、没有给出完整路径时，请在上方列出的真实目录后面拼接，再把结果传给文件工具；禁止使用 `~/Desktop` 这类简写，也不要自己假定盘符。");
-  const context = sections.join("\n");
-  logger.info(LogTag.Runtime, "env:", `level=${access}`, `desktop=${desktopPath ? "resolved" : "?"}`, `mcp=${serverSummary.startsWith("未连接") ? "none" : "active"}`, `vision=${vision}`);
-  return context;
+  if (scope.includeCurrentTime) {
+    const timezone = resolveChatContextTimezone(userInfo?.timezone);
+    sections.push(`- 当前时间：${formatDate(new Date(), timezone)}（时区 ${timezone}）`,
+      "时区仅用于时间计算，不代表所在地；不能据此推断城市。");
+  }
+  if (scope.includeImageCapability || hasEffectiveNativeTool(scope.tools, "read_image")) {
+    sections.push(`- 当前模型是否支持查看图片：${modelInfo?.multimodal === true ? "支持" : "不支持（看不了图片，必须如实说明）"}`);
+  }
+  if (userInfo?.callPreference?.trim() || userInfo?.nickname?.trim()) {
+    sections.push(`- 称呼使用：在重要提问或确认时，可以自然使用一次「${resolveUserAddress(userInfo)}」；不要每句话重复称呼。只使用中性称呼，不从昵称推断性别。`);
+  }
+  return sections.length ? ["## 必要运行上下文", ...sections].join("\n") : "";
 }

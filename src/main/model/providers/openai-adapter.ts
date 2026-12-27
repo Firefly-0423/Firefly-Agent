@@ -1,3 +1,4 @@
+import { captureDeepSeekField, nativeContinuationAuthorized } from "./native-continuation";
 import { projectSkillRequest } from "../prompt/skill-budget";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
@@ -96,6 +97,18 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     const reasoning = resolveReasoningCapability(this.capability.id, cfg.model, cfg.reasoningLevels, "openai-effort");
     const serialized = applyReasoningPreference(payload, cfg.reasoning ?? { mode: "auto" }, reasoning,
       { hasTools: Boolean(req.tools?.length), providerId: this.capability.id, model: cfg.model });
+    if (this.id === "deepseek" && Array.isArray(serialized.tools) && serialized.tools.length &&
+        (serialized.thinking as {type?:string}|undefined)?.type === "enabled") {
+      // DeepSeek's native thinking+tools mode requires the original field for assistant history;
+      // neither visible thinking, a different OpenAI-compatible provider nor an empty substitute suffices.
+      const rows = serialized.messages as Record<string, unknown>[];
+      for (let i=0;i<req.messages.length;i++) {
+        const m=req.messages[i]; if(m.role!=="assistant") continue;
+        if (!nativeContinuationAuthorized(m) || typeof m.thinking!=="string")
+          throw Error("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+        rows[i].reasoning_content=m.thinking;
+      }
+    }
     return {
       url: resolveApiEndpoint(cfg.baseUrl, "openai").url, method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaderFor(this.capability, cfg.apiKey, "openai") },
@@ -140,8 +153,9 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     const assistant: ChatMessage = { role: "assistant", content: visible,
       ...(calls.length > 0 ? { toolCalls: calls } : {}), ...(thought ? { thinking: thought } : {}) };
     const counts = response.usage?.prompt_tokens !== undefined && response.usage.completion_tokens !== undefined ? usageValue(response.usage) : undefined;
-    return { assistantMessage: assistant, text: visible, thinking: thought, refusal, toolCalls: calls,
+    const result = { assistantMessage: assistant, text: visible, thinking: thought, refusal, toolCalls: calls,
       finishReason: alternative?.finish_reason ?? "stop", raw, usage: counts };
+    return this.id==="deepseek" ? captureDeepSeekField(result,message?.reasoning_content) : result;
   }
   appendToolResults(messages: ChatMessage[], results: ToolExecutionResult[]): ChatMessage[] {
     const transcript = messages.slice();

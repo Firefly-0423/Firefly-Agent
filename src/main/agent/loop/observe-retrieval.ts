@@ -63,13 +63,14 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
       if(tool!==id||issued||signal?.aborted||!ordinaryPermission?.())return undefined;
       return issued=captureIssuedWorkspaceReadAuthority(lease,tool);
     },
-    recordSearchObservation(at,policy,part,fullRuleBytes=0,ordinary,projection){
-      if(!searchTool(id))return;
+    recordReadObservation(at,policy,part,fullRuleBytes=0,ordinary,projection){
+      const fileRead=id==="read_file";
+      if(fileRead?(!ordinary||ordinary!==issued||files.size!==1):!searchTool(id))return;
       // The producer returns the exact authority captured from this invocation
       // only after proving the full read-time body. No JSON tags/locators can
       // authorize it. Once selected, loss of this proof means unavailable;
       // never fall back to a row or the old strict policy.
-      if(projection!=="mixed-excerpt"&&ordinary&&ordinary===issued&&ordinary.root===originalRoot){
+      if(ordinary&&ordinary===issued&&(fileRead||ordinary.root===originalRoot)){
         let retired=revoked||!!signal?.aborted||!ordinaryPermission?.()||!ordinary.current()||ordinary.policyCurrent()!=="allowed";
         const currentWorkspace=(b?:SearchDisclosureBudget)=>{
           if(retired||signal?.aborted||!ordinaryPermission?.()){retired=true;return false;}
@@ -77,7 +78,8 @@ export function observeRetrieval(lease:LocalRetrievalAccess,id:string,signal?:Ab
           if(!ok&&!b?.exhausted)retired=true;
           return ok;
         };
-        recordSearchSource(current,at,policy,undefined,{current:currentWorkspace,policyCurrent:ordinary.policyCurrent});
+        const excerpt=projection==="mixed-excerpt"?(part?{row:part.row,current:currentWorkspace}:"unavailable"):undefined;
+        recordSearchSource(current,at,policy,excerpt,{current:currentWorkspace,policyCurrent:ordinary.policyCurrent},fileRead);
         return;
       }
       // Fixed pre-projection work class, not a query limit or an authority. Never try an

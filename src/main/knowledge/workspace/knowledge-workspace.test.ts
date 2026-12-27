@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import {fixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createRunLocalRetrieval } from "../../agent/runtime/run-local-retrieval";
 import { registerObsidianTools, unregisterObsidianTools } from "./obsidian/obsidian-tools";
 import { ObsidianWorkspaceService } from "./obsidian/obsidian-workspace-service";
@@ -24,7 +25,7 @@ it("reads user-provided templates through the real bound Obsidian tool", async (
     const workspace = { workspaceRoot: root, boundAt: 1 };
     const localRetrieval = createRunLocalRetrieval({
       session: "knowledge-template-work", mode: "work", currentMode: () => "work",
-      workspace, liveWorkspace: () => workspace, available: id => id === "obsidian_read_file", documents: () => [],
+      workspaceAuthority:fixtureWorkspace("knowledge-template-work","work",workspace.workspaceRoot),available: id => id === "obsidian_read_file",
     });
     const context = { userQuery: "read template", mode: "work" as const, resolvedWorkspaceRoot: root };
     await expect(read.execute({ path: "templates/topic-template.md" }, context)).rejects.toThrow("RETRIEVAL_SCOPE_UNAVAILABLE");

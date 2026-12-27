@@ -5,6 +5,7 @@ import type { PendingChatAttachment } from "../../../shared/chat-types";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {fixtureWorkspace,fixtureAttachments} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
 import { dispatchToolCall } from "../loop/tool-dispatcher";
 import { ExecutionLedger } from "../loop/execution-ledger";
@@ -78,11 +79,11 @@ describe("governed read search: real host permission and current content", () =>
     if(path.dirname(root)!==path.resolve(os.tmpdir())||!path.basename(root).startsWith("ff-governed-read-"))throw Error("fixture guard");
     await af.rm(root,{recursive:true,force:true});
   });
-  function own(documents: () => PendingChatAttachment[] = () => [], mode: "work" | "code" = "work", id = "search_text") {
+  function own(documents: () => PendingChatAttachment[] = () => [], mode: "work" | "code" = "work", id = "search_text", observed=false) {
     const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-grant-1"};
-    const access=createRunLocalRetrieval({session:"fixture-work",mode,workspace:binding,
-      liveWorkspace:()=>current?binding:undefined,currentMode:()=>mode,available:tool=>tool===id,documents});
-    return {tools:[toolRegistry.getById(id)!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
+    const access=createRunLocalRetrieval({session:"fixture-work",mode,observeLocalReads:observed,workspaceAuthority:fixtureWorkspace("fixture-work",mode,binding.workspaceRoot),
+      workspaceCurrent:()=>current,currentMode:()=>mode,available:tool=>tool===id,attachmentGrant:fixtureAttachments("fixture-work",documents)});
+    return {...(observed?{checkPermission:async(tool:string)=>tool===id}:{}),tools:[toolRegistry.getById(id)!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
       toolContext:{mode,userQuery:"Search the test material",resolvedWorkspaceRoot:root,runId:"fixture-run",conversationId:"fixture-work",localRetrieval:access}};
   }
   async function query(ctx:ReturnType<typeof own>,needle:string) {
@@ -90,6 +91,23 @@ describe("governed read search: real host permission and current content", () =>
     expect(r.outcome,r.message).toBe("success");return JSON.parse(r.output!);
   }
   function pin(...files:string[]) {for(const file of files){const s=fs.lstatSync(file,{bigint:true});state.times.set(file,{ctimeNs:s.ctimeNs,mtimeNs:s.mtimeNs});}}
+  it("a host-granted search reads matching bytes and ordinary ignore rules only once per invocation",async()=>{
+    const isolate=await af.mkdtemp(path.join(os.tmpdir(),"ff-governed-profile-"));
+    try{
+      const testRoot=path.join(isolate,"test"),production=path.join(isolate,"unused");
+      await af.mkdir(testRoot);await af.mkdir(production);
+      const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile"),{initializeStorageContext}=await import("../../base/storage/storage-context");
+      const profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+testRoot],env:{},isPackaged:false,productionAppData:production}));
+      for(const dir of [profile.dataRoot,profile.sessionRoot,profile.logsRoot])await af.mkdir(dir,{recursive:true});
+      const file=path.join(root,"note.md"),rules=path.join(root,".gitignore");await af.writeFile(rules,"# public test\n");await af.writeFile(file,"BLUE paint");
+      const ctx=own(undefined,"work","search_text",true);
+      expect((await query(ctx,"paint")).matches).toEqual([expect.objectContaining({preview:"BLUE paint"})]);
+      expect([file,rules].map(target=>state.opened.filter(p=>p===target).length)).toEqual([1,1]);
+      await af.writeFile(file,"GOLD paint");state.opened.length=0;
+      expect((await query(ctx,"paint")).matches).toEqual([expect.objectContaining({preview:"GOLD paint"})]);
+      expect([file,rules].map(target=>state.opened.filter(p=>p===target).length)).toEqual([1,1]);
+    }finally{await af.rm(isolate,{recursive:true,force:true});}
+  });
   it("opens the authorized ordinary document and does not attempt to open a protected fixture",async()=>{
     const yes=path.join(root,"notes.md"), no=path.join(root,".env");await af.writeFile(yes,"copper token");await af.writeFile(no,"public test token");
     const ctx=own(),out=await query(ctx,"token");expect(out.matches.map((x:{path:string})=>x.path)).toEqual(["notes.md"]);
@@ -225,12 +243,80 @@ describe("governed read search: real host permission and current content", () =>
     state.opened.length = 0; state.reads.length = 0;
     const fromOld = await dispatchToolCall({ id: "original-scope", name: "search_text",
       arguments: '{"query":"amber"}' }, ctx);
+    // The subsequent search can use the still-authorized directory, but never the withdrawn path.
+    expect(fromOld.outcome,fromOld.message).toBe("success");
+    expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
     expect(fromOld.output ?? "").not.toContain("amber front");
     expect(state.opened).not.toContain(file); expect(state.reads.some(e => e.file === file)).toBe(false);
     const fresh = own();
     expect(fresh.toolContext.localRetrieval.assertCandidate("search_text", file)).toBe(true);
     expect((await query(fresh, "amber")).matches).toHaveLength(1);
     expect(state.opened).toContain(file);
+  });
+
+  it("returns the typed denial on the first call observing an attachment withdrawal",async()=>{
+    const file=path.join(root,"note.md"),bytes="amber front\ncopper back";await af.writeFile(file,bytes);
+    let documents=[selectedDoc(file,bytes)];const ctx=own(()=>documents);documents=[];
+    const first=await dispatchToolCall({id:"first-observed-withdrawal",name:"search_text",arguments:'{"query":"amber"}'},ctx);
+    expect(first).toMatchObject({outcome:"not_executed",category:"permission_denied",retryDecision:"no_retry",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false}});
+    expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+    expect(state.opened).toEqual([]);expect(state.payloads).toEqual([]);
+  });
+  it("denies a real selected attachment withdrawn while awaiting approval without reading the workspace",async()=>{
+    const file=path.join(root,"note.md"),bytes="amber front\ncopper back";
+    await af.writeFile(file,bytes);await af.writeFile(path.join(root,"ordinary.md"),"ordinary public note");
+    let documents=[selectedDoc(file,bytes)];
+    const ctx=own(()=>documents),starts=vi.fn();
+    const approve=vi.fn(async()=>{
+      await Promise.resolve();
+      documents=[];
+      // The workspace remains live, but the explicit attachment cannot be promoted.
+      expect(ctx.toolContext.localRetrieval.current("search_text")).toBe(true);
+      return true;
+    });
+    const result=await dispatchToolCall({id:"withdrawn-during-approval",name:"search_text",arguments:'{"query":"amber"}'},
+      {...ctx,checkPermission:approve,onExecutionStarted:starts});
+    expect(approve).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({outcome:"not_executed",category:"permission_denied",retryDecision:"no_retry",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false}});
+    expect(result.output??"").not.toContain("amber front");
+    expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+    expect(starts).not.toHaveBeenCalled();expect(state.opened).toEqual([]);expect(state.reads).toEqual([]);expect(state.payloads).toEqual([]);
+    const prior=await dispatchToolCall({id:"withdrawn-during-approval",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+    expect(prior.outcome).not.toBe("success");expect(state.opened).toEqual([]);
+    const explicit=await dispatchToolCall({id:"new-explicit-withdrawn",name:"search_text",arguments:JSON.stringify({query:"amber",paths:[file]})},ctx);
+    expect(explicit).toMatchObject({outcome:"not_executed",category:"permission_denied",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED"}});
+    expect(state.opened).toEqual([]);
+    const ordinary=await dispatchToolCall({id:"new-ordinary",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+    expect(ordinary.outcome,ordinary.message).toBe("success");expect(JSON.parse(ordinary.output!).matches.map((m:{path:string})=>m.path)).toEqual(["ordinary.md"]);
+    expect(state.opened).toContain(path.join(root,"ordinary.md"));expect(state.opened).not.toContain(file);
+    await af.writeFile(path.join(root,".gitignore"),"ordinary.md");
+    // A fresh search still obeys current ordinary exclusion rules.
+    const ignored=await dispatchToolCall({id:"new-after-ignore",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+    expect(ignored.outcome,ignored.message).toBe("success");expect(JSON.parse(ignored.output!).matches).toEqual([]);
+  });
+  it("does not derive a new workspace view from an incomplete selection or retired workspace",async()=>{
+    const sibling=path.join(root,"ordinary.md");await af.writeFile(sibling,"ordinary public");
+    for(const missing of [true,false]){
+      const file=path.join(root,missing?"missing.md":"selected.md"),bytes="amber front\ncopper back";
+      if(!missing)await af.writeFile(file,bytes);
+      let documents=[selectedDoc(file,bytes)];const ctx=own(()=>documents);
+      documents=[];expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+      if(!missing)current=false;
+      state.opened.length=0;state.payloads.length=0;
+      const result=await dispatchToolCall({id:"invalid-source",name:"search_text",arguments:'{"query":"ordinary"}'},ctx);
+      expect(result.outcome).not.toBe("success");expect(state.opened).toEqual([]);expect(state.payloads).toEqual([]);
+    }
+  });
+  it("does not translate an unexpected target exception or an attachment error on an unowned tool",async()=>{
+    const ctx=own(),unexpected=new Error("unexpected synthetic target callback failure");
+    const {ContextError}=await import("../../model/context/context-contracts");
+    for(const error of [unexpected,new ContextError("MEMORY_ATTACHMENT_DENIED")]){
+      const execute=vi.fn(async()=>"must not run"),definition={...ctx.tools[0],fileTargets(){throw error;},execute};
+      const toolContext=error===unexpected?ctx.toolContext:{...ctx.toolContext,localRetrieval:undefined};
+      await expect(dispatchToolCall({id:"target-fault",name:"search_text",arguments:'{"query":"anything"}'},{...ctx,toolContext,tools:[definition]})).rejects.toBe(error);
+      expect(execute).not.toHaveBeenCalled();
+    }
+    expect(state.opened).toEqual([]);expect(state.payloads).toEqual([]);
   });
 
   it("applies a true external selection to that one document, without loading the external parent's rules", async () => {
@@ -312,8 +398,8 @@ describe("governed read search: real host permission and current content", () =>
     const file = path.join(root, "paper.md"), bytes = "amber front\ncopper back";
     await af.writeFile(file, bytes); const doc = selectedDoc(file, bytes);
     const binding = {workspaceRoot: root, boundAt: 1, bindingId: "separate-read-ids"};
-    const lease = createRunLocalRetrieval({session:"code-ids", mode:"code", workspace:binding,
-      currentMode:()=>"code", liveWorkspace:()=>binding, available:()=>true, documents:()=>[doc]});
+    const lease = createRunLocalRetrieval({session:"code-ids", mode:"code",workspaceAuthority:fixtureWorkspace("code-ids","code",root),
+      currentMode:()=>"code",available:()=>true,attachmentGrant:fixtureAttachments("code-ids",()=>[doc])});
     expect(lease.assertCandidate("search_code", file)).toBe(false);
     expect(lease.assertCandidate("search_text", file)).toBe(true);
   });
@@ -366,8 +452,8 @@ describe("governed read search: real host permission and current content", () =>
     const exact=path.join(root,"selected.md"),raw="amber excerpt\nanother line";await af.writeFile(exact,raw);
     await af.writeFile(path.join(root,"common.ts"),"// amber");
     const binding={workspaceRoot:root,boundAt:1,bindingId:"two-dispatches"},doc=selectedDoc(exact,raw);
-    const lease=createRunLocalRetrieval({session:"two-ids",mode:"code",currentMode:()=>"code",workspace:binding,
-      liveWorkspace:()=>binding,available:()=>true,documents:()=>[doc]});
+    const lease=createRunLocalRetrieval({session:"two-ids",mode:"code",currentMode:()=>"code",workspaceAuthority:fixtureWorkspace("two-ids","code",root),
+      available:()=>true,attachmentGrant:fixtureAttachments("two-ids",()=>[doc])});
     registerSearchCodeTool({native:"off"});const base=own(()=>[doc],"code");
     const ctx={...base,tools:[toolRegistry.getById("search_text")!,toolRegistry.getById("search_code")!],
       toolContext:{...base.toolContext,localRetrieval:lease}};

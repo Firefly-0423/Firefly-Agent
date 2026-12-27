@@ -1,3 +1,4 @@
+import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAdapterForConfig } from "./index";
 import { prepareModelCall, dispatchPreparedModelCall } from "./prepared-model-call";
@@ -45,9 +46,10 @@ describe("Google GenAI protocol", () => {
     expect(response.text).toBe("Checking ");
     expect(response.usage?.cachedInput).toBe(11);
     expect(response.toolCalls[0]).toMatchObject({ name: "weather", arguments: '{"city":"Paris"}' });
-    const messages = adapter.appendToolResults([...request.messages, response.assistantMessage],
+    const origin=nativeFixture(adapter,config,response);
+    const messages = adapter.appendToolResults([...request.messages, origin.message],
       [{ toolCall: response.toolCalls[0], output: '{"temperature":18}' }]);
-    const next = JSON.parse(adapter.buildStreamRequest({ ...request, messages }, config).body);
+    const next = JSON.parse(prepareModelCall(adapter,{...request,messages},config,identity,origin.options).serializedBody);
     expect(next.contents[1].parts).toEqual([{ text: "Checking " }, functionPart]);
     expect(next.contents[2]).toEqual({ role: "user", parts: [{ functionResponse: { name: "weather", response: { temperature: 18 } } }] });
     const other = JSON.parse(adapter.buildStreamRequest({
@@ -61,15 +63,21 @@ describe("Google GenAI protocol", () => {
     const part = { functionCall: { name: "weather", args: { z: { y: 1, b: 2 }, a: [1, 2] } }, thoughtSignature: "signed" };
     const reply = adapter.parseResponse(frame([part], { finishReason: "STOP" }), config);
     const call = reply.toolCalls[0];
-    const messages = adapter.appendToolResults([...request.messages, reply.assistantMessage], [{ toolCall: call, output: "ok" }]);
-    const next = prepareModelCall(adapter, { ...request, messages }, config, identity);
+    const origin=nativeFixture(adapter,config,reply);
+    const messages = adapter.appendToolResults([...request.messages, origin.message], [{ toolCall: call, output: "ok" }]);
+    const next = prepareModelCall(adapter, { ...request, messages }, config, identity,origin.options);
     expect(JSON.parse(next.serializedBody).contents[1]).toEqual({ role: "model", parts: [part] });
 
     for (const args of ['{"a":[2,1],"z":{"b":2,"y":1}}', '{"a":[1,2],"z":{"b":3,"y":1}}', '{']) {
       const changed = messages.map(message => message.role === "assistant"
         ? { ...message, toolCalls: [{ ...call, arguments: args }] } : message);
-      expect(() => prepareModelCall(adapter, { ...request, messages: changed }, config, identity))
-        .toThrow(expect.objectContaining({ code: "E_MODEL_REQUEST_FAILED" }));
+      const prepare=()=>prepareModelCall(adapter,{...request,messages:changed},config,identity,origin.options);
+      if(args==="{") expect(prepare).toThrow();
+      else {
+        const contents=JSON.parse(prepare().serializedBody).contents;
+        expect(contents[1]).toEqual({role:"model",parts:[{functionCall:{name:call.name,args:JSON.parse(args)}}]});
+        expect(contents[2]).toEqual({role:"user",parts:[{functionResponse:{name:call.name,response:{output:"ok"}}}]});
+      }
     }
   });
 
