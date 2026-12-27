@@ -243,12 +243,46 @@ describe("governed read search: real host permission and current content", () =>
     state.opened.length = 0; state.reads.length = 0;
     const fromOld = await dispatchToolCall({ id: "original-scope", name: "search_text",
       arguments: '{"query":"amber"}' }, ctx);
+    expect(fromOld).toMatchObject({outcome:"not_executed",category:"permission_denied",retryDecision:"no_retry",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false}});
+    expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
     expect(fromOld.output ?? "").not.toContain("amber front");
     expect(state.opened).not.toContain(file); expect(state.reads.some(e => e.file === file)).toBe(false);
     const fresh = own();
     expect(fresh.toolContext.localRetrieval.assertCandidate("search_text", file)).toBe(true);
     expect((await query(fresh, "amber")).matches).toHaveLength(1);
     expect(state.opened).toContain(file);
+  });
+
+  it("denies a real selected attachment withdrawn while awaiting approval without reading the workspace",async()=>{
+    const file=path.join(root,"note.md"),bytes="amber front\ncopper back";
+    await af.writeFile(file,bytes);await af.writeFile(path.join(root,"ordinary.md"),"ordinary public note");
+    let documents=[selectedDoc(file,bytes)];
+    const ctx=own(()=>documents),starts=vi.fn();
+    const approve=vi.fn(async()=>{
+      await Promise.resolve();
+      documents=[];
+      // The workspace remains live, but the explicit attachment cannot be promoted.
+      expect(ctx.toolContext.localRetrieval.current("search_text")).toBe(true);
+      return true;
+    });
+    const result=await dispatchToolCall({id:"withdrawn-during-approval",name:"search_text",arguments:'{"query":"amber"}'},
+      {...ctx,checkPermission:approve,onExecutionStarted:starts});
+    expect(approve).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({outcome:"not_executed",category:"permission_denied",retryDecision:"no_retry",rawResult:{errorCode:"MEMORY_ATTACHMENT_DENIED",effectState:"not_applied",toolExecuted:false}});
+    expect(result.output??"").not.toContain("amber front");
+    expect(()=>ctx.toolContext.localRetrieval.listDocuments("search_text")).toThrow("MEMORY_ATTACHMENT_DENIED");
+    expect(starts).not.toHaveBeenCalled();expect(state.opened).toEqual([]);expect(state.reads).toEqual([]);expect(state.payloads).toEqual([]);
+  });
+  it("does not translate an unexpected target exception or an attachment error on an unowned tool",async()=>{
+    const ctx=own(),unexpected=new Error("unexpected synthetic target callback failure");
+    const {ContextError}=await import("../../model/context/context-contracts");
+    for(const error of [unexpected,new ContextError("MEMORY_ATTACHMENT_DENIED")]){
+      const execute=vi.fn(async()=>"must not run"),definition={...ctx.tools[0],fileTargets(){throw error;},execute};
+      const toolContext=error===unexpected?ctx.toolContext:{...ctx.toolContext,localRetrieval:undefined};
+      await expect(dispatchToolCall({id:"target-fault",name:"search_text",arguments:'{"query":"anything"}'},{...ctx,toolContext,tools:[definition]})).rejects.toBe(error);
+      expect(execute).not.toHaveBeenCalled();
+    }
+    expect(state.opened).toEqual([]);expect(state.payloads).toEqual([]);
   });
 
   it("applies a true external selection to that one document, without loading the external parent's rules", async () => {
