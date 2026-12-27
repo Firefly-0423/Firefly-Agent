@@ -360,8 +360,8 @@ function removeOwnedStage(appData: string, work: string): void {
   fs.rmSync(work, { recursive: true, force: false });
 }
 
-/** Filesystem transaction only. Not a startup hook; the 1.3 bootstrap must prove cold access first. */
-export async function migrateFireflyDataDirectory(input: DataMigrationInput): Promise<DataMigrationResult> {
+/** Synchronous filesystem transaction; the 1.3 pre-ready bootstrap proves cold access. */
+export function migrateFireflyDataDirectorySync(input: DataMigrationInput): DataMigrationResult {
   if (!usesV13DataDirectory(input.appVersion)) return { status: "legacy-version" };
   if (!path.isAbsolute(input.appData)) return fail("ROOT_INVALID");
   const appData = fs.realpathSync.native(input.appData);
@@ -416,3 +416,5 @@ export async function migrateFireflyDataDirectory(input: DataMigrationInput): Pr
     }
   }
 }
+
+export async function migrateFireflyDataDirectory(input:DataMigrationInput):Promise<DataMigrationResult>{return migrateFireflyDataDirectorySync(input);}
