@@ -60,6 +60,41 @@ describe("demo bridges", () => {
     }
   });
 
+  it("rejects retired public temporary requests without adding demo history", async () => {
+    const before = await demo().chatStore.list();
+    const changed = vi.fn();
+    demo().chatStore.onChanged(changed);
+    for (const mode of ["chat", "work", "code"] as ConversationMode[]) {
+      for (const temporary of [true, "false", null, 0, {}, undefined]) {
+        const staleRequest = { identityId: null, mode, temporary };
+        await expect(demo().chatStore.create(staleRequest)).rejects.toThrow("TEMPORARY_CHAT_RETIRED");
+      }
+    }
+    expect(await demo().chatStore.list()).toEqual(before);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("creates ordinary demo conversations in all modes, including old explicit false", async () => {
+    const before = await demo().chatStore.list();
+    const changed = vi.fn();
+    demo().chatStore.onChanged(changed);
+    for (const mode of ["chat", "work", "code"] as ConversationMode[]) {
+      const input = { identityId: null, mode, title: "Ordinary new" };
+      const ordinary = await demo().chatStore.create(input);
+      expect(ordinary).toMatchObject({ mode, title: "Ordinary new" });
+      expect(ordinary).not.toHaveProperty("temporary");
+      expect(await demo().chatStore.get(ordinary.id)).toEqual(ordinary);
+      await vi.advanceTimersByTimeAsync(1);
+      const staleOrdinaryRequest = { ...input, temporary: false };
+      const compatible = await demo().chatStore.create(staleOrdinaryRequest);
+      expect(compatible.id).not.toBe(ordinary.id);
+      expect(compatible).not.toHaveProperty("temporary");
+      expect(await demo().chatStore.get(compatible.id)).toEqual(compatible);
+    }
+    expect(await demo().chatStore.list()).toHaveLength(before.length + 6);
+    expect(changed).toHaveBeenCalledTimes(6);
+  });
+
   it("plays a Code run through both approvals, and the Git summary shows the changed file", async () => {
     expect((await demo().codeGit.getStatus("demo-code")).files).toEqual([]);
     const asked: string[] = [];

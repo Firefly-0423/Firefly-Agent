@@ -84,10 +84,15 @@ export function installDemoBridges(lang: DemoLang): void {
     list: async (options) => [...sessions.values()].filter(session => !options?.mode || session.mode === options.mode)
       .sort((a, b) => b.updatedAt - a.updatedAt).map(meta),
     get: async (id) => { const session = found(id); return session ? clone(session) : null; },
-    create: async ({ mode, title, temporary }) => {
+    create: async (input) => {
+      // Match the public desktop create contract: old private requests cannot become ordinary history.
+      if (Object.prototype.hasOwnProperty.call(input, "temporary") && (input as { temporary?: unknown }).temporary !== false) {
+        throw new Error("TEMPORARY_CHAT_RETIRED");
+      }
+      const { mode, title } = input;
       const now = Date.now(), id = `demo-${mode}-${now.toString(36)}`;
       const session: ChatSession = { id, mode, title: title ?? (lang === "zh" ? "新对话" : "New chat"), messages: [], identityId: null,
-        schemaVersion: 1, createdAt: now, updatedAt: now, ...(temporary ? { temporary: true as const } : {}),
+        schemaVersion: 1, createdAt: now, updatedAt: now,
         ...(mode === "chat" ? {} : { workspaceBinding: { ...demoSessions(lang, now).find(s => s.mode === mode)!.workspaceBinding! } }) };
       sessions.set(id, session); changed();
       return clone(session);
