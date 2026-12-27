@@ -31,6 +31,7 @@ afterAll(() => fs.rmSync(boundary.root, { recursive: true, force: true }));
 
 it.each([
   [new ContextError("MEMORY_CONTEXT_BUDGET_EXCEEDED"), "MEMORY_CONTEXT_BUDGET_EXCEEDED", "context"],
+  [Object.assign(new ContextError("MEMORY_CONTEXT_SEND_UNKNOWN"), { status: 401, cause: { status: 401, message: "SYNTHETIC_PROVIDER_SECRET" } }), "MEMORY_CONTEXT_SEND_UNKNOWN", "context"],
   [new AgentRuntimeError("E_MODEL_HTTP_ERROR", "HTTP 503 SYNTHETIC_PROVIDER_SECRET"), "E_MODEL_HTTP_ERROR", "model"],
   [new AgentExecutionError("private wrapper", { phase: "context", successfulTools: [], createdArtifacts: [], taskCompletionConfirmed: false }, { cause: new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", "SYNTHETIC_PROVIDER_SECRET") }), "E_MODEL_REQUEST_TIMEOUT", "model"],
   [Object.assign(new Error("SYNTHETIC_PROVIDER_SECRET"), { source: "model", code: "PRIVATE_UNRECOGNIZED_CODE" }), "E_HARNESS_FAILURE", "runtime"],

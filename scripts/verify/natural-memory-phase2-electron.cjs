@@ -98,15 +98,15 @@ async function close() {
   let timer; const status = await Promise.race([exit, new Promise((_, reject) => { timer = setTimeout(() => reject(Error("QA_OWN_PROCESS_DID_NOT_EXIT")), 15000); })]).finally(() => clearTimeout(timer));
   assert.equal(status.code, 0); record("owned-process-and-worker-closed", status);
 }
-async function turn(text, { temporary = false } = {}) {
+async function turn(text) {
   const mode = chat.locator(".ff-mode-menu__trigger:visible").first();
   if (!(await mode.innerText()).includes("Chat")) {
     await mode.click(); await chat.getByRole("menuitemradio", { name: /^Chat/ }).click();
     await eventually(() => mode.innerText(), label => label.includes("Chat"), "explicit Chat mode selection");
   }
-  console.log("STEP", temporary ? "new temporary chat" : "new Chat draft");
+  console.log("STEP", "new Chat draft");
   const previous = await application.evaluate(() => global.__memoryQa.target()?.sessionId);
-  await chat.getByRole("button", { name: temporary ? "临时聊天" : "新对话", exact: true }).click();
+  await chat.getByRole("button", { name: "新对话", exact: true }).click();
   // New-chat opens a draft; the real session and its Main target exist only after first submit.
   await chat.evaluate(() => { window.__phase2Events = []; });
   const before = await application.evaluate(() => global.__memoryQa.requests.length);
@@ -118,7 +118,7 @@ async function turn(text, { temporary = false } = {}) {
   const session = { id: target.sessionId }; await chat.evaluate(({ id, title }) => window.chatStore.rename(id, title), { id: session.id, title: `Offline phase2 ${evidence.checks.length}` });
   const requests = await eventually(() => application.evaluate((_electron, start) => global.__memoryQa.requests.slice(start), before), requests => requests.some(request => request.kind === "chat"), "actual model request");
   const request = requests.find(request => request.kind === "chat").body;
-  record("real-ui-turn-finished", { sessionId: session.id, temporary, runId: terminal.runId }); return request;
+  record("real-ui-turn-finished", { sessionId: session.id, temporary: false, runId: terminal.runId }); return request;
 }
 function selected(request, assertion) {
   const messages = request.messages || [], memory = messages.find(message => typeof message.content === "string" && message.content.startsWith("User-stated memory with source and time metadata") && message.content.includes(assertion));
@@ -153,8 +153,12 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
     await settings.locator("#memory-automation-language").click(); await eventually(automationState, state => !state.config.language && state.config.revision === 2, "disabled");
     await turn(seeds[4][0]); state = await eventually(memoryState, state => state.candidates.some(c => c.value === "concise"), "style pending"); assert.ok(state.facts.every(f => !f.assertion.includes("回复风格"))); record("disabled-class-still-needs-confirmation");
     const beforeTemporary = await automationState(), beforeCount = await application.evaluate(() => global.__memoryQa.requests.filter(r => r.kind === "natural").length);
-    await turn(seeds[5][0], { temporary: true }); const afterTemporary = await automationState();
-    assert.deepEqual(afterTemporary, beforeTemporary); assert.equal(await application.evaluate(() => global.__memoryQa.requests.filter(r => r.kind === "natural").length), beforeCount); record("temporary-chat-no-extraction-or-journal");
+    assert.equal(await chat.getByRole("button",{name:"临时聊天",exact:true}).count(),0);
+    const deniedRequestCount=await application.evaluate(()=>global.__memoryQa.requests.length);
+    await assert.rejects(chat.evaluate(()=>window.chatStore.create({mode:"chat",temporary:true})),/TEMPORARY_CHAT_RETIRED/);
+    assert.equal(await application.evaluate(()=>global.__memoryQa.requests.length),deniedRequestCount);
+    const afterTemporary = await automationState();
+    assert.deepEqual(afterTemporary, beforeTemporary); assert.equal(await application.evaluate(() => global.__memoryQa.requests.filter(r => r.kind === "natural").length), beforeCount); record("retired-public-temporary-no-request-extraction-or-journal");
     await refreshEntries(); await card("用户回复语言：zh").locator('[data-memory-action="correct"]').click(); await card("用户回复语言：zh").locator("textarea").fill("用户回复语言：en"); await card("用户回复语言：zh").locator('[data-memory-action="save-correction"]').click();
     state = await eventually(memoryState, state => state.facts.some(f => f.factId === language.factId && f.revision === 2 && f.assertion === "用户回复语言：en"), "synchronous correction"); record("ui-correction-synchronous"); await screenshot("02-corrected.png");
     request = await turn("按我的习惯给一句阅读建议"); selected(request, "用户回复语言：en"); assert.ok(!JSON.stringify(request).includes("用户回复语言：zh")); record("corrected-value-selected");

@@ -441,3 +441,21 @@ test("permissionInteraction describes computer_use with fixed capability and sto
     expect(interaction.summary).not.toContain("无需停止");
   }
 });
+
+it("localizes only the actual Main-owned canonical terminal diagnostic using its verified run reference", () => {
+  const runId = "run-main-auth", id = "message-27";
+  const oldProcess = { id: "earlier-model-text", content: "E_MODEL_HTTP_ERROR", afterToolCount: 0, seq: 1 };
+  const diagnostic = { id: "actual-terminal-code", content: "E_MODEL_HTTP_ERROR", afterToolCount: 0, seq: 2 };
+  const partial = { id: "interrupted-answer", content: "E_MODEL_HTTP_ERROR", afterToolCount: 0, seq: 3, interrupted: true };
+  const session = history({ role: "model", content: "", runSnapshot: { status: "terminal", terminalStatus: "runtime_error", runId, updatedAt: 120 },
+    processMessages: [oldProcess, diagnostic, partial] });
+  const status = { phase: "finished" as const, sessionId: session.id, assistantTurnId: id, runId, seq: 1, message: session.messages[0] };
+  const expected = t("chatPage.errorModelRequestFailedWith", { message: diagnostic.content }) + "\n" + t("chatPage.errorRunSupport", { runId });
+  expect(toUiMessages(session, [status])[0].processMessages).toEqual([oldProcess, { ...diagnostic, content: expected }, partial]);
+  // Editable history or a different/unavailable Main status cannot advertise an authoritative reference.
+  expect(toUiMessages(session, [])[0].processMessages).toEqual([oldProcess, diagnostic, partial]);
+  expect(toUiMessages(session, [{ ...status, runId: "different" }])[0].processMessages).toEqual([oldProcess, diagnostic, partial]);
+  expect(toUiMessages(session, [{ ...status, message: { ...status.message, runSnapshot: { ...status.message.runSnapshot!, terminalStatus: "success" } } }])[0].processMessages)
+    .toEqual([oldProcess, diagnostic, partial]);
+  expect(session.messages[0].processMessages).toEqual([oldProcess, diagnostic, partial]);
+});

@@ -50,7 +50,9 @@ import { getConversationTranscriptStore } from "../conversation/transcript/conve
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { startTranscriptPersistence } from "./transcript-startup";
 import { createWorkspaceBindingOwner, type WorkspaceBindingOwner } from "../features/sessions/workspace-binding-owner";
-import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
+import { createWorkspaceRestartLifecycle } from "../features/sessions/workspace-restart-lifecycle";
+import { createIsolatedWorkspaceRestartCredentials,createPackagedWorkspaceRestartCredentials } from "../platform/security/workspace-restart-credentials";
+import { FIREFLY_DATA_DIRECTORY,FIREFLY_V13_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell, type IpcMainInvokeEvent } from "electron";
 import * as path from "path";
@@ -93,7 +95,7 @@ import { LspManager } from "../platform/lsp/manager";
 import { initSandbox } from "../agent/sandbox/sandbox-exec";
 import { assertPlanForRun, enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, } from "../agent/tools/plan-mode";
 import { initMcpManager, pruneMcpServersByIds } from "../agent/mcp/mcp-manager";
-import { syncPlaywrightMcp, REMOVED_BUILTIN_MCP_IDS } from "../agent/mcp/sync-mcp-builtin";
+import { REMOVED_BUILTIN_MCP_IDS } from "../agent/mcp/sync-mcp-builtin";
 import { registerAppUpdateIpc } from "../platform/updater/app-update-ipc";
 import { createGitHubAppUpdateService, scheduleStartupUpdateCheck } from "../platform/updater/github-app-updater";
 import { registerWindowSystemIpc } from "../features/sessions/window-system-ipc";
@@ -179,6 +181,10 @@ import { initializeScreenshotService } from "../platform/screenshot/screenshot-l
 import { bootstrapConfigGetters } from "./bootstrap-config";
 import { bootstrapPermission } from "../platform/permission/bootstrap";
 import { observePermissionRegistration } from "../base/status/observed-permission-generation";
+import { createInteractiveExecutionExclusion } from "../base/lifecycle/interactive-execution-exclusion";
+import { registerInspectorBackends } from "./inspector-backends";
+import { listOrdinarySessions, readOrdinarySession, readOrdinaryWorkspaceSession } from "./ordinary-session-reads";
+import { isPrivateSideSession } from "../platform/interaction/side-chat-owner";
 import { registerPopQuizIpc, registerPopQuizTool } from "../agent/runtime/pop-quiz";
 import { createIpcScope } from "../base/ipc/ipc-scope";
 import type { IpcScope } from "../base/ipc/ipc-scope";
@@ -330,7 +336,7 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
     gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
     return gitExecutable;
   };
-  const git = createGitService({ getSession: chatsStore.getSessionForWorkspaceAccess, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
+  const git = createGitService({ getSession: readOrdinaryWorkspaceSession, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
 
   const lsp = new LspManager({ getServerOverrides: () => loadGeneralSettings().lspServerOverrides });
 
@@ -384,7 +390,7 @@ function wireToasts(
     review: createApprovalReview({
       getPendingApproval,
       findActiveSessionForRun: findActiveConversationForRun,
-      getSessionTitle: (sessionId) => chatsStore.getSession(sessionId)?.title,
+      getSessionTitle: (sessionId) => readOrdinarySession(sessionId)?.title,
       answerApproval,
     }),
   });
@@ -422,10 +428,6 @@ function buildBackgroundDeps(
       if (removedIds.length) {
         logger.info(LogTag.MCP, "已清理遗留的已下架内置 MCP:", removedIds.join(", "));
       }
-    },
-    // Playwright 内置 MCP 默认关闭，由设置项控制
-    syncBuiltInMcp: async () => {
-      await syncPlaywrightMcp(loadGeneralSettings());
     },
     restoreMcp: (signal) => initMcpManager({ signal }),
     reconcileMemory: async (signal) => {
@@ -472,10 +474,12 @@ function readSkillModeOverrides() {
   return loadGeneralSettings().skillModeOverrides;
 }
 
-export function createDefaultApplicationDependencies(): ApplicationDependencies {
+export function createDefaultApplicationDependencies(options?:{finishMigrationCredentialReview:()=>{cleared:number}}): ApplicationDependencies {
+  const interactiveExecution = createInteractiveExecutionExclusion();
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
   let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
+  let workspaceRestart:ReturnType<typeof createWorkspaceRestartLifecycle>|undefined;
   const externalHost: ExternalHostSession = { runId: randomUUID(), isPrimaryProcess: () => primaryProcess };
   let externalSkillsIpc: ReturnType<typeof registerExternalSkillsIpc> | undefined;
   let workspaceFiles: ReturnType<typeof registerWorkspaceFilesIpc> | undefined;
@@ -523,9 +527,10 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     readiness,
     timeoutMs: SHUTDOWN_TIMEOUT_MS,
     beforeShutdown: () => workspaceFiles?.confirmBeforeShutdown() ?? Promise.resolve(true),
+    prepareCleanShutdown: reason=>workspaceRestart?.prepareCleanQuit(reason),
   });
   // Confirmed quit closes grants before any later quiesce resource can run.
-  shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => workspaceBindingOwner?.dispose() });
+  shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => {if(workspaceRestart)workspaceRestart.freeze();else workspaceBindingOwner?.dispose();} });
 
   // ---- 电脑操作安全门与急停（C1：总开关默认关闭，输入保持禁用） ----
   let computerUseDriver: ComputerUseDriver | null = null;
@@ -630,6 +635,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     };
     let foregroundSessionGeneration = 0;
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: () => interactiveExecution.tryAcquire("cua"),
       getGrant: () => desktopControl.getGrant(),
       getSelectedMode: () => desktopControl.selectedMode,
       async authorize(mode, access) {
@@ -838,8 +844,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         enabled: true,
         getChatWindow: () => reactChatWindow,
         targets: activeChatTargetRegistry,
-        getSession: chatsStore.getSession,
-        listSessionIds: () => chatsStore.listSessions({ mode: "chat" }).map((session) => session.id),
+        getSession: readOrdinarySession,
+        listSessionIds: () => listOrdinarySessions({ mode: "chat" }).map((session) => session.id),
         isControlledSession: (session) => session.modelProfileId === memoryProfileId(),
         store: getConversationTranscriptStore(getStorageContext().dataRoot),
         openBackend: () =>
@@ -865,9 +871,9 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
         captureWorkspaceBindingForRun: chatsStore.captureWorkspaceBindingForRun,
         getSessionKind: chatsStore.getSessionKind,
         lookupSessionTitles: chatsStore.lookupSessionTitles,
-        listSessionIds: () => chatsStore.listSessions().map((session) => session.id),
+        listSessionIds: () => listOrdinarySessions().map((session) => session.id),
         listProjectBindings: () =>
-          chatsStore.listSessions().map((session) => ({
+          listOrdinarySessions().map((session) => ({
             workspaceRoot: session.workspaceRoot,
             displayName: session.workspaceDisplayName,
           })),
@@ -1030,8 +1036,8 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       profile: getStorageContext().profile,
       targets: activeChatTargetRegistry,
       service: getBrowserService(),
-      readSession: chatsStore.getSession,
-      validateSession: (id) => chatsStore.getSession(id) !== null,
+      readSession: readOrdinarySession,
+      validateSession: (id) => readOrdinarySession(id) !== null,
       isRunActive: isActiveConversationRun,
     });
     const manualBinding = registerManualBrowserHostOwner({
@@ -1132,7 +1138,6 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       reconcileUserMemoryIndex:defaultMemory?async()=>{}:reconcileUserMemoryIndex,
       embeddingIndexService: services.embedding,
       syncVolcanoSearchMcp,
-      syncPlaywrightMcp,
     });
     shutdown.register({ id: "model-connection-listener", phase: "quiesce", dispose: releaseSettingsConnections });
 
@@ -1152,7 +1157,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getSettings: loadTtsSettings,
       getEngine: (engineId) => ttsEngines[engineId],
       getSession: async (sessionId) => {
-        const session = chatsStore.getSession(sessionId);
+        const session = readOrdinarySession(sessionId);
         return session ? { ...session, messages: await projectSettledMessages(sessionId, session.messages) } : null;
       },
       cache: ttsAudioCache,
@@ -1228,7 +1233,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       isPrimaryModelBusy: hasActiveConversationRun,
     });
     registerSidebarLayoutIpc(ipc, {
-      store: createSidebarLayoutStore(getStorageContext(), () => chatsStore.listSessions()),
+      store: createSidebarLayoutStore(getStorageContext(), () => listOrdinarySessions()),
       getChatContents: () => reactChatWindow?.webContents,
       onChanged: () => {
         if (reactChatWindow && !reactChatWindow.isDestroyed()) {
@@ -1244,7 +1249,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
       getLocalModelProfiles: () => loadModelSettings().modelProfiles ?? [],
       acquireLocalModelLease: id => acquireSavedModelProfileLease(id),
       binding: id => {
-        const session = chatsStore.getSessionForWorkspaceAccess(id);
+        const session = readOrdinaryWorkspaceSession(id);
         return session?.mode === "code" ? session.workspaceBinding ?? undefined : undefined;
       },
     });
@@ -1273,6 +1278,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     registerCodeWritePilotIpc({ ipc, pilot: codeWritePilot, available: pilotAvailable, getWindow: () => reactChatWindow,
       getTarget: () => activeChatTargetRegistry.getActive(),
       getCodeBinding: id => {
+        if (isPrivateSideSession(id)) return undefined;
         const kind = chatsStore.getSessionKind(id);
         return kind?.mode === "code" && !kind.temporary ? chatsStore.getWorkspaceBinding(id) : undefined;
       },
@@ -1302,7 +1308,7 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     registerOpenInAppIpc(ipc,{getChatContents:()=>reactChatWindow?.webContents});
 
     // AG-UI 事件桥：渲染端 invoke(AGUI_RUN) 后由 FireflyAgent 跑 Agent 循环并透传事件
-    registerAgUiIpc(
+    const sideIngress = registerAgUiIpc(
       runtime.buildOptions,
       (result, latestUserText, context) => runtime.onRunFinished(result, latestUserText, context),
       () => reactChatWindow,
@@ -1341,6 +1347,12 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
 
     // 权限模块：从磁盘加载并注册权限/选择卡片 IPC（要在 createWindow 之后、任何工具调用之前）
     bootstrapPermission(observePermissionRegistration(ipc,getCurrentLevel));
+    const inspectorBackends = registerInspectorBackends({
+      ipc, sideIngress, getChatWindow: () => reactChatWindow,
+      isReady: () => primaryProcess && app.hasSingleInstanceLock() && !!workspaceBindingOwner?.isLive() && !shutdown.isStopping(),
+      tryAcquireTerminalExclusion: () => interactiveExecution.tryAcquire("terminal"),
+    });
+    shutdown.register({ id: "inspector-backends", phase: "quiesce", dispose: () => inspectorBackends.dispose() });
     // pop_quiz 抽查：提交/跳过的 IPC，以及仅 Work 模式可见的工具
     registerPopQuizIpc(ipc);
     registerPopQuizTool();
@@ -1374,15 +1386,30 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     startPersistence: () => {
       const storage = getStorageContext();
       const { dataRoot, profile } = storage;
+      const productionRestart=app.isPackaged&&profile.kind==="production"&&path.basename(dataRoot)===FIREFLY_V13_DATA_DIRECTORY;
+      const assertPrimary=()=>primaryProcess&&app.hasSingleInstanceLock();
+      // Claim the actual Global handle before the canonical SQLite epoch rotates.
+      const restartCredentials=productionRestart?createPackagedWorkspaceRestartCredentials({resourcesPath:process.resourcesPath,profile,assertPrimary})
+        :hasSwitch("firefly-workspace-restart-probe")&&!app.isPackaged&&(profile.kind==="test"||profile.kind==="smoke")
+          ?createIsolatedWorkspaceRestartCredentials({appRoot:app.getAppPath(),profile,assertPrimary}):undefined;
+      if(productionRestart){
+        if(!options)throw Error("FIREFLY_MIGRATION_CREDENTIAL_REVIEW");
+        const reviewed=options.finishMigrationCredentialReview();
+        if(reviewed.cleared)logger.warn(LogTag.Runtime,"migration credentials require re-entry",{fields:reviewed.cleared});
+      }
       startTranscriptPersistence({
         dataRoot, shutdown,
-        assertPrimary: () => primaryProcess && app.hasSingleInstanceLock(),
-        legacyDataRoot: profile.kind === "production" ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
+        assertPrimary,
+        // The production 1.3 pre-ready transaction has verified and bound the migrated source inside this slot.
+        legacyDataRoot: profile.kind === "production"&&!productionRestart ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
         onWillQuit: close => { app.once("will-quit", close); },
       });
       if (workspaceBindingOwner) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
-      workspaceBindingOwner = createWorkspaceBindingOwner();
-      try { chatsStore.initialize(workspaceBindingOwner); }
+      if(restartCredentials)workspaceRestart=createWorkspaceRestartLifecycle({
+        root:dataRoot,transcript:getConversationTranscriptStore(dataRoot),credentials:restartCredentials
+      });
+      workspaceBindingOwner = workspaceRestart?.owner??createWorkspaceBindingOwner();
+      try { chatsStore.initialize(workspaceBindingOwner); workspaceRestart?.restore(); }
       catch (error) { workspaceBindingOwner.dispose(); throw error; }
       const telemetryDb = storage.files?.telemetryDb;
       if (telemetryDb) {

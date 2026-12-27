@@ -29,10 +29,10 @@ import { currentTaskModelBudget } from "../../model/context/task-model-budget";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { canBatchLocalResearch, runToolRound, type ToolRoundOutcome } from "./tool-round";
 import { TranscriptWriteError } from "./transcript-sink";
-import { publicRunFailure, type RunFailure, type RunFailureSource } from "../../../shared/run-failure";
+import { publicRunFailure, isRunFailureCode, type RunFailure, type RunFailureSource } from "../../../shared/run-failure";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { ContextError } from "../../model/context/context-contracts";
-import { buildStableSystemPrefix, type PromptLayers } from "../../model/prompt/prompt-layers";
+import { buildStableSystemPrefix, stablePromptFingerprint, type PromptLayers } from "../../model/prompt/prompt-layers";
 import { logger, LogTag } from "../../base/logging/logger";
 import { frameRunInsertion } from "./run-insertion-framing";
 
@@ -42,7 +42,7 @@ import { retireScopedRetrievalReceipts } from "./transcript-sink";
 import { createDisclosureCatalog, isExternalDefinition, type DisclosureCatalog, type DisclosureEpoch } from "../../tooling/registry/disclosure-catalog";
 import { resolveHarnessTier } from "./turn-meter";
 import { recordLlmSpan, withSpan } from "../../base/telemetry";
-const sessionCatalogs = new Map<string, {number:number;snapshot:DisclosureEpoch}>();
+const sessionCatalogs = new Map<string, {number:number;snapshot:DisclosureEpoch;promptFingerprint:string}>();
 const logTag = "[AgentLoop]";
 export type AgentLoopRun = {
   deadlineExceeded?: boolean;
@@ -318,11 +318,15 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     !input.toolContext?.codeWritePilot && input.externalToolTier !== "standard" && resolveHarnessTier(input.vendorConfig) === "frontier";
   const scope = input.disclosureSessionKey && JSON.stringify([input.disclosureSessionKey,frontier,local]);
   const previous = scope ? sessionCatalogs.get(scope) : undefined;
-  const initialCache = input.initialCache ?? (previous ? {cacheEpoch:previous.number,epochReason:"run_start" as const}:INITIAL_AGENT_LOOP_CACHE_STATE);
+  const promptFingerprint = stablePromptFingerprint(input.promptLayers ?? {stablePrefix:input.systemPrompt});
+  const promptChanged = previous !== undefined && previous.promptFingerprint !== promptFingerprint;
+  const initialCache = input.initialCache ?? (previous
+    ? {cacheEpoch:previous.number + (promptChanged ? 1 : 0),epochReason:promptChanged ? "prompt_version_changed" as const : "run_start" as const}
+    : INITIAL_AGENT_LOOP_CACHE_STATE);
   const surface = (number:number, initial:boolean) => {
-    const reuse = initial && initialCache.epochReason!=="recovery" && previous?.number===number ? previous.snapshot:undefined;
+    const reuse = initial && initialCache.epochReason!=="recovery" && !promptChanged && previous?.number===number ? previous.snapshot:undefined;
     const catalog=createDisclosureCatalog(input.tools,{frontier,local,mode:input.conversationMode??input.toolContext?.mode,currentScopedTools:input.currentScopedExternalTools},reuse);
-    if(scope){sessionCatalogs.delete(scope);sessionCatalogs.set(scope,{number,snapshot:catalog.epoch});
+    if(scope){sessionCatalogs.delete(scope);sessionCatalogs.set(scope,{number,snapshot:catalog.epoch,promptFingerprint});
       if(sessionCatalogs.size>128)sessionCatalogs.delete(sessionCatalogs.keys().next().value!);}
     const specs:ToolSpec[] = catalog.advertise(input.tools).filter(d=>d.id!==LOAD_ARTIFACT_TOOL_ID).map(d=>({
       name:d.id,description:d.description,parameters:d.externalWireSchema??{type:"object",properties:d.inputSchema.properties,required:d.inputSchema.required}
@@ -579,9 +583,8 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
       if(scoped.checks.some(check=>!check(frame?.budget)))throw new ContextError("MEMORY_CONTEXT_TRANSCRIPT_STALE");
     }:undefined;
     return await callLLM(run.input.vendorConfig, promptLayers, modelMessages, run.allToolSpecs, run.config, run.input.signal,
-      (delta) => {
+      () => {
         if (!thinking) { thinking = true; run.input.onEvent?.({ type: "reasoning_start", messageId: reasoningId }); }
-        run.input.onEvent?.({ type: "reasoning_delta", messageId: reasoningId, delta });
       },
       (delta) => {
         const shown = prefix.push(delta);
@@ -673,9 +676,9 @@ function recordFailure(run: AgentLoopRun, error: unknown, source: RunFailureSour
   run.failure = safe;
   // The local log also names the internal code and the error chain (class names and codes, never a message)
   // that the public code folds away, and the stage that failed.
-  // Many internal failures carry their code as the whole message (Error("MEMORY_...")); only such identifiers are logged.
+  // Only a fixed known failure vocabulary may be logged, never an arbitrary uppercase token.
   const { code: internal, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  const identifier = [internal, message].find((value): value is string => typeof value === "string" && /^[A-Z][A-Z0-9_]{2,80}$/.test(value));
+  const identifier = [internal, message].find(isRunFailureCode);
   const cause = identifier && identifier !== safe.code ? { cause: identifier } : {};
   const chain = causeCodes(error);
   console.error(`${logTag} run failed:`, { runId: run.input.runId, round: run.rounds, ...safe, ...cause, ...(chain ? { chain } : {}), ...(stage ? { stage } : {}) });

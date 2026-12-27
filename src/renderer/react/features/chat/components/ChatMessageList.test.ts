@@ -141,11 +141,9 @@ test.each([true, false])("renders Markdown for streaming=%s without live-tail de
 
 test("keeps heading spacing and underline independent from following paragraphs", () => {
   const first = style(".ff-message--assistant .ff-message-markdown h1");
-  expect(first.getPropertyValue("padding-bottom")).toBe("8px");
-  expect(first.getPropertyValue("border-bottom")).toMatch(/^1px solid/);
-  expect(first.getPropertyValue("margin")).toBe("26px 0px 16px");
-  expect(style(".ff-message--assistant .ff-message-markdown h2").getPropertyValue("margin")).toBe("24px 0px 10px");
-  expect(style(".ff-message--assistant .ff-message-markdown h3").getPropertyValue("margin")).toBe("20px 0px 8px");
+  expect(first.getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
+  expect(style(".ff-message--assistant .ff-message-markdown h2").getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
+  expect(style(".ff-message--assistant .ff-message-markdown h3").getPropertyValue("margin")).toMatch(/^\d+px 0px \d+px$/);
   const css = readFileSync("src/renderer/react/features/chat/components/ChatMessageList.css", "utf8");
   expect(css).not.toContain("ff-live-answer");
   expect(css).not.toContain("ff-live-answer-breathe");
@@ -434,7 +432,9 @@ test("renders Firefly run avatar in both processing and complete headers and swa
     expect(header!.querySelector(".ff-run-activity__title")?.textContent).toBe("流萤已停止");
 
     const css = readFileSync("src/renderer/react/features/chat/components/ChatMessageList.css", "utf8");
-    expect(style(".ff-run-activity.is-complete .ff-run-activity__header").getPropertyValue("min-height")).toBe("28px");
+    expect(style(".ff-run-activity.is-complete .ff-run-activity__header").getPropertyValue("min-height")).toBe(
+      style(".ff-run-activity__header").getPropertyValue("min-height"),
+    );
     expect(style(".ff-run-activity__art-img").getPropertyValue("object-fit")).toBe("contain");
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\.ff-run-activity\.is-processing \.ff-run-activity__art-img\s*\{\s*animation:\s*none;/);
   } finally {

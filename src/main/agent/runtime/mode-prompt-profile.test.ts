@@ -20,11 +20,13 @@ describe("buildModePrompt", () => {
     }
   });
   it.each([
-    ["chat", ["chat_system.md", "chat_identity.md", "soul.md", "canon_quotes.md"], ["firefly_harness.md", "work_system.md", "learn_system.md", "code_system.md"]],
-    ["work", ["work_system.md", "work_identity.md", "soul.md", "work_remark.md", "canon_quotes_lite.md"], ["chat_system.md", "learn_system.md", "code_system.md"]],
-    ["code", ["code_system.md", "code_identity.md", "soul.md", "code_remark.md", "canon_quotes_lite.md"], ["chat_system.md", "work_system.md", "learn_system.md"]],
+    ["chat", ["soul.md", "chat_system.md", "chat_identity.md"], ["canon_quotes_lite.md", "canon_quotes.md", "firefly_harness.md", "work_system.md", "learn_system.md", "code_system.md"]],
+    ["work", ["soul.md", "work_system.md", "work_identity.md", "workflow-support/work-hygiene.md"], ["work_remark.md", "canon_quotes.md", "canon_quotes_lite.md", "chat_system.md", "learn_system.md", "code_system.md"]],
+    ["code", ["soul.md", "code_system.md", "code_identity.md"], ["code_remark.md", "canon_quotes.md", "canon_quotes_lite.md", "chat_system.md", "work_system.md", "learn_system.md"]],
   ] as const)("isolates %s prompt files", (mode, included, excluded) => {
     const prompt = buildModePrompt(mode, load);
+    expect(prompt.startsWith(marker("soul.md"))).toBe(true);
+    expect(prompt.split(marker("soul.md")).length - 1).toBe(1);
     for (const file of included) expect(prompt).toContain(marker(file));
     for (const file of excluded) expect(prompt).not.toContain(marker(file));
   });
@@ -36,5 +38,14 @@ describe("buildModePrompt", () => {
       expect(prefix).not.toMatch(/agent_id|documents-data|security-governance|companion_id|subagent_type/);
       expect(prefix).toContain(marker(mode + "_identity.md"));
     }
+  });
+});
+
+describe("required installed prompt bundle", () => {
+  it.each(["soul.md", "work_system.md", "workflow-support/work-hygiene.md"])("does not silently omit required %s", missing => {
+    expect(() => buildModePrompt("work", name => name === missing ? "" : marker(name))).toThrow(expect.objectContaining({code:"E_CONTEXT_FAILURE"}));
+  });
+  it("keeps optional voice and calibration documents optional", () => {
+    expect(buildModePrompt("chat", name => ["soul.md", "chat_system.md"].includes(name) ? marker(name) : "")).toContain(marker("soul.md"));
   });
 });

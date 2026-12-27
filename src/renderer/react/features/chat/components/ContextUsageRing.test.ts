@@ -177,3 +177,10 @@ test("edits use the displayed checkpoint ID, preserve a rejected draft and do no
     expect(replaceMessages).not.toHaveBeenCalled();
   } finally { await React.act(async () => root.unmount()); }
 });
+
+test("shows actual sent evidence separately from estimated retrieved context",()=>{
+ const display=show({...usage({conversation:100}),evidenceDelivery:{wireRequests:2,sources:[
+  {source:"worldbook",utf8Bytes:237,entries:3,localTokens:99,status:"partial"}]}});
+ expect(display).toContain('data-evidence-delivery="actual"');expect(display).toContain("237");expect(display).toContain("99");
+ expect(show(usage({conversation:100}))).not.toContain('data-evidence-delivery="actual"');
+});

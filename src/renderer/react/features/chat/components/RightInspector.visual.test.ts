@@ -10,13 +10,14 @@ function rule(selector: string): CSSStyleRule | undefined {
 }
 
 describe("RightInspector surface", () => {
-  it("lays panels on the page ground as flat rounded cards without a decorative image", () => {
+  it("integrates seamlessly on the workspace ground with a header-aligned tabbar and no decorative image", () => {
     const inspector = rule(".ff-right-inspector");
-    expect(inspector?.style.background).toBe("var(--ff-bg-page)");
-    expect(inspector?.style.gap).toBe("8px");
+    expect(inspector?.style.background).toBe("var(--ff-bg-workspace)");
+    expect(inspector?.style.padding).toBe("0px");
+    const tabbar = rule(".ff-inspector-tabbar");
+    expect(tabbar?.style.height).toContain("--ff-workspace-header-height");
     const pane = rule(".ff-inspector-pane");
     expect(pane?.style.background).toBe("var(--ff-bg-workspace)");
-    expect(pane?.style.borderRadius).toBe("12px");
     expect(pane?.style.backgroundImage).toBe("");
   });
 
@@ -25,7 +26,7 @@ describe("RightInspector surface", () => {
     expect(rule(".ff-inspector-pane")?.style.animation).toContain("ff-right-inspector-slide-in");
   });
 
-  it("hides only a loaded page while dragging, never the whole browser panel", () => {
+  it("hides only a loaded page while dragging or splitting, never the whole browser panel", () => {
     expect(stylesheet).toContain('[data-shielded] .ff-inspector-pane[data-inspector-kind="browser"] .ff-browser-workspace__viewport:not(:has(.ff-browser-newtab, .ff-browser-workspace__empty)) { display: none; }');
     expect(stylesheet).not.toMatch(/\[data-shielded\][^{]*\.ff-inspector-pane__body\s*\{\s*display:\s*none/);
   });

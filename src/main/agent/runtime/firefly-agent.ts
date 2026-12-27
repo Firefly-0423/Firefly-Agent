@@ -14,6 +14,9 @@ import type { RunCapabilities } from "./run-capabilities";
 import { runAgentLoopWithAdapter } from "./agent-loop-adapter";
 import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
 import { publicRunFailure } from "../../../shared/run-failure";
+import {causeCodes} from "../../model/providers/error-chain";
+import {verifiedWireHttpStatus} from "../../model/providers/wire-attempt";
+import {ContextError} from "../../model/context/context-contracts";
 import type { SocialAtom } from "../../knowledge/social/types";
 import { ExecutionLedgerStore, type ExecutionLedger } from "../loop/execution-ledger";
 import { perf } from "../../base/logging/perf-trace";
@@ -25,7 +28,8 @@ import { emitStop, type RunLifecycleHooks } from "../loop/lifecycle-hooks";
 import { createLive2dWorkRunTracker } from "./live2d-work-signal";
 import { recordMessage, recordPluginCall } from "../../base/storage/token-usage-store";
 import { runWithUsageAttribution, usageFeatureForMode } from "../../base/storage/usage-attribution";
-import { withSpan } from "../../base/telemetry";
+import { withSpan, withTelemetrySuppressed } from "../../base/telemetry";
+import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 
 export type SkillRouteInfo = {
   defaultExecutionMode?: "direct" | "plan";
@@ -42,6 +46,8 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  /** Main-only private F0 admission. A structured clone cannot represent the original lease. */
+  privateSide?: SideChatLease;
   prepareRunEvidence?:import("../memory-runtime/run-evidence-source").PrepareRunEvidence;
   /** Host-only soft compaction override, never a physical provider cap. */
   targetCompactWindowTokens?: number;
@@ -151,7 +157,12 @@ const ledgers = new ExecutionLedgerStore();
 function safeTerminalError(error: unknown, message: string): Error {
   const visited = new Set<unknown>();
   while (error instanceof AgentExecutionError && error.cause instanceof Error && !visited.has(error)) { visited.add(error); error = error.cause; }
-  return Object.assign(new Error(message), publicRunFailure(error));
+  const failure = publicRunFailure(error);
+  // Public diagnosis only: the internal unknown-send outcome still prevents
+  // replay. An HTTP status is evidence only when recorded by the real wire.
+  const exposed = error instanceof ContextError && failure.code === "MEMORY_CONTEXT_SEND_UNKNOWN" && verifiedWireHttpStatus(error) !== undefined
+    ? publicRunFailure({ code: "E_MODEL_HTTP_ERROR" }) : failure;
+  return Object.assign(new Error(message), exposed);
 }
 function createRunId(): string { return `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
 function terminalFromCompletionReason(completionReason: "no_tool" | "max_rounds" | "timeout" | "tool_error" | undefined): FireflyRunTerminalResult {
@@ -161,7 +172,7 @@ function terminalFromCompletionReason(completionReason: "no_tool" | "max_rounds"
 }
 export function resolveExecutionMode(mode: unknown): AgentExecutionMode { return mode === "chat" ? "chat" : "work"; }
 
-export function toAguiEvent(event: RunEvent): BaseEvent {
+export function toAguiEvent(event: RunEvent): BaseEvent | undefined {
   const category = event.type;
   switch (category) {
     case "step_started": case "step_finished":
@@ -175,8 +186,9 @@ export function toAguiEvent(event: RunEvent): BaseEvent {
     case "tool_call_end": return { type: EventType.TOOL_CALL_END, toolCallId: event.toolCallId };
     case "text_message_start": case "reasoning_message_start":
       return { type: category === "text_message_start" ? EventType.TEXT_MESSAGE_START : EventType.REASONING_MESSAGE_START, messageId: event.messageId, role: event.role };
-    case "text_message_content": case "reasoning_message_content":
-      return { type: category === "text_message_content" ? EventType.TEXT_MESSAGE_CONTENT : EventType.REASONING_MESSAGE_CONTENT, messageId: event.messageId, delta: event.delta };
+    case "reasoning_message_content": return undefined;
+    case "text_message_content":
+      return { type: EventType.TEXT_MESSAGE_CONTENT, messageId: event.messageId, delta: event.delta };
     case "text_message_end": case "reasoning_message_end":
       return { type: category === "text_message_end" ? EventType.TEXT_MESSAGE_END : EventType.REASONING_MESSAGE_END, messageId: event.messageId };
     case "compressing_context": return { type: EventType.CUSTOM, name: "firefly.compressingContext", value: { text: "流萤正在压缩上下文…" } };
@@ -190,9 +202,21 @@ export class FireflyAgent extends AbstractAgent {
   protected _runOptions?: FireflyRunOptions;
 
   runWithEvents(options: FireflyRunOptions): Observable<BaseEvent> {
+    const side = options.privateSide;
+    if ((side !== undefined || isPrivateSideSession(options.conversationId)) &&
+        (!isLiveSideChatLease(side) || options.conversationId !== side.sessionId
+          || options.conversationMode !== "chat" || options.executionMode !== "chat"
+          || !options.runId?.startsWith("side-run-") || !options.openMemoryRun || !options.transcriptSink
+          || options.memoryRun || options.controlledResponses || options.backgroundMemory || options.workspaceAuthority
+          || options.resolvedWorkspaceRoot || options.prepareRunEvidence || options.imageCaptionFallback
+          || options.socialContext || options.collectTurnPluginContext || options.localRetrieval
+          || !Array.isArray(options.tools) || options.tools.length || options.allowedBuiltinToolIds?.size))
+      return new Observable<BaseEvent>(observer => observer.error(Error("SIDE_CHAT_UNAVAILABLE")));
     const thread = this.threadId;
     const run = options.runId ?? createRunId();
-    const current: FireflyRunOptions = { ...options, runId: run, executionLedger: options.executionLedger ?? ledgers.forScope(run) };
+    const current: FireflyRunOptions = { ...options, runId: run,
+      ...(side ? { signal: options.signal ? AbortSignal.any([options.signal, side.signal]) : side.signal }
+        : { executionLedger: options.executionLedger ?? ledgers.forScope(run) }) };
     const conversation = current.conversationId ?? "default";
     const cancellation = new AbortController();
     const work = createLive2dWorkRunTracker();
@@ -212,7 +236,9 @@ export class FireflyAgent extends AbstractAgent {
         ?? (conversation.startsWith("plugin:") ? conversation.slice("plugin:".length) : undefined);
       if (plugin) recordPluginCall(plugin);
       const mode = resolveExecutionMode(options.executionMode);
-      void runWithUsageAttribution(plugin ? { feature: "plugin", pluginId: plugin }
+      // Aggregate actual token usage under Chat, but never create a public side-session identity.
+      const perform = () => runWithUsageAttribution(side ? { feature: "chat", primitive: "orchestrator" }
+        : plugin ? { feature: "plugin", pluginId: plugin }
         : { feature: usageFeatureForMode(current.conversationMode ?? options.executionMode), sessionId: current.conversationId, primitive: "orchestrator" }, () =>
         withSpan({
           kind: "session",
@@ -249,7 +275,8 @@ export class FireflyAgent extends AbstractAgent {
           const notify = (event: RunEvent) => {
             if (event.type === "tool_call_start") work.markToolStarted();
             if (unsubscribed) return;
-            observer.next(toAguiEvent(event));
+            const projected = toAguiEvent(event);
+            if (projected) observer.next(projected);
           };
           const chatTools = (options.tools ?? []).length;
           const toolChat = mode === "chat" && chatTools > 0;
@@ -264,8 +291,10 @@ export class FireflyAgent extends AbstractAgent {
             flowLog("3. Chat 模式：生成回复");
             completed = await perf.track("chat_loop", () => runChatLoop({
               settings: options.settings, adapter: vendor, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
-              runtimeContext: options.soulRuntimeContext ?? "", timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
+              runtimeContext: options.soulRuntimeContext ?? "", runtimeEnvironmentContext: options.runtimeEnvironmentContext,
+              timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
               runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
+              ...(side ? { strictTextOnly: true as const } : {}),
               onEvent: notify, signal: cancellation.signal, mode: options.conversationMode, transcriptSink: current.transcriptSink, memoryRun: current.memoryRun,
             }));
           } else {
@@ -292,13 +321,15 @@ export class FireflyAgent extends AbstractAgent {
           const hasResults = (execution?.successfulTools.length ?? 0) > 0;
           const phase = execution?.phase ?? "unknown";
           const diagnostic = classifyRunError(failure, firstAbort, run, conversation, phase, hasResults);
-          console.error("[FireflyAgent]", `run 失败 [${diagnostic.source}]:`, diagnostic.diagnostics);
+          if (side) console.error("[FireflyAgent] private side failed", { code: publicRunFailure(failure).code });
+          else console.error("[FireflyAgent]", `run 失败 [${diagnostic.source}]:`, diagnostic.diagnostics);
           if (diagnostic.source === "user_cancelled") {
             stopStatus = "cancelled";
             try { await current.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: null }); }
             catch (closureFailure) {
               stopStatus = "runtime_error";
-              console.error("[FireflyAgent]", "transcript interruption closure failed:", closureFailure);
+              if(side)console.error("[FireflyAgent] private side interruption closure failed",{code:publicRunFailure(closureFailure).code});
+              else console.error("[FireflyAgent]", "transcript interruption closure failed:", classifyRunError(closureFailure,undefined,run,conversation,phase,hasResults).diagnostics);
               finishEvent = { type: EventType.RUN_FINISHED, threadId: thread, runId: run,
                 result: { status: "runtime_error", reason: "transcript_interruption_closure_failed", externalEffectsMayContinue: true } };
               return;
@@ -312,7 +343,8 @@ export class FireflyAgent extends AbstractAgent {
           try { await owned?.close(); }
           catch (closureFailure) {
             const diagnostic = classifyRunError(closureFailure, undefined, run, conversation, "unknown", false);
-            console.error("[FireflyAgent]", "memory run closure failed:", diagnostic.diagnostics);
+            if(side)console.error("[FireflyAgent] private side memory closure failed",{code:publicRunFailure(closureFailure).code});
+            else console.error("[FireflyAgent]", "memory run closure failed:", diagnostic.diagnostics);
             finishEvent = undefined;
             stopStatus = "runtime_error";
             finishError = safeTerminalError(closureFailure, diagnostic.userMessage);
@@ -335,6 +367,7 @@ export class FireflyAgent extends AbstractAgent {
           }
         }
       })));
+      void (side ? withTelemetrySuppressed(perform) : perform());
       return () => { unsubscribed = true; detach(); if (!settled && !cancellation.signal.aborted) markAbort("upstream_cleanup"); };
     });
   }
@@ -346,8 +379,9 @@ export class FireflyAgent extends AbstractAgent {
 }
 
 export function classifyRunError(err: unknown, abortSource: AbortSource | undefined, runId: string, conversationId: string, phase: AbortPhase, hasToolResults: boolean): AbortDiagnostic {
+  const chain=causeCodes(err),status=verifiedWireHttpStatus(err);
   const facts: Record<string, unknown> = { runId, conversationId, abortSource, phase, hasToolResults,
-    errorName: err instanceof Error ? err.name : undefined, errorMessage: err instanceof Error ? err.message : String(err) };
+    errorCode:publicRunFailure(err).code,...(chain?{chain}:{}),...(status===undefined?{}:{httpStatus:status}) };
   if (err instanceof Error && err.message === "E_AGENT_GRAPH_TIMEOUT") {
     const message = phase === "soul" && hasToolResults ? "工具结果已获得，但最终回复生成超时，请重试。" : "请求处理超时，请重试。";
     return { source: "run_timeout", phase, userMessage: message, diagnostics: facts };
@@ -365,9 +399,7 @@ export function classifyRunError(err: unknown, abortSource: AbortSource | undefi
       E_MODEL_RESPONSE_PARSE_FAILED: "模型返回格式异常，请重试。", E_AGENT_NO_PROGRESS: "请求处理遇到问题，请重试。", E_AGENT_GRAPH_ITERATION_LIMIT: "请求处理步骤过多，请简化问题后重试。",
     };
     const message = safe[err.code] ?? "请求处理出错，请重试。";
-    const http = err.message.match(/HTTP\s+(\d{3})/);
-    if (http) facts.httpStatus = Number(http[1]);
-    facts.errorCode = err.code;
+    facts.errorCode = publicRunFailure(err).code;
     return { source: abortSource ?? "upstream_cleanup", phase, userMessage: message, diagnostics: facts };
   }
   if (!aborted) return { source: abortSource ?? "upstream_cleanup", phase, userMessage: "请求处理失败，请重试。", diagnostics: facts };

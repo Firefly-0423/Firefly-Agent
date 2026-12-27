@@ -19,6 +19,9 @@ export type StoredRetrievalCheck=(budget?:SearchDisclosureBudget)=>void;
 type Witness = { current: Current; original:Current; parent?:string; expected: string;historicalRead?:HistoricalReadProof };
 const searchOwners=new WeakMap<StoredRetrievalCheck,Current>();
 const historyReadKey=Symbol("historical read receipt");
+export function hasStoredFileObservation(check:StoredRetrievalCheck|undefined):boolean{
+  const owner=check&&searchOwners.get(check);return !!owner&&searchSource(owner)?.fileRead===true;
+}
 export function projectStoredSearch(check:StoredRetrievalCheck,frame:SearchSendFrame|undefined,call:string,text:string):string|undefined {
   return projectSearch(searchOwners.get(check),frame,call,text,b=>{try{check(b);return true;}catch{return false;}});
 }
@@ -59,7 +62,7 @@ function bind(current: Current): Current {
 export function bindLiveRetrievalMessage(message: ChatMessage, current: Current, run?:AgentLoopRun): void {
   let binding: DirectBinding|undefined;
   const name=message.name,call=message.toolCallId,scope=run?.input.toolContext;
-  if(run && scope?.localRetrieval && scope.conversationId && run.input.runId && call && name && searchTool(name) && typeof message.content==="string"){
+  if(run && scope?.localRetrieval && scope.conversationId && run.input.runId && call && name && (searchTool(name)||name==="read_file"&&searchSource(current)?.fileRead) && typeof message.content==="string"){
     const parent=lastNonTool(run.messages);
     const declared=parent?.role==="assistant" ? parent.toolCalls?.filter(c=>c.id===call) : undefined;
     if(parent && declared?.length===1 && declared[0]!.name===name)binding={run,lease:scope.localRetrieval,round:run.rounds,
@@ -127,7 +130,7 @@ export function projectRetrievalMessages(messages: ChatMessage[], retainLive = t
   const projected=messages.map(message=>{
     if (message.role !== "tool" || !isLocalRetrievalId(message.name ?? "")) return message;
     const witness = liveMessages.get(message);
-    if(searchTool(message.name)){
+    if(searchTool(message.name)||message.name==="read_file"&&witness&&searchSource(witness.original)?.fileRead){
       const bound=witness?.binding;
       // The direct path has no SQLite owner. Only this actual run, its same lease and the
       // original adjacent declaration/result objects may originate the first continuation.

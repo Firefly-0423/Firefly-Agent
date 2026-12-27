@@ -1,7 +1,7 @@
 import { Popover } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { t, useTranslation } from "../../../i18n";
-import type { ContextUsageCategoryKey, ContextUsageSnapshot } from "../../../../../shared/context-usage";
+import {isEvidenceDeliveryReceipt,type EvidenceDeliveryReceipt,type ContextUsageCategoryKey,type ContextUsageSnapshot} from "../../../../../shared/context-usage";
 import { MAX_CONVERSATION_CHECKPOINT_BYTES, type ConversationCheckpoint, type ConversationCompactionAction, type ConversationCompactionResult } from "../../../../../shared/conversation-compaction";
 import { isHarnessTier, type HarnessTier } from "../../../../../shared/harness-tier";
 import "./ContextUsageRing.css";
@@ -34,6 +34,24 @@ export function contextUsageCategoryMeta(): Record<ContextUsageCategoryKey, { la
     ["retrieved", "contextRing.categoryRetrieved", "#EC4899"],
   ];
   return Object.fromEntries(entries.map(([category, translation, color]) => [category, { label: t(translation), color }])) as Record<ContextUsageCategoryKey, { label: string; color: string }>;
+}
+
+/** Exact local evidence receipts are not a slice of the estimated provider token ring. */
+export function EvidenceDeliveryDetails({receipt}:{receipt?:EvidenceDeliveryReceipt}){
+ const {t}=useTranslation();
+ if(!isEvidenceDeliveryReceipt(receipt))return null;
+ const names={worldbook:"contextRing.deliveryWorldbook","project-lesson":"contextRing.deliveryProjectLesson",fact:"contextRing.deliveryFact",
+  history:"contextRing.deliveryHistory",attachment:"contextRing.deliveryAttachment",workspace:"contextRing.deliveryWorkspace"} as const;
+ return <div data-evidence-delivery="actual" className="ff-context-usage-menu__footnote">
+   <strong>{t("contextRing.deliveryHeading",{count:receipt.wireRequests})}</strong>
+   {receipt.sources.map(row=><div key={row.source}>
+     {t(names[row.source])} · {t("contextRing.deliveryBytes",{count:row.utf8Bytes})}
+     {row.entries!==undefined&&" · "+t("contextRing.deliveryEntries",{count:row.entries})}
+     {row.localTokens!==undefined&&" · "+t("contextRing.deliveryLocalTokens",{count:row.localTokens})}
+     {row.status==="partial"&&" · "+t("contextRing.deliveryPartial")}
+     {row.status==="unknown"&&" · "+t("contextRing.deliveryUnknown")}
+   </div>)}
+ </div>;
 }
 
 export type ContextUsageRingTone = "normal" | "warm" | "alert";
@@ -229,6 +247,7 @@ function SessionContextUsageRing({ usage: snapshot, sessionId: session, busy: oc
     </details>}
     {snapshot && <>
       <ul className="ff-context-usage-menu__rows">{categoryRows(snapshot,metadata)}</ul>
+      <EvidenceDeliveryDetails receipt={snapshot.evidenceDelivery}/>
       <div className="ff-context-usage-menu__footnote">{translate("contextRing.footnote")}</div>
     </>}
   </div>;

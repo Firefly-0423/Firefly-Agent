@@ -5,16 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const html = fs.readFileSync("src/renderer/settings/index.html", "utf8");
 let settings: Record<string, unknown>;
 let save: ReturnType<typeof vi.fn>;
-function checkbox(): HTMLInputElement {
-  return document.getElementById("plugin-search-enabled") as HTMLInputElement;
-}
 function engine(): HTMLSelectElement {
   return document.getElementById("search-engine") as HTMLSelectElement;
 }
-async function toggle(checked: boolean): Promise<void> {
-  checkbox().checked = checked;
-  checkbox().dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(checkbox().disabled).toBe(false));
+async function select(provider: string): Promise<void> {
+  engine().value = provider;
+  engine().dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(engine().disabled).toBe(false));
 }
 async function load(): Promise<void> {
   await import("./panel");
@@ -37,62 +34,27 @@ describe("search enable persistence", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("persists off without replacing the selected provider or other settings", async () => {
-    await load();
-    await toggle(false);
-    expect(settings).toEqual({ searchEngine: "off", searchTavilyKey: "synthetic-key", unrelated: "keep" });
-    expect(engine().value).toBe("tavily");
-    expect(document.getElementById("plugin-search-config")?.style.display).toBe("none");
-    await toggle(true);
-    expect(settings.searchEngine).toBe("tavily");
+  it("persists off without touching credentials or other settings", async () => {
+    await load(); await select("off");
+    expect(settings).toEqual({searchEngine:"off", searchTavilyKey:"synthetic-key", unrelated:"keep"});
+    expect(engine().value).toBe("off");
+    expect(document.getElementById("search-tavily-row")?.style.display).toBe("none");
+    await select("tavily"); expect(settings.searchEngine).toBe("tavily");
   });
-
-  it("reloads disabled and enables the first provider when no previous selection exists", async () => {
-    settings.searchEngine = "off";
-    await load();
-    expect(checkbox().checked).toBe(false);
-    await toggle(true);
-    expect(settings.searchEngine).toBe("bocha");
-    expect(engine().value).toBe("bocha");
+  it("restores disconnected without auto-selecting a provider", async () => {
+    settings.searchEngine="off"; await load(); expect(engine().value).toBe("off");
+    expect(save).not.toHaveBeenCalled(); await select("bocha"); expect(settings.searchEngine).toBe("bocha");
   });
-
-  it("restores the persisted switch and visible provider after a failed disable", async () => {
-    await load();
-    save.mockRejectedValueOnce(new Error("synthetic save failure"));
-    await toggle(false);
-    expect(checkbox().checked).toBe(true);
-    expect(engine().value).toBe("tavily");
-    expect(document.getElementById("plugin-search-config")?.style.display).toBe("block");
-    expect(settings.searchEngine).toBe("tavily");
-    await toggle(false);
-    expect(settings.searchEngine).toBe("off");
+  it.each([["tavily","off"],["off","bocha"]])("restores the prior %s selection when changing to %s fails", async (previous, requested) => {
+    settings.searchEngine=previous; await load(); save.mockRejectedValueOnce(Error("fixture"));
+    await select(requested); expect(engine().value).toBe(previous); expect(settings.searchEngine).toBe(previous);
   });
-
-  it("restores disabled after a failed enable", async () => {
-    settings.searchEngine = "off";
-    await load();
-    save.mockRejectedValueOnce(new Error("synthetic save failure"));
-    await toggle(true);
-    expect(checkbox().checked).toBe(false);
-    expect(document.getElementById("plugin-search-config")?.style.display).toBe("none");
-    expect(settings.searchEngine).toBe("off");
+  it("disables the provider selector until the write settles", async () => {
+    await load(); let finish!:()=>void;
+    save.mockImplementationOnce(()=>new Promise<void>(r=>{finish=r}));
+    engine().value="off"; engine().dispatchEvent(new Event("change")); expect(engine().disabled).toBe(true);
+    finish(); await vi.waitFor(()=>expect(engine().disabled).toBe(false));
   });
-
-  it("keeps controls disabled until the save settles", async () => {
-    await load();
-    let finish!: () => void;
-    save.mockImplementationOnce((patch: Record<string, unknown>) => new Promise<void>((resolve) => {
-      finish = () => { Object.assign(settings, patch); resolve(); };
-    }));
-    checkbox().checked = false;
-    checkbox().dispatchEvent(new Event("change"));
-    expect(checkbox().disabled).toBe(true);
-    expect(engine().disabled).toBe(true);
-    finish();
-    await vi.waitFor(() => expect(checkbox().disabled).toBe(false));
-    expect(engine().disabled).toBe(false);
-  });
-
   it("restores the previous provider after its save fails", async () => {
     await load();
     save.mockRejectedValueOnce(new Error("synthetic save failure"));

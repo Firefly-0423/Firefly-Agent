@@ -19,8 +19,8 @@ describe("chat workspace surface", () => {
     const emptyPattern = rules.find((rule) => rule.selectorText === ".ff-workspace::before");
     const filledPattern = rules.find((rule) => rule.selectorText === ".ff-workspace.has-messages::before");
 
-    expect(rootStyle.getPropertyValue("--ff-bg-page").trim()).toBe("#eff1f5");
-    expect(rootStyle.getPropertyValue("--ff-bg-workspace").trim()).toBe("#f5f6f9");
+    expect(rootStyle.getPropertyValue("--ff-bg-page").trim()).toBe("#ebedf3");
+    expect(rootStyle.getPropertyValue("--ff-bg-workspace").trim()).toBe("#f6f7fa");
     expect(emptyPattern).toBeUndefined();
     expect(filledPattern).toBeUndefined();
   });

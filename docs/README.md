@@ -1,5 +1,9 @@
 # Firefly 文档
 
+- [检查器终端与侧聊 V1](superpowers/specs/2026-12-26-inspector-backends-v1.md) · [共享施工计划](superpowers/plans/2026-12-26-inspector-backends-v1.md) · [施工进度](superpowers/plans/2026-12-26-inspector-backends-v1-progress.md)
+- [本机用户终端 A](superpowers/plans/ui-user-terminal.md) · [A 独立进度](superpowers/plans/ui-user-terminal-progress.md)
+- [独立侧边聊天 B](superpowers/specs/2026-12-26-side-chat-v1.md) · [B 施工计划](superpowers/plans/2026-12-26-side-chat-v1.md) · [B 独立进度](superpowers/plans/2026-12-26-side-chat-v1-progress.md)
+
 - [P1-3B：闲置会话整理](superpowers/plans/p1-3b-idle-compaction.md) · [施工进度](superpowers/plans/p1-3b-idle-compaction-progress.md)
 - [P2-1 双 Code 任务试点](superpowers/specs/p2-1-code-write-pilot.md) · [施工计划](superpowers/plans/p2-1-code-write-pilot.md) · [验证记录](superpowers/plans/p2-1-code-write-pilot-progress.md)
 - [P2-1 三月七独立桌面上下文](superpowers/specs/p2-1-desktop-operator-window.md) · [施工计划](superpowers/plans/p2-1-desktop-operator-window.md) · [验证记录](superpowers/plans/p2-1-desktop-operator-window-progress.md)
@@ -32,3 +36,6 @@
 - 浏览器、插件发布与校验、外部技能兼容等专题说明（`browser-tools.md`、`plugin-*.md`、`external-skills-compatibility.md` 等），之后归入上面的分类。
 
 - [P1-3A 上下文预算与整理](superpowers/plans/p1-3a-context-policy-progress.md)
+- [FireflyHarness H1 唯一上下文装配](superpowers/plans/harness-h1-prompt-owner.md) · [施工进度](superpowers/plans/harness-h1-prompt-owner-progress.md)
+- [FireflyHarness H1 最小环境披露](superpowers/plans/harness-h1-environment-minimization.md) · [施工进度](superpowers/plans/harness-h1-environment-minimization-progress.md)
+- [FireflyHarness H1 公开推理状态隔离](superpowers/plans/harness-h1-public-reasoning.md) · [施工进度](superpowers/plans/harness-h1-public-reasoning-progress.md)

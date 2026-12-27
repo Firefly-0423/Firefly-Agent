@@ -2,7 +2,7 @@ import {CodeCommitWitnesses,type CodeCommandMark} from "./observed-command-commi
 import { openSqliteTranscriptOwner, type TranscriptOwner } from "./sqlite-transcript-owner";
 import type { ColdTranscriptOptions } from "./sqlite-transcript-restore";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 /**
  * 会话轨迹的权威存储，属于 CTA 第一阶段。
  *
@@ -87,6 +87,11 @@ const rootKey = (dir: string) => process.platform === "win32" ? path.resolve(dir
 const activeOwners = new Set<string>();
 const legacyOperations = new Map<string, number>();
 
+const durableToolResult=Symbol("durable SQLite tool result");
+export type DurableToolResultReceipt=Readonly<{runId:string;callId:string;at:number;[durableToolResult]:true}>;
+export function isDurableToolResultReceipt(value:unknown):value is DurableToolResultReceipt {
+  return !!value&&typeof value==="object"&&(value as Partial<DurableToolResultReceipt>)[durableToolResult]===true;
+}
 export class ConversationTranscriptStore {
   private readonly now: () => number;
   private readonly root: string;
@@ -147,7 +152,8 @@ export class ConversationTranscriptStore {
   readNewCodeCommandCommit(session:string,row:TranscriptEntry,expected:CodeCommandMark) {
     return this.codeWitnesses.get(session,row,expected);
   }
-  append(conversationId: string, input: TranscriptAppendInput, guard?: TranscriptAppendGuard): Promise<TranscriptEntry> {
+  append(conversationId: string, input: TranscriptAppendInput, guard?: TranscriptAppendGuard,
+    observeDurableToolResult?: (receipt:DurableToolResultReceipt)=>void): Promise<TranscriptEntry> {
     // 入队前先做协议校验，非法草稿快速失败且不占队列
     assertValidTranscriptDraft(input);
     const sWrite = input.kind === "assistant_settlement" || input.kind === "assistant" && Object.hasOwn(input, "sSettlement");
@@ -224,6 +230,12 @@ export class ConversationTranscriptStore {
         if(guard&&held.pending.size)throw Error("TRANSCRIPT_HELD_READ_PENDING");
         if (this.sqlite && !memory) {
           this.sqlite.append(conversationId, entry, state.entries, consume);
+          // Only a new committed canonical SQLite row can attest this time. An
+          // idempotent existing row, legacy JSONL or ephemeral append never does.
+          if(observeDurableToolResult&&entry.kind==="tool_result"&&entry.runId&&entry.payload.toolCallId&&Number.isSafeInteger(entry.at)&&entry.at>=0){
+            try{observeDurableToolResult(Object.freeze({runId:entry.runId,callId:entry.payload.toolCallId,at:entry.at,[durableToolResult]:true as const}))}
+            catch{/* Diagnostic receipt must not affect the committed write. */}
+          }
           if(this.codeWitnesses.watches(conversationId) && (entry.kind==="assistant" || entry.kind==="turn_rewind" || entry.kind==="tool_result" && entry.payload.codeCommand)) {
             const owner=this.sqlite;
             try {this.codeWitnesses.record(conversationId,entry,state.entries,()=>{
@@ -276,11 +288,11 @@ export class ConversationTranscriptStore {
    * A temporary conversation (see ephemeral-conversations) is kept in this process's memory
    * and never touches disk. The same log and snapshot semantics apply to the in-memory text.
    */
-  private readonly ephemeralState = new Map<string, { log: string; snapshot: string | null }>();
-  private memoryOf(conversationId: string): { log: string; snapshot: string | null } | undefined {
+  private readonly ephemeralState = new Map<string, { log: string; snapshot: string | null; incarnation:string }>();
+  private memoryOf(conversationId: string): { log: string; snapshot: string | null; incarnation:string } | undefined {
     if (!ephemeralConversations.has(conversationId)) return undefined;
     let state = this.ephemeralState.get(conversationId);
-    if (!state) { state = { log: "", snapshot: null }; this.ephemeralState.set(conversationId, state); }
+    if (!state) { state = { log: "", snapshot: null, incarnation:randomUUID() }; this.ephemeralState.set(conversationId, state); }
     return state;
   }
 
@@ -438,9 +450,26 @@ export class ConversationTranscriptStore {
   }
 
   /** Main-only physical identity of a committed canonical session. Never a workspace grant. */
+  continuationLineage(conversationId:string):string|undefined {
+    return this.memoryOf(conversationId)?.incarnation ?? this.historyOriginIncarnation(conversationId);
+  }
+
   historyOriginIncarnation(conversationId:string):string|undefined {
     if(this.memoryOf(conversationId)||!this.sqlite)return undefined;
     try{return this.sqlite.incarnation(conversationId);}catch{return undefined;}
+  }
+  /** Actual previous/current canonical SQLite epochs; no renderer or chat projection can supply them. */
+  workspaceRestartEpoch():Readonly<{previous:string;current:string}>|undefined {
+    if(!this.sqlite||this.ownerFailed||this.historyOwnerRetiring)return undefined;
+    try{return this.sqlite.workspaceRestartEpoch();}catch{return undefined;}
+  }
+  /** Main-only workspace selection or cold identity read. No history-only fallback;
+   * a grant is still owned solely by the existing workspace Owner. */
+  workspaceSessionIncarnation(conversationId:string,establish:boolean):string|undefined {
+    if(!this.sqlite||this.ownerFailed||this.historyOwnerRetiring||this.memoryOf(conversationId))return undefined;
+    try{
+      return establish?this.sqlite.establishIncarnation(conversationId):this.sqlite.incarnation(conversationId,true);
+    }catch{return undefined;}
   }
   /** A durable cursor cannot use the live adapter's process-local incarnation UUID. */
   withDurableBatchReadLease<T>(

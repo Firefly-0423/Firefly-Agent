@@ -47,8 +47,9 @@ vi.mock("../agent/tools/built-in-tools", () => ({
     bocha: () => string,
     tavily: () => string,
     anySearch: () => string,
+    modeSettings: () => GeneralSettings,
   ) => {
-    h.search = { engine, bocha, tavily, anySearch };
+    h.search = { engine, bocha, tavily, anySearch, modeSettings };
   },
 }));
 
@@ -168,6 +169,7 @@ describe("bootstrapConfigGetters", () => {
     expect(h.choiceCard).toEqual(expect.any(Function));
     expect(h.choiceDismiss).toEqual(expect.any(Function));
     expect(h.search.engine).toEqual(expect.any(Function));
+    expect((h.search.modeSettings as () => GeneralSettings)()).toBe(h.general);
     const [miniMaxEnabled, miniMaxKey] = h.minimax.mock.lastCall!;
     expect(miniMaxEnabled()).toBe(false);
     h.general = { ...h.general, searchEngine: "minimax", searchMinimaxKey: "fake-minimax-key" };

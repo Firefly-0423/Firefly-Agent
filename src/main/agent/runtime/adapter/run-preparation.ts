@@ -5,7 +5,7 @@ import { DESKTOP_OPERATOR_CONTROLLER_PROMPT, DESKTOP_OPERATOR_TASK_LIMIT } from 
 import { createHash } from "node:crypto";
 import type { ConversationMode } from "../../../../shared/chat-types";
 import type { FireflyRunOptions } from "../firefly-agent";
-import type { PromptLayers } from "../../../model/prompt/prompt-layers";
+import { stablePromptFingerprint, type PromptLayers } from "../../../model/prompt/prompt-layers";
 import { toolRegistry, type ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { VendorConfig, ChatMessage } from "../../../model/providers/types";
 import { vendorConfigFromSettings } from "../../../model/providers/vendor-config";
@@ -50,7 +50,7 @@ function snapshotAgentLoopRequest(
     contextWindowTokens: config.settings.contextWindowTokens,
     ...(config.settings.reasoning ? { reasoning: JSON.stringify(config.settings.reasoning) } : {}),
     ...(config.conversationMode ? { mode: config.conversationMode } : {}),
-    promptFingerprint: fingerprint(layers.stablePrefix),
+    promptFingerprint: stablePromptFingerprint(layers),
     toolSchemaFingerprint: fingerprint(available.map(definition => ({
       id: definition.id, description: definition.description, schema: definition.inputSchema,
     })).sort((a, b) => a.id.localeCompare(b.id))),

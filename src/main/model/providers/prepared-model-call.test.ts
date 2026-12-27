@@ -1,3 +1,5 @@
+import {verifiedWireHttpStatus,wireRequestCount,httpFailure} from "./wire-attempt";
+import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
 import * as telemetry from "../../base/telemetry/otel-tracer";
 import OpenAI from "openai";
 import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
@@ -429,7 +431,11 @@ describe("prepared dispatch boundary", () => {
     vi.stubGlobal("fetch", fetch);
     const observer = vi.fn();
     const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
-    await expect(dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 1000, onModelExecution: observer })).rejects.toMatchObject({ code: "E_MODEL_REQUEST_FAILED", cause: { status } });
+    const marker={};
+    const error=await dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,onModelExecution:observer,wireAttempt:marker}).catch(error=>error);
+    expect(error).toMatchObject({code:"E_MODEL_REQUEST_FAILED",cause:{status}});
+    expect(verifiedWireHttpStatus(error)).toBe(status);
+    expect(wireRequestCount(marker)).toBe(requests);
     expect(spans).toHaveBeenCalledTimes(requests - 1);
     for (const [span] of spans.mock.calls) expect(span.errorType).toBe(`HTTP_${status}`);
     expect(JSON.stringify(spans.mock.calls)).not.toContain("synthetic failure");
@@ -439,8 +445,13 @@ describe("prepared dispatch boundary", () => {
 
   it("rejects unsupported content classes and accessors without invoking them", () => {
     const f = fixture("anthropic"), getter = vi.fn(() => "unsafe");
-    f.request.messages.push({ role: "assistant", rawAssistant: [{ type: "document", source: { type: "url", url: "https://synthetic.invalid/doc" } }] });
-    expect(() => prepareModelCall(f.adapter, f.request, f.config, f.identity)).toThrow("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
+    const response=f.adapter.parseResponse({content:[{type:"text",text:"visible"},{type:"document",source:{type:"url",url:"https://synthetic.invalid/doc"}}]});
+    const origin=nativeFixture(f.adapter,f.config,response);
+    f.request.messages.push(origin.message);
+    const foreign=prepareModelCall(f.adapter,f.request,f.config,f.identity);
+    expect(foreign.serializedBody).not.toContain("https://synthetic.invalid/doc");
+    expect(foreign.serializedBody).toContain("visible");
+    expect(() => prepareModelCall(f.adapter, f.request, f.config, f.identity,origin.options)).toThrow("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
     Object.defineProperty(f.request, "model", { get: getter });
     expect(() => prepareModelCall(f.adapter, f.request, f.config, f.identity)).toThrow("MEMORY_CONTEXT_COUNTER_UNSUPPORTED");
     expect(getter).not.toHaveBeenCalled();
@@ -524,15 +535,20 @@ describe("prepared tool and reasoning fidelity", () => {
       { type: "thinking", thinking: "需要检索", signature: "synthetic-envelope" },
       { type: "tool_use", id: "call-1", name: "lookup", input: { query: "中文" } },
     ];
-    f.request.messages.push({ role: "assistant", rawAssistant: raw, toolCalls: [{ id: "call-1", name: "lookup", arguments: '{"query":"中文"}' }] },
+    const response=f.adapter.parseResponse(transport==="responses"?{status:"completed",output:raw}:{stop_reason:"tool_use",content:raw});
+    const origin=nativeFixture(f.adapter,f.config,response);
+    f.request.messages.push(origin.message,
       { role: "tool", toolCallId: "call-1", content: "查到了" }, { role: "user", content: "继续" });
     let actual: string | undefined;
     vi.stubGlobal("fetch", vi.fn(async (source: RequestInfo | URL, init?: RequestInit) => {
       actual = await new Request(source, init).text(); return sse(transport);
     }));
-    const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
+    const foreign=prepareModelCall(f.adapter,f.request,f.config,f.identity);
+    expect(foreign.serializedBody).not.toContain("synthetic-envelope");
+    build.mockClear();
+    const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity,origin.options);
     expect(prepared.serializedBody).toContain("synthetic-envelope");
-    raw.length = 0;
+    (origin.message.rawAssistant as unknown[]).length = 0;
     await dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 1000 });
     expect(actual).toBe(prepared.serializedBody); expect(build).toHaveBeenCalledTimes(1);
   });
@@ -893,6 +909,22 @@ it.each(transports)("appends live non-instruction evidence only as data and refu
  try {await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");expect(wire).not.toHaveBeenCalled();}finally{wire.mockRestore();}
 });
 
+it("rejects a required Main evidence permit absent from the serialized witness list",async()=>{
+ const f=fixture("openai"),{permit}=await evidenceFixture();
+ const validateCurrent=()=>{if(!permit.atSend())throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");};
+ expect(()=>prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[],validateCurrent,
+  requiredEvidence:{permits:[permit],validateIndependentCurrent:()=>{}}})).toThrow("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+});
+it("retains the original required Main evidence denial when the start observer revokes it",async()=>{
+ const f=fixture("openai"),{permit,revoke}=await evidenceFixture();
+ const validateCurrent=()=>{if(!permit.atSend())throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");};
+ const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[permit],validateCurrent,
+  requiredEvidence:{permits:[permit],validateIndependentCurrent:()=>{}}});
+ const wire=vi.fn(async()=>sse("openai"));vi.stubGlobal("fetch",wire);
+ await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,onModelExecution:phase=>{if(phase==="start")revoke();}})).rejects.toThrow("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+ expect(wire).not.toHaveBeenCalled();
+});
+
 async function evidenceFixture(){
  const {createEvidenceProjector}=await import("../../../shared/evidence/untrusted-memory");
  let generation=1;
@@ -919,7 +951,13 @@ it.each([...transports,"google-genai"] as const)("never sends the prior permitte
  });
  vi.stubGlobal("fetch",fetch);
  const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[permit]});
- await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:5_000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");
+ const marker={};
+ const failure=await dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:5_000,wireAttempt:marker}).catch(error=>error);
+ expect(failure).toBeInstanceOf(Error);
+ expect(failure.message).toBe("RETRIEVAL_EVIDENCE_REVOKED");
+ expect(wireRequestCount(marker)).toBe(1);
+ expect(httpFailure(marker)).toBeUndefined();
+ expect(verifiedWireHttpStatus(failure)).toBeUndefined();
  expect(observed).toEqual([prepared.serializedBody]);
  expect(observed[0]).toContain("local quarterly evidence &lt;quoted&gt;");
  expect(JSON.stringify((prepared.request.body as Record<string,unknown>).systemInstruction??(prepared.request.body as Record<string,unknown>).system??""))

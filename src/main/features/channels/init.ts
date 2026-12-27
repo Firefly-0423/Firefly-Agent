@@ -1,5 +1,6 @@
 import { BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import { settingsWindow } from "../../platform/windows/window-state";
+import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
 import { isFromHostDocument } from "../plugins/host/plugin-management-ipc-guard";
 import { IPC } from "../../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
@@ -138,7 +139,7 @@ function registerChannelsIpc(ipcOption: IpcScope | undefined, reloadDispatcherSe
   scope.handle(IPC.CHANNELS_LOG_GET, (_event, limit: unknown) => { const count = typeof limit === "number" && limit > 0 ? limit : 100; return getRecentLog(count); });
   scope.handle(IPC.CHANNELS_LOG_CLEAR, () => { clearLog(); return { ok: true }; });
   scope.handle(IPC.CHANNELS_CONTEXT_BINDINGS_GET, () => getContextBindingSnapshot(getChannelConversationBindingStore(), listSessions()));
-  scope.handle(IPC.CHANNELS_CONTEXT_BIND, (_event, payload: unknown) => bindContextConversation(getChannelConversationBindingStore(), payload, (identifier) => getSession(identifier) !== null));
+  scope.handle(IPC.CHANNELS_CONTEXT_BIND, (_event, payload: unknown) => bindContextConversation(getChannelConversationBindingStore(), payload, (identifier) => !isPrivateSideSession(identifier) && getSession(identifier) !== null));
   scope.handle(IPC.CHANNELS_CONTEXT_UNBIND, (_event, sessionId: unknown) => unbindContextConversation(getChannelConversationBindingStore(), sessionId));
 }
 function publishInboundCredentialState(configured: boolean): void {

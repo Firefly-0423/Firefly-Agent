@@ -13,6 +13,7 @@ import { decodeShellOutputBytes } from "../../../base/utils/shell-output-decodin
 import { logger, LogTag } from "../../../base/logging/logger";
 import { buildDirectShellInvocation, resolveShellExecutable, type ResolvedShellExecutable, type ShellKind } from "../shell-runtime";
 import { killTree, startShellJob, type ShellSpawnSpec } from "./shell-job-manager";
+import { observeDirectBackgroundJobCreated } from "./shell-job-origin";
 import { runWorkspaceAutoShell } from "../../sandbox/workspace-auto-shell";
 
 const LOG_PREFIX = "[BuiltinTools]";
@@ -325,6 +326,7 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
     const started = startShellJob({ spec, command, shell, totalMs: deadline.totalMs,
       executionScope: context?.execution?.scope, signal: context?.execution ? context.signal : undefined });
     retainShellCompletion(context, started.completion);
+    observeDirectBackgroundJobCreated(args, context, started);
     logger.info(LogTag.BuiltinTools, `[run_shell] background ${started.jobId} started: command="${command}" totalMs=${deadline.totalMs}`);
     return JSON.stringify({ success: true, command, cwd, shell, ranInBackground: true, jobId: started.jobId,
       logFile: started.logFile, status: "running", totalTimeoutMs: deadline.totalMs, sandboxed: spec.ranViaSandbox,

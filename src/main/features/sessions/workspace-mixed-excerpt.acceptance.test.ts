@@ -357,7 +357,7 @@ async function exercise(kind:Case,stage?:RetainedStage){
   const expected=[...firstRows,chosen,...((kind==="reissue"||kind==="replace-other")?[hit("second-selected.md","SECOND-EXTERNAL pigment")]:[])];
   expect(commits).toBe(1);const raw=exactReceipt(entries,f.runId,"search-first",expected);noForbiddenLine(raw);
   for(const body of wire)noForbiddenLine(body);assertLocalTransport();
-  const deny=kind==="chosen-edit"||kind==="root-clear"||kind==="tool-disable-enable"||kind==="reissue"||kind==="replace-other";
+  const deny=kind==="root-clear"||kind==="tool-disable-enable"||kind==="reissue"||kind==="replace-other";
   if(stage){
     expect(stageWitness.hits).toBe(1);expect(stageWitness.error).toBeUndefined();
     expect(stageWitness.reissued).toBeDefined();expect(stageWitness.budget).toBeDefined();
@@ -387,6 +387,7 @@ async function exercise(kind:Case,stage?:RetainedStage){
     expect(projectedText).toBeDefined();exactExcerpt(projectedText!,chosen);
     expect(result.failure).toBeUndefined();expect(wire).toHaveLength(2);
     exactExcerpt(extractRows(lane,wire[1]).find(row=>row.id==="search-first")!.text,chosen);
+    if(kind==="chosen-edit")expect(wire[1]).not.toContain("FRESH-EXTERNAL");
     for(const body of wire.slice(1)){for(const row of firstRows)expect(body).not.toContain(row.preview);expect(body).not.toContain("totalMatches");}
   }
   if(restored){

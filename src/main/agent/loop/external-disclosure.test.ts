@@ -166,3 +166,23 @@ it.each([true,false])("search/load keep prefix frozen; real target alone is pres
  if(allow)expect(ledger.mock.calls[0][0]).toMatchObject({capability:id,logicalInvocationId:"fixture:act",args:{documentName:"blue"}});
  expect(planned).toContainEqual(expect.objectContaining({toolCallId:"act",toolName:id,toolSideEffect:"non_idempotent_side_effect"}));
 });
+
+it("a changed stable prompt opens a new catalog epoch but the same prompt does not admit newly eligible tools",async()=>{
+ const execute=vi.fn(async()=>"never called"),initial=tools(execute),newTool={...initial[0],id:"plugin_docs__h2_new"};
+ const vendor={provider:"openai",model:"gpt-6.2-astra",baseUrl:"https://offline.invalid",apiKey:""};
+ const sessionKey="h2-prompt-version-catalog";
+ let seen:string[]=[];
+ mock.stream.mockImplementation(async({request}:{request:ChatRequest})=>{seen.push(JSON.stringify(request.tools));return reply();});
+ const caches:Array<import("./types").AgentLoopCacheState>=[];
+ for(const [prefix,defs] of [["old",initial],["old",[...initial,newTool]],["new",[...initial,newTool]]] as const){
+   const r=await runAgentLoop({tools:[...defs],systemPrompt:prefix,messages:[{role:"user",content:"next"}],vendorConfig:vendor,
+     disclosureSessionKey:sessionKey,onCheckpoint:c=>{if(c.cache)caches.push(c.cache);}});
+   expect(r.finalAnswer).toBe("finished");
+ }
+ expect(seen).toHaveLength(3);
+ expect(seen[0]).not.toContain(newTool.id);
+ expect(seen[1]).not.toContain(newTool.id);
+ expect(seen[2]).toContain(newTool.id);
+ expect(caches.at(-1)).toEqual({cacheEpoch:2,epochReason:"prompt_version_changed"});
+ expect(execute).not.toHaveBeenCalled();
+});

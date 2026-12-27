@@ -1,4 +1,5 @@
-import { markSent } from "../../model/providers/wire-attempt";
+import { createInteractiveExecutionExclusion } from "../../base/lifecycle/interactive-execution-exclusion";
+import { markSent, noteHttpStatus } from "../../model/providers/wire-attempt";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -381,6 +382,115 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     expect(page.items.map(item => item.status)).toEqual(sent ? ["cancelled"] : []);
   });
 
+
+  it.each(["transport", "response"] as const)("records compaction cancellation during %s without raw error metadata", async phase => {
+    const controller = new AbortController();
+    const rawCode = "EPRIVATECANCELCODE";
+    const rawName = "ProviderPrivateCancelName";
+    const body = "H3_PRIVATE_CANCEL_BODY";
+    const failure = Object.assign(new Error(body), { code: rawCode, name: rawName });
+    const abort = () => { controller.abort(); throw failure; };
+    if (phase === "transport") fetchMock.mockImplementationOnce(async () => abort());
+    else providerMocks.parse.mockImplementationOnce(abort);
+    await expect(summarizeHistory(vendor, "sys", [{ role: "user", content: "old" }], [], controller.signal)).rejects.toBe(failure);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(providerMocks.parse).toHaveBeenCalledTimes(phase === "response" ? 1 : 0);
+    await flushTelemetryQueue();
+    const page = await listTelemetryTraces({ page: 1, pageSize: 10, accountScope: "test-acct" });
+    expect(page.items.map(item => item.status)).toEqual(["cancelled"]);
+    const json = await exportTraceToOtlpJson(page.items[0].traceId, "test-acct");
+    expect(json).toContain("cancelled");
+    for (const sentinel of [rawCode, rawName, body]) {
+      expect(json).not.toContain(sentinel);
+      for (const file of [dbPath, dbPath + "-wal"]) {
+        if (fs.existsSync(file)) expect(fs.readFileSync(file).toString("latin1")).not.toContain(sentinel);
+      }
+    }
+  });
+
+  it.each([
+    ["chat", "before"],
+    ["chat", "signal"],
+    ["chat", "name"],
+    ["chat", "code"],
+    ["chat", "http"],
+    ["native", "signal"],
+    ["native", "code"],
+  ] as const)("keeps %s cancellation/HTTP classification at the %s boundary", async (phase, reason) => {
+    const { runChatLoop } = await import("../runtime/chat-loop");
+    const { ResponsesAdapter } = await import("../../model/providers/responses-adapter");
+    const controller = new AbortController();
+    const body = "H3_CHAT_PRIVATE_CANCEL_BODY";
+    const privateCode = "ECHATPRIVATECANCELCODE";
+    const privateName = "ChatPrivateCancelName";
+    const failure = Object.assign(new Error(body), {
+      name: reason === "name" || reason === "http" ? "AbortError" : privateName,
+      code: reason === "code" ? "ABORT_ERR" : privateCode,
+    });
+    const fail = () => {
+      if (reason === "signal" || reason === "before") controller.abort();
+      throw failure;
+    };
+    const streamChat = vi.fn<NonNullable<import("../runtime/chat-loop").ChatLoopOptions["streamChat"]>>(async input => {
+      if (reason !== "before") markSent(input.wireAttempt);
+      if (reason === "http") noteHttpStatus(input.wireAttempt, 503);
+      return fail();
+    });
+    if (phase === "native") fetchMock.mockImplementationOnce(async () => fail());
+    const adapter = new ResponsesAdapter("chatgpt", {
+      id: "chatgpt", displayName: "ChatGPT", transport: "responses",
+      baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-5.4", authStyle: "bearer",
+      supportsTools: true, supportsThinking: true, thinkingField: null,
+      cacheStrategy: "auto", testStrategy: "text", responsesEncryptedReasoning: true,
+    });
+    const messages: ChatMessage[] = phase === "native"
+      ? Array.from({ length: 42 }, (_, index) => ({ role: index % 2 === 0 ? "user" : "assistant", content: "Earlier history ".repeat(50) }))
+      : [{ role: "user", content: "hello" }];
+    await expect(runChatLoop({
+      mode: "chat", adapter, messages, signal: controller.signal, streamChat,
+      settings: { provider: "ChatGPT(OpenAI)", baseUrl: "https://api.openai.com/v1", model: "gpt-5.4", apiKey: "synthetic-key",
+        responsesNativeCompaction: phase === "native", contextWindowTokens: phase === "native" ? 1024 : 64_000 },
+      soulSystemBaseContent: "persona", timeoutMs: 30_000, fallbackRevealIntervalMs: 0,
+    })).rejects.toThrow();
+    expect(streamChat).toHaveBeenCalledTimes(phase === "chat" ? 1 : 0);
+    if (phase === "native") expect(fetchMock).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
+    else expect(fetchMock).not.toHaveBeenCalled();
+    await flushTelemetryQueue();
+    const page = await listTelemetryTraces({ page: 1, pageSize: 10, accountScope: "test-acct" });
+    expect(page.items.map(item => item.status)).toEqual(reason === "before" ? [] : [reason === "http" ? "error" : "cancelled"]);
+    if (reason !== "before") {
+      const json = await exportTraceToOtlpJson(page.items[0].traceId, "test-acct");
+      expect(json).toContain(reason === "http" ? "HTTP_503" : "cancelled");
+      for (const sentinel of [privateCode, privateName, body]) {
+        expect(json).not.toContain(sentinel);
+        for (const file of [dbPath, dbPath + "-wal"]) {
+          if (fs.existsSync(file)) expect(fs.readFileSync(file).toString("latin1")).not.toContain(sentinel);
+        }
+      }
+    }
+  });
+
+  it("persists only a finite type for model/compaction errors in the real SQLite and OTLP lanes",async()=>{
+    const privateCode="EPRIVATERAWTELEMETRY",privateName="ProviderPrivateDiagnostic",body="H3_PRIVATE_MODEL_BODY";
+    const failure=()=>Object.assign(new Error(body),{code:privateCode,name:privateName});
+    providerMocks.stream.mockImplementationOnce(async ({wireAttempt}:{wireAttempt:object})=>{markSent(wireAttempt);throw failure()});
+    await expect(callLLM(vendor,{stablePrefix:"sys"},[],[],{...DEFAULT_AGENT_LOOP_CONFIG,modelRequestTimeoutMs:0})).rejects.toThrow(body);
+    fetchMock.mockRejectedValueOnce(failure());
+    await expect(summarizeHistory(vendor,"sys",[{role:"user",content:"old"}],[])).rejects.toThrow(body);
+    providerMocks.parse.mockImplementationOnce(()=>{throw failure()});
+    await expect(summarizeHistory(vendor,"sys",[{role:"user",content:"old"}],[])).rejects.toThrow(body);
+    await flushTelemetryQueue();
+    const page=await listTelemetryTraces({page:1,pageSize:10,accountScope:"test-acct"});
+    expect(page.items.map(item=>item.status)).toEqual(["error","error","error"]);
+    for(const item of page.items){
+     const json=await exportTraceToOtlpJson(item.traceId,"test-acct");
+     expect(json).toContain("E_MODEL_REQUEST_FAILED");
+     for(const sentinel of [privateCode,privateName,body])expect(json).not.toContain(sentinel);
+    }
+    for(const file of [dbPath,dbPath+"-wal"]){
+     if(fs.existsSync(file))for(const sentinel of [privateCode,privateName,body])expect(fs.readFileSync(file).toString("latin1")).not.toContain(sentinel);
+    }
+  });
   it("wraps child sessions with mapped primitive and propagates usage attribution", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-otel-child-"));
     try {
@@ -445,6 +555,7 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     const grant = { mode: "foreground" as const, grantedAt: 1, expiresAt: 2 };
     const auth = new AbortController();
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getGrant: () => grant,
       getSelectedMode: () => "foreground",
       grantSignal: () => auth.signal,

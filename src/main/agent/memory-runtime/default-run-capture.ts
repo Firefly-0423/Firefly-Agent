@@ -59,6 +59,8 @@ export interface DefaultRunCaptureOptions {
 }
 
 export interface MainDefaultRunCapture extends MainMemoryCapture {
+  /** Only the current round after existing direct-user source verification. */
+  verifiedCurrentUserText():string|undefined;
   /** Trusted Main poller transaction; same-shaped functions and ordinary appends confer no authority. */
   commitRunAdjustment(permit: RunAdjustmentPermit, commitHistory: () => RunAdjustmentMessage | Promise<RunAdjustmentMessage>): Promise<RunAdjustmentMessage>;
 }
@@ -72,6 +74,7 @@ interface Round {
   mutationRevision: number;
   assistantEntryId?: string;
   pendingTools: Set<string>;
+  verifiedUserSource?: BoundSourceRef;
 }
 
 /** Main-only bridge from canonical storage to each counted model round and its guarded writes. */
@@ -335,7 +338,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       }
       const projection = summaryProjection ?? liveCheckpoint;
       if(acceptedNewSummary && (projection || summaryIds.length))acceptedCompactionGeneration++;
-      round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set() };
+      round = { capture: current, signal, throughSeq: current.throughSeq, mutationRevision: current.mutationRevision, pendingTools: new Set(), verifiedUserSource:currentUserSourceRef };
       return { sourceRefs: [], transcriptTokens: current.transcriptTokens, assertCurrent: () => { check(signal); current.assertCurrent(); },
         ...(current.transientRetrieval ? {transientRetrieval:true,searchFrame:current.searchFrame} : {}),
         ...(summary ? { summaryIds: liveCheckpoint ? [] : summaryIds.slice() } : {}),
@@ -344,6 +347,7 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
         ...(currentUserSourceRef ? { currentUserSourceRef } : {}), ...(factRefs ? { factRefs } : {}), ...(historyTokens ? { historyTokens } : {}), ...(contextNotice !== undefined ? { contextNotice } : {}),
         ...(historyCoverage ? { historyCoverage } : {}) };
     },
+    verifiedCurrentUserText:()=>!closed&&round?.verifiedUserSource&&!round.signal.aborted?round.capture.userText:undefined,
     getAcceptedCompactionGeneration:()=>acceptedCompactionGeneration,
     getCompactionDiagnostics:()=>summaryFuse.diagnostics(),
     async onResponse({ snapshot, signal }) {

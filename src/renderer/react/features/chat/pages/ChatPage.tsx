@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
-import { MessageSquareDashed } from "lucide-react";
 import { DownOutlined, GlobalOutlined, FolderOpenOutlined, ProfileOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { Group, Panel, Separator, useDefaultLayout, type GroupImperativeHandle } from "react-resizable-panels";
 import { useCompactDock, useElementWidth } from "./useCompactDock";
@@ -67,6 +66,7 @@ import { isRunStatusCandidate, observeSessionRunStatus } from "./session-run-sta
 import {
   getInitialMode,
   isConversationMode,
+  isMatchingCanonicalFailure,
   LAST_MODE_STORAGE_KEY,
   toUiMessages,
 } from "./chat-page-normalizers";
@@ -133,7 +133,6 @@ const EMPTY_SESSIONS: ChatSessionMeta[] = [];
 interface NavActions {
   createNewTask: (workspace?: TaskWorkspace) => Promise<boolean>;
   createProjectTask: (workspace: TaskWorkspace, intent?:ProjectTaskIntent) => Promise<void>;
-  startTemporaryChat: () => Promise<void>;
   selectSession: (sessionId: string, targetMode?: ConversationMode) => Promise<SessionSelectionResult>;
   handleRenameSession: (sessionId: string, newTitle: string) => Promise<void>;
   handleDeleteSession: (sessionId: string) => Promise<void>;
@@ -174,6 +173,9 @@ export function ChatPage() {
   const [fileTabs, setFileTabs] = useState<FilePreview[]>([]);
   /** 工作区文件树标签是否打开（ID 固定为 files） */
   const [filesTabOpen, setFilesTabOpen] = useState(false);
+  const [pageTabOpen, setPageTabOpen] = useState(false);
+  const [sideChatTabScope, setSideChatTabScope] = useState<{sessionId?: string; mode: ConversationMode}>();
+  const [terminalTabScope, setTerminalTabScope] = useState<{sessionId?: string; mode: ConversationMode}>();
   const [browserTabOpen, setBrowserTabOpen] = useState(false);
   const [browserActivityBySession, setBrowserActivityBySession] = useState<Record<string, AgentBrowserActivity>>({});
   const [agentFocusRequest, setAgentFocusRequest] = useState<string>();
@@ -224,13 +226,6 @@ export function ChatPage() {
   const [requiredReadsByScope, setRequiredReadsByScope] = useState<Record<string, boolean>>({});
 
   const [workspaceNames, setWorkspaceNames] = useState<Partial<Record<ConversationMode, string>>>({});
-  /** 点了“临时聊天”但还没发第一条消息：会话在发送时才创建，届时带上 temporary。 */
-  const [pendingTemporary, publishPendingTemporary] = useState(false);
-  const pendingTemporaryRef = useRef(false);
-  const setPendingTemporary = useCallback((value: boolean) => {
-    pendingTemporaryRef.current = value;
-    publishPendingTemporary(value);
-  }, []);
   const [pendingWorkspaceByMode, setPendingWorkspaceByMode] = useState<
     Partial<Record<ConversationMode, TaskWorkspace>>
   >({});
@@ -249,6 +244,10 @@ export function ChatPage() {
   const [activeSessionIds, setActiveSessionIds] = useState<Partial<Record<ConversationMode, string>>>({});
   const [browserOwner, setBrowserOwner] = useState<{ sessionId: string; mode: ConversationMode; accepted: boolean }>();
   const { activeSessionId, scopeKey, activeModeRef, activeSessionIdsRef, activeScopeRef, sessionSelectionGeneration } = useSessionScope(mode, activeSessionIds);
+  // The two interactive panes must disappear in the render that changes ownership,
+  // not in a later effect after a stale pane has already received the new parent.
+  const sideChatTabOpen = !!sideChatTabScope && sideChatTabScope.sessionId === activeSessionId && sideChatTabScope.mode === mode;
+  const terminalTabOpen = !!terminalTabScope && terminalTabScope.sessionId === activeSessionId && terminalTabScope.mode === mode;
 
   const [modelBusyByMode, setModelBusyByMode] = useState<Partial<Record<ConversationMode, boolean>>>({});
   const [runRegistryVersion, setRunRegistryVersion] = useState(0);
@@ -755,7 +754,17 @@ export function ChatPage() {
     backgroundRunWatchersRef.current.get(sessionId)?.();
     const api = aguiApi();
     const query = api?.getRunStatus;
-    let statusMessages = toUiMessages(session, query ? [] : undefined);
+    // Keep only the last already observed, still matching Chat failure. This is presentation
+    // evidence, never a new run-status candidate, queue guard, or historical lookup.
+    const withObservedFailure = (view: ChatSession, statuses: import("../../../../../shared/run-status").RunStatusItem[]) => {
+      if (view.mode !== "chat") return statuses;
+      const previous = observedRunStatusesRef.current[sessionId]?.findLast(item => item.phase === "finished"
+        && item.message.runSnapshot?.terminalStatus === "runtime_error");
+      if (!previous || statuses.some(item => item.assistantTurnId === previous.assistantTurnId)) return statuses;
+      const stored = view.messages.find(message => message.id === previous.assistantTurnId);
+      return stored && isMatchingCanonicalFailure(stored, sessionId, previous) ? [...statuses, previous] : statuses;
+    };
+    let statusMessages = toUiMessages(session, query ? withObservedFailure(session, []) : undefined);
     let presentationSession = session;
     let unresolvedRunStatus = false;
     const bindActiveSession = async () => {
@@ -799,8 +808,9 @@ export function ChatPage() {
             .filter(item => item.phase === "running" || item.phase === "settling").map(item => item.assistantTurnId));
           const busy = statuses.some(item => item.phase === "running" || item.phase === "settling");
           observedRunBusyRef.current[sessionId] = busy;
-          observedRunStatusesRef.current[sessionId] = statuses;
-          statusMessages = toUiMessages(presentationSession, statuses);
+          const viewStatuses = withObservedFailure(presentationSession, statuses);
+          observedRunStatusesRef.current[sessionId] = viewStatuses;
+          statusMessages = toUiMessages(presentationSession, viewStatuses);
           if (!hasActiveRunForSession(activeRunsBySession.current, sessionId)) hydrateMessages(sessionId, statusMessages, false);
           else for (const status of statuses) {
             if (status.phase !== "finished") continue;
@@ -900,8 +910,6 @@ export function ChatPage() {
       list: mode => store.list({ mode }),
       generation: () => sessionSelectionGeneration.current,
       active: mode => activeSessionIdsRef.current[mode],
-      isTemporary: async id => (await store.get(id))?.temporary === true,
-      hasPendingTemporary: () => pendingTemporaryRef.current,
       apply: (mode, listed) => {
         setSessionListErrors(current => current[mode] ? { ...current, [mode]: false } : current);
         setSessionsByMode(current => {
@@ -937,6 +945,14 @@ export function ChatPage() {
     let browserRunId: string | undefined;
     await startAgentRun(input, {
       host: {
+        observeMainFailure: status => {
+          const active = activeRunsBySession.current[status.sessionId];
+          if (input.targetMode !== "chat" || input.sessionId !== status.sessionId || input.assistantId !== status.assistantTurnId
+            || active?.assistantId !== status.assistantTurnId || active.runId !== status.runId) return;
+          const previous = observedRunStatusesRef.current[status.sessionId] ?? [];
+          observedRunStatusesRef.current[status.sessionId] = [...previous.filter(item => item.assistantTurnId !== status.assistantTurnId
+            && !(item.phase === "finished" && item.message.runSnapshot?.terminalStatus === "runtime_error")), status];
+        },
         patchMessage: (sessionId, messageId, patch) => {
           updateMessage(sessionId, messageId, patch);
           if (!patch.toolExecutions) return;
@@ -1044,23 +1060,18 @@ export function ChatPage() {
   });
 
   async function ensureSession(targetMode:ConversationMode,pending:TaskWorkspace|undefined,authority:"legacy"|"isolated"|undefined) {
-    const temporary=targetMode==="chat"&&pendingTemporaryRef.current;
     const existing=activeSessionIdsRef.current[targetMode];
-    if(existing&&!temporary)return {id:existing};
+    if(existing)return {id:existing};
     const store=chatStore();
     if(!store)throw new Error(t("chatPage.errorChatStoreUnavailable"));
     const generation=sessionSelectionGeneration.current,request=workspaceSelectionRequest.current;
     const current=()=>generation===sessionSelectionGeneration.current&&request===workspaceSelectionRequest.current&&targetMode===activeModeRef.current&&pendingWorkspaceRef.current[targetMode]===pending;
-    let session:ChatSession;
-    try {
-      session=await store.create({
-        identityId:null,mode:targetMode,
-        title:targetMode==="work"||targetMode==="code"||pending?t("chatPage.newTaskTitle"):t("chatPage.newChatTitle"),
-        ...(temporary?{temporary:true}:{}),
-        ...(authority==="isolated"&&pending?.selectionRef?{workspaceSelectionRef:pending.selectionRef}
-          :authority==="isolated"&&pending?.inheritWorkspaceFrom?{inheritWorkspaceFrom:pending.inheritWorkspaceFrom}:{}),
-      });
-    }catch(error){if(temporary)throw new Error(t("chatPage.temporaryUnavailable"));throw error;}
+    const session=await store.create({
+      identityId:null,mode:targetMode,
+      title:targetMode==="work"||targetMode==="code"||pending?t("chatPage.newTaskTitle"):t("chatPage.newChatTitle"),
+      ...(authority==="isolated"&&pending?.selectionRef?{workspaceSelectionRef:pending.selectionRef}
+        :authority==="isolated"&&pending?.inheritWorkspaceFrom?{inheritWorkspaceFrom:pending.inheritWorkspaceFrom}:{}),
+    });
     if(!current())return undefined;
     await applyPendingModelProfile(store,session.id,targetMode);
     await refreshSessions(targetMode,false);
@@ -1069,7 +1080,6 @@ export function ChatPage() {
     workspaceTransferRef.current=transfer;
     try{
       const selected=await selectSession(session.id,targetMode);
-      if(temporary&&selected==="selected")setPendingTemporary(false);
       if(selected!=="selected"||request!==workspaceSelectionRequest.current||pendingWorkspaceRef.current[targetMode]!==pending)return undefined;
       return {id:session.id,binding:session.workspaceBinding};
     }finally{if(workspaceTransferRef.current===transfer)workspaceTransferRef.current=undefined;}
@@ -1121,7 +1131,7 @@ export function ChatPage() {
     finally{setPendingWorkspaceTarget(previous=>previous?.request===request?undefined:previous);}
   }
 
-  async function createNewTask(workspace?:TaskWorkspace,temporary=false,chosenAuthority?:"legacy"|"isolated") {
+  async function createNewTask(workspace?:TaskWorkspace,chosenAuthority?:"legacy"|"isolated") {
     const targetMode=mode,store=chatStore();if(!store)return false;
     const activeId=activeSessionIdsRef.current[targetMode];
     const generation=++sessionSelectionGeneration.current,request=++workspaceSelectionRequest.current;
@@ -1130,13 +1140,13 @@ export function ChatPage() {
     if(!current())return false;
     if(targetMode!=="chat"&&!authority){await workspaceFailure();return false;}
     let activeSession:ChatSession|null;
-    try{activeSession=activeId&&!temporary&&!workspace?await store.get(activeId):null;}catch(error){if(current())await workspaceFailure(String(error));return false;}
+    try{activeSession=activeId&&!workspace?await store.get(activeId):null;}catch(error){if(current())await workspaceFailure(String(error));return false;}
     if(!current())return false;
     const source=activeSession?.workspaceBinding;
     const sourceBinding=source&&(authority!=="isolated"||source.bindingId)?{...source,...(authority==="isolated"?{sessionId:activeSession!.id}:{})}:undefined;
     const inherited=inheritedTaskWorkspace(workspace,sourceBinding,authority==="isolated"?undefined:pendingWorkspaceRef.current[targetMode]);
     const inheritedWorkspace=inherited?{...inherited}:undefined;
-    setPendingTemporary(temporary);setBrowserOwner(undefined);
+    setBrowserOwner(undefined);
     const next=withoutKey(activeSessionIdsRef.current,targetMode);activeSessionIdsRef.current=next;setActiveSessionIds(next);
     setDrafts(state=>withoutKey(state,`mode:${targetMode}`));deleteScopeAttachments(`mode:${targetMode}`);
     publishPendingWorkspace(targetMode,inheritedWorkspace);
@@ -1166,7 +1176,7 @@ export function ChatPage() {
           workspace={path:source.workspaceBinding.workspaceRoot,displayName:workspace.displayName,inheritWorkspaceFrom:{sessionId:source.id,bindingId:source.workspaceBinding.bindingId}};
         }else{await workspaceFailure();return;}
       }
-      if(!await createNewTask(workspace,false,authority))return;
+      if(!await createNewTask(workspace,authority))return;
       pending=pendingWorkspaceRef.current[targetMode];if(!pending)return;
       phasePage=sessionSelectionGeneration.current;phaseRequest=workspaceSelectionRequest.current;
       const created=await ensureSession(targetMode,pending,authority);if(!created)return;
@@ -1187,11 +1197,6 @@ export function ChatPage() {
       }
     }catch(error){if(stillCurrent())await workspaceFailure(String(error));}
     finally{if(pending&&stillCurrent())publishPendingWorkspace(targetMode);}
-  }
-
-  async function startTemporaryChat() {
-    if (mode !== "chat") return;
-    await createNewTask(undefined, true);
   }
 
   const sessionMutations = sessionActions(chatStore, (target, select) => refreshSessionsRef.current(target, select));
@@ -1340,6 +1345,9 @@ export function ChatPage() {
     setOutputsTabOpen(false);
     setFilesTabOpen(false);
     setTasksTabOpen(mode !== "chat");
+    // Permanently forget the previous owner even if the user later selects it again.
+    setSideChatTabScope(current => current?.mode === mode && current.sessionId === activeSessionId ? current : undefined);
+    setTerminalTabScope(current => current?.mode === mode && current.sessionId === activeSessionId ? current : undefined);
     setInspectorHidden(false);
     setAgentFocusRequest(undefined);
     setActiveTabId(current => current === "browser" ? "browser" : mode !== "chat" ? "tasks" : null);
@@ -1455,8 +1463,11 @@ export function ChatPage() {
   /** 计划标签 ID：会话内唯一（计划内容始终跟随当前会话） */
   const planTabId = `plan:${activeSessionId ?? "session"}`;
 
-  /** 右侧面板标签的固定顺序：文件树 → 文件预览 → Diff → 计划 */
+  /** 右侧面板标签的固定顺序：页面 → 侧边聊天 → 终端 → 任务 → 文件树 → 文件预览 → Diff → 计划 */
   const inspectorTabIds = [
+    ...(pageTabOpen ? ["page"] : []),
+    ...(sideChatTabOpen ? ["sidechat"] : []),
+    ...(terminalTabOpen ? ["terminal"] : []),
     ...(tasksTabOpen ? ["tasks"] : []),
     ...(filesTabOpen ? ["files"] : []),
     ...(outputsTabOpen ? ["outputs"] : []),
@@ -1476,6 +1487,12 @@ export function ChatPage() {
     if (id === "browser") {
       setBrowserTabOpen(false);
       setAgentFocusRequest(undefined);
+    } else if (id === "page") {
+      setPageTabOpen(false);
+    } else if (id === "sidechat") {
+      setSideChatTabScope(undefined);
+    } else if (id === "terminal") {
+      setTerminalTabScope(undefined);
     } else if (id === "tasks") {
       setTasksTabOpen(false);
     } else if (id === "files") {
@@ -1569,7 +1586,6 @@ export function ChatPage() {
   const navActionsRef = useRef<NavActions>({
     createNewTask: () => Promise.resolve(false),
     createProjectTask: () => Promise.resolve(),
-    startTemporaryChat: () => Promise.resolve(),
     selectSession: () => Promise.resolve("unavailable"),
     handleRenameSession: () => Promise.resolve(),
     handleDeleteSession: () => Promise.resolve(),
@@ -1591,7 +1607,6 @@ export function ChatPage() {
     handleTogglePinSession,
     handleDeleteSession,
     handleRenameSession,
-    startTemporaryChat,
     createProjectTask,
     createNewTask,
   };
@@ -1601,7 +1616,6 @@ export function ChatPage() {
     if (isConversationMode(nextMode)) {
       sessionSelectionGeneration.current++;workspaceSelectionRequest.current++;
       if (nextMode !== activeModeRef.current) { publishPendingWorkspace(activeModeRef.current);setBrowserOwner(undefined); }
-      setPendingTemporary(false);
       setMode(nextMode);
     }
   }, []);
@@ -1611,16 +1625,12 @@ export function ChatPage() {
   const navNewProjectTask = useCallback((path: string, displayName?: string, intent?:ProjectTaskIntent) => {
     void navActionsRef.current.createProjectTask({ path, displayName },intent);
   }, []);
-  const navNewTemporaryChat = useCallback(() => {
-    void navActionsRef.current.startTemporaryChat();
-  }, []);
   const navTogglePanel = useCallback((panel: ChatPagePanel) => {
     setActivePanel((current) => current === panel ? null : panel);
   }, []);
   const navSelectSession = useCallback((sessionId: string) => {
     workspaceSelectionRequest.current++;publishPendingWorkspace(activeModeRef.current);
     setActivePanel(null);
-    setPendingTemporary(false);
     void navActionsRef.current.selectSession(sessionId);
   }, []);
   const { openProject: navOpenProject, rename: navRenameSession, remove: navDeleteSession,
@@ -1640,7 +1650,6 @@ export function ChatPage() {
       // The place may be in another mode: show that mode first, then (for a conversation) open it there.
       if (location.mode !== mode) navModeChange(location.mode);
       if (location.panel === null && location.sessionId) {
-        setPendingTemporary(false);
         void navActionsRef.current.selectSession(location.sessionId, location.mode as ConversationMode);
       }
     },
@@ -1681,7 +1690,6 @@ export function ChatPage() {
         onModeChange={navModeChange}
         onNewTask={navNewTask}
         onNewProjectTask={navNewProjectTask}
-        onNewTemporaryChat={navNewTemporaryChat}
         onTogglePanel={navTogglePanel}
         onSelectSession={navSelectSession}
         onOpenProject={navOpenProject}
@@ -1803,12 +1811,6 @@ export function ChatPage() {
           setDrafts((current) => ({ ...current, [scopeKey]: text }));
           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".ff-workspace-composer textarea")?.focus());
         }} />}
-        {mode === "chat" && (pendingTemporary || (activeSession?.id === activeSessionId && activeSession?.temporary === true)) && (
-          <p className="ff-temporary-chat-banner" role="status">
-            <MessageSquareDashed size={14} strokeWidth={1.8} aria-hidden="true" />
-            {t("chatPage.temporaryBanner")}
-          </p>
-        )}
         <div className="ff-workspace-composer">
           {scrollControl.visible && (
             <button
@@ -1936,7 +1938,7 @@ export function ChatPage() {
         {cardsPresence.mounted && (
           <aside className={`ff-chat-cards${cardsPresence.leaving ? " is-leaving" : ""}`} aria-label={t("sessionOverview.title")} inert={cardsPresence.leaving || undefined}>
             <SessionOverviewPanel usage={latestContextUsage} outputs={workspaceOutputs} onOpenChange={openResultDiff} onOpenTask={openTaskInRun}
-              environment={{ mode, workspaceName: activeSession?.workspaceBinding?.displayName, temporary: pendingTemporary || (activeSession?.id === activeSessionId && activeSession?.temporary === true) }}
+              environment={{ mode, workspaceName: activeSession?.workspaceBinding?.displayName }}
               onOpenEnvironment={activeSession?.workspaceBinding ? openFilesTab : mode !== "chat" ? () => void chooseWorkspace() : undefined}
               onOpenConnectors={() => sidebarApi()?.openSettings("mcp")}
               onOpenOutputFile={openOutputFile} workspaceRoot={activeSession?.workspaceBinding?.workspaceRoot}
@@ -1963,6 +1965,8 @@ export function ChatPage() {
             <Panel id="inspector" panelRef={inspectorPanelRef} collapsible collapsedSize={0} defaultSize={compactDock ? "30%" : "40%"} minSize={compactDock ? "15%" : INSPECTOR_MIN_WIDTH} maxSize={compactDock ? "40%" : "70%"} className="ff-dock-body">
               <ChatPageInspector
                 sessionId={activeSessionId}
+                mode={mode}
+                workspaceBindingKey={activeSession?.id === activeSessionId ? activeSession?.workspaceBinding?.bindingId : undefined}
                 visible={inspectorVisible}
                 refreshRevision={refreshRevision}
                 resultTabs={resultTabs}
@@ -1984,6 +1988,15 @@ export function ChatPage() {
                 onOpenTasksTab={mode !== "chat" || workspaceOutputs.length > 0
                   ? () => { setTasksTabOpen(true); setInspectorHidden(false); setActiveTabId("tasks"); } : undefined}
                 onOpenOverviewTab={() => setOverviewTabOpen(true)}
+                onOpenPageTab={() => { setPageTabOpen(true); setInspectorHidden(false); setActiveTabId("page"); }}
+                onOpenSideChatTab={() => { setSideChatTabScope({sessionId:activeSessionId,mode}); setInspectorHidden(false); setActiveTabId("sidechat"); }}
+                onOpenTerminalTab={() => { setTerminalTabScope({sessionId:activeSessionId,mode}); setInspectorHidden(false); setActiveTabId("terminal"); }}
+                pageTabOpen={pageTabOpen}
+                sideChatTabOpen={sideChatTabOpen}
+                terminalTabOpen={terminalTabOpen}
+                overviewOpen={overviewTabOpen}
+                workspaceOutputs={workspaceOutputs}
+                onOpenTask={openTaskInRun}
                 pendingWorkspaceName={pendingWorkspaceByMode[mode]?.displayName}
                 onChooseWorkspace={mode !== "chat" ? () => void chooseWorkspace() : undefined}
                 taskPanel={<div className="ff-workspace-task-panel">{mode === "work"

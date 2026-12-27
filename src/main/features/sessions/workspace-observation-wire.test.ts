@@ -20,7 +20,7 @@ vi.mock("electron",()=>({
 }));
 vi.mock("../../base/storage/token-usage-store",()=>({recordModelCall:()=>undefined,recordToolCall:()=>undefined,recordUsage:vi.fn(),recordRequest:vi.fn()}));
 
-type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected"|"late-clear"|"late-protected"|"protected-siblings"|"code-stable"|"code-rebind"|"code-alias-stable"|"code-alias-rebind";
+type Scenario="stable"|"changed-content"|"changed-ignore"|"broad"|"same-ms-rebind"|"clear"|"disable-enable"|"protected-observed"|"protected-unobserved"|"exact-selected"|"selected-snapshot-edit"|"selected-snapshot-delete"|"late-clear"|"late-protected"|"protected-siblings"|"code-stable"|"code-rebind"|"code-alias-stable"|"code-alias-rebind";
 type Wire={messages:Array<{role:string;content:string;tool_call_id?:string}>;stream?:boolean};
 const before="FIRST-COBALT pigment",after="FRESH-COBALT pigment",other="SECOND-COBALT pigment";
 const toolArgs=JSON.stringify({query:"pigment",response_format:"concise",maxMatches:50});
@@ -30,6 +30,7 @@ const firstRows=[hit("old.md",before),hit("other.md",other)];
 // This is a 21-file behavior witness, NOT the later frozen 238-file benchmark.
 // All 19 child directories contribute distinct returned rows and their rules.
 const wideRows=Array.from({length:19},(_,i)=>hit("folder-"+i+"/nested-"+i+".md","NESTED-COBALT-"+i+" pigment"));
+const usesSelectedFile=(s:Scenario)=>s==="exact-selected"||s==="selected-snapshot-edit"||s==="selected-snapshot-delete";
 const overrideDate=1700000000123;
 let home="",root="",base="",protectedRoot="";
 let server:http.Server|undefined;
@@ -170,14 +171,21 @@ async function setup(){
   const signal=new AbortController(),runId=randomUUID();
 
 
-  const attachments=scenario==="exact-selected"?[{kind:"document" as const,filePath:path.join(root,"old.md"),name:"old.md",readScope:{
+  const attachments=usesSelectedFile(scenario)?[{kind:"document" as const,filePath:path.join(root,"old.md"),name:"old.md",readScope:{
     path:path.join(root,"old.md"),name:"old.md",endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(fs.readFileSync(path.join(root,"old.md"))).digest("hex")
   }}]:[];
+  const selectedAuthority=new AbortController();
   const attachmentGrant=attachments.length?attachmentOwner.issue({sessionId:id,userTurnId:"user-w1",userRevision:1,userText:"Find pigment.",
-    attachments,assertCurrent(){if(store.getSessionKind(id)?.mode!==activeMode)throw Error("scope closed");}}):undefined;
+    attachments,signal:selectedAuthority.signal,assertCurrent(){if(store.getSessionKind(id)?.mode!==activeMode)throw Error("scope closed");}}):undefined;
   await transcript.append(id,{id:"user-w1",at:1000,kind:"user",turnId:"user-w1",revision:1,payload:{text:"Find pigment.",...(attachments.length?{attachments}: {})}});
+  let desktopDocuments:import("../../agent/memory-runtime/run-evidence-source").PrepareRunEvidence|undefined;
+  const verifyDesktopDocs=scenario==="selected-snapshot-edit"||scenario==="selected-snapshot-delete";
   const memoryRun=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:profile.id,sessionMode:"persistent"},
-    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode}});
+    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode},
+      ...(verifyDesktopDocs?{prepareRunEvidence:((target,signal)=>{
+        if(!desktopDocuments)throw Error("missing actual Main document-evidence preparation");
+        return desktopDocuments(target,signal);
+      }) as import("../../agent/memory-runtime/run-evidence-source").PrepareRunEvidence}:{})});
   cleanup.push(()=>memoryRun.close());
   const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:settings.loadGeneralSettings,
@@ -189,6 +197,7 @@ async function setup(){
     const original=store.captureWorkspaceBindingForRun(target,activeMode);if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
     const {options}=await runtime.buildOptions({sessionId:target,mode:activeMode,executionMode:activeMode,userTurnId,messages:[{role:"user",content:"Find pigment."}]},
       {workspaceAuthority:original,...(target===id&&attachmentGrant?{attachmentGrant}:{})});
+    if(target===id&&verifyDesktopDocs){expect(options.prepareRunEvidence).toBeTypeOf("function");desktopDocuments=options.prepareRunEvidence;}
     expect(options.localRetrieval).toBeDefined();return options.localRetrieval!;
   };
   const lease=await build();
@@ -206,7 +215,7 @@ async function setup(){
     const freshLease=await build(freshId,"user-fresh");expect(freshLease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
     return {id:freshId,runId:freshRunId,memoryRun:freshMemory,signal:freshSignal,lease:freshLease};
   }
-  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings,freshAdmission};
+  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings,freshAdmission,revokeSelection:()=>selectedAuthority.abort()};
 }
 
 async function exercise(kind:Scenario){
@@ -217,7 +226,7 @@ async function exercise(kind:Scenario){
     const file=path.join(root,...row.path.split("/"));
     fs.mkdirSync(path.dirname(file));fs.writeFileSync(file,row.preview);
   }
-  if(kind==="exact-selected")fs.writeFileSync(path.join(root,"old.md"),before+"\nOUTSIDE-EXACT-LINE pigment");
+  if(usesSelectedFile(kind))fs.writeFileSync(path.join(root,"old.md"),before+"\nOUTSIDE-EXACT-LINE pigment");
   const f=await setup();
   const {createTranscriptSink,wrapTranscriptSink}=await import("../../agent/loop/transcript-sink");
   const {runAgentLoop}=await import("../../agent/loop/agent-loop");
@@ -263,7 +272,9 @@ async function exercise(kind:Scenario){
     // receipt *after* this wrapped append returns; this is not a post-bind or final-send interposition.
     if(method==="appendToolResult"&&++committed===(kind==="protected-siblings"?2:1)){
       if(kind==="late-clear"||kind==="late-protected")lateArmed=true;
-      if(kind==="changed-content"||kind==="exact-selected"||kind==="code-stable"||kind==="code-alias-stable")fs.writeFileSync(path.join(root,"old.md"),after);
+      if(kind==="exact-selected")f.revokeSelection();
+      if(kind==="selected-snapshot-delete")fs.unlinkSync(path.join(root,"old.md"));
+      if(kind==="changed-content"||kind==="selected-snapshot-edit"||kind==="code-stable"||kind==="code-alias-stable")fs.writeFileSync(path.join(root,"old.md"),after);
       if(kind==="changed-ignore")fs.writeFileSync(path.join(root,".gitignore"),"old.md\n");
       if(kind==="same-ms-rebind"||kind==="code-rebind"||kind==="code-alias-rebind"){
         const next=await f.select();
@@ -387,6 +398,16 @@ it.each(["stable","changed-content","broad","protected-unobserved"] as const)("W
   expect(r.result.failure).toBeUndefined();expect(r.messages).toHaveLength(2);
   assertWholeObservation(r.at(1),r.raw);expect(r.at(1)).toContain(before);expect(r.at(1)).not.toContain(after);
 },30000);
+it.each(["selected-snapshot-edit","selected-snapshot-delete"] as const)("1.3: a genuine scoped read sends the observed line once after a later local change (%s)",async kind=>{
+  const r=await exercise(kind);
+  expect(r.messages).toHaveLength(2);expect(r.result.failure).toBeUndefined();
+  const delivered=r.at(1);
+  expect(delivered).toMatch(/^Observed during this search;/);
+  expect(delivered).toContain(before);
+  expect(delivered).not.toContain(after);
+  for(const evidence of [r.raw,delivered])expect(evidence).not.toContain("OUTSIDE-EXACT-LINE");
+},30000);
+
 it("W1 real Owner: ordinary ignore changes only the next search; no old result replay",async()=>{
   const r=await exercise("changed-ignore");
   expect(r.result.failure).toBeUndefined();expect(r.messages).toHaveLength(3);

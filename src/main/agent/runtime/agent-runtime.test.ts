@@ -1,4 +1,6 @@
 import {p24FixtureWire} from "../../model/providers/p24-wire.test-support";
+import { composePromptLayers } from "../../model/prompt/prompt-layers";
+import { buildAgentLoopPromptLayers } from "./adapter/prompt-builder";
 import {skillTokens} from "../../model/prompt/skill-budget";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
@@ -8,9 +10,12 @@ import type { ScheduledTask } from "../../platform/schedule/schedule-types";
 import { createAgentRuntime, type AgentRuntimeDeps } from "./agent-runtime";
 import * as builders from "./build-options";
 import { exactly } from "../../../shared/testing/error-code.test-support";
+import {createWorkspaceBindingOwner} from "../../features/sessions/workspace-binding-owner";
+import {fixtureWorkspace,selectFixtureWorkspace,captureFixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
 
 const effects = vi.hoisted(() => ({ finish: vi.fn(), legacy: vi.fn(), worldbook: vi.fn(), write: vi.fn(), root: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => effects.root } }));
+vi.mock("./environment", async original => ({ ...await original<typeof import("./environment")>(), buildEnvironmentContext: () => "CALENDAR_ENVIRONMENT" }));
 vi.mock("./build-options", async (original) => ({ ...await original<typeof import("./build-options")>(), onAgentRunFinished: effects.finish }));
 vi.mock("./index", async (original) => ({ ...await original<typeof import("./index")>(), buildAlwaysOnContext: effects.legacy, buildWorldbookContext: effects.worldbook, scheduleMemoryWrite: effects.write }));
 const directories: string[] = [];
@@ -163,21 +168,24 @@ describe("Scheduled run assembly", () => {
     deps.skillRegistry.getEnabledForMode=vi.fn(()=>[item]) as typeof deps.skillRegistry.getEnabledForMode;
     const runtime=createAgentRuntime(deps);
     const normal=await runtime.buildSchedulerOptions(task()),strict=await runtime.buildSchedulerOptions(task(),{strictWorkspaceAuto:true});
-    const wire=p24FixtureWire(normal.messages!);const sys=wire.messages[0].content;
+    const wire=p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...normal, conversationMode: "work" }), normal.messages).messages);const sys=wire.messages[0].content;
     const start=sys.indexOf("## Skill 选择"),end=sys.indexOf("[skill tail omitted]",start);expect(start).toBeGreaterThan(-1);expect(end).toBeGreaterThan(start);
     expect(skillTokens(sys.slice(start,end+"[skill tail omitted]".length))).toBeLessThanOrEqual(25000);
     expect(sys).toContain("不能降低目标工具");expect(sys).not.toContain("[firefly.skill.v1:");
-    expect(p24FixtureWire(strict.messages!).messages[0].content).not.toContain("p24-scheduler");
+    expect(p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...strict, conversationMode: "work" }), strict.messages).messages).messages[0].content).not.toContain("p24-scheduler");
   });
   it("expands the saved profile and builds ordered work context with frozen mode and unlimited run duration", async () => {
     const deps = dependencies(), options = await createAgentRuntime(deps).buildSchedulerOptions(task());
     expect(options.settings).toMatchObject({ provider: "Calendar provider", baseUrl: "https://calendar-profile.invalid/v1", model: "calendar-model", apiKey: "calendar-profile-key", explicitTransport: "anthropic" });
     expect(deps.skillRegistry.getEnabledForMode).toHaveBeenCalledWith("work", { chat: ["calendar-skill"] });
-    expect(options.messages[0].role).toEqual("system");
-    expect(options.messages[0].content).not.toContain("[CALENDAR_LEGACY]");
-    for (const fragment of ["[CALENDAR_PLUGIN]", "---"]) expect(options.messages[0].content).toContain(fragment);
+    expect(options.messages).toEqual([{ role: "user", content: "Find Tuesday appointments" }]);
+    expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_LEGACY]");
+    expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_PLUGIN]");
+    expect(options.toolSystemContent).not.toContain("[CALENDAR_PLUGIN]");
+    expect(options.soulRuntimeContext).toContain("[CALENDAR_PLUGIN]");
+    expect(options.runtimeEnvironmentContext).toBe("CALENDAR_ENVIRONMENT");
+    expect(options.soulSystemBaseContent).not.toContain("CALENDAR_ENVIRONMENT");
     expect(deps.buildPluginPromptContext).toHaveBeenCalledWith({ source: "scheduler", mode: "work", userText: "Find Tuesday appointments" });
-    expect(options.messages[1]).toEqual({ role: "user", content: "Find Tuesday appointments" });
     expect(options.timeoutMs).toEqual(0); expect(options.onToolFinished).toBeUndefined();
   });
   it("omits skills in scheduled chat and forwards the configured tool observer", async () => {
@@ -192,7 +200,7 @@ describe("Scheduled run assembly", () => {
   it("requires saved profile identity for memory runs and forwards the lazy background host", async () => {
     const prepareBackgroundRun = vi.fn(), options = await createAgentRuntime(dependencies({ defaultMemory: { openRun: vi.fn(), prepareBackgroundRun } })).buildSchedulerOptions(task());
     expect(options).toHaveProperty("modelProfileId", "calendar-profile"); expect(options.backgroundMemory?.prepareBackgroundRun).toBeTypeOf("function");
-    expect(prepareBackgroundRun).not.toHaveBeenCalled();
+    expect(prepareBackgroundRun).not.toHaveBeenCalled(); expect(options.prepareRunEvidence).toBeUndefined();
     const deps = dependencies({ defaultMemory: { openRun: vi.fn() }, loadModelSettings: () => ({ ...savedSettings(), modelProfiles: [] }) as any });
     await expect(createAgentRuntime(deps).buildSchedulerOptions(task())).rejects.toThrow(exactly("MEMORY_RUN_PROFILE_DENIED"));
   });
@@ -280,7 +288,7 @@ describe("Ordinary Main memory and attachment authority", () => {
     const built = await runtime.buildOptions({ sessionId: "calendar-session", messages: [{ role: "user", content: "Read the calendar" }], mode: "chat", modelProfileId: "calendar-profile" } as never);
     expect(openRun).not.toHaveBeenCalled(); expect(built.options.openMemoryRun).toBeTypeOf("function");
     expect(effects.legacy).not.toHaveBeenCalled();expect(effects.worldbook).not.toHaveBeenCalled();
-    expect(built.options.prepareRunEvidence).toBeTypeOf("function");expect(built.options.soulRuntimeContext).not.toContain("[CALENDAR_WORLDBOOK]");
+    expect(built.options.prepareRunEvidence).toBeUndefined();expect(built.options.soulRuntimeContext).not.toContain("[CALENDAR_WORLDBOOK]");
     const current = { ...built.options, runId: "calendar-run" }; await built.options.openMemoryRun!(current);
     expect(openRun).toHaveBeenCalledWith(current);
     effects.finish.mockResolvedValueOnce({ sticker: "calendar-sticker" });
@@ -314,12 +322,16 @@ describe("Ordinary Main memory and attachment authority", () => {
 });
 
 it("carries the exact Main-resolved workspace scope through the real AGUI options wrapper", async () => {
+  const root=fs.realpathSync.native(temporary()),authority=fixtureWorkspace("calendar-session","work",root);
   const deps = dependencies();
+  const capture=vi.fn((id:string,mode:string)=>id==="calendar-session"&&mode==="work"?authority:null);
+  deps.chatsStore.captureWorkspaceBindingForRun=capture;
   const result = await createAgentRuntime(deps).buildOptions({ sessionId: "calendar-session", mode: "work", executionMode: "work",
     messages: [{ role: "user", content: "Check calendar in its workspace" }] });
-  expect(deps.chatsStore.getWorkspaceBinding).toHaveBeenCalledWith("calendar-session");
-  expect(result.options.resolvedWorkspaceRoot).toBe("E:/calendar-workspace");
-  expect(result.boundRunWorkspace).toEqual({ workspaceRoot: "E:/calendar-workspace", boundAt: 84 });
+  expect(capture).toHaveBeenCalledWith("calendar-session","work");
+  expect(deps.chatsStore.getWorkspaceBinding).not.toHaveBeenCalled();
+  expect(result.options.resolvedWorkspaceRoot).toBe(root);
+  expect(result.boundRunWorkspace).toEqual({workspaceRoot:authority.binding.workspaceRoot,boundAt:authority.binding.boundAt});
 });
 
 it("builds an ordinary run without granting local retrieval when the desktop owner is absent", async () => {
@@ -347,11 +359,12 @@ it("does not promote missing-owner history or attachments into an ordinary non-c
 });
 
 it("retires the old desktop workspace grant after same-tick clear and rebind, without asking the old lease to observe the gap",async()=>{
- const folder=temporary(),file=path.join(folder,"notes.md");fs.writeFileSync(file,"current workspace data");
- const fixed={workspaceRoot:folder,displayName:"Bound",boundAt:10};
- let live:typeof fixed|undefined=fixed;
+ const folder=fs.realpathSync.native(temporary()),file=path.join(folder,"notes.md");fs.writeFileSync(file,"current workspace data");
+ const owner=createWorkspaceBindingOwner();owner.created("same-tick","work",false);
+ const bind=()=>selectFixtureWorkspace(owner,"same-tick",folder,10,"Bound");bind();
  let changed:(session:string)=>void=()=>{};
- const runtime=createAgentRuntime(dependencies({chatsStore:{getSessionKind:()=>({mode:"work"}),getWorkspaceBinding:()=>live,
+ const runtime=createAgentRuntime(dependencies({chatsStore:{getSessionKind:()=>({mode:"work"}),getWorkspaceBinding:(id:string)=>owner.peek(id),
+   captureWorkspaceBindingForRun:(id:string,mode:string)=>captureFixtureWorkspace(owner,id,mode),
    onWorkspaceBindingChanged(listener:(session:string)=>void){changed=listener;return ()=>{};},
  } as unknown as AgentRuntimeDeps["chatsStore"]}));
  const request={sessionId:"same-tick",mode:"work" as const,executionMode:"work" as const,messages:[{role:"user" as const,content:"Find notes"}]};
@@ -359,9 +372,10 @@ it("retires the old desktop workspace grant after same-tick clear and rebind, wi
  expect(old.assertCandidate("search_text",file)).toBe(true);
  changed("another-session");
  expect(old.assertCandidate("search_text",file)).toBe(true);
- live=undefined;changed(request.sessionId);
- live={...fixed};changed(request.sessionId);
- live={...fixed};changed(request.sessionId);
+ expect(owner.begin(request.sessionId)).toBeDefined();changed(request.sessionId);
+ bind();changed(request.sessionId);
+ bind();changed(request.sessionId);
  expect(old.assertCandidate("search_text",file)).toBe(false);
  expect((await runtime.buildOptions(request)).options.localRetrieval!.assertCandidate("search_text",file)).toBe(true);
+ owner.dispose();
 });

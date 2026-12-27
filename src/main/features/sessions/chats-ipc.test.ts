@@ -81,22 +81,40 @@ describe("session IPC persistence", () => {
             await expect(Promise.resolve().then(() => invoke(IPC.CHATS_LIST, { mode }))).rejects.toThrow("CHAT_HISTORY_READ_FAILED");
         expect(fs.readFileSync(file, "utf8")).toEqual("{invalid-index");
     });
-    it("creates explicitly temporary Chat sessions outside the list and deletes them", async () => {
-        await register();
-        const ordinary = invoke(IPC.CHATS_CREATE, { mode: "chat" });
-        const temporary = invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: true });
-        expect(ordinary.temporary).toBeUndefined();
-        expect(temporary.temporary).toEqual(true);
-        expect(invoke(IPC.CHATS_LIST).map((item: any) => item.id)).toEqual([ordinary.id]);
-        expect(await invoke(IPC.CHATS_GET, temporary.id)).toMatchObject({ id: temporary.id, temporary: true });
-        expect(() => invoke(IPC.CHATS_CREATE, { mode: "work", temporary: true })).toThrow("TEMPORARY_CHAT_REQUIRES_CHAT_MODE");
-        expect(await invoke(IPC.CHATS_DELETE, temporary.id)).toEqual(true);
-        expect(await invoke(IPC.CHATS_GET, temporary.id)).toBeNull();
+    it.each([false, true])("rejects a retired public temporary request before session creation, even with the old support flag: %s", async oldSupportFlag => {
+        const memory = { appendUser: vi.fn(), mutate: vi.fn(), ownsSession: () => true, supportsTemporarySessions: oldSupportFlag };
+        const store = await register({ memory });
+        const before = invoke(IPC.CHATS_LIST);
+        const files = () => fs.existsSync(boundary.root) ? fs.readdirSync(boundary.root, { recursive: true }).map(String).sort() : [];
+        const originalFiles = files();
+        const create = vi.spyOn(store, "createSession");
+        const fetchFixture = vi.fn(async () => { throw new Error("unexpected model request"); });
+        vi.stubGlobal("fetch", fetchFixture);
+        try {
+            for (const mode of ["chat", "work", "code"]) {
+                for (const temporary of [true, "false", null, 0, {}, undefined]) {
+                    expect(() => invoke(IPC.CHATS_CREATE, { mode, temporary })).toThrow("TEMPORARY_CHAT_RETIRED");
+                }
+            }
+            expect(create).not.toHaveBeenCalled();
+            expect(invoke(IPC.CHATS_LIST)).toEqual(before);
+            expect(files()).toEqual(originalFiles);
+            expect(memory.appendUser).not.toHaveBeenCalled();
+            expect(memory.mutate).not.toHaveBeenCalled();
+            expect(fetchFixture).not.toHaveBeenCalled();
+        } finally { create.mockRestore(); vi.unstubAllGlobals(); }
     });
-    it("refuses temporary Chat when its memory owner cannot honor zero persistence", async () => {
-        await register({ memory: { appendUser: vi.fn(), mutate: vi.fn(), ownsSession: () => true } });
-        expect(() => invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: true })).toThrow("TEMPORARY_CHAT_UNAVAILABLE");
-        expect(invoke(IPC.CHATS_CREATE, { mode: "chat" })).toMatchObject({ mode: "chat" });
+    it("creates normal Chat, Work and Code, without a temporary marker; old explicit false stays ordinary", async () => {
+        await register();
+        for (const mode of ["chat", "work", "code"]) {
+            const session = invoke(IPC.CHATS_CREATE, { mode });
+            expect(session).toMatchObject({ mode });
+            expect(session.temporary).toBeUndefined();
+            expect(invoke(IPC.CHATS_LIST, { mode }).map((item: any) => item.id)).toContain(session.id);
+        }
+        const legacyFalse = invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: false });
+        expect(legacyFalse.temporary).toBeUndefined();
+        expect(await invoke(IPC.CHATS_GET, legacyFalse.id)).toMatchObject({ id: legacyFalse.id, mode: "chat" });
     });
     it("validates checkpoint payloads before upserting a model message", async () => {
         await register();
@@ -458,4 +476,129 @@ it("the session tier override does not affect another session and resets only wi
   expect(store.getSession(other.id)?.harnessTier).toBeUndefined();
   expect(invoke(IPC.CHATS_SET_HARNESS_TIER,{id,tier:"auto"})).toBe(true);
   expect(store.getSession(id)?.harnessTier).toBeUndefined();
+});
+
+describe("private side session cannot enter the ordinary session IPC", () => {
+    async function privateSideFixture() {
+        const store = await register();
+        const { EventEmitter } = await import("node:events");
+        const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+        const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+        const targets = createActiveChatTargetRegistry();
+        const sender = Object.assign(new EventEmitter(), { id: 45, mainFrame: {}, isDestroyed: () => false });
+        const parent = store.createSession({ mode: "work", modelProfileId: "saved-profile" });
+        targets.setActive({ sender: sender as never, sessionId: parent.id, mode: "work", rendererTargetId: "trusted" });
+        const scope = {}, document = new AbortController();
+        const owner = createSideChatOwner({
+            getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
+            targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
+            readParent: () => ({ id: parent.id, mode: parent.mode, modelProfileId: "saved-profile", scope, selectionRevision: 0 }),
+            createTemporary: modelProfileId => store.createSession({ mode: "chat", temporary: true, modelProfileId }),
+            acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+            onRevoked() {}, onParentAuthorityChanged: () => () => {},
+        });
+        const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id, "test-page-key");
+        store.appendMessage(lease.sessionId, { id: "side-private-user", role: "user", content: "SIDE_PRIVATE_FIXTURE_ONLY", at: 12 });
+        return { store, parent, lease, owner, sender, targets };
+    }
+    it("denies a known private side ID in ordinary read API without affecting normal Chat", async () => {
+        const f = await privateSideFixture();
+        try {
+            const ordinary = invoke(IPC.CHATS_CREATE, { mode: "chat" });
+            expect(await invoke(IPC.CHATS_GET, f.lease.sessionId)).toBeNull();
+            expect(await invoke(IPC.CHATS_GET, ordinary.id)).toMatchObject({ id: ordinary.id, mode: "chat" });
+            expect(invoke(IPC.CHATS_LIST).map((meta: any) => meta.id)).toContain(ordinary.id);
+            expect(f.store.getSession(f.lease.sessionId)?.temporary).toBe(true);
+            expect(invoke(IPC.CHATS_LIST).map((meta: any) => meta.id)).not.toContain(f.lease.sessionId);
+            expect(f.store.getSession(f.lease.sessionId)?.messages).toHaveLength(1);
+        } finally { f.owner.dispose(); f.targets.dispose(); }
+    });
+    it("denies a known private side ID across ordinary chat mutations and queue/workspace/model routes", async () => {
+        const f = await privateSideFixture(), id = f.lease.sessionId;
+        const before = f.store.getSession(id);
+        const message = { id: "injection", role: "user", content: "not-authorized", at: 13 };
+        const sender = { sender: f.sender, senderFrame: f.sender.mainFrame };
+        try {
+            const calls: Array<[string, unknown, unknown]> = [
+                [IPC.CHATS_APPEND, { id, message }, null],
+                [IPC.CHATS_UPSERT, { id, message }, null],
+                [IPC.CHATS_REPLACE_TAIL, { id, startIndex: 0, messages: [message] }, null],
+                [IPC.CHATS_RENAME, { id, title: "wrong" }, null],
+                [IPC.CHATS_SET_PINNED, { id, pinned: true }, null],
+                [IPC.CHATS_SET_HARNESS_TIER, { id, tier: "auto" }, false],
+                [IPC.CHATS_SET_MODEL_PROFILE, { id, modelProfileId: "foreign" }, null],
+                [IPC.CHATS_COMPACT, { sessionId: id }, { ok: false, error: "session-not-found" }],
+                [IPC.CHATS_PENDING_ENQUEUE, { sessionId: id, entry: pending("side-injection") }, { ok: false, error: "session-not-found" }],
+                [IPC.CHATS_PENDING_LIST, id, null],
+                ...[IPC.CHATS_PENDING_UNMARK, IPC.CHATS_PENDING_REMOVE, IPC.CHATS_PENDING_COMPLETE_DISPATCH, IPC.CHATS_PENDING_EDIT]
+                    .map(channel => [channel, { sessionId: id, messageId: "side-injection", rawContent: "wrong" }, { ok: false, error: "session-not-found" }] as [string, unknown, unknown]),
+                [IPC.CHATS_PENDING_CLAIM, id, { ok: false, error: "session-not-found" }],
+                [IPC.CHATS_SET_WORKSPACE, { sessionId: id, workspaceRoot: boundary.root }, { ok: false, error: "session not found" }],
+                [IPC.CHATS_EXPORT_WORK_MARKDOWN, id, { ok: false, error: "work-task-not-finished" }],
+                [IPC.CHATS_DELETE, id, false],
+            ];
+            const actual: unknown[] = [];
+            const fetchGuard = vi.fn(async () => { throw new Error("unexpected external request"); });
+            vi.stubGlobal("fetch", fetchGuard);
+            try {
+                for (const [channel, body] of calls) {
+                    try { actual.push([channel, await invoke(channel, body, sender)]); }
+                    catch (error) { actual.push([channel, { thrown: error instanceof Error ? error.message : "error" }]); }
+                }
+                expect(fetchGuard).not.toHaveBeenCalled();
+            } finally { vi.unstubAllGlobals(); }
+            expect(actual).toEqual(calls.map(([channel, , expected]) => [channel, expected]));
+            expect(boundary.save).not.toHaveBeenCalled();
+            expect(f.store.getSession(id)).toEqual(before);
+        } finally { f.owner.dispose(); f.targets.dispose(); }
+    });
+    it("changing the actual parent model selection revokes side authority synchronously and restoration does not revive it", async () => {
+        const store = await register();
+        const { EventEmitter } = await import("node:events");
+        const { createActiveChatTargetRegistry } = await import("../../platform/interaction/active-chat-target");
+        const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+        const sender = Object.assign(new EventEmitter(), { id: 62, mainFrame: {}, isDestroyed: () => false });
+        const targets = createActiveChatTargetRegistry();
+        const parent = store.createSession({ mode: "work", modelProfileId: "first-model" });
+        targets.setActive({ sender: sender as never, sessionId: parent.id, mode: "work", rendererTargetId: "trusted" });
+        const scope = {}, document = new AbortController();
+        const owner = createSideChatOwner({
+            getDocumentSignal: (_caller, key) => key === "test-page-key" ? document.signal : undefined,
+            targets, getChatWindow: () => ({ webContents: sender as never, isDestroyed: () => false }),
+            readParent: id => {
+                const session = store.getSession(id);
+                return session?.modelProfileId ? { id, mode: session.mode, modelProfileId: session.modelProfileId,
+                    scope, selectionRevision: store.getSessionModelSelectionRevision(id) } : null;
+            },
+            createTemporary: modelProfileId => store.createSession({ mode: "chat", temporary: true, modelProfileId }),
+            acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+            onRevoked() {}, onParentAuthorityChanged: store.onSessionModelSelectionChanged,
+        });
+        try {
+            const lease = owner.open({ sender: sender as never, senderFrame: sender.mainFrame as never }, parent.id, "test-page-key");
+            expect(invoke(IPC.CHATS_SET_MODEL_PROFILE, { id: parent.id, modelProfileId: "next-model" }, { sender }))
+                .toMatchObject({ modelProfileId: "next-model" });
+            expect(lease.signal.aborted).toBe(true);
+            invoke(IPC.CHATS_SET_MODEL_PROFILE, { id: parent.id, modelProfileId: "first-model" }, { sender });
+            expect(lease.current()).toBe(false);
+            expect(targets.getActive()).toMatchObject({ sessionId: parent.id, mode: "work" });
+        } finally { owner.dispose(); targets.dispose(); }
+    });
+
+});
+
+it("only projects old private reasoning out of real history IPC without rewriting saved records", async () => {
+  const store=await register();
+  const session=invoke(IPC.CHATS_CREATE,{mode:"chat"});
+  const stored={id:"old-answer",role:"model" as const,content:"Visible old answer",at:7,reasoning:"PRIVATE_OLD_HISTORY",reasoningBlocks:[{id:"thought",content:"PRIVATE_OLD_BLOCK",afterToolCount:0}],runActivity:{startedAt:2,reasoningMs:4,completedAt:7}};
+  store.appendMessage(session.id,stored);
+  const before=store.getSession(session.id)!.messages;
+  const projected=await invoke(IPC.CHATS_GET,session.id);
+  expect(projected.messages[0]).toMatchObject({id:"old-answer",content:"Visible old answer",runActivity:stored.runActivity});
+  expect(JSON.stringify(projected)).not.toContain("PRIVATE_OLD_");
+  expect(store.getSession(session.id)!.messages).toEqual(before);
+  expect(before[0].reasoning).toBe("PRIVATE_OLD_HISTORY");
+  const appended=await invoke(IPC.CHATS_APPEND,{id:session.id,message:{id:"next",role:"user",content:"Continue",at:8}});
+  expect(JSON.stringify(appended)).not.toContain("PRIVATE_OLD_");
+  expect(store.getSession(session.id)!.messages[0].reasoningBlocks?.[0].content).toBe("PRIVATE_OLD_BLOCK");
 });

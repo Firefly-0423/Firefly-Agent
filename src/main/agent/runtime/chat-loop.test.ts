@@ -63,22 +63,37 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); roots.splice(0).forEach((root) => fs.rmSync(root, { force: true, recursive: true })); });
 
 describe("Plain chat request and event contract", () => {
-  it("compacts and sends the returned opaque window on an oversized plain Responses chat", async () => {
-    const settings = {provider:"ChatGPT(OpenAI)", baseUrl:"https://api.openai.com/v1", responsesNativeCompaction: true, model:"gpt-5.4", apiKey:"synthetic-key", contextWindowTokens:250};
+  function nativeCompactionScenario(contextWindowTokens: number) {
+    const settings = {provider:"ChatGPT(OpenAI)", baseUrl:"https://api.openai.com/v1", responsesNativeCompaction: true, model:"gpt-5.4", apiKey:"synthetic-key", contextWindowTokens};
     const base = gateway().adapter.capability;
     const adapter = new ResponsesAdapter("chatgpt", {...base, id:"chatgpt", transport:"responses", responsesEncryptedReasoning:true});
     const output = [{type:"compaction", id:"cmp_1", encrypted_content:"opaque"}];
     const fetch = vi.fn(async () => Response.json({output}));
     vi.stubGlobal("fetch", fetch);
-    const streamChat: NonNullable<ChatLoopOptions["streamChat"]> = async (input) => {
+    const streamChat = vi.fn<NonNullable<ChatLoopOptions["streamChat"]>>(async (input) => {
       expect(input.persistDiagnostics).toBe(false);
       expect(JSON.parse(adapter.buildRequest(input.request,input.config).body).input).toEqual(output);
       return completed();
-    };
+    });
     const options = scenario({adapter, settings, mode:"chat", streamChat,
       messages: Array.from({length:42},(_,index):ChatMessage=>({role:index%2===0?"user":"assistant",content:"Earlier history ".repeat(50)}))});
+    return { options, fetch, streamChat };
+  }
+
+  it("rejects a 250-token Responses window whose compacted history and actual stable prompt do not fit", async () => {
+    const { options, fetch, streamChat } = nativeCompactionScenario(250);
+    await expect(options.run()).rejects.toThrow("MEMORY_CONTEXT_BUDGET_EXCEEDED");
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
+    expect(streamChat).not.toHaveBeenCalled();
+  });
+
+  it("compacts and sends the exact returned opaque window when the 1024-token Responses window fits", async () => {
+    const { options, fetch, streamChat } = nativeCompactionScenario(1024);
     expect((await options.run()).reply).toBe("Calendar ready");
     expect(fetch).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/responses/compact", expect.any(Object));
+    const compactBody = JSON.parse((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+    expect(compactBody.instructions).toBe("CALENDAR_PERSONA");
+    expect(streamChat).toHaveBeenCalledOnce();
   });
 
   it("attaches the Main receipt to the terminal event only", async () => {
@@ -92,13 +107,13 @@ describe("Plain chat request and event contract", () => {
   it("keeps persona stable and appends runtime context only to the outgoing request", async () => {
     const test = scenario({ runtimeContext: "Calendar timezone: UTC", timeoutMs: 0 });
     await test.run();
-    expect(test.requests[0].messages[0]).toEqual({ role: "system", content: expect.stringMatching(/^CALENDAR_PERSONA[\s\S]*EXTERNAL_CONTENT_POLICY/) });
+    expect(test.requests[0].messages[0]).toEqual({ role: "system", content: expect.stringMatching(/^\[EXTERNAL_CONTENT_POLICY\][\s\S]*CALENDAR_PERSONA/) });
     expect(test.requests[0].messages.at(-1)).toEqual({ role: "user", content: "<runtime_context>\nCalendar timezone: UTC\n</runtime_context>" });
   });
   it("makes one unstructured tool-free request and reports usage and text lifecycle events", async () => {
     const test = scenario(), result = await test.run();
     expect(test.requests).toHaveLength(1);
-    expect(test.requests[0]).toMatchObject({ stream: true, messages: [{ role: "system", content: expect.stringMatching(/^CALENDAR_PERSONA[\s\S]*EXTERNAL_CONTENT_POLICY/) }, { role: "user", content: "Read Tuesday" }] });
+    expect(test.requests[0]).toMatchObject({ stream: true, messages: [{ role: "system", content: expect.stringMatching(/^\[EXTERNAL_CONTENT_POLICY\][\s\S]*CALENDAR_PERSONA/) }, { role: "user", content: "Read Tuesday" }] });
     expect(test.requests[0].tools).toBeUndefined(); expect(test.requests[0].structuredOutput).toBeUndefined();
     expect(result.toolResults).toEqual([]); expect(result.reply).toEqual("Calendar ready"); expect(result.totalUsage).toEqual({ input: 28, output: 9 });
     expect(test.record).toHaveBeenCalledWith(28, 9, 1, undefined, undefined);
@@ -106,14 +121,24 @@ describe("Plain chat request and event contract", () => {
     expect(test.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "text_message_end" }));
   });
   it("uses an injected SDK runner once and emits pre-request then terminal usage including the answer", async () => {
-    const streamChat = vi.fn(async (input: any) => { input.onDelta?.({ type: "text_delta", delta: "Calendar SDK answer" }); return completed("Calendar SDK answer"); });
+    const streamChat = vi.fn(async (input: any) => { input.onDelta?.({ type: "text_delta", delta: "Calendar SDK answer" }); return { ...completed("Calendar SDK answer"), usage: { input: 360, output: 12 } }; });
     const test = scenario({ streamChat, runtimeContext: "Calendar timezone: UTC" }), result = await test.run();
     expect(streamChat).toHaveBeenCalledOnce(); expect(result.reply).toEqual("Calendar SDK answer");
     const snapshots = test.emit.mock.calls.map(([event]) => event).filter(({ type }) => type === "context_usage").map(({ contextUsage }) => contextUsage);
     expect(snapshots.map(({ phase }) => phase)).toEqual(["preRequest", "terminal"]);
     expect(snapshots[0].messageCount).toEqual(1); expect(snapshots[1].messageCount).toEqual(2);
-    expect(snapshots[0].categories.find(({ key }: any) => key === "runtimeAndToolLogs").tokens).toBeGreaterThan(0);
-    expect(snapshots[1].categories.find(({ key }: any) => key === "conversation").tokens).toBeGreaterThan(snapshots[0].categories.find(({ key }: any) => key === "conversation").tokens);
+    expect(snapshots[0].measured).toBeUndefined();
+    expect(snapshots[1].measured).toBe(true);
+    expect(snapshots[1].totalTokens).toBe(372);
+    for (const snapshot of snapshots) {
+      expect(snapshot.categories.reduce((sum: number, bucket: { tokens: number }) => sum + bucket.tokens, 0)).toBe(snapshot.totalTokens);
+      const categories = Object.fromEntries(snapshot.categories.map(({ key, tokens }: { key: string; tokens: number }) => [key, tokens]));
+      expect(categories.systemPrompt).toBeGreaterThan(0);
+      expect(categories.runtimeAndToolLogs).toBeGreaterThan(0);
+      expect(categories.conversation).toBeGreaterThan(0);
+      expect(categories.tools).toBe(0);
+      expect(categories.skills).toBe(0);
+    }
   });
   it("forwards provider chunks and merges usage reported separately at stream start and end", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(streamResponse({ deltaText: "Calendar " }, { deltaText: "ready", usage: { input: 16, output: 8 } }, "[DONE]"));
@@ -127,11 +152,11 @@ describe("Plain chat request and event contract", () => {
   it("finishes reasoning before opening visible text for real streams and for fallback reveal", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(streamResponse({ deltaThinking: "Inspect calendar" }, { deltaThinking: " dates" }, { deltaText: "Tuesday is free" }, "[DONE]"));
     const streamed = scenario(); await streamed.run();
-    expect(streamed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_content", "reasoning_message_content", "reasoning_message_end", "text_message_start", "text_message_content", "context_usage", "text_message_end", "step_finished"]);
-    expect(streamed.emit.mock.calls.map(([event]) => event).filter(({ type }) => type === "reasoning_message_content").map(({ delta }) => delta).join("")).toEqual("Inspect calendar dates");
+    expect(streamed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_end", "text_message_start", "text_message_content", "context_usage", "text_message_end", "step_finished"]);
+    expect(JSON.stringify(streamed.emit.mock.calls)).not.toContain("Inspect calendar");
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ answer: "OK", reason: "Inspect calendar dates" }), { headers: { "content-type": "application/json" } }));
     const revealed = scenario(); await revealed.run();
-    expect(revealed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_content", "reasoning_message_end", "context_usage", "text_message_start", "text_message_content", "text_message_end", "step_finished"]);
+    expect(revealed.emit.mock.calls.map(([event]) => event.type)).toEqual(["context_usage", "step_started", "reasoning_message_start", "reasoning_message_end", "context_usage", "text_message_start", "text_message_content", "text_message_end", "step_finished"]);
   });
 });
 
@@ -275,4 +300,16 @@ it("records MAX_TOKENS usage when the stream returns only thinking and rejects t
     expect(spans).toHaveBeenCalledTimes(1);
     expect(spans.mock.calls[0][0]).toMatchObject({ status: "error", usage });
   } finally { spans.mockRestore(); }
+});
+
+it("keeps nonstream HTTP failure details private while preserving the actual fallback error", async()=>{
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  vi.mocked(fetch).mockResolvedValueOnce(new Response("stream unsupported",{status:400}))
+    .mockResolvedValueOnce(new Response("PRIVATE_LOG_CHAT_BODY",{status:503}));
+  const test=scenario();
+  await expect(test.run()).rejects.toMatchObject({code:"E_MODEL_REQUEST_FAILED",message:expect.stringContaining("PRIVATE_LOG_CHAT_BODY")});
+  expect(test.requests.map(({stream})=>stream)).toEqual([true,false]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(log.mock.calls)).toContain("503");
+  expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_LOG_CHAT_BODY");
 });

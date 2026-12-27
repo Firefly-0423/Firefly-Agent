@@ -1,3 +1,5 @@
+import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
+import { prepareModelCall } from "./prepared-model-call";
 import {skillWindowClass} from "../prompt/skill-budget";
 import { describe, it, expect, vi } from "vitest";
 import { ResponsesAdapter, compactResponsesHistory, isOfficialOpenAIEndpoint, shouldIncludeEncryptedReasoning } from "./responses-adapter";
@@ -67,13 +69,32 @@ describe("Encrypted reasoning endpoint boundary", () => {
   const message = { type: "message", id: "calendar-message", role: "assistant", content: [{ type: "output_text", text: "Tuesday is free" }] };
   const call = { type: "function_call", id: "calendar-function", call_id: "calendar-call", name: "calendar_read", arguments: "{}" };
   it("replays official encrypted reasoning, message and function call in their original order", () => {
-    const items = build([question, { role: "assistant", content: "", rawAssistant: [reasoning, message, call] }, { role: "user", content: "Continue with Wednesday" }], {}, { baseUrl: "https://api.openai.com/v1" }, { id: "chatgpt", responsesEncryptedReasoning: true }).body.input;
+    const selected={...config,baseUrl:"https://api.openai.com/v1"};
+    const adapter=new ResponsesAdapter("chatgpt",{...provider,id:"chatgpt",responsesEncryptedReasoning:true});
+    const parsed=adapter.parseResponse({status:"completed",output:[reasoning,message,call]});
+    const origin=nativeFixture(adapter,selected,parsed);
+    const items=JSON.parse(prepareModelCall(adapter,{model:selected.model,stream:false,messages:[question,origin.message,{role:"user",content:"Continue with Wednesday"}]},selected,
+      {providerId:adapter.id,model:selected.model,transport:adapter.transport,framingVersion:"fixture"},origin.options).serializedBody).input;
     expect(items).toHaveLength(5);
     expect(items[1]).toMatchObject({ type: "reasoning", id: "calendar-reason" });
     expect(items[2]).toMatchObject({ type: "message", id: "calendar-message" });
     expect(items[3]).toMatchObject({ type: "function_call", call_id: "calendar-call" });
   });
-  it("filters third-party reasoning, unsigned official reasoning and unknown types while preferring raw items", () => {
+  it("preserves an actual same-origin message and function even with no private reasoning item", () => {
+    const selected={...config,baseUrl:"https://api.openai.com/v1"};
+    const adapter=new ResponsesAdapter("chatgpt",{...provider,id:"chatgpt",responsesEncryptedReasoning:true});
+    const parsed=adapter.parseResponse({status:"completed",output:[message,call]});
+    const origin=nativeFixture(adapter,selected,parsed);
+    const history=adapter.appendToolResults([question,origin.message],[{toolCall:parsed.toolCalls[0],output:"free"}]);
+    const items=JSON.parse(prepareModelCall(adapter,{model:selected.model,messages:history},selected,
+      {providerId:adapter.id,model:selected.model,transport:adapter.transport,framingVersion:"fixture"},origin.options).serializedBody).input;
+    expect(items.slice(1)).toEqual([
+      expect.objectContaining({type:"message",id:message.id}),
+      expect.objectContaining({type:"function_call",call_id:call.call_id}),
+      {type:"function_call_output",call_id:call.call_id,output:"free"},
+    ]);
+  });
+  it("rebuilds unknown-origin items from canonical history regardless of raw item shape", () => {
     const { encrypted_content: _encrypted, ...unsigned } = reasoning;
     for (const [raw, endpoint, patch] of [
       [[reasoning, message], "https://api.deepseek.com", {}],
@@ -81,8 +102,8 @@ describe("Encrypted reasoning endpoint boundary", () => {
       [[{ type: "unknown-calendar-item" }, message], "https://api.deepseek.com", {}],
       [[message], "https://api.deepseek.com", {}],
     ] as const) {
-      const items = build([{ role: "assistant", content: "Fallback must not be replayed", rawAssistant: [...raw] }], {}, { baseUrl: endpoint }, patch).body.input;
-      expect(items).toHaveLength(1); expect(items[0]).toMatchObject({ type: "message", id: "calendar-message" });
+      const items = build([{ role: "assistant", content: "Canonical text", rawAssistant: [...raw] }], {}, { baseUrl: endpoint }, patch).body.input;
+      expect(items).toEqual([{ role:"assistant", content:[{type:"input_text",text:"Canonical text"}] }]);
     }
   });
 });
@@ -138,6 +159,20 @@ describe("native Responses caching and compaction", () => {
       const legacy=structuredClone(replay);delete (legacy.messages[0].rawAssistant as Record<string,unknown>).skillEmptyProof;
       expect(skillWindowClass(legacy)).toBe("legacy-opaque");
     }finally{fetch.mockRestore();}
+  });
+  it("does not disclose foreign ordinary assistant ciphertext in direct /compact, but preserves authenticated same-origin input", async()=>{
+    const output=[{type:"reasoning",id:"rs-compact",summary:[],encrypted_content:"private-compact-fixture"},
+      {type:"message",id:"m-compact",role:"assistant",content:[{type:"output_text",text:"Public schedule."}]}];
+    const parsed=adapter.parseResponse({status:"completed",output}), origin=nativeFixture(adapter,cfg,parsed);
+    const req={model:cfg.model,messages:[question,origin.message]};
+    const fetch=vi.spyOn(globalThis,"fetch").mockImplementation(async()=>Response.json({output:[{type:"compaction",encrypted_content:"unchanged-output"}]}));
+    try{
+      await compactResponsesHistory(adapter,cfg,req);
+      expect(String(fetch.mock.calls[0][1]?.body)).not.toContain("private-compact-fixture");
+      expect(String(fetch.mock.calls[0][1]?.body)).toContain("Public schedule.");
+      await compactResponsesHistory(adapter,cfg,req,undefined,undefined,undefined,undefined,origin.options.authorizeContinuation);
+      expect(String(fetch.mock.calls[1][1]?.body)).toContain("private-compact-fixture");
+    } finally {fetch.mockRestore();}
   });
   it("uses a stable opaque cache key across turns only on the native endpoint", () => {
     const body = (req: ChatRequest, selected = cfg) => JSON.parse(adapter.buildRequest(req, selected).body);

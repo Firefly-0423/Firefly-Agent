@@ -5,6 +5,7 @@ import path from "node:path";
 import {createHash} from "node:crypto";
 import type {PendingChatAttachment} from "../../../shared/chat-types";
 import {recordCommittedToolModeRevocations} from "../../platform/settings/tool-mode-revocations";
+import {fixtureAttachments} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import {createRunLocalRetrieval} from "./run-local-retrieval";
 
 function fixture<T>(body:(root:string)=>T):T {
@@ -26,7 +27,7 @@ function selected(filePath:string,scopePath=filePath):PendingChatAttachment {
 }
 function leaseFor(doc:PendingChatAttachment,available=()=>true) {
   return createRunLocalRetrieval({session:"synthetic",mode:"work",currentMode:()=>"work",
-    liveWorkspace:()=>undefined,documents:()=>[doc],available});
+    attachmentGrant:fixtureAttachments("synthetic",()=>[doc]),available});
 }
 
 it("checks the exact same absolute document/scope path once per independent local retrieval observation",()=>fixture(root=>{

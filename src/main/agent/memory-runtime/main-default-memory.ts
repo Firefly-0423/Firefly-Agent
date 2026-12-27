@@ -52,6 +52,7 @@ import { createTranscriptSink, readTranscriptSinkBinding } from "../loop/transcr
 import type { ModelSettings } from "../../model/config/model-settings";
 import { resolveDefaultModelProfile } from "../../model/config/model-catalog";
 import { createMainDesktopSessionAuthority } from "../../memory/sources/main-desktop-session-authority";
+import { isLiveSideChatLease, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 import { createMemorySessionModes } from "../../memory/context/memory-session-modes";
 import { createMemoryRunAuthority, type MemoryRunGrant, type MemoryRunContext } from "../../memory/context/main-memory-contracts";
 import { createMainAttachmentProjectionAuthority, mainAttachmentReferences, type MainAttachmentGrant } from "../../memory/context/main-attachment-projection";
@@ -59,6 +60,7 @@ import { materializeTranscript, type TranscriptRunReader } from "../loop/convers
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
 import type { TranscriptMutation } from "../../conversation/transcript/conversation-transcript-store";
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
+import {configuredWorldbookEvidence} from "./worldbook-run-evidence";
 import { createMainMemoryRuntime, type MainMemoryRun } from "./main-memory-runtime";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import { createDefaultRunCapture, type DefaultRunSummaryProjection } from "./default-run-capture";
@@ -290,11 +292,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if (!profileId || !models.profile(profileId)) return fail("MEMORY_RUN_PROFILE_DENIED");
     return profileId;
   }
-  function requireAdmission(id: string) {
+  function requireAdmissionWithSession(id: string) {
     const admission = admissions.get(id);
     if (closing || !admission || admission.signal.aborted || !owned(id)) return fail();
-    authority.require(admission.grant, id);
-    return admission;
+    const session = authority.requireSession(admission.grant, id);
+    return {admission,session};
+  }
+  function requireAdmission(id: string) {
+    return requireAdmissionWithSession(id).admission;
   }
   function revokeAdmission(id: string) {
     const admission = admissions.get(id); admissions.delete(id);
@@ -389,7 +394,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           return actor.scopeKey === SCOPE && actor.actorKey === ACTOR && (target.sessionId === SETTINGS_SESSION || owned(target.sessionId));
         },
       });
-      const runtime = createMainMemoryRuntime({ actorAuthority, registry, transport: backend.transport, runAuthority, clock,
+      const runtime = createMainMemoryRuntime({ transcriptLineage: id => options.store.continuationLineage(id), actorAuthority, registry, transport: backend.transport, runAuthority, clock,
         resolveModel: (grant, localRunWindow, ollamaRunCapacity, target) => models.bind(runAuthority.require(grant).identity.modelProfileId, localRunWindow, ollamaRunCapacity, target),
         desktopMeterOptions: identity => {
           const profile = options.settings().modelProfiles?.find(item => item.id === identity.modelProfileId);
@@ -404,7 +409,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           return createTemporaryRunCapture({ ...target, scopedRetrieval:true, store: options.store, runReader: options.runReader,
             onClose: () => { state.active = false; captureTargets.delete(run); grantsByContext.delete(run); } });
         },
-        createCapture: ({ context, run, modelBudget, policy, runOptions }) => {
+        createCapture: ({ context, run, modelBudget, policy, runOptions, verifyContinuation }) => {
           const id = run.identity.sessionId, state = records.get(id), target = captureTargets.get(run);
           const channelEntry = run.identity.entry === "channel" ? channelRunEntries.get(channelKey(id, run.identity.runId)) : undefined;
           const backgroundEntry = backgroundRunEntries.get(channelKey(id, run.identity.runId));
@@ -462,7 +467,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                       const ceiling = Math.min(modelBudget.maxContextTokens ?? 0, 1_000_000);
                       if (Buffer.byteLength(body) > 6 * 1024 * 1024 || estimateTokens(body) + 512 > ceiling)
                         fail("MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE");
-                    }, usage => { compactUsage = usage; });
+                    }, usage => { compactUsage = usage; }, verifyContinuation);
                   if (dispatched) {
                     recordLlmSpan({
                       kind: "compaction",
@@ -738,6 +743,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const admission = requireAdmission(id);
     const runMode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
     const receiver=runMode?historyClaim(id,runMode,input.workspaceAuthority):undefined;
+    const boundWorldbookWork=runMode==="work"&&!!input.workspaceAuthority;
     if (!input.runId || !input.transcriptSink) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
     const target = readTranscriptSinkBinding(input.transcriptSink, options.store);
     if (target.conversationId !== id || target.runId !== input.runId) return fail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
@@ -846,7 +852,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         return parentOwn=Object.freeze({actorToken:originalRun.actorToken,authority});
       };
       historyRunScopes.set(run,{others:historicalScopes,claimParentOwn});
-      const memoryRun = await core.runtime.openRun(grant, { historyAffiliation,evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence),localRunWindow: input.settings.contextWindowTokens,
+      // The existing capture already verifies the current direct-user source against
+      // its canonical text and revision. No naked renderer history or attachment grant is a trigger.
+      const worldbook:import("./run-evidence-source").PrepareRunEvidence|undefined=runMode==="chat"||runMode==="work"?async(t,signal)=>{
+        const query=run&&runCaptures.get(run)?.verifiedCurrentUserText();
+        return query===undefined?[]:configuredWorldbookEvidence(query,runMode,session=>session===id&&(!boundWorldbookWork||receiver?.check()===true))(t,signal);
+      }:undefined;
+      const memoryRun = await core.runtime.openRun(grant, { historyAffiliation,evidenceEpoch:desktopEvidenceEpoch(options.runReader,id,input.runId,input.resumeFromRunId),prepareRunEvidence:combineRunEvidenceSources(options.prepareRunEvidence,input.prepareRunEvidence,worldbook),localRunWindow: input.settings.contextWindowTokens,
         ollamaRunCapacity: input.settings.ollamaRunCapacity, lifecycleHooks: input.lifecycleHooks, compactTarget: {
           mode: options.getSession(id)?.mode, runOverrideTokens: input.targetCompactWindowTokens,
           sessionTargetCompactTokens: options.getSession(id)?.targetCompactWindowTokens,
@@ -1306,7 +1318,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   }
   const projectGrantOffers=new Map<string,{id:string;page:object;foreground:AbortSignal;scope:string;revision:number;expires:number;used?:boolean;revoked?:boolean}>();
   const offerTTL=30_000;
-  const projectLessons=createProjectLessons({
+  const projectLessons=createProjectLessons({clock,
     session:lessonSession,
     async read(project){const core=await resources(false);return core.recall.projectRead(core.settingsActor,project)},
     async epoch(project,request){const core=await resources(false);return core.recall.projectEpoch(core.settingsActor,project,request)},
@@ -1377,8 +1389,6 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     },
     settingsHost, automationHost, channelHost, backgroundHost, prepareBackgroundRun: backgroundHost.prepareBackgroundRun,
     usesCanonicalUserContent: true as const,
-    /** Honours a session's temporary mode: zero memory writes, no M/H, no cross-session reads. */
-    supportsTemporarySessions: true as const,
     /** 默认 S/M/H 接管全部会话，旧历史向量索引不再写入；受控模式只管辖部分会话，没有此标记。 */
     retiresLegacyHistoryIndex: true as const,
     prepareAttachmentGrant(event: Event, id: string, input: { userTurnId: string; authorization?: object }): Promise<MainAttachmentGrant | undefined> {
@@ -1417,8 +1427,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           || canonicalJson(mainAttachmentReferences(payload.attachments)) !== canonicalJson(references)) return fail("MEMORY_ATTACHMENT_DENIED");
         const assertCurrent = () => {
           if (attachmentProofs.get(attachmentKey(id, userTurnId)) !== proof) return fail("MEMORY_ATTACHMENT_DENIED");
-          if (requireAdmission(id) !== admission || authority.require(grant, id).signal.aborted) return fail("MEMORY_ATTACHMENT_DENIED");
-          const users = options.getSession(id)?.messages.filter(current => current.id === userTurnId);
+          const checked = requireAdmissionWithSession(id);
+          if (checked.admission !== admission) return fail("MEMORY_ATTACHMENT_DENIED");
+          // The retained binding was just checked; its signal is a constituent of admission.signal.
+          if (admission.signal.aborted) return fail("MEMORY_DESKTOP_SESSION_DENIED");
+          const users = checked.session.messages.filter(current => current.id === userTurnId);
           const current = users?.length === 1 ? users[0] : undefined;
           if (!current || current.role !== "user" || current.modelContext || current.content !== userText || !current.attachments?.length
             || canonicalJson(copyResponseJson(current.attachments, true)) !== storedFingerprint) return fail("MEMORY_ATTACHMENT_DENIED");
@@ -1478,6 +1491,23 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const state = admission; state.users++; let released = false;
       const handle = Object.freeze({ signal: state.signal, release() { if (released) return; released = true; runHandles.delete(handle); if (--state.users === 0 && admissions.get(id) === state) revokeAdmission(id); } });
       runHandles.set(handle, state); return handle;
+    },
+    /** Private side admission uses only the independently issued temporary Chat lease. */
+    authorizeSideRun(lease: SideChatLease) {
+      if (!isLiveSideChatLease(lease)) return fail("MEMORY_DESKTOP_SESSION_DENIED");
+      const id = lease.sessionId;
+      if (closing || !owned(id) || !isTemporary(id) || admissions.has(id)) return fail("MEMORY_DESKTOP_SESSION_DENIED");
+      const grant = authority.bindSideRun(lease);
+      try {
+        const binding = authority.require(grant, id);
+        source.attachSession(grant, id);
+        const controller = new AbortController();
+        const state = { grant, users: 1, revision: ++revision, controller, signal: AbortSignal.any([binding.signal, controller.signal]) };
+        admissions.set(id, state);
+        let released = false;
+        const handle = Object.freeze({ signal: state.signal, release() { if (released) return; released = true; runHandles.delete(handle); if (--state.users === 0 && admissions.get(id) === state) revokeAdmission(id); } });
+        runHandles.set(handle, state); return handle;
+      } catch (error) { authority.releaseRun(grant); throw error; }
     },
     afterTranscript(id: string, input: { userTurnId?: string; transcriptRewind?: { disposition: string } }) {
       return serialized(async () => {

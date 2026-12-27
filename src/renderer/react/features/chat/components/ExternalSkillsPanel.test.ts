@@ -9,7 +9,6 @@ import { setUiLocale } from "../../../i18n";
 // Other routes are inert. The actual host's skill route and both Skills panels remain real.
 vi.mock("./ModelModePanel", () => ({ ModelModePanel: () => null }));
 vi.mock("./PluginModePanel", () => ({ PluginModePanel: () => null }));
-vi.mock("./ToolModePanel", () => ({ ToolModePanel: () => null }));
 const originalSettings = window.settings;
 const originalAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
 let root: Root | undefined, element: HTMLDivElement;
@@ -138,7 +137,7 @@ it("commit failure stays on the accurate candidate and reports terminal error wi
 });
 it("late commit on a destroyed Skills route cannot update a newer route or announce another candidate", async () => {
   const done = deferred<ExternalResult<ExternalCommitted>>(); const { getCatalog } = await mount({ commit: () => done.promise }); await market(); await preview(); await click(button("Confirm import"));
-  await act(async () => { root!.render(React.createElement(ChatPagePanelHost, { panel: "tool" })); });
+  await act(async () => { root!.render(React.createElement(ChatPagePanelHost, { panel: "model" })); });
   await act(async () => { done.resolve(ok({ id: fixture().id, enabled: false, contentSha256: "f".repeat(64) })); }); expect(text()).toBe(""); expect(getCatalog).toHaveBeenCalledTimes(1);
 });
 it.each(["list", "detail", "prepare", "commit"])("rejected %s promise reports an error and does not fabricate success", async operation => {

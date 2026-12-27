@@ -91,6 +91,18 @@ describe("observable filesystem read contracts", () => {
     expect((await read("unbound/observations.txt")).error).toContain("绝对路径");
     expect((await read(fixture.root)).error).toContain("不是文件");
   });
+  it("uses the Main document selection when reading an attachment in its broader workspace", async () => {
+    const file=prepare("north\ncentre\nsouth");
+    const readScope={...inspectWorkReadFile(file),endLine:2,partialAccepted:true};
+    const {fixtureWorkspace,fixtureAttachments}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
+    const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
+    const localRetrieval=createRunLocalRetrieval({session:"selected-read",mode:"work",currentMode:()=>"work",available:id=>id==="read_file",
+      workspaceAuthority:fixtureWorkspace("selected-read","work",fixture.root),
+      attachmentGrant:fixtureAttachments("selected-read",()=>[{kind:"document",name:readScope.name,filePath:file,readScope}])});
+    const row=await read(file,{},{mode:"work",userQuery:"Read chosen lines",localRetrieval});
+    expect(row).toMatchObject({startLine:1,endLine:2,content:"    1 | north\n    2 | centre",scopeLimited:true});
+    expect((await read(file,{startLine:3},{mode:"work",userQuery:"Read chosen lines",localRetrieval})).errorCode).toBe("OUTSIDE_CONFIRMED_RANGE");
+  });
   it.each(["work", "code"] as const)("enforces the %s user-confirmed content version and line range", async (mode) => {
     const path = prepare("north\ncentre\nsouth\nlast");
     const confirmed = { ...inspectWorkReadFile(path), endLine: 2, partialAccepted: true };
@@ -367,4 +379,20 @@ it("does not reinterpret ambiguous writer targets as work-relative filenames; or
       .rejects.toMatchObject({ code: "E_PATH_NOT_ABSOLUTE", effectState: "not_applied" });
   }
   expect(fs.readdirSync(fixture.root)).toEqual([]);
+});
+
+
+it("ordinary structured read/write/list cannot access managed project lessons, but sibling notes remain normal",async()=>{
+ const folder=join(fixture.root,".firefly");fs.mkdirSync(folder);
+ const rule=join(folder,"learned-rules.md"),note=join(folder,"notes.md");
+ fs.writeFileSync(rule,"H3_INTERNAL_LESSON");fs.writeFileSync(note,"H3_PUBLIC_NOTE");
+ const alias=join(fixture.root,"linked-firefly");fs.symlinkSync(folder,alias,process.platform==="win32"?"junction":"dir");
+ for(const candidate of [rule,join(alias,"learned-rules.md")]){
+   await expect(read(candidate)).rejects.toMatchObject({code:"E_PROTECTED_TARGET",category:"permission_denied"});
+   await expect(write(candidate,"forged lesson")).rejects.toMatchObject({code:"E_PROTECTED_TARGET",effectState:"not_applied"});
+ }
+ const listing=await tool("list_dir").execute({path:folder,showHidden:true});
+ expect(listing).toContain("notes.md");expect(listing).not.toContain("learned-rules.md");
+ expect((await read(note)).content).toContain("H3_PUBLIC_NOTE");
+ expect(fs.readFileSync(rule,"utf8")).toBe("H3_INTERNAL_LESSON");
 });

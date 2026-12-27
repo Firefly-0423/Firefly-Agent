@@ -6,6 +6,7 @@
  * 安装器 build/installer.nsh 写开机自启选项时用同一个目录名，打包配置测试比对两边一致。
  */
 export const FIREFLY_DATA_DIRECTORY = "Firefly-1.2.0";
+export const FIREFLY_V13_DATA_DIRECTORY = "Firefly-1.3";
 
 /** 1.3 is a migration candidate until the isolated bootstrap can prove all startup gates. */
 export function usesV13DataDirectory(version: string | undefined): boolean {

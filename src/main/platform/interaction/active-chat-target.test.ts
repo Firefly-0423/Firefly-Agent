@@ -111,6 +111,78 @@ describe("clearActive", () => {
 });
 
 describe("页面生命周期导致失效", () => {
+  test.each([
+    ["replaceState", { isMainFrame: true, isSameDocument: true }, "file:///chat/index.html?sessionId=existing", [true, true]],
+    ["hash", { isMainFrame: true, isSameDocument: true }, "file:///chat/index.html#section", [true, true]],
+    ["legacy positional", {}, "file:///chat/index.html#legacy", [true, true]],
+  ] as const)("%s 同文档导航保持目标、租期和通知不变", (_name, details, url, [sameDocument, mainFrame]) => {
+    const { registry, log } = setup();
+    const page = new FakePage(3);
+    registry.setActive(report(page, "existing", "page-1"));
+    const active = registry.getActive();
+    const signal = registry.captureActiveSignal()!;
+    const abort = vi.fn(), foreground = vi.fn();
+    signal.addEventListener("abort", abort);
+    registry.onForegroundChange(foreground);
+    page.emit("did-start-navigation", details, url, sameDocument, mainFrame, 1, 1);
+    expect(registry.getActive()).toEqual(active);
+    expect(registry.captureActiveSignal()).toBe(signal);
+    expect(signal.aborted).toBe(false);
+    expect(abort).not.toHaveBeenCalled();
+    expect(foreground).not.toHaveBeenCalled();
+    expect(log).toEqual([]);
+  });
+
+  test.each([
+    ["现代 details-only 跨文档", { isMainFrame: true, isSameDocument: false }, []],
+    ["实际 reload", { isMainFrame: true, isSameDocument: false }, ["file:///chat/index.html", false, true, 1, 1]],
+    ["明确主框架但缺同文档证明", { isMainFrame: true }, []],
+  ] as const)("%s 清除登记，仅取消一次，随后同文档事件不能复活", (_name, details, args) => {
+    const { registry, log } = setup();
+    const page = new FakePage(3);
+    registry.setActive(report(page, "existing", "page-1"));
+    const active = registry.getActive();
+    const signal = registry.captureActiveSignal()!;
+    const abort = vi.fn(), foreground = vi.fn();
+    signal.addEventListener("abort", abort);
+    registry.onForegroundChange(foreground);
+    page.emit("did-start-navigation", details, ...args);
+    expect(registry.getActive()).toBeNull();
+    expect(registry.captureActiveSignal()).toBeUndefined();
+    expect(signal.aborted).toBe(true);
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(foreground.mock.calls).toEqual([[null]]);
+    expect(log).toEqual([["navigation", active]]);
+    page.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true }, "file:///chat/index.html#late", true, true, 1, 1);
+    expect(registry.getActive()).toBeNull();
+    expect(registry.captureActiveSignal()).toBeUndefined();
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(foreground.mock.calls).toEqual([[null]]);
+    expect(log).toEqual([["navigation", active]]);
+  });
+
+  test("现代 details 优先于弃用参数；子框架导航不改变现有或空登记", () => {
+    const { registry, log } = setup();
+    const page = new FakePage(3);
+    registry.setActive(report(page, "existing", "page-1"));
+    const active = registry.getActive(), signal = registry.captureActiveSignal();
+    const foreground = vi.fn();
+    registry.onForegroundChange(foreground);
+    page.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false }, "file:///child.html", false, true, 1, 1);
+    expect(registry.getActive()).toEqual(active);
+    expect(registry.captureActiveSignal()).toBe(signal);
+    expect(log).toEqual([]);
+    expect(foreground).not.toHaveBeenCalled();
+    registry.clearActive(page.asContents());
+    page.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
+    expect(registry.getActive()).toBeNull();
+    expect(registry.captureActiveSignal()).toBeUndefined();
+    expect(log).toEqual([]);
+    expect(foreground.mock.calls).toEqual([[null]]);
+  });
+
+
+
   test("主框架导航：通知 navigation 并携带失效前快照", () => {
     const { registry, log } = setup();
     const page = new FakePage(3);

@@ -29,7 +29,7 @@ const THEME_PENDING_FALLBACK_MS = 250;
 function hasValidCachedTheme(): boolean {
   try {
     const raw = window.localStorage.getItem(THEME_CACHE_KEY);
-    return raw !== null && normalizeUiTheme(raw) === raw;
+    return raw !== null && (normalizeUiTheme(raw) === raw || raw === "firefly-white");
   } catch {
     return false;
   }
@@ -111,3 +111,13 @@ void window.fireflyFont?.get().then(applyFont).catch(() => applyFont(DEFAULT_UI_
 window.fireflyFont?.onChanged((font) => applyFont(font));
 
 if (typeof window.fireflyTheme?.getColors === "function" && typeof window.fireflyTheme.onColorsChanged === "function") connectUiColors(window.fireflyTheme);
+
+// Track native window focus state on <html> for CSS-only unfocused chrome de-emphasis.
+if (typeof document !== "undefined" && typeof window !== "undefined") {
+  const syncWindowActive = (active: boolean) => {
+    document.documentElement.dataset.windowActive = active ? "true" : "false";
+  };
+  syncWindowActive(typeof document.hasFocus === "function" ? document.hasFocus() : true);
+  window.addEventListener("focus", () => syncWindowActive(true));
+  window.addEventListener("blur", () => syncWindowActive(false));
+}

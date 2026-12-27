@@ -7,11 +7,11 @@ import { withTypeScale } from "../../../../../test-utils/type-scale";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 afterEach(() => { document.head.replaceChildren(); document.body.replaceChildren(); });
-function mount(markup: string) {
+function mount(markup: string, uiFontSize?: number) {
   const style = document.createElement("style");
   style.textContent = ".text-sm { font-size: 14px; }\n" +
     withTypeScale(readFileSync(resolve(directory, "ChatMessageList.css"), "utf8")
-      .replace(/var\(--ff-chat-font-size,\s*([^)]+)\)/g, "$1"));
+      .replace(/var\(--ff-chat-font-size,\s*([^)]+)\)/g, "$1"), uiFontSize);
   document.head.append(style);
   document.body.innerHTML = markup;
 }
@@ -31,11 +31,25 @@ test("aligns reasoning and sets the heading, table and separator rhythm", () => 
     '<article class="ff-message ff-message--assistant"><div class="ff-message-markdown">' +
     '<h2>Notes</h2><hr data-streamdown="horizontal-rule"><table data-streamdown="table"><tbody><tr><td class="text-sm">Value</td></tr></tbody></table></div></article>');
   expect(css(".ant-think-content").paddingInlineStart).toBe("26px");
-  expect(css("h2").fontSize).toBe("22px");
+  expect(css("h2").fontSize).toBe("18px");
   expect(css("td").fontSize).toBe("13px");
   expect(css("hr").borderTopWidth).toBe("0px");
-  expect(css("hr").backgroundImage).toContain("linear-gradient");
+  expect(css("hr").height).toBe("1px");
+  expect(css("hr").backgroundImage).toBe("none");
+  // jsdom cannot resolve the theme variable inside color-mix; require the visible theme-coloured line in the real CSS.
+  expect(readFileSync(resolve(directory, "ChatMessageList.css"), "utf8")).toMatch(
+    /\.ff-message-markdown hr\[data-streamdown="horizontal-rule"\]\s*\{[^}]*background-color:\s*color-mix\(in srgb, var\(--ff-border\) 55%, transparent\);/,
+  );
 });
+
+test.each([[12, "16.5px", "13.5px", "12px"], [16, "22px", "18px", "16px"], [20, "27.5px", "22.5px", "20px"]] as const)(
+  "preserves the redesigned heading hierarchy at UI font size %i",
+  (uiFontSize, h1, h2, h3) => {
+    mount('<article class="ff-message ff-message--assistant"><div class="ff-message-markdown">' +
+      '<h1>Title</h1><h2>Heading</h2><h3>Subheading</h3></div></article>', uiFontSize);
+    expect([css("h1").fontSize, css("h2").fontSize, css("h3").fontSize]).toEqual([h1, h2, h3]);
+  },
+);
 
 test("styles file chips, formula blocks and task lists without disabled-control fading", () => {
   mount('<div class="ff-message-markdown"><button class="ff-file-link">source</button>' +

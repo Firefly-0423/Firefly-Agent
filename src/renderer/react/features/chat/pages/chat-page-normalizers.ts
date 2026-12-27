@@ -9,6 +9,7 @@ import { recoverInterruptedMessage } from "./session-runtime-state";
 import { t } from "../../../i18n";
 import type { RunStatusItem } from "../../../../../shared/run-status";
 import { resolveRunFinishedStage } from "../../../../../shared/run-display";
+import { isRunFailureCode, publicRunFailure, type RunFailure } from "../../../../../shared/run-failure";
 
 export const LAST_MODE_STORAGE_KEY = "firefly-react-last-mode";
 const modes: readonly ConversationMode[] = ["chat", "work", "code"];
@@ -110,6 +111,65 @@ export function stageForStep(stepName: string | undefined): AgentRunStage | unde
   return stepName?.startsWith(toolPrefix) ? { kind: "executing", detail: stepName.slice(toolPrefix.length) } : undefined;
 }
 
+export function formatRunFailureNotice(failure: RunFailure, runId?: string): string {
+  const labels = {
+    context: "chatPage.errorContextFailedWith", model: "chatPage.errorModelRequestFailedWith",
+    tool: "chatPage.errorToolFailedWith", runtime: "chatPage.errorRuntimeFailedWith",
+  } as const;
+  // Only a failure Main classified as a dropped connection or a silent provider is the network; an HTTP
+  // rejection (bad key, bad request) keeps the generic model notice. A Chat attachment too long to read
+  // without an index tells the user to switch to Work. The code stays for support.
+  const plainNotices = {
+    E_MODEL_CONNECTION_LOST: "chatPage.errorNetworkInterrupted", E_MODEL_REQUEST_TIMEOUT: "chatPage.errorModelTimedOut",
+    MEMORY_ATTACHMENT_NEEDS_WORK_MODE: "chatPage.errorAttachmentNeedsWorkMode",
+    MEMORY_ATTACHMENT_DENIED:"chatPage.errorAttachmentDenied",
+    MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE:"chatPage.errorAttachmentDocumentUnavailable",
+    MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE: "chatPage.errorProviderContinuation",
+    MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE: "chatPage.errorOllamaWindowTooLarge",
+    MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED: "chatPage.errorOllamaWindowUnverified",
+    E_DESKTOP_BACKGROUND_NOT_APPROVED: "chatPage.errorDesktopBackgroundNotApproved",
+    E_DESKTOP_WINDOW_SELECTION_CANCELLED: "chatPage.errorDesktopNoWindowSelected",
+    E_DESKTOP_WINDOW_SELECTION_CHANGED: "chatPage.errorDesktopWindowChanged",
+    E_DESKTOP_WINDOW_LIST_UNAVAILABLE: "chatPage.errorDesktopWindowListUnavailable",
+    E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE: "chatPage.errorDesktopWindowReadUnavailable",
+    E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED: "chatPage.errorDesktopActionObservationFailed",
+    E_DESKTOP_BACKGROUND_ACTION_UNKNOWN: "chatPage.errorDesktopActionUnknown",
+  } as Partial<Record<string, "chatPage.errorProviderContinuation" | "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut"
+    | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorAttachmentDenied" | "chatPage.errorAttachmentDocumentUnavailable" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified"
+    | "chatPage.errorDesktopBackgroundNotApproved" | "chatPage.errorDesktopNoWindowSelected" | "chatPage.errorDesktopWindowChanged"
+    | "chatPage.errorDesktopWindowListUnavailable" | "chatPage.errorDesktopWindowReadUnavailable"
+    | "chatPage.errorDesktopActionObservationFailed" | "chatPage.errorDesktopActionUnknown">>;
+  const plain = plainNotices[failure.code];
+  const reference=runId&&/^[A-Za-z0-9_-]{1,128}$/.test(runId)
+    ? "\n"+t("chatPage.errorRunSupport",{runId}):"";
+  return (plain ? t(plain, { code: failure.code }) : t(labels[failure.source], { message: failure.code }))+reference;
+}
+
+// Main keeps a finite error code in its canonical terminal process record.
+// Localize only the matching, authoritative finished run, not an editable
+// history row or the interrupted/model text that may surround its error.
+export function isMatchingCanonicalFailure(stored: ChatMessage, sessionId: string, status?: RunStatusItem): status is Extract<RunStatusItem, { phase: "finished" }> {
+  if (status?.phase !== "finished" || status.sessionId !== sessionId
+    || status.assistantTurnId !== stored.id || stored.role !== "model"
+    || stored.runSnapshot?.status !== "terminal" || stored.runSnapshot.terminalStatus !== "runtime_error"
+    || stored.runSnapshot.runId !== status.runId
+    || status.message.role !== "model" || status.message.id !== stored.id
+    || status.message.runSnapshot?.status !== "terminal"
+    || status.message.runSnapshot.terminalStatus !== "runtime_error"
+    || status.message.runSnapshot.runId !== status.runId) return false;
+  const code = status.message.processMessages?.findLast(entry => !entry.interrupted)?.content;
+  return isRunFailureCode(code) && stored.processMessages?.findLast(entry => !entry.interrupted)?.content === code;
+}
+
+function canonicalFailureProcess(stored: ChatMessage, sessionId: string, status?: RunStatusItem): ChatMessage["processMessages"] {
+  if (!isMatchingCanonicalFailure(stored, sessionId, status)) return stored.processMessages;
+  const entries=status.message.processMessages!;
+  const index=entries.findLastIndex(entry => !entry.interrupted);
+  return entries.map((entry, i) => i === index ? {
+    ...entry, content: formatRunFailureNotice(publicRunFailure({ code:entry.content }), status.runId),
+  } : entry);
+}
+
 export function toUiMessages(session: ChatSession, statuses?: readonly RunStatusItem[]): ChatMessageItem[] {
   return session.messages.map((original) => {
     const status = original.role === "model" ? statuses?.find(item => item.assistantTurnId === original.id
@@ -132,7 +192,7 @@ export function toUiMessages(session: ChatSession, statuses?: readonly RunStatus
       id: stored.id, role: stored.role === "model" ? "assistant" : "user", content: stored.content,
       modelContext: stored.modelContext, channelSource: normalizeChannelSource(stored.channelSource),
       ...(session.mode !== "chat" ? { answersUserMessageId: stored.answersUserMessageId, runSnapshot: stored.runSnapshot } : {}),
-      reasoning: stored.reasoning, reasoningBlocks: stored.reasoningBlocks, processMessages: stored.processMessages,
+      reasoning: stored.reasoning, reasoningBlocks: stored.reasoningBlocks, processMessages: canonicalFailureProcess(stored, session.id, status),
       agentRounds: stored.agentRounds, taskDelegations: stored.taskDelegations, runActivity,
       ttsCacheKey: stored.ttsCacheKey, ttsCacheVersion: stored.ttsCacheVersion,
       responseStarted: stored.role === "model" && Boolean(stored.content.trim() || stored.sticker),

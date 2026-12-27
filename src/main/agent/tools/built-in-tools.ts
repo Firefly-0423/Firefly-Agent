@@ -25,4 +25,4 @@ for (const definition of [
   toolRegistry.register(definition);
 }
 logger.info(LogTag.BuiltinTools, "registered: fetch_url / download_file / run_shell / install_mcp_server");
-for (const definition of [weatherTool, webSearchTool, ...miniMaxCodingPlanTools]) toolRegistry.register(definition);
+for (const definition of [weatherTool, webSearchTool, miniMaxCodingPlanTools.vision]) toolRegistry.register(definition);

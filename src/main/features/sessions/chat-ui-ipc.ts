@@ -22,6 +22,7 @@ import { resolveCaptionVisionConfig, resolveImageRoute } from "../../model/visio
 import type { WindowManager } from "../../platform/windows/window-manager";
 import { reactChatSession, reactChatWindow } from "../../platform/windows/window-state";
 import { activeChatTargetRegistry, parseActiveTargetPayload } from "../../platform/interaction/active-chat-target";
+import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
 
 export interface ChatUiIpcDependencies {
   /** Refresh private browser ownership synchronously after the trusted target changes. */
@@ -58,7 +59,7 @@ function nonEmptyString(value: unknown): string | undefined {
 function readReasoningState(payload?: { sessionId?: unknown; modelProfileId?: unknown }) {
   const base = loadModelSettings();
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : undefined;
-  const session = sessionId ? getSession(sessionId) : undefined;
+  const session = sessionId && !isPrivateSideSession(sessionId) ? getSession(sessionId) : undefined;
   const wantedId = session?.modelProfileId ?? nonEmptyString(payload?.modelProfileId);
   const profile = listSavedModelProfiles(base).find((p) => p.id === wantedId) ?? getDefaultModelProfile(base);
   const settings = profile ? resolveModelSettingsProfile(base, profile.id) : base;
@@ -86,6 +87,7 @@ function readReasoningState(payload?: { sessionId?: unknown; modelProfileId?: un
 function writeReasoningPreference(raw: unknown): void {
   if (!raw || typeof raw !== "object") return;
   const body = raw as Payload;
+  if (isPrivateSideSession(body.sessionId)) return;
   const { providerKey } = body;
   if (typeof providerKey !== "string" || typeof body.preference !== "object" || !body.preference) return;
   const preference = normalizeReasoningPreference(body.preference);
@@ -186,7 +188,7 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
     // 没有 sessionId 或会话没绑档案，则使用默认档案。
     const sessionId = asRecord(payload).sessionId;
     let settings = loadModelSettings();
-    if (typeof sessionId === "string" && sessionId) {
+    if (typeof sessionId === "string" && sessionId && !isPrivateSideSession(sessionId)) {
       const boundProfileId = getSession(sessionId)?.modelProfileId;
       if (boundProfileId) settings = resolveModelSettingsProfile(settings, boundProfileId);
     }
@@ -202,7 +204,7 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
   // 注册发生在模块加载阶段，那时它还是 null，解构会把 null 固定下来，
   // 后面的 ?. 永远短路，按钮就打不开窗口了。
   ipc.handle(IPC.CHATS_OPEN_IN_REACT_WINDOW, (_event, sessionId: string) => {
-    if (typeof sessionId !== "string" || !sessionId.trim().length) return false;
+    if (typeof sessionId !== "string" || !sessionId.trim().length || isPrivateSideSession(sessionId)) return false;
     void deps.windowManager?.openReactChatWindow(sessionId);
     return true;
   });
@@ -228,7 +230,7 @@ export function registerChatUiIpc(deps: ChatUiIpcDependencies): void {
       deps.onActiveTargetChanged?.(event, null);
     } else {
       const target = parseActiveTargetPayload(payload);
-      if (!target) return false;
+      if (!target || isPrivateSideSession(target.sessionId)) return false;
       if (previous && previous.webContentsId === event.sender.id && previous.sessionId === target.sessionId
         && previous.mode === target.mode && previous.rendererTargetId === target.rendererTargetId) return true;
       activeChatTargetRegistry.setActive({ sender: event.sender, ...target });

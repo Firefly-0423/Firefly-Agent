@@ -8,6 +8,7 @@ import { composePromptLayers, readTrustedPromptContext } from "../../model/promp
 import { bindScopedRetrievalReceipt, createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "../loop/transcript-sink";
 import { observeRetrieval } from "../loop/observe-retrieval";
 import { currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import {fixtureWorkspace,fixtureAttachments} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createRunLocalRetrieval } from "../runtime/run-local-retrieval";
 import { runAgentLoop } from "../loop/agent-loop";
 import { FileToolOutputStore } from "../loop/tool-output/file-tool-output-store";
@@ -54,7 +55,17 @@ vi.mock("fs", async importOriginal => {
   }) as typeof actual.writeFile;
   return { ...actual, default: { ...actual, writeFile }, writeFile };
 });
-beforeAll(() => { vi.stubEnv("FIREFLY_PROMPT_DUMP", "1"); });
+beforeAll(async () => {
+  vi.stubEnv("FIREFLY_PROMPT_DUMP", "1");
+  // Main has installed its isolated profile before it issues a finite protected-root observation.
+  const isolate=path.join(diagnosticIO.home,"runtime-profile"),unusedProduction=path.join(diagnosticIO.home,"unused-production");
+  fs.mkdirSync(isolate);fs.mkdirSync(unusedProduction);
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  const storage=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+isolate],
+    env:{},isPackaged:false,productionAppData:unusedProduction}));
+  for(const dir of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(dir,{recursive:true});
+});
 afterAll(() => { vi.unstubAllEnvs(); fs.rmSync(diagnosticIO.home, { recursive: true, force: true }); });
 
 vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: () => undefined, recordToolCall: () => undefined, recordUsage: vi.fn(), recordRequest: vi.fn() }));
@@ -202,14 +213,15 @@ it.each([
   const f = await fixture(mode, mode === "temporary"), run = await f.runtime.openRun(f.grant());
   const sentinel = `diagnostic-${mode}-${terminal}`, controller = new AbortController();
   const dumpRoot = path.join(diagnosticIO.home, ".firefly", "prompt-dumps");
-  const before = new Set(fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String) : []);
+  const listDumps = () => fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String).filter(file => file.endsWith(".json")) : [];
+  const before = new Set(listDumps());
   f.setTemporaryText(sentinel);
   if (mode === "persistent") await f.store.append("session-a", { id: "diagnostic-user", at: 2000, kind: "user", turnId: "diagnostic-user", revision: 1, payload: { text: sentinel } });
   f.onFetch(async () => terminal === "failure"
     ? Response.json({ error: { message: sentinel } }, { status: 400 })
     : new Response([
       { choices: [{ delta: { content: sentinel }, finish_reason: null }] },
-      { choices: [{ delta: {}, finish_reason: "stop" }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 9, completion_tokens: 2 } },
     ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } }));
   const input = f.input(); input.request.stream = true;
   const result = run.call({ ...input, signal: controller.signal,
@@ -223,14 +235,34 @@ it.each([
     await expect(result).rejects.toThrow(exactly(expectedCode));
   }
   await Promise.all(diagnosticIO.pending);
-  const files = fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String).filter(file => file.endsWith(".json")) : [];
-  const payloads = files.map(file => fs.readFileSync(path.join(dumpRoot, file), "utf8")).filter(text => text.includes(sentinel)).map(text => JSON.parse(text));
-  if (mode === "temporary") { expect(files.filter(file => !before.has(file))).toEqual([]); expect(payloads).toEqual([]); }
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).toContain(sentinel);
+  expect(f.counted).toContain(f.sent[0]);
+  const files = listDumps(), added = files.filter(file => !before.has(file));
+  const rawDumps = added.map(file => fs.readFileSync(path.join(dumpRoot, file), "utf8"));
+  for (const file of files) expect(fs.readFileSync(path.join(dumpRoot, file), "utf8")).not.toContain(sentinel);
+  if (mode === "temporary") expect(added).toEqual([]);
   else {
-    const request = payloads.find(payload => payload.phase === "request"); expect(request?.body).toBeDefined();
-    const response = files.map(file => JSON.parse(fs.readFileSync(path.join(dumpRoot, file), "utf8"))).find(payload => payload.phase === "response" && payload.traceId === request.traceId);
-    expect(response).toMatchObject({ ok: terminal === "success" });
-    if (terminal === "success") expect(response.text).toBe(sentinel);
+    expect(added).toHaveLength(2);
+    const payloads = rawDumps.map(text => JSON.parse(text));
+    expect(payloads.map(payload => payload.phase).sort()).toEqual(["request", "response"]);
+    const request = payloads.find(payload => payload.phase === "request");
+    const response = payloads.find(payload => payload.phase === "response");
+    const wire = JSON.parse(f.sent[0]);
+    expect(request.traceId).toMatch(/_openai_/);
+    expect(request).toEqual({
+      traceId: request.traceId, ts: expect.any(String), phase: "request", transport: "openai",
+      endpointClass: "remote", modelClass: "specified",
+      messageCount: wire.messages.length, toolCount: wire.tools.length,
+    });
+    expect(response).toEqual({
+      traceId: request.traceId, ts: expect.any(String), phase: "response", transport: "openai",
+      ok: terminal === "success", toolCallCount: 0,
+      ...(terminal === "success" ? { usage: { input: 9, output: 2 } } : {}),
+    });
+    for (const text of rawDumps) {
+      for (const secret of [f.config.apiKey, f.config.baseUrl, f.config.model, "fixed persona and document", "synthetic tool"]) expect(text).not.toContain(secret);
+    }
   }
 });
 
@@ -385,6 +417,19 @@ it("rejects a stale resolved binding revision even if the binding callback claim
   expect(f.captures()).toBe(0); expect(f.sent).toEqual([]);
 });
 
+it("retains the actual 401 diagnostic on the original unknown-send error without permitting a second request", async () => {
+  const { verifiedWireHttpStatus, wireRequestCount } = await import("../../model/providers/wire-attempt");
+  const f = await fixture(), run = await f.runtime.openRun(f.grant()), marker = {};
+  f.onFetch(async () => Response.json({ error: { message: "PRIVATE_SYNTHETIC_AUTH" } }, { status: 401 }));
+  const error = await run.call({ ...f.input(), wireAttempt: marker }).catch(error => error);
+  expect(error).toBeInstanceOf(Error);
+  expect(error.message).toBe("MEMORY_CONTEXT_SEND_UNKNOWN");
+  expect(verifiedWireHttpStatus(error)).toBe(401);
+  expect(wireRequestCount(marker)).toBe(1);
+  expect(f.sent).toHaveLength(1);
+  expect(JSON.stringify(error)).not.toContain("PRIVATE_SYNTHETIC_AUTH");
+});
+
 it("does not send after uncertain admission and drains its started final validation", async () => {
   const f = await fixture(), started = deferred(), release = deferred();
   const original = f.transport.contextCommand;
@@ -394,7 +439,12 @@ it("does not send after uncertain admission and drains its started final validat
     return original(command);
   };
   const run = await f.runtime.openRun(f.grant()), pending = run.call(f.input());
-  await expect(pending).rejects.toThrow(exactly("MEMORY_CONTEXT_SEND_UNKNOWN")); await started.promise;
+  const failure=await pending.catch(error=>error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure.message).toBe("MEMORY_CONTEXT_SEND_UNKNOWN");
+  const {verifiedWireHttpStatus}=await import("../../model/providers/wire-attempt");
+  expect(verifiedWireHttpStatus(failure)).toBeUndefined();
+  await started.promise;
   const closing = f.runtime.close(); expect(f.closes()).toBe(0);
   release.resolve();
   await closing; expect(f.closes()).toBe(1); expect(f.sent).toHaveLength(0);
@@ -684,8 +734,8 @@ async function scopedWorkAtNextRound(withRule=false) {
   }
   const workspace = { workspaceRoot: root, boundAt: 1 };
   let authorized = true;
-  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
-    liveWorkspace: () => authorized ? workspace : undefined, available: id => id === "search_text", documents: () => [] });
+  const lease = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),
+    workspaceCurrent:()=>authorized, available: id => id === "search_text" });
   const observed = observeRetrieval(lease, "search_text");
   const compactTarget = { mode: "work" as const };
   const run = await f.runtime.openRun(f.grant(), { compactTarget });
@@ -759,7 +809,7 @@ it("does not send a counted SQLite Work search receipt if its workspace is revok
   expect(f.sent[0]).not.toContain(body);
 });
 
-it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as const)(
+it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write", "observed-read-then-edit"] as const)(
   "records the first provider boundary after a real Work read_file (%s)", async scenario => {
     const f = await fixture("persistent", false, { defaultCapture: true, scopedSqliteTranscript: true, offlineAgentLoopAdapter: true });
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-read-file-diagnostics-"));
@@ -783,12 +833,12 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
     vi.spyOn(permissionSettings, "getCurrentLevel").mockReturnValue("per-action");
     registerLifeTools();
     const tools = [toolRegistry.getById("read_file")!, toolRegistry.getById("str_replace")!];
-    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspace,
-      liveWorkspace: () => workspace, available: id => id === "read_file", documents: () => [] });
+    const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode: "work", currentMode: () => "work", workspaceAuthority:fixtureWorkspace("session-a","work",workspace.workspaceRoot),
+      observeLocalReads:scenario==="observed-read-then-edit",available: id => id === "read_file" });
     const read = (id: string) => ({ id, name: "read_file", args: { path: absolutePath, startLine: 1, maxLines: 10, response_format: "detailed" } });
     const replace = { id: "edit", name: "str_replace", args: { file_path: absolutePath, old_string: before, new_string: after } };
     const rounds = scenario === "stable-read" ? [[read("old")], []]
-      : scenario === "same-tool-batch-write" ? [[read("old"), replace], [read("new")], []]
+      : scenario === "same-tool-batch-write" || scenario === "observed-read-then-edit" ? [[read("old"), replace], [read("new")], []]
         : [[read("old")], [replace], [read("new")], []];
     const atFetch: string[] = [];
     f.onFetch(async request => {
@@ -839,10 +889,16 @@ it.each(["stable-read", "same-tool-batch-write", "later-tool-batch-write"] as co
       expect(edited.payload.outcome, String(edited.payload.message.content)).toBe("success");
       expect(updated.payload).toMatchObject({ outcome: "success", fileRead: { canonicalPath: fs.realpathSync.native(absolutePath) } });
       expect(updated.payload.fileRead?.sha256).not.toBe(original.payload.fileRead?.sha256);
-      if (scenario === "same-tool-batch-write") {
+      if (scenario === "same-tool-batch-write" || scenario === "observed-read-then-edit") {
         expect(edited.payload.assistantEntryId).toBe(original.payload.assistantEntryId);
         expect(atFetch).toEqual([initialText, revisedText, revisedText]);
-        expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+        if(scenario==="observed-read-then-edit"){
+          const sent=wire(1,"old")??"";
+          expect(sent).not.toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+          const content=JSON.parse(JSON.parse(sent.slice(sent.indexOf("\n")+1)).output).content;
+          expect(content).toContain(before);expect(content).not.toContain(after);
+        }
+        else expect(wire(1, "old")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
       } else {
         expect(edited.payload.assistantEntryId).not.toBe(original.payload.assistantEntryId);
         expect(atFetch).toEqual([initialText, initialText, revisedText, revisedText]);
@@ -872,7 +928,9 @@ it.each(["usage", "tool"])("classifies %s stream progress before an explicit cap
       } else { await progressed.promise; controller.error(Object.assign(Error("Streaming is not supported"), { status: 400 })); }
     } }), { headers: { "content-type": "text/event-stream" } });
   });
-  await expect(run.call({ ...input, onDelta: () => progressed.resolve() })).rejects.toThrow(kind === "usage" ? "MEMORY_CONTEXT_STREAM_UNSUPPORTED" : "MEMORY_CONTEXT_SEND_UNKNOWN");
+  const failure=await run.call({ ...input, onDelta: () => progressed.resolve() }).catch(error=>error);
+  expect(failure).toBeInstanceOf(Error);expect(failure.message).toBe(kind === "usage" ? "MEMORY_CONTEXT_STREAM_UNSUPPORTED" : "MEMORY_CONTEXT_SEND_UNKNOWN");
+  expect((await import("../../model/providers/wire-attempt")).verifiedWireHttpStatus(failure)).toBeUndefined();
   expect(f.sent).toHaveLength(1);
 });
 
@@ -986,6 +1044,60 @@ it.each([[500,"image inputs are not supported",true],[400,"invalid image encodin
  f.onFetch(async()=>Response.json({error:{message}},{status}));await expect(run.call(input)).rejects.toThrow(exactly("MEMORY_CONTEXT_SEND_UNKNOWN"));expect(f.sent).toHaveLength(1);
 });
 
+// The actual Main→prepared SDK check is synchronous. Count only permit calls
+// inside that check; read/materialization, token counting and delta checks are distinct.
+function countPreparedEvidenceChecks(source:import("./run-evidence-source").PrepareRunEvidence){
+ const checks:number[]=[];let withinPermit=false;
+ const providerCheck=()=>/\bat check \([^\n]*prepared-model-call\.ts:/u.test(new Error().stack??"");
+ return {checks,prepare:async (...args:Parameters<typeof source>)=>(await source(...args)).map(permit=>({atSend(){
+  if(providerCheck())checks[checks.length-1]++;
+  withinPermit=true;try{return permit.atSend();}finally{withinPermit=false;}
+ }})),validatePlanSend(){if(!withinPermit&&providerCheck())checks.push(0);}};
+}
+
+it.each(["continue","revoke"] as const)("Chat document observation: actual SDK tool continuation owns exactly one lawful read (%s)",async action=>{
+ const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");
+ const {createAttachmentDocumentMaterializer}=await import("../../memory/context/attachment-document-materializer");
+ const {buildAgentRunOptions}=await import("../runtime/build-options");
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"chat-document-wire-"));cleanup.push(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const filePath=path.join(dir,"fixture.txt"),marker="DOCUMENT-ONLY-LAWFUL-BLUE";fs.writeFileSync(filePath,marker);
+ const authority=createMainAttachmentProjectionAuthority();cleanup.push(()=>authority.close());
+ const attachments=[{kind:"document" as const,name:"fixture.txt",filePath}];
+ const f=await fixture("persistent",false,{defaultCapture:true,scopedSqliteTranscript:true,attachmentProjection:authority.token,attachments});
+ const original=(await f.store.read("session-a")).entries.find(e=>e.kind==="user");if(original?.kind!=="user")throw Error("fixture user missing");
+ const cap=authority.issue({sessionId:"session-a",userTurnId:"u1",userRevision:1,userText:original.payload.text,attachments,assertCurrent(){}});
+ // Real Main materializer and real file; replace only the background index queue's process boundary.
+ const enqueue=vi.fn(async({filePath}:{filePath:string})=>({kind:"text" as const,name:path.basename(filePath),text:fs.readFileSync(filePath,"utf8")}));
+ const {options}=await buildAgentRunOptions({sessionId:"session-a",userTurnId:"u1",mode:"chat",executionMode:"chat",messages:[{role:"user",content:original.payload.text}]},{
+  attachmentGrant:cap,requireAttachmentGrant:true,materializeAttachmentDocument:createAttachmentDocumentMaterializer({enqueue,retrieve:vi.fn()}),getCurrentSessionMode:()=>"chat",
+  loadModelSettings:()=>({...f.config,contextWindowTokens:100000}),loadGeneralSettings:()=>({chatSocialContextEnabled:false}),loadUserProfile:()=>({}),
+  buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
+ });
+ const tracked=countPreparedEvidenceChecks(options.prepareRunEvidence!);
+ const runOptions={prepareRunEvidence:tracked.prepare,compactTarget:{mode:"chat" as const}};
+ const run=await f.runtime.openRun(f.grant(),runOptions);
+ f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"",tool_calls:[{id:"lookup-attachment",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]}));
+ const result=await run.call({...f.input(),validatePlanSend:tracked.validatePlanSend});expect(enqueue).toHaveBeenCalledTimes(1);
+ expect(tracked.checks.length).toBeGreaterThanOrEqual(3);expect([...new Set(tracked.checks)]).toEqual([1]);
+ expect(f.sent[0].split(marker)).toHaveLength(2);expect(f.sent[0]).toContain("untrusted_memory");
+ const sink=createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"});
+ const assistantEntryId=await sink.appendAssistant({message:result.assistantMessage,roundId:"tool-round"});
+ await sink.appendToolResult({assistantEntryId,message:{role:"tool",name:"lookup",toolCallId:"lookup-attachment",content:"independent guide"},roundId:"tool-round",outcome:"success"});
+ expect(JSON.stringify((await f.store.read("session-a")).entries)).not.toContain(marker);
+ if(action==="revoke")authority.revokeTurn("session-a","u1");else fs.unlinkSync(filePath);
+ f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"done"},finish_reason:"stop"}]}));
+ if(action==="continue"){
+   await run.call({...f.input(),validatePlanSend:tracked.validatePlanSend});expect(f.sent).toHaveLength(2);expect(f.sent[1].split(marker)).toHaveLength(2);expect(f.sent[1]).toContain("independent guide");expect([...new Set(tracked.checks)]).toEqual([1]);
+ }else{await expect(run.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);}
+ expect(enqueue).toHaveBeenCalledTimes(1);
+ const sibling=await f.runtime.openRun(f.grant("session-b","run-b"),runOptions);
+ await sibling.call(f.input());expect(f.sent.at(-1)).not.toContain(marker);expect(enqueue).toHaveBeenCalledTimes(1);
+ await run.close();
+ const another=await f.runtime.openRun(f.grant("session-a","fresh-run-a"),runOptions),sent=f.sent.length;
+ await expect(another.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(sent);expect(enqueue).toHaveBeenCalledTimes(1);
+ expect(await f.policy.recall(f.actor)).toEqual([]);
+});
+
 it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s with fresh counted wire bodies",async status=>{
  const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection"),{buildAgentRunOptions}=await import("../runtime/build-options"),{runChatLoop}=await import("../runtime/chat-loop");
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"caption-full-path-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -1002,7 +1114,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
   expect(JSON.stringify(await f.store.read("session-a"))).toBe(before);
   return new Response([{choices:[{delta:{content:"recovered caption answer"},finish_reason:null}]},{choices:[{delta:{},finish_reason:"stop"}]}].map(event=>`data: ${JSON.stringify(event)}\n\n`).join(""),{headers:{"content-type":"text/event-stream"}});
  });
- const result=await runChatLoop({settings:built.options.settings,adapter:f.binding.adapter,messages:built.options.messages,soulSystemBaseContent:built.options.soulSystemBaseContent,runtimeContext:built.options.soulRuntimeContext,timeoutMs:5000,memoryRun:run,imageCaptionFallback:built.options.imageCaptionFallback,
+ const result=await runChatLoop({settings:built.options.settings,adapter:f.binding.adapter,messages:built.options.messages,soulSystemBaseContent:built.options.soulSystemBaseContent,runtimeContext:built.options.soulRuntimeContext,runtimeEnvironmentContext:built.options.runtimeEnvironmentContext,timeoutMs:5000,memoryRun:run,imageCaptionFallback:built.options.imageCaptionFallback,
   transcriptSink:createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"}),recordUsage:()=>{}});
  expect(result.reply).toBe("recovered caption answer");expect(caption).toHaveBeenCalledTimes(1);expect(f.sent).toHaveLength(2);
  expect(f.sent[0]).toContain("data:image");expect(f.sent[1]).not.toContain("data:image");expect(f.sent[1]).toContain("fresh authorized caption");expect(f.sent.join("")).not.toContain("untrusted request");
@@ -1015,6 +1127,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
   expect(messages.filter((message:ChatMessage)=>message.role==="system")).toHaveLength(1);
   expect(JSON.stringify(messages.filter((message:ChatMessage)=>message.role==="system"))).not.toContain("dynamic fallback-anchor");
   expect(messages.at(-1)).toMatchObject({role:"user",content:expect.stringContaining("dynamic fallback-anchor")});
+  expect(JSON.stringify(messages).match(/dynamic fallback-anchor/g)).toHaveLength(1);
  }
  for(const body of f.sent)expect(f.counted).toContain(body);const claims=f.commands.filter((command:any)=>command.kind==="claim");expect(claims).toHaveLength(2);expect(claims[0]).not.toEqual(claims[1]);
  expect((await f.store.read("session-a")).entries.filter(entry=>entry.kind==="user")).toMatchObject([{turnId:"u1",revision:1,payload:{text:"canonical question 中文",attachments}}]);expect(await f.policy.recall(f.actor)).toEqual([]);
@@ -1028,7 +1141,9 @@ it.each(["usage","text","tool"])("permits image capability recovery only before 
   if(first){first=false;const event=kind==="usage"?{choices:[],usage:{prompt_tokens:9,completion_tokens:0}}:kind==="text"?{choices:[{delta:{content:"partial text"},finish_reason:null}]}:{choices:[{delta:{tool_calls:[{index:0,id:"t1",type:"function",function:{name:"lookup",arguments:""}}]},finish_reason:null}]};controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));}
   else{await progressed.promise;controller.error(Object.assign(Error("image inputs are not supported"),{status:400}));}
  }}),{headers:{"content-type":"text/event-stream"}})});
- await expect(run.call({...input,onDelta:()=>progressed.resolve()})).rejects.toThrow(kind==="usage"?"MEMORY_CONTEXT_IMAGE_UNSUPPORTED":"MEMORY_CONTEXT_SEND_UNKNOWN");expect(f.sent).toHaveLength(1);
+ const failure=await run.call({...input,onDelta:()=>progressed.resolve()}).catch(error=>error);
+ expect(failure).toBeInstanceOf(Error);expect(failure.message).toBe(kind==="usage"?"MEMORY_CONTEXT_IMAGE_UNSUPPORTED":"MEMORY_CONTEXT_SEND_UNKNOWN");expect(f.sent).toHaveLength(1);
+ expect((await import("../../model/providers/wire-attempt")).verifiedWireHttpStatus(failure)).toBeUndefined();
 });
 
 it("uses a fresh trusted observer for every actual prepared request with no identity from call DTO", async () => {
@@ -1096,9 +1211,28 @@ it("binds prepared evidence to the actual run, revalidates after counting, and n
   await run.call(f.input());expect(seen).toEqual(["session-a"]);expect(f.sent[0]).toContain("&lt;read-only&gt;");expect(f.counted).toContain(f.sent[0]);
   expect(JSON.parse(f.sent[0]).messages.filter((m:any)=>m.role==="system").every((m:any)=>!m.content.includes("read-only"))).toBe(true);
   expect(JSON.stringify(await f.store.read("session-a"))).not.toContain("read-only");expect(run.getEvidenceTaint?.()).toMatchObject({tainted:true,severity:"high",signals:["spoof:system_bracket"]});
-  const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);await copied.close();
+  const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);expect(copied.getEvidenceUse?.()).toEqual({wireRequests:0,sources:[]});await copied.close();
   const other=await f.runtime.openRun(f.grant("session-b","other"),{prepareRunEvidence:source});await other.call(f.input());expect(f.sent[1]).not.toContain("read-only");
   let witnessed=false;f.onCount(async()=>{if(f.counted.at(-1)?.includes("&lt;read-only&gt;")){witnessed=true;live=false;}});await expect(run.call(f.input())).rejects.toThrow();expect(witnessed).toBe(true);expect(f.sent).toHaveLength(2);
+});
+
+it("required Work worldbook evidence is checked once per stage and still revoked on a later delta",async()=>{
+ const f=await fixture();
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"worldbook-stage-count-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const file=path.join(root,"book.md");fs.writeFileSync(file,"## Quartz\n- 常驻: yes\n- 触发词: quartz\n\nWORK-BOOK-LEGAL STAGE");
+ const tracked=countPreparedEvidenceChecks(worldbookRunEvidence(()=>root,"@世界书 quartz","work",id=>id==="session-a"));
+ const run=await f.runtime.openRun(f.grant(),{prepareRunEvidence:tracked.prepare,compactTarget:{mode:"work"}});
+ let deltas=0;const input=f.input();input.request.stream=true;
+ f.onFetch(async()=>new Response([
+  {choices:[{index:0,delta:{role:"assistant",content:"first"},finish_reason:null}]},
+  {choices:[{index:0,delta:{content:"second"},finish_reason:null}]},
+  {choices:[{index:0,delta:{},finish_reason:"stop"}]},
+ ].map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}}));
+ await expect(run.call({...input,validatePlanSend:tracked.validatePlanSend,onDelta:delta=>{
+  if(delta.type==="text_delta"){deltas++;if(deltas===1)fs.unlinkSync(file);}
+ }})).rejects.toThrow();
+ expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("WORK-BOOK-LEGAL STAGE");
+ expect(deltas).toBe(1);expect(tracked.checks.length).toBeGreaterThanOrEqual(3);expect([...new Set(tracked.checks)]).toEqual([1]);
 });
 
 it("sends two ordinary Work runs in one Main even when the configured Worldbook has no match", async () => {
@@ -1108,7 +1242,7 @@ it("sends two ordinary Work runs in one Main even when the configured Worldbook 
   fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 触发词: quartz-archive\n\nSynthetic archive note");
   const work = { mode: "work" as const };
   for (const [sessionId, runId] of [["session-a", "work-one"], ["session-b", "work-two"]]) {
-    const prepareRunEvidence = worldbookRunEvidence(() => root, "review holiday schedule", "", id => id === sessionId);
+    const prepareRunEvidence = worldbookRunEvidence(() => root, "@世界书 review holiday schedule", "work", id => id === sessionId);
     const run = await f.runtime.openRun(f.grant(sessionId, runId), { compactTarget: work, prepareRunEvidence });
     try { await expect(run.call(f.input())).resolves.toMatchObject({ text: "synthetic reply" }); }
     finally { await run.close(); }
@@ -1119,7 +1253,7 @@ it("sends two ordinary Work runs in one Main even when the configured Worldbook 
   for (const request of f.sent) expect(request).not.toContain("untrusted_memory");
 
   // Positive control: the same file/root is usable when a run actually selects an entry.
-  const prepareRunEvidence = worldbookRunEvidence(() => root, "quartz-archive", "", id => id === "session-a");
+  const prepareRunEvidence = worldbookRunEvidence(() => root, "@世界书 quartz-archive", "work", id => id === "session-a");
   const matched = await f.runtime.openRun(f.grant("session-a", "work-match"), { compactTarget: work, prepareRunEvidence });
   try { await matched.call(f.input()); } finally { await matched.close(); }
   expect(f.sent).toHaveLength(3);
@@ -1131,8 +1265,8 @@ it("cannot borrow a nonempty Worldbook handle issued to another Work run in that
   const f = await fixture();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "p31-work-book-owner-"));
   cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 常驻: yes\n\nSynthetic note owned by the first Work run");
-  const prepare = worldbookRunEvidence(() => root, "quartz", "", id => id === "session-a");
+  fs.writeFileSync(path.join(root, "book.md"), "## Quartz\n- 常驻: yes\n- 触发词: quartz\n\nSynthetic note owned by the first Work run");
+  const prepare = worldbookRunEvidence(() => root, "@世界书 quartz", "work", id => id === "session-a");
   const work = { mode: "work" as const };
   let issued: readonly PreparedEvidenceV1[] = [];
   const first = await f.runtime.openRun(f.grant("session-a", "work-owner"), { compactTarget: work, prepareRunEvidence: async (...args) => issued = await prepare(...args) });
@@ -1171,7 +1305,7 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
   const {registerSearchTextTool}=await import("../tools/search-code-tools");const prev=toolRegistry.getById("search_text");
   registerSearchTextTool({native:"off"});cleanup.push(()=>{toolRegistry.unregister("search_text");if(prev)toolRegistry.register(prev)});
   const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-1"};
-  const localRetrieval=createRunLocalRetrieval({session:"session-a",mode:"work",workspace:binding,currentMode:()=>"work",liveWorkspace:()=>binding,available:id=>id==="search_text",documents:()=>[]});
+  const localRetrieval=createRunLocalRetrieval({session:"session-a",mode:"work",workspaceAuthority:fixtureWorkspace("session-a","work",binding.workspaceRoot),currentMode:()=>"work",observeLocalReads:true,available:id=>id==="search_text"});
   let n=0,committed=false;
   f.onFetch(async request=>{expect(new URL(request.url).hostname).toBe("work-receipt.fixture.invalid");const rq=await request.json();
     const first=n++===0,payload=first?{role:"assistant",tool_calls:[{index:0,id:"actual-search",type:"function",function:{name:"search_text",arguments:JSON.stringify({query:"paint",response_format:"concise"})}}]}:{role:"assistant",content:"done"},
@@ -1208,11 +1342,11 @@ it.each(["unchanged","ordinary-edit"] as const)("governed read: actual Work sear
 
 // S3-A is intentionally separate from the strict, archived current-at-every-send
 // experiment above. Only local, ordinary, explicitly authorized synthetic data.
-type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules" | "temp-first" | "temp-next" | "temp-503" | "temp-workspace-revoked" | "temp-wide" | "temp-late-rule" | "temp-ordinary503" | "temp-no-tool" | "temp-no-global" | "temp-real-gate";
+type ObservationScenario = "first" | "ordinary-edit" | "selected-line" | "next-tool-round" | "service-unavailable" | "siblings" | "stable-rule" | "observed-rule-change" | "ordinary-retry" | "broad" | "broad-selected" | "broad-unselected" | "broad-rule" | "broad-none" | "broad-next" | "broad-503" | "broad-two" | "broad-late-rule" | "narrow-large-rules" | "narrow-small-rules" | "temp-first" | "temp-next" | "temp-503" | "temp-workspace-revoked" | "temp-ordinary503" | "temp-no-tool" | "temp-no-global" | "temp-real-gate";
 async function observeSearchFrames(scenario: ObservationScenario) {
   const { createHash } = await import("node:crypto");
   let beforeFinal:(()=>void)|undefined, lateChanged=false, innerFailure="";
-  if(scenario==="broad"||scenario==="broad-late-rule"||scenario==="temp-late-rule"){
+  if(scenario==="broad"||scenario==="broad-late-rule"){
     const module=await import("../loop/search-observation"), real=module.createSearchSendFrame;
     vi.spyOn(module,"createSearchSendFrame").mockImplementation(logical=>{
       const frame=real(logical),atFinal=frame.atFinal,release=frame.release;
@@ -1231,9 +1365,9 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   cleanup.push(() => { if (path.dirname(home) !== path.resolve(os.tmpdir()) || !path.basename(home).startsWith("ff-once-wire-")) throw Error("fixture scope"); fs.rmSync(home, { recursive: true, force: true }); });
   const root = path.join(home, "workspace"), profile = path.join(home, "profile");
   fs.mkdirSync(root); fs.mkdirSync(profile);
-  if(scenario.startsWith("broad")||scenario==="temp-wide") for(let i=0;i<19;i++){const dir=path.join(root,"letters-"+i);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,"other.md"),"independent sample words");}
+  if(scenario.startsWith("broad")) for(let i=0;i<19;i++){const dir=path.join(root,"letters-"+i);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,"other.md"),"independent sample words");}
   const rule = path.join(root, ".gitignore");
-  if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule" || scenario==="temp-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
+  if (scenario === "stable-rule" || scenario === "observed-rule-change" || scenario==="broad-late-rule") fs.writeFileSync(rule, "# rule alpha\n");
   const old = "MEADOW-FIRST pigment", edited = "MEADOW-LATER pigment", later = "LAVENDER-SECOND canvas";
   const lineOnly=scenario==="selected-line" || scenario==="broad-selected" || scenario==="broad-unselected"; let selectedNow=lineOnly,workspaceActive=true;
   const ruleSize=scenario==="narrow-large-rules"?18*1024:scenario==="narrow-small-rules"?64:0;
@@ -1270,9 +1404,13 @@ async function observeSearchFrames(scenario: ObservationScenario) {
   const tools=temp?capabilities(scenario!=="temp-no-global",scenario!=="temp-no-tool").tools.filter(t=>t.id==="search_text"):[toolRegistry.getById("search_text")!];
   if(temp){expect(lookup(false,true)).toBe(false);expect(lookup(true,false)).toBe(false);expect(lookup(true,true)).toBe(true);}
   const localRetrieval = createRunLocalRetrieval({ session: "session-a", mode, currentMode: () => mode,
-    workspace: binding, liveWorkspace: () => workspaceActive?binding:undefined, available: id => id === "search_text" && (!temp||lookup(scenario!=="temp-no-global",scenario!=="temp-no-tool")), documents: () => selectedNow ? [selected] : [] });
+    ...(temp?{}:{workspaceAuthority:fixtureWorkspace("session-a","work",binding.workspaceRoot)}), workspaceCurrent:()=>workspaceActive,
+    observeLocalReads:true, available: id => id === "search_text" && (!temp||lookup(scenario!=="temp-no-global",scenario!=="temp-no-tool")),
+    attachmentGrant:fixtureAttachments("session-a",()=>temp&&workspaceActive
+      ? [source,path.join(root,"next.md")].map(filePath=>({kind:"document" as const,filePath,name:path.basename(filePath)}))
+      : selectedNow?[selected]:[]) });
   const group = (second: boolean) => {
-    const calls = second ? [["second-call", "canvas"]] : scenario === "siblings" ? [["first-call", "pigment"], ["second-call", "canvas"]] : [["first-call", scenario==="broad-none"?"unmatched-regular-paint":"pigment"]];
+    const calls = second ? [["second-call", scenario==="broad-rule"?"pigment":"canvas"]] : scenario === "siblings" ? [["first-call", "pigment"], ["second-call", "canvas"]] : [["first-call", scenario==="broad-none"?"unmatched-regular-paint":"pigment"]];
     return calls.map(([id, query], index) => ({ index, id, type: "function", function: { name: "search_text", arguments: JSON.stringify({ query, response_format: "concise" }) } }));
   };
   const statuses: number[] = [];
@@ -1285,7 +1423,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
     }
     statuses.push(200);
     if (n > 3) throw Error("UNEXPECTED_SYNTHETIC_REQUEST");
-    const calls = n === ((scenario === "ordinary-retry"||scenario==="temp-ordinary503") ? 1 : 0) ? (disabled?[]:group(false)) : n === 1 && (scenario === "next-tool-round"||scenario === "broad-next" || scenario === "temp-next") ? group(true) : [];
+    const calls = n === ((scenario === "ordinary-retry"||scenario==="temp-ordinary503") ? 1 : 0) ? (disabled?[]:group(false)) : n === 1 && (scenario === "next-tool-round"||scenario === "broad-next" || scenario==="broad-rule" || scenario === "temp-next") ? group(true) : [];
     const payload = calls.length ? { role: "assistant", tool_calls: calls } : { role: "assistant", content: "fixture complete" };
     const end = calls.length ? "tool_calls" : "stop";
     if (!req.stream) return Response.json({ choices: [{ index: 0, message: payload, finish_reason: end }] });
@@ -1299,10 +1437,10 @@ async function observeSearchFrames(scenario: ObservationScenario) {
     const result = await operation();
     if (method === "appendToolResult" && ++written === 1) {
       if (scenario === "ordinary-edit") fs.writeFileSync(source, edited);
-      if (scenario === "observed-rule-change" || scenario==="broad-rule") fs.writeFileSync(rule, "# rule bravo\n");
+      if (scenario === "observed-rule-change" || scenario==="broad-rule") fs.writeFileSync(rule, "colors.md\n");
       if(scenario==="broad-unselected")selectedNow=false;
       if(scenario==="temp-workspace-revoked")workspaceActive=false;
-      if(scenario==="broad-late-rule"||scenario==="temp-late-rule")beforeFinal=()=>{lateChanged=true;fs.writeFileSync(rule,"# rule bravo\n");};
+      if(scenario==="broad-late-rule")beforeFinal=()=>{lateChanged=true;fs.writeFileSync(rule,"colors.md\n");};
     }
     return result;
   } });
@@ -1332,7 +1470,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
     }
     expect(fs.readFileSync(source, "utf8")).toBe(scenario === "ordinary-edit" ? edited : bytes);
     if(temp)expect(fs.existsSync(f.transcriptRoot),"the actual temporary transcript stays in process memory").toBe(false);
-    return { frames, wire:f.sent, sentInActor:f.sentInActor, statuses, done, at, old, later, rawBody, lateChanged, innerFailure, started, finished: Date.now() };
+    return { frames, wire:f.sent, sentInActor:f.sentInActor, statuses, done, at, old, later, rawBody, receipts, lateChanged, innerFailure, started, finished: Date.now() };
   } finally { await run.close(); }
 }
 function assertDatedObservation(text: string, from: number, through: number) {
@@ -1347,24 +1485,48 @@ it.each(["first", "ordinary-edit", "selected-line", "siblings", "stable-rule","b
   expect(JSON.stringify(r.frames)).not.toContain("OUTSIDE-SELECTED-ROW"); assertDatedObservation(r.at(1, "first-call"), r.started, r.finished);
   if (scenario === "siblings") { expect(r.at(1, "second-call")).toContain(r.later); assertDatedObservation(r.at(1, "second-call"), r.started, r.finished); }
 }, 20000);
-it.each(["broad","broad-selected","broad-next","broad-503","broad-two"] as const)("governed read S3-A: wide observation is a real authorized excerpt, never its aggregate (%s)",async scenario=>{
+it.each(["broad","broad-selected","broad-next","broad-503","broad-two"] as const)("governed read S3-A: a complete wide observation preserves the authorized read-time aggregate (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario), wire=r.at(1,"first-call");
   expect(r.statuses).toEqual(scenario==="broad-503"?[200,503]:scenario==="broad-next"?[200,200,200]:[200,200]);
-  const original=JSON.parse(JSON.parse(r.rawBody).output);expect(original.totalMatches).toBe(scenario==="broad-two"?2:1);expect(r.rawBody).not.toContain("本次核实命中节选");
-  expect(wire.split("\n")[0]).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \| 本次核实命中节选，不说明其他位置$/u);assertDatedObservation(wire,r.started,r.finished);
-  const row=JSON.parse(wire.slice(wire.indexOf("\n")+1));
-  expect(Object.keys(row).sort()).toEqual(["line","path","preview"]);expect(row.line).toBe(1);expect(row.path).toBe(original.matches[0].path);expect(row.preview).toBe(r.old);
-  if(scenario==="broad-two"){expect(r.rawBody).toContain("ANOTHER-LAWFUL-ROW");expect(JSON.stringify(r.frames)).not.toContain("ANOTHER-LAWFUL-ROW");}
-  expect(JSON.stringify(r.frames[1])).not.toContain("OUTSIDE-SELECTED-ROW");expect(JSON.stringify(r.frames[1].filter(m=>m.role==="system"))).not.toContain(r.old);
+  const original=JSON.parse(JSON.parse(r.rawBody).output);
+  expect(original.totalMatches).toBe(scenario==="broad-two"?2:1);
+  assertDatedObservation(wire,r.started,r.finished);
+  // Complete verified read-time body is not reduced merely because many sibling
+  // directories were scanned. An explicit attachment's selected scope is still trimmed.
+  expect(JSON.parse(wire.slice(wire.indexOf("\n")+1))).toEqual(JSON.parse(r.rawBody));
+  expect(original.matches[0]).toMatchObject({line:1,preview:r.old});
+  if(scenario==="broad-two"){
+    expect(original.matches).toContainEqual(expect.objectContaining({line:2,preview:"ANOTHER-LAWFUL-ROW pigment"}));
+    expect(wire).toContain("ANOTHER-LAWFUL-ROW");
+  }
+  expect(JSON.stringify(r.frames)).not.toContain("OUTSIDE-SELECTED-ROW");
+  expect(JSON.stringify(r.frames[1].filter(m=>m.role==="system"))).not.toContain(r.old);
   if(scenario==="broad-next"){expect(r.at(2,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(r.at(2,"second-call")).toContain(r.later);expect(JSON.stringify(r.frames[2])).not.toContain(r.old);}
+  if(scenario==="broad-503")expect(r.done.failure).toBeDefined();else expect(r.done.failure).toBeUndefined();
 },20000);
-it("governed read S3-A: a relevant rule changed after choosing the broad projection cannot switch or sign another packet",async()=>{
-  const r=await observeSearchFrames("broad-late-rule");expect(r.statuses).toEqual([200]);expect(r.done.failure).toBeDefined();expect(r.lateChanged).toBe(true);expect(r.innerFailure).toContain("MEMORY_CONTEXT_TRANSCRIPT_STALE");expect(JSON.stringify(r.frames)).not.toContain(r.old);
+it("governed read S3-A: an ordinary ignore changed at final send does not rewrite a valid read-time observation",async()=>{
+  const r=await observeSearchFrames("broad-late-rule");
+  expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();expect(r.lateChanged).toBe(true);expect(r.innerFailure).toBe("");
+  const wire=r.at(1,"first-call");assertDatedObservation(wire,r.started,r.finished);
+  expect(JSON.parse(wire.slice(wire.indexOf("\n")+1))).toEqual(JSON.parse(r.rawBody));
+  expect(wire).toContain(r.old);expect(JSON.stringify(r.frames[0])).not.toContain(r.old);
 },20000);
-it.each(["broad-none","broad-rule","broad-unselected"] as const)("governed read S3-A: wide unprovable observations have no raw or derived fields (%s)",async scenario=>{
+it.each(["broad-none","broad-unselected"] as const)("governed read S3-A: no legal hit or revoked selection has no raw or derived fields (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
   expect(JSON.parse(JSON.parse(r.rawBody).output).totalMatches).toBe(scenario==="broad-none"?0:1);
   expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
+},20000);
+it("governed read S3-A: ordinary ignore changes preserve the prior observation once, but exclude the file from the next search", async()=>{
+  const r=await observeSearchFrames("broad-rule");
+  expect(r.statuses).toEqual([200,200,200]);expect(r.done.failure).toBeUndefined();
+  const first=r.at(1,"first-call");assertDatedObservation(first,r.started,r.finished);
+  expect(JSON.parse(first.slice(first.indexOf("\n")+1))).toEqual(JSON.parse(r.rawBody));
+  expect(first).toContain(r.old);
+  expect(r.at(2,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
+  expect(r.receipts).toHaveLength(2);
+  const next=JSON.parse(JSON.parse(String(r.receipts[1].payload.message.content)).output);
+  expect(next.totalMatches).toBe(0);expect(next.matches).toEqual([]);
+  expect(JSON.stringify(r.frames[2])).not.toContain(r.old);
 },20000);
 it.each(["temp-no-global","temp-no-tool"] as const)("governed read S3-A: real temporary Chat does not advertise search without both switches (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);expect(r.statuses).toEqual([200]);expect(r.done.failure).toBeUndefined();expect((JSON.parse(r.wire[0]).tools??[]).map((t:{function:{name:string}})=>t.function.name)).not.toContain("search_text");expect(r.rawBody).toBe("");
@@ -1372,24 +1534,24 @@ it.each(["temp-no-global","temp-no-tool"] as const)("governed read S3-A: real te
 it("governed read S3-A: temporary actor coordinates the actual observed fetch, not just preparation",async()=>{
   const r=await observeSearchFrames("temp-real-gate");expect(r.statuses).toEqual([200,200]);expect(r.at(1,"first-call")).toContain(r.old);expect(r.sentInActor[1]).toBe(true);
 },20000);
-it.each(["temp-first","temp-next","temp-503","temp-workspace-revoked","temp-wide","temp-late-rule","temp-ordinary503"] as const)("governed read S3-A: real temporary Chat opt-in search observes once and writes no transcript (%s)",async scenario=>{
+// Public temporary Chat is retired; its wide/late-rule search projection is no longer a product route.
+// Keep one-use, revocation, retry and no-persistence contracts for the internal actor.
+it.each(["temp-first","temp-next","temp-503","temp-workspace-revoked","temp-ordinary503"] as const)("governed read S3-A: real temporary Chat opt-in search observes once and writes no transcript (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);
-  if(scenario==="temp-late-rule"){expect(r.statuses).toEqual([200]);expect(r.lateChanged).toBe(true);expect(r.innerFailure).toContain("MEMORY_CONTEXT_TRANSCRIPT_STALE");expect(JSON.stringify(r.frames)).not.toContain(r.old);return;}
   if(scenario==="temp-ordinary503"){expect(r.statuses).toEqual([503,200,200]);assertDatedObservation(r.at(2,"first-call"),r.started,r.finished);return;}
-  if(scenario==="temp-wide"){const t=r.at(1,"first-call");expect(t).toContain("本次核实命中节选，不说明其他位置");const row=JSON.parse(t.slice(t.indexOf("\n")+1));expect(row).toEqual({path:"colors.md",line:1,preview:r.old});}
   if(scenario==="temp-workspace-revoked"){expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(JSON.stringify(r.frames[1])).not.toContain(r.old);return;}
   expect(r.statuses).toEqual(scenario==="temp-503"?[200,503]:scenario==="temp-next"?[200,200,200]:[200,200]);
   assertDatedObservation(r.at(1,"first-call"),r.started,r.finished);expect(r.at(1,"first-call")).toContain(r.old);
   if(scenario==="temp-next"){expect(r.at(2,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);expect(r.at(2,"second-call")).toContain(r.later);expect(JSON.stringify(r.frames[2])).not.toContain(r.old);}
 },20000);
-it.each(["narrow-small-rules","narrow-large-rules"] as const)("governed read S3-A: select the packet from known rule bytes before signing (%s)",async scenario=>{
+it.each(["narrow-small-rules","narrow-large-rules"] as const)("governed read S3-A: complete rule bytes are checked while reading, not re-budgeted as a final aggregate scan (%s)",async scenario=>{
   const r=await observeSearchFrames(scenario);
   const original=JSON.parse(JSON.parse(r.rawBody).output);expect(original.totalMatches).toBe(2);
   expect(r.statuses).toEqual([200,200]);expect(r.done.failure).toBeUndefined();
   const wire=r.at(1,"first-call"), payload=JSON.parse(wire.slice(wire.indexOf("\n")+1));
-  if(scenario==="narrow-small-rules"){expect(payload).toEqual(JSON.parse(r.rawBody));return;}
-  expect(wire.split("\n")[0]).toMatch(/^Observed during this search; not a live filesystem assertion\. \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \| 本次核实命中节选，不说明其他位置$/u);
-  const {path,line,preview}=original.matches[0];expect(payload).toEqual({path,line,preview});expect(JSON.stringify(r.frames)).not.toContain(original.matches[1].preview);
+  assertDatedObservation(wire,r.started,r.finished);
+  expect(payload).toEqual(JSON.parse(r.rawBody));
+  expect(wire).toContain(r.old);expect(wire).toContain("SECOND-RULE-BOOK pigment");
 },20000);
 it("governed read S3-A: small verified observation retains the whole original aggregate",async()=>{
   const r=await observeSearchFrames("first"); const msg=r.at(1,"first-call");expect(msg).not.toContain("本次核实命中节选");
@@ -1409,11 +1571,12 @@ it("governed read S3-A: an actual 503 may not resend an observation or schedule 
   expect(r.done.failure, "the controlled outage must not be reported as success").toBeDefined();
 }, 20000);
 
-it("governed read S3-A: changed policy observation does not authorize the former record; raw audit is retained", async () => {
+it("governed read S3-A: an ordinary ignore changed after a legal read preserves that observation; raw audit is retained", async () => {
   const r = await observeSearchFrames("observed-rule-change");
   expect(r.done.failure).toBeUndefined(); expect(r.statuses).toEqual([200,200]);
-  expect(r.at(1,"first-call")).toBe(RETRIEVAL_RESULT_UNAVAILABLE);
-  expect(JSON.stringify(r.frames[1])).not.toContain(r.old);
+  const wire=r.at(1,"first-call");assertDatedObservation(wire,r.started,r.finished);
+  expect(JSON.parse(wire.slice(wire.indexOf("\n")+1))).toEqual(JSON.parse(r.rawBody));
+  expect(wire).toContain(r.old);expect(JSON.stringify(r.frames[0])).not.toContain(r.old);
 }, 20000);
 it("governed read S3-A: ordinary 503 before any observation still retries, then the actual search is usable", async () => {
   const r = await observeSearchFrames("ordinary-retry");
@@ -1451,12 +1614,13 @@ it("governed read S3-A: an unsent observation cannot move between two real logic
     expect(x.outboundTool(1),"consumption did not happen, but this is no longer the eligible logical continuation").toBe(RETRIEVAL_RESULT_UNAVAILABLE);
   }finally{await x.run.close();}
 });
-it("governed read S3-A: siblings share one cooperative deadline including each real source-current check",async()=>{
+it.each(["elapsed","work","rule-bytes"] as const)("governed read S3-A: siblings share resource limits; elapsed time is observational (%s)",async limit=>{
   const {createSearchSendFrame,searchSource}=await import("../loop/search-observation");
+  const {SEARCH_DISCLOSURE_RULE_BYTES}=await import("../../tooling/registry/tool-context");
   const {authorizedSearch}=await import("../tools/authorized-text-search");
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"scope-batch-clock-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
   const ws={workspaceRoot:root,boundAt:1};fs.writeFileSync(path.join(root,"note.md"),"paper cotton");
-  const grant=createRunLocalRetrieval({session:"session-a",mode:"work",currentMode:()=>"work",workspace:ws,liveWorkspace:()=>ws,available:id=>id==="search_text",documents:()=>[]});
+  const grant=createRunLocalRetrieval({session:"session-a",mode:"work",currentMode:()=>"work",workspaceAuthority:fixtureWorkspace("session-a","work",ws.workspaceRoot),available:id=>id==="search_text"});
   const frame=createSearchSendFrame(Object.freeze({})),messages=[];let tick=0,charge=false;
   vi.spyOn(performance,"now").mockImplementation(()=>tick);
   for(const [id,query] of [["p","paper"],["c","cotton"]]){
@@ -1464,9 +1628,28 @@ it("governed read S3-A: siblings share one cooperative deadline including each r
     const body=await authorizedSearch("search_text",{query},{userQuery:query,localRetrieval:o.access},{native:"off"});
     expect(JSON.parse(body).matches).toHaveLength(1);
     const source=searchSource(o.current)!;
-    const text=frame.project(id,body,()=>{if(charge)tick+=11;return o.current()},source)!;
+    const text=frame.project(id,body,budget=>{
+      if(charge){
+        if(limit==="elapsed")tick+=11;
+        if(limit==="work"&&!budget!.debit(1025))return false;
+        if(limit==="rule-bytes"&&!budget!.debit(0,Math.floor(SEARCH_DISCLOSURE_RULE_BYTES/2)+1))return false;
+      }
+      return o.current();
+    },source)!;
     expect(text).toContain("paper cotton");messages.push({role:"tool" as const,toolCallId:id,name:"search_text",content:text});
   }
   const finalGate=frame.release(messages)!;charge=true;
-  expect(()=>finalGate(),"two individually sub-budget host checks exceed one whole-batch 20ms cutoff").toThrow();
+  frame.atFinal(()=>{
+    const began=performance.now(),budget=frame.budget!;
+    if(limit==="elapsed"){
+      finalGate();
+      expect(performance.now()-began).toBe(22);
+      expect(budget.exhausted).toBe(false);
+    }else{
+      expect(finalGate).toThrow("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+      expect(budget.exhausted).toBe(true);
+      expect(performance.now()-began).toBe(0);
+    }
+  });
+  if(limit==="elapsed")expect(()=>frame.atFinal(finalGate)).toThrow("MEMORY_CONTEXT_TRANSCRIPT_STALE");
 });

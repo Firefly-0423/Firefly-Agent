@@ -1,3 +1,7 @@
+import {EventEmitter} from "node:events";
+import {createSideChatOwner} from "../../platform/interaction/side-chat-owner";
+import {createActiveChatTargetRegistry} from "../../platform/interaction/active-chat-target";
+import {markSent,noteHttpStatus,attachWireFailure} from "../../model/providers/wire-attempt";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { EventType } from "@ag-ui/core";
 import { FireflyAgent, classifyRunError, toAguiEvent, type FireflyRunOptions } from "./firefly-agent";
@@ -41,7 +45,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("Public AG-UI event translation", () => {
   it("preserves reasoning lifecycle and incremental tool argument payloads", () => {
     expect(toAguiEvent({ type: "reasoning_message_start", messageId: "calendar-reason", role: "reasoning" })).toMatchObject({ type: "REASONING_MESSAGE_START", messageId: "calendar-reason", role: "reasoning" });
-    expect(toAguiEvent({ type: "reasoning_message_content", messageId: "calendar-reason", delta: "Inspecting dates" })).toMatchObject({ type: "REASONING_MESSAGE_CONTENT", messageId: "calendar-reason", delta: "Inspecting dates" });
+    expect(toAguiEvent({ type: "reasoning_message_content", messageId: "calendar-reason", delta: "Inspecting dates" })).toBeUndefined();
     expect(toAguiEvent({ type: "reasoning_message_end", messageId: "calendar-reason" })).toMatchObject({ type: "REASONING_MESSAGE_END", messageId: "calendar-reason" });
     expect(toAguiEvent({ type: "tool_call_args", toolCallId: "calendar-call", delta: '{"day":' })).toMatchObject({ type: "TOOL_CALL_ARGS", toolCallId: "calendar-call", delta: '{"day":' });
   });
@@ -65,11 +69,13 @@ describe("Safe error classification", () => {
     for (const privateText of ["aborted", "AbortError", "operation"]) expect(cleanup.userMessage).not.toContain(privateText);
     expect(classify(aborted, "call_timeout").source).toEqual("call_timeout");
   });
-  it("uses a fixed unknown-error message and retains private details only in diagnostics", () => {
+  it("uses a fixed unknown-error message and never logs private details", () => {
     const classified = classify(Error('Calendar request HTTP 529 - {"message":"overloaded","request_id":"calendar-private"} Authorization: Bearer secret'), undefined, "decide", false);
     expect(classified.source).toEqual("upstream_cleanup"); expect(classified.userMessage).toEqual("请求处理失败，请重试。");
     for (const fragment of ["HTTP", "overloaded", "request_id", "Authorization", "Bearer"]) expect(classified.userMessage).not.toContain(fragment);
-    expect(classified.diagnostics.errorMessage).toContain("HTTP 529");
+    expect(classified.diagnostics.errorMessage).toBeUndefined();
+    expect(classified.diagnostics.httpStatus).toBeUndefined();
+    expect(JSON.stringify(classified.diagnostics)).not.toMatch(/overloaded|calendar-private|Authorization|Bearer|secret/);
   });
   it.each([
     ["E_AGENT_NO_PROGRESS", "请求处理遇到问题，请重试。"],
@@ -78,16 +84,23 @@ describe("Safe error classification", () => {
     const classified = classify(new AgentRuntimeError(code, "Calendar internal diagnostic"));
     expect(classified.userMessage).toEqual(userMessage); expect(classified.diagnostics.errorCode).toEqual(code);
   });
-  it("extracts status codes from structured failures, including through an execution cause", () => {
+  it("extracts HTTP status only from the actual transport receipt, including through an execution cause", () => {
+    const unproved=classify(new AgentRuntimeError("E_MODEL_REQUEST_FAILED","HTTP 529 synthetic raw text"));
+    expect(unproved.diagnostics.httpStatus).toBeUndefined();
+    const wireError=(status:number)=>{
+      const attempt={};markSent(attempt);noteHttpStatus(attempt,status);
+      const error=new AgentRuntimeError("E_MODEL_REQUEST_FAILED","H3_RAW_PROVIDER_BODY HTTP 418");
+      attachWireFailure(error,attempt);return error;
+    };
     for (const status of [529, 429]) {
-      const classified = classify(new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Calendar request HTTP " + status + " - overloaded"));
+      const classified = classify(wireError(status));
       expect(classified.userMessage).toEqual("模型服务暂时不可用，请稍后重试。");
       for (const fragment of [String(status), "HTTP", "overloaded"]) expect(classified.userMessage).not.toContain(fragment);
       expect(classified.diagnostics.httpStatus).toEqual(status); expect(classified.diagnostics.errorCode).toEqual("E_MODEL_REQUEST_FAILED");
     }
     const withoutStatus = classify(new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Calendar connection refused"));
     expect(withoutStatus.userMessage).toEqual("模型服务暂时不可用，请稍后重试。"); expect(withoutStatus.diagnostics.httpStatus).toBeUndefined(); expect(withoutStatus.diagnostics.errorCode).toEqual("E_MODEL_REQUEST_FAILED");
-    const wrapped = new AgentExecutionError("Calendar execution failed", { phase: "soul", successfulTools: [], createdArtifacts: [], taskCompletionConfirmed: false }, { cause: new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Calendar HTTP 500 - internal") });
+    const wrapped = new AgentExecutionError("Calendar execution failed", { phase: "soul", successfulTools: [], createdArtifacts: [], taskCompletionConfirmed: false }, { cause: wireError(500) });
     const classified = classify(wrapped, undefined, "soul", false);
     expect(classified.userMessage).toEqual("模型服务暂时不可用，请稍后重试。"); expect(classified.diagnostics.httpStatus).toEqual(500); expect(classified.diagnostics.errorCode).toEqual("E_MODEL_REQUEST_FAILED");
   });
@@ -246,4 +259,33 @@ describe("Main memory factory ownership", () => {
     await vi.waitFor(() => expect(state.completed).toEqual(true));
     expect(factory).not.toHaveBeenCalled(); expect(supplied.close).not.toHaveBeenCalled(); expect(chat.mock.calls[0][0].memoryRun).toBe(supplied);
   });
+});
+
+it.each(["interruption","memory-close"] as const)("H3 private side %s closes with code-only logs even when cleanup fails",async(kind)=>{
+ const targets=createActiveChatTargetRegistry(),sender=Object.assign(new EventEmitter(),{id:91,mainFrame:{},isDestroyed:()=>false});
+ targets.setActive({sender:sender as never,sessionId:"parent-fixture",mode:"chat",rendererTargetId:"fixture-page"});
+ const document=new AbortController(),scope={},privateId="H3_PRIVATE_SIDE_SESSION_"+kind,privateRun="side-run-H3_PRIVATE_SIDE_RUN_"+kind;
+ const owner=createSideChatOwner({targets,getChatWindow:()=>({webContents:sender as never,isDestroyed:()=>false}),
+  getDocumentSignal:()=>document.signal,readParent:()=>({id:"parent-fixture",mode:"chat",modelProfileId:"fixture",scope,selectionRevision:0}),
+  acquireModelLease:()=>({signal:new AbortController().signal,release(){}}),
+  createTemporary:()=>({id:privateId,mode:"chat",temporary:true,modelProfileId:"fixture"}),
+  onRevoked(){},onParentAuthorityChanged:()=>()=>{},
+ });
+ const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+ try{
+  const lease=owner.open({sender,senderFrame:sender.mainFrame} as never,"parent-fixture","fixture-page"),caller=new AbortController();
+  const memory=ownedMemory(async()=>{if(kind==="memory-close")throw new Error("H3_PRIVATE_CLOSURE_BODY")});
+  const closeInterruption=vi.fn(async()=>{throw new Error("H3_PRIVATE_INTERRUPTION_BODY")});
+  if(kind==="interruption")chat.mockImplementationOnce(async (_options)=>{
+   await new Promise<void>(resolve=>caller.signal.addEventListener("abort",()=>resolve(),{once:true}));
+   throw new DOMException("H3_PRIVATE_CANCEL_BODY","AbortError");
+  });
+  const state=observe(options({conversationId:privateId,runId:privateRun,privateSide:lease,conversationMode:"chat",
+    signal:caller.signal,openMemoryRun:async()=>memory,transcriptSink:transcript({closeInterruption})}));
+  await vi.waitFor(()=>expect(chat).toHaveBeenCalledOnce());if(kind==="interruption")caller.abort();
+  await vi.waitFor(()=>expect(kind==="memory-close"?state.errors.length:terminals(state).length).toBe(1));
+  const printed=JSON.stringify(log.mock.calls);
+  expect(printed).toContain("private side");expect(printed).toContain("E_HARNESS_FAILURE");
+  expect(printed).not.toMatch(/H3_PRIVATE_(SIDE_SESSION|SIDE_RUN|CLOSURE_BODY|INTERRUPTION_BODY|CANCEL_BODY)/);
+ }finally{log.mockRestore();owner.dispose()}
 });

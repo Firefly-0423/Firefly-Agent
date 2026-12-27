@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EffortBar, KNOB, nearestStop, stopFraction } from "./EffortBar";
+import { EffortBar, KNOB, PAD, nearestStop, stopFraction } from "./EffortBar";
 
 describe("effort bar styles", () => {
   it("are all in EffortBar.css, so no theme stylesheet flattens the fluid fill", () => {
@@ -23,7 +23,7 @@ describe("effort bar geometry", () => {
   });
   it("snaps a pointer to the nearest stop, measured from the knob centre, skipping disabled ones", () => {
     const width = 240;
-    const centre = (index: number) => 1 + KNOB / 2 + (width - KNOB - 2) * (index / 3);
+    const centre = (index: number) => PAD + KNOB / 2 + (width - KNOB - PAD * 2) * (index / 3);
     expect(nearestStop(0, width, 4)).toBe(0);
     expect(nearestStop(width, width, 4)).toBe(3);
     expect(nearestStop(centre(2) + 5, width, 4)).toBe(2);
@@ -62,10 +62,11 @@ describe("effort bar", () => {
   });
 
   it("keeps the knob inside the bar at both ends", () => {
+    const total = KNOB + PAD * 2;
     act(() => root.render(React.createElement(EffortBar, { count: 4, value: 3, label: "effort", onCommit: vi.fn() })));
-    expect(host.querySelector<HTMLElement>(".ff-effort-bar__knob")!.style.left).toMatch(/1px \+ 1 \* \(100% - 28px\)/);
+    expect(host.querySelector<HTMLElement>(".ff-effort-bar__knob")!.style.left).toMatch(new RegExp(`${PAD}px \\+ 1 \\* \\(100% - ${total}px\\)`));
     act(() => root.render(React.createElement(EffortBar, { count: 4, value: 0, label: "effort", onCommit: vi.fn() })));
-    expect(host.querySelector<HTMLElement>(".ff-effort-bar__knob")!.style.left).toMatch(/1px \+ 0 \* \(100% - 28px\)/);
+    expect(host.querySelector<HTMLElement>(".ff-effort-bar__knob")!.style.left).toMatch(new RegExp(`${PAD}px \\+ 0 \\* \\(100% - ${total}px\\)`));
   });
 
   it("stops the sparks when reduced motion is turned on while open, and resumes when it is turned off", async () => {

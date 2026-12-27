@@ -1,49 +1,52 @@
 /* ===== 设计变量 ===== */
 :root {
-  /* 对话区阅读宽度：窗口窄时占满，宽时占 96%，封顶 1080px；最大化时两侧留白不再大得离谱。消息列表、输入框、交互面板共用 */
-  --ff-reading-width: clamp(560px, 96%, 1080px);
-  --ff-app-titlebar-height: 50px;
-  --ff-workspace-header-height: 48px;
+  /* 对话区阅读宽度：收敛到 820px 舒适阅读列宽（对齐 Claude 桌面端），长文不再铺满整个宽屏 */
+  --ff-reading-width: clamp(560px, 92%, 820px);
+  --ff-app-titlebar-height: 44px;
+  --ff-workspace-header-height: 46px;
   --ff-workspace-gutter: 8px;
   /* The list sidebar's heading row (the mode switch in Chat, the page title in the full-page panels): same height, same inset, same type. */
-  --ff-sidebar-head-h: 34px;
+  --ff-sidebar-head-h: 32px;
   --ff-sidebar-head-inset: 12px;
   /* 背景 */
-  /* Cool blue-grey ground with lighter cards, as in the ChatGPT/Codex desktop app. */
-  /* Surface ladder, from the window frame up: frame (title bar and activity rail) < side (list sidebar) < main (the
-     conversation) < raised (cards, inputs) < float (menus, popovers). Each step is a visible change of lightness plus a
-     1px low-contrast --ff-layer-line stroke; areas take their colour from these names, never from a raw value. */
-  --ff-layer-frame: #eceef3;
-  --ff-layer-side: #f1f3f7;
-  --ff-layer-main: #f5f6f9;
-  --ff-layer-raised: #fafbfc;
+  /* 5-tier cool-alabaster surface ladder (eye-friendly, never blinding pure white on the main canvas):
+     L1 frame (#ebedf3) < L2 side (#eff1f6) < L3 main (#f6f7fa) < L4 raised cards/composer (#fcfdfe) < L5 float popovers (#ffffff). */
+  --ff-layer-frame: #ebedf3;
+  --ff-layer-side: #eff1f6;
+  --ff-layer-main: #f6f7fa;
+  --ff-layer-raised: #fcfdfe;
   --ff-layer-float: #ffffff;
-  --ff-layer-line: #dfe1e8;
-  --ff-bg-page: #eff1f5;
-  --ff-bg-workspace: #f5f6f9;
-  --ff-bg-hover: #e6e8ee;
-  --ff-bg-active: #dcdfe7;
-  --ff-surface: #fafbfc;
-  --ff-popover: #f1f2f6;
+  --ff-layer-line: #dfe3ec;
+  --ff-bg-page: #ebedf3;
+  --ff-bg-workspace: #f6f7fa;
+  --ff-bg-hover: #e5e9f2;
+  --ff-bg-active: #dce1ec;
+  --ff-surface: #fcfdfe;
+  --ff-popover: #ffffff;
 
   /* 边框 */
-  --ff-border: #dfe1e8;
+  --ff-border: #dfe3ec;
 
   /* 文字 */
-  --ff-text: #3d3e55;
-  --ff-text-secondary: #5b5c75;
-  --ff-text-muted: #828396;
+  --ff-text: #1f2233;
+  --ff-text-secondary: #50536a;
+  --ff-text-muted: #767a92;
   --ff-danger: #c0392b;
   --ff-success: #3f8f5e;
 
   /* 强调色 */
   --ff-accent: #4d4e69;
-  /* The user's own message: a pale green card with deep green text (about 11:1). The dark theme uses the emerald accent itself. */
-  --ff-user-bubble-bg: #dcf2e8;
-  --ff-user-bubble-fg: #14372a;
+  /* Neutral cool-slate user bubble (Claude / HeroUI style) with crisp contrast; dark theme pairs with elevated slate. */
+  --ff-user-bubble-bg: #eef1f7;
+  --ff-user-bubble-fg: #1f2233;
   /* Docking guide while a right-side panel is dragged: a light, clear blue on the pale ground, with a soft halo. */
-  --ff-drop-guide: #4688f5;
-  --ff-drop-guide-glow: rgba(70, 136, 245, 0.30);
+  --ff-drop-guide: #3474e6;
+  --ff-drop-guide-glow: rgba(52, 116, 230, 0.30);
+  /* Firefly 3-color signature accent (mint -> aqua -> sky), restrained for active hairlines and status glints. */
+  --ff-firefly-accent-line: linear-gradient(90deg, #43ce92 0%, #2ec7ba 53%, #3aa8e8 100%);
+  --ff-firefly-accent-line-v: linear-gradient(180deg, #43ce92 0%, #2ec7ba 53%, #3aa8e8 100%);
+  --ff-firefly-dot: #2eb89b;
+  --ff-firefly-dot-glow: 0 0 6px rgba(46, 199, 186, 0.42);
   --ff-git-branch: #8b5cf6;
 
   /* Diagrams (Mermaid): ink text on a soft teal node tint, teal arrows, on the same card surface as tables. */
@@ -69,7 +72,7 @@
   /* Semantic neutrals and statuses (the dark theme re-declares every one of these). */
   --ff-bg-subtle: #f0f2f6;
   --ff-rail: #eceef3;
-  --ff-shadow-popover: 0 8px 24px rgb(31 35 48 / 10%);
+  --ff-shadow-popover: 0 10px 30px rgb(24 28 42 / 9%), 0 1px 3px rgb(24 28 42 / 5%);
   --ff-accent-solid: #4d4e69;
   --ff-accent-rgb: 77, 78, 105;
   --ff-on-accent: #ffffff;
@@ -79,7 +82,7 @@
   --ff-focus-ring-color: var(--ff-accent);
   --ff-focus-ring: 2px solid var(--ff-focus-ring-color);
   /* Same value as --ff-action in ui/controls.css (the shared action colour); written out here so contrast checks can read it. */
-  --ff-primary-bg: #2d7a5f;
+  --ff-primary-bg: #0c8570;
   --ff-primary-bg-hover: color-mix(in srgb, var(--ff-primary-bg) 88%, black);
   --ff-primary-bg-active: color-mix(in srgb, var(--ff-primary-bg) 78%, black);
   --ff-disabled-opacity: 0.5;
@@ -103,40 +106,45 @@
 :root[data-ui-theme="firefly-dark"] {
   color-scheme: dark;
   /* Frame (rail, sidebars) darkest, the conversation panel one step up, cards and inputs one more. */
-  --ff-layer-frame: #0f0f0f;
-  --ff-layer-side: #171717;
-  --ff-layer-main: #202020;
-  --ff-layer-raised: #2b2b2b;
-  --ff-layer-float: #353535;
-  --ff-layer-line: rgba(255, 255, 255, 0.1);
+  /* 5-tier neutral charcoal surface ladder: L1 frame (#111216) < L2 side (#16181d) < L3 main (#1c1e24) < L4 raised (#24272f) < L5 float (#2c303a). */
+  --ff-layer-frame: #111216;
+  --ff-layer-side: #16181d;
+  --ff-layer-main: #1c1e24;
+  --ff-layer-raised: #24272f;
+  --ff-layer-float: #2c303a;
+  --ff-layer-line: rgba(255, 255, 255, 0.085);
   /* Same values as the layer names above, written out so contrast checks can read them. */
-  --ff-bg-page: #171717;
-  --ff-bg-workspace: #202020;
-  --ff-bg-subtle: #262626;
-  --ff-rail: #0f0f0f;
-  --ff-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --ff-bg-page: #111216;
+  --ff-bg-workspace: #1c1e24;
+  --ff-bg-subtle: #21242c;
+  --ff-rail: #111216;
+  --ff-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.35);
   /* Hover and the current item are a faint white veil over whatever they sit on, not a tint of the accent. */
   --ff-bg-hover: rgba(255, 255, 255, 0.06);
   --ff-bg-active: rgba(255, 255, 255, 0.1);
-  --ff-surface: #2b2b2b;
-  --ff-popover: #353535;
-  --ff-border: rgba(255, 255, 255, 0.1);
+  --ff-surface: #24272f;
+  --ff-popover: #2c303a;
+  --ff-border: rgba(255, 255, 255, 0.085);
   /* Text a step below white: pure white on near-black read heavy and glared. */
-  --ff-text: #e6e6e6;
-  --ff-text-secondary: #b4b4b4;
-  --ff-text-muted: #9a9a9a;
+  --ff-text: #eef0f5;
+  --ff-text-secondary: #adb2bf;
+  --ff-text-muted: #828898;
   --ff-accent: #10b981;
   /* Firefly gold: a warm highlight against the night, so mint stays reserved for the accent. */
   --ff-drop-guide: #f3c969;
   --ff-drop-guide-glow: rgba(243, 201, 105, 0.34);
+  --ff-firefly-accent-line: linear-gradient(90deg, #acffbe 0%, #6af1da 53%, #65c9f6 100%);
+  --ff-firefly-accent-line-v: linear-gradient(180deg, #acffbe 0%, #6af1da 53%, #65c9f6 100%);
+  --ff-firefly-dot: #6af1da;
+  --ff-firefly-dot-glow: 0 0 8px rgba(106, 241, 218, 0.55);
   --ff-git-branch: #b9a4ff;
   --ff-accent-solid: #059669;
   /* Primary buttons are emerald with a near-black label (white on #10b981 is under 3:1). */
   --ff-primary-bg: #10b981;
   --ff-accent-rgb: 16, 185, 129;
   --ff-on-accent: #0a0a0a;
-  --ff-user-bubble-bg: var(--ff-accent);
-  --ff-user-bubble-fg: var(--ff-on-accent);
+  --ff-user-bubble-bg: #292d38;
+  --ff-user-bubble-fg: #eef0f5;
   --ff-danger: #f28b82;
   --ff-success: #6fd6a4;
   --ff-warning: #e8c36a;
@@ -208,17 +216,17 @@ body {
   width: 100vw;
   background: var(--ff-layer-frame);
   box-sizing: border-box;
-  padding: var(--ff-app-titlebar-height) var(--ff-workspace-gutter) var(--ff-workspace-gutter) var(--ff-workspace-gutter);
+  padding: var(--ff-app-titlebar-height) 0 0 0;
   position: relative;
   display: flex;
   gap: 0;
-  transition: padding 0.25s ease;
+  transition: padding 0.25s var(--ff-ease-out, ease);
   border: 1px solid var(--ff-border);
   border-radius: 12px;
   overflow: hidden;
   user-select: none;
   app-region: drag;
-  animation: ff-page-in 260ms ease both;
+  animation: ff-page-in 260ms var(--ff-ease-out, ease) both;
 }
 
 /* 只淡入、不位移：工作区里的原生浏览器视图按页面元素的实际矩形定位。 */
@@ -239,6 +247,18 @@ body {
 }
 :root[data-window-maximized="true"] .ff-workspace-header {
   app-region: no-drag;
+}
+
+/* Native desktop window-blur de-emphasis: calm non-focused chrome without dimming reading content. */
+.ff-page-titlebar,
+.ff-page-sidebar {
+  transition: opacity var(--ff-dur-base, 200ms) var(--ff-ease-out, ease-out);
+}
+:root[data-window-active="false"] .ff-page-titlebar {
+  opacity: 0.72;
+}
+:root[data-window-active="false"] .ff-page-sidebar {
+  opacity: 0.86;
 }
 
 .ff-page button,
@@ -273,7 +293,7 @@ body {
 }
 
 .ff-page.is-collapsed {
-  padding-left: var(--ff-workspace-gutter);
+  padding-left: 0;
 }
 
 .ff-page-titlebar {
@@ -326,7 +346,7 @@ body {
   box-sizing: border-box;
   border-left: 0;
   border-radius: 0;
-  background: var(--ff-layer-frame);
+  background: var(--ff-layer-side);
   padding-left: 0;
 }
 
@@ -375,20 +395,22 @@ body {
   position: relative;
 }
 
-/* 聊天标题行与右工作区标签行共用高度，内容各自滚动。 */
+/* 聊天标题行：半透明毛玻璃贴顶，弱化分隔线，正文从下方平滑滚过。 */
 .ff-workspace-header {
   position: relative;
   z-index: 2;
   display: flex;
   flex: 0 0 var(--ff-workspace-header-height);
+  box-sizing: border-box;
   app-region: drag;
   align-items: center;
   gap: 12px;
   height: var(--ff-workspace-header-height);
   min-width: 0;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--ff-border);
-  background: var(--ff-bg-workspace);
+  padding: 0 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ff-border) 70%, transparent);
+  background: color-mix(in srgb, var(--ff-bg-workspace) 90%, transparent);
+  backdrop-filter: blur(12px);
 }
 .ff-workspace-header__title {
   flex: 1;
@@ -398,7 +420,7 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ff-text);
-  font: 500 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
+  font: 600 var(--ff-fs-ui)/1.35 var(--rb-font-sans, sans-serif);
 }
 .ff-workspace-header__actions {
   display: flex;
@@ -447,11 +469,26 @@ body {
   min-height: 0;
 }
 
-/* 细分隔线；拖拽命中区由 Panel Group 单独提供，不占用粗色带。 */
+/* 细分隔线；与左侧 .ff-sidebar-resizer 保持完全一致的 6px 负外边距占位 + 1px 静止细线 + 悬停/拖拽 2px 流萤绿拖动线。 */
 .ff-dock-separator {
   position: relative;
-  width: 4px;
+  z-index: 8;
+  width: 6px;
+  margin-inline: -3px;
+  overflow: visible !important;
   background: transparent;
+}
+
+.ff-dock-separator::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: var(--ff-layer-line);
 }
 
 .ff-dock-separator::after {
@@ -460,48 +497,51 @@ body {
   top: 0;
   bottom: 0;
   left: 50%;
-  width: 1px;
+  width: 2px;
   transform: translateX(-50%);
-  border-radius: 1px;
-  background: var(--ff-border);
-  transition: background 0.12s ease;
+  border-radius: 999px;
+  pointer-events: none;
+  background: transparent;
+  transition: background 140ms ease, box-shadow 140ms ease;
 }
 
 .ff-dock-separator:hover::after,
-.ff-dock-separator:active::after {
-  background: var(--ff-accent);
+.ff-dock-separator:active::after,
+.ff-page-dock.is-resizing .ff-dock-separator::after {
+  background: var(--ff-firefly-accent-line-v, var(--ff-accent));
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 40%, transparent);
 }
 
-/* "新建" action row: matches .ff-sidebar-nav__row height, radius, and padding. */
+/* Claude Desktop style "+ 新建" primary pill: soft flat neutral fill (no white box, no border, no bounce). */
 .ff-page-newtask {
   display: flex;
   align-items: center;
-  padding: 0;
+  gap: 4px;
+  padding: 0 0 4px;
   flex-shrink: 0;
 }
 .ff-page-newtask > .ff-side-action {
   flex: 1 1 auto;
   min-width: 0;
-  height: 32px;
-  gap: 10px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: var(--ff-nav-item-height, 36px);
+  gap: var(--ff-nav-item-gap, 11px);
+  padding: 0 var(--ff-nav-item-pad-x, 12px);
+  border: 0;
+  border-radius: var(--ff-nav-item-radius, 10px);
   background: transparent;
-  color: var(--ff-text-secondary, var(--ff-text));
-  transition: background-color 140ms ease, color 140ms ease;
+  color: var(--ff-text);
+  box-shadow: none;
+  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
-.ff-page-newtask > .ff-side-action:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-page-newtask .ff-side-action-icon { width: 18px; height: 18px; }
-.ff-page-newtask .ff-side-action-label { font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif); }
-/* Temporary chat: a quiet icon button at the right end of the "新对话" row. */
-.ff-page-newtask__temporary {
-  display: grid; flex: none; width: 28px; height: 28px; margin-left: 2px; place-items: center; padding: 0;
-  border: 0; border-radius: 8px; background: transparent; color: var(--ff-text-muted); cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+.ff-page-newtask > .ff-side-action:hover {
+  background: color-mix(in srgb, var(--ff-text) 5.5%, transparent);
+  color: var(--ff-text);
 }
-.ff-page-newtask__temporary:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
-.ff-page-newtask__temporary:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
-
+.ff-page-newtask > .ff-side-action:active {
+  background: color-mix(in srgb, var(--ff-text) 9%, transparent);
+}
+.ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; color: var(--ff-text); opacity: 0.82; }
+.ff-page-newtask .ff-side-action-label { font: 500 var(--ff-nav-item-font-size, var(--ff-fs-ui))/1.35 var(--rb-font-sans, sans-serif); }
 .ff-page-conversations {
   flex: 1;
   min-height: 0;
@@ -510,18 +550,26 @@ body {
   app-region: no-drag;
 }
 
+/* Main workspace sits seamlessly beside the sidebar with a clean 1px vertical & top hairline (Claude Desktop split). */
 .ff-workspace {
   width: 100%;
   height: 100%;
   background: var(--ff-bg-workspace);
-  border-radius: 12px;
+  border-radius: 0;
   border: 0;
+  border-top: 1px solid var(--ff-layer-line);
+  border-left: 1px solid var(--ff-layer-line);
   box-shadow: none;
   position: relative;
   display: flex;
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
+}
+.ff-page.is-collapsed .ff-workspace {
+  border-left: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .ff-workspace-composer {
@@ -530,40 +578,59 @@ body {
   width: 100%;
   box-sizing: border-box;
   justify-content: center;
-  padding: 22px 28px;
+  padding: 16px 28px 20px;
   flex-shrink: 0;
-  transition: padding 240ms ease;
+  transition: padding 240ms var(--ff-ease-out, ease);
+}
+
+/* Soft 40px top dissolve above the docked composer so scrolling messages never hit a hard horizontal seam. */
+.ff-workspace.has-messages .ff-workspace-composer::before {
+  content: "";
+  position: absolute;
+  inset: -40px 0 auto 0;
+  height: 40px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--ff-bg-workspace));
+  z-index: 2;
 }
 
 .ff-workspace-composer__scroll-to-bottom {
   position: absolute;
   z-index: 10;
-  top: -50px;
+  top: -54px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   justify-content: center;
   align-items: center;
-  width: 40px;
-  height: 40px;
-  border: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--ff-border);
   border-radius: 50%;
   padding: 0;
-  background: var(--ff-surface, var(--ff-white-alpha-92));
-  color: var(--ff-text-primary, var(--ff-ink-plum));
-  box-shadow: 0 4px 14px var(--ff-ink-plum-18);
+  background: var(--ff-popover);
+  color: var(--ff-text-secondary);
+  box-shadow: var(--ff-shadow-popover);
   cursor: pointer;
-  transition: transform 0.2s ease, opacity 0.2s ease;
-  backdrop-filter: blur(6px);
+  transition:
+    transform var(--ff-dur-slow, 450ms) var(--ff-ease-spring, ease),
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease),
+    opacity var(--ff-dur-base, 200ms) var(--ff-ease-out, ease);
+  backdrop-filter: blur(8px);
 }
 
 .ff-workspace-composer__scroll-to-bottom:hover {
   background: var(--ff-bg-hover);
+  color: var(--ff-text);
+  border-color: color-mix(in srgb, var(--ff-text-muted) 40%, var(--ff-border));
   opacity: 1;
 }
 
 .ff-workspace-composer__scroll-to-bottom:active {
-  transform: translate(-50%, 0);
+  transform: translate(-50%, 0) scale(var(--ff-press-scale-sm, 0.96));
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
 }
 
 .ff-workspace-composer__scroll-to-bottom .anticon {
@@ -577,7 +644,7 @@ body {
 }
 
 .ff-workspace.has-messages .ff-workspace-composer {
-  padding: 22px 24px;
+  padding: 12px 24px 20px;
 }
 
 /* Empty conversation: the greeting is centred in the free space above the docked composer. */
@@ -599,12 +666,6 @@ body {
   color: var(--ff-text);
   font: 600 var(--ff-fs-hero)/1.35 var(--rb-font-sans, sans-serif);
   letter-spacing: -0.01em;
-}
-.ff-temporary-chat-banner {
-  display: flex; align-items: center; justify-content: center; gap: 6px;
-  margin: 0 auto 8px; padding: 4px 12px; width: fit-content; max-width: calc(100% - 32px);
-  border-radius: 999px; background: var(--ff-surface-muted, var(--ff-surface-muted));
-  color: var(--ff-text-muted); font: 400 var(--ff-fs-caption)/1.5 var(--rb-font-sans, inherit);
 }
 .ff-workspace-greeting__hint { margin: 6px 0 0; color: var(--ff-text-muted); font: 400 var(--ff-fs-ui)/1.5 var(--rb-font-sans, sans-serif); }
 /* Like the Codex window: the greeting takes the free space and the composer stays docked at the bottom,
@@ -761,9 +822,9 @@ body {
 
 .ff-workspace, .ff-right-inspector { box-sizing: border-box; }
 
-.ff-sidebar-resizer { position: relative; width: 4px; flex: 0 0 4px; cursor: col-resize; touch-action: none; app-region: no-drag; border-radius: 12px; }
-.ff-sidebar-resizer::after { content: ""; position: absolute; inset: 0 auto 0 50%; width: 1px; background: var(--ff-border); }
-.ff-sidebar-resizer:hover::after, .ff-sidebar-resizer.is-resizing::after { background: var(--ff-text-muted); }
+.ff-sidebar-resizer { position: relative; width: 6px; flex: 0 0 6px; margin-inline: -3px; z-index: 5; cursor: col-resize; touch-action: none; app-region: no-drag; border-radius: 0; }
+.ff-sidebar-resizer::after { content: ""; position: absolute; inset: 0 auto 0 50%; width: 2px; transform: translateX(-50%); border-radius: 999px; background: transparent; transition: background var(--ff-dur-snap, 120ms) ease, box-shadow var(--ff-dur-snap, 120ms) ease; }
+.ff-sidebar-resizer:hover::after, .ff-sidebar-resizer.is-resizing::after { background: var(--ff-firefly-accent-line-v, var(--ff-accent)); box-shadow: 0 0 6px color-mix(in srgb, var(--ff-firefly-dot, var(--ff-accent)) 36%, transparent); }
 .ff-sidebar-resizer:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 2px; }
 /* Same scale as the run results below it: 13px text, a compact button, and the panel's 16px side padding. */
 .ff-workspace-empty { padding: 12px 16px 4px; color: var(--ff-text-muted); font: 400 var(--ff-fs-ui)/1.6 var(--rb-font-sans, sans-serif); }

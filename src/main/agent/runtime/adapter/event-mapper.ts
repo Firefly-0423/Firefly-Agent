@@ -45,10 +45,7 @@ export function sendAgentLoopEventAsAgui(
     emit({ type: EventType.REASONING_MESSAGE_START, messageId: incoming.messageId, role: "assistant" });
     return;
   }
-  if (variant === "reasoning_delta") {
-    emit({ type: EventType.REASONING_MESSAGE_CONTENT, messageId: incoming.messageId, delta: incoming.delta });
-    return;
-  }
+  if (variant === "reasoning_delta") return;
   if (variant === "reasoning_end") {
     emit({ type: EventType.REASONING_MESSAGE_END, messageId: incoming.messageId });
     return;

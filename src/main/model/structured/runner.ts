@@ -1,3 +1,5 @@
+import {causeCodes} from "../providers/error-chain";
+import {verifiedWireHttpStatus} from "../providers/wire-attempt";
 import type { StructuredErrorDisposition, StructuredValidationError } from "./errors";
 import type { RecordStructuredOutputMetric } from "./metrics";
 import type { StructuredOutputMode, StructuredOutputProfile, StructuredOutputStage } from "./types";
@@ -44,11 +46,7 @@ function requestFailure(cause: unknown, aborted: boolean): string {
   if (cause instanceof Error && cause.message === "STRUCTURED_OUTPUT_TIMEOUT") return "MODEL_REQUEST_TIMEOUT";
   if (cause instanceof Error && cause.name === "AbortError") return "MODEL_REQUEST_TIMEOUT";
   if (aborted) return "MODEL_REQUEST_TIMEOUT";
-  if (cause instanceof Error) {
-    if ("status" in cause && typeof cause.status === "number") return "MODEL_HTTP_ERROR";
-    if ("statusCode" in cause && typeof cause.statusCode === "number") return "MODEL_HTTP_ERROR";
-    if (cause.message.startsWith("E_MODEL_REQUEST_FAILED")) return "MODEL_HTTP_ERROR";
-  }
+  if(verifiedWireHttpStatus(cause)!==undefined)return "MODEL_HTTP_ERROR";
   return cause instanceof SyntaxError ? "MODEL_RESPONSE_PARSE_FAILED" : "MODEL_REQUEST_FAILED";
 }
 
@@ -114,12 +112,11 @@ export async function runStructuredOutput<T, TRequest>(
       ]);
     } catch (cause) {
       const duration = readTime() - callBegan;
-      const name = cause instanceof Error ? cause.name : typeof cause;
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const chain=causeCodes(cause);
       const cancelled = cancellation.signal.aborted;
       const code = requestFailure(cause, cancelled);
       console.error("[StructuredOutput] request failed", {
-        stage: input.stage, errorCode: code, errorName: name, errorMessage: message.slice(0, 200),
+        stage: input.stage, errorCode: code, ...(chain?{chain}:{}),
         elapsedMs: duration, timeoutMs: limit, aborted: cancelled, attempt: calls,
       });
       return reject(code, "fail_closed");

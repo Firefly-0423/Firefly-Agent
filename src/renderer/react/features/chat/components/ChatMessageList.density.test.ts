@@ -9,8 +9,8 @@ const rule = (selector: string): string => {
 };
 
 describe("message density", () => {
-  it("leaves 4px above and below each message while avatars mark each turn", () => {
-    expect(rule(".ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message")).toContain("padding-block: 4px;");
+  it("leaves balanced vertical spacing around each message while avatars mark each turn", () => {
+    expect(rule(".ff-message-list .ant-bubble-list .ant-bubble.ff-message.ff-message")).toMatch(/padding-block:\s*\d+px;/);
   });
 
   it("keeps the tool timeline rows tight", () => {

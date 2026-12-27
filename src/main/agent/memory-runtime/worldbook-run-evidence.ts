@@ -1,6 +1,7 @@
 import {maskContextSecrets} from "../../memory/core/source-secret-screen";
 import fs from "node:fs";import path from "node:path";import {createHash} from "node:crypto";
-import {createEvidenceProjector} from "../../../shared/evidence/untrusted-memory";
+import {createEvidenceProjector,formatUntrustedMemory} from "../../../shared/evidence/untrusted-memory";
+import {skillTokens} from "../../model/prompt/skill-budget";
 import {WorldbookManager} from "../../knowledge/rag/worldbook";
 import {findPromptPath} from "../../base/storage/external-content-paths";
 import type {PrepareRunEvidence} from "./run-evidence-source";
@@ -18,9 +19,14 @@ function snapshot(resolve:()=>string|null):{root:string;revision:string}|null{
   return {root,revision:hash(JSON.stringify(state))};
  }catch{return null;}
 }
-export function worldbookRunEvidence(resolve:()=>string|null,query:string,previous:string,admit:(id:string)=>boolean):PrepareRunEvidence{
- const trigger=query.split(/【本轮文件】|【文档内容】|【图片视觉信息】|【图片附件】/u,1)[0].slice(0,4000);
+type WorldbookMode="chat"|"work";
+const omission="[世界书：部分匹配条目未送出（完整条目/预算限制）。]";
+export function worldbookRunEvidence(resolve:()=>string|null,query:string,mode:WorldbookMode,admit:(id:string)=>boolean):PrepareRunEvidence{
+ if(mode!=="chat"&&mode!=="work")return async()=>[];
+ const selected=mode==="work"?(/^@世界书(?=\s|$)/u.test(query)?query.slice("@世界书".length).trim():""):query;
+ const trigger=selected.split(/【本轮文件】|【文档内容】|【图片视觉信息】|【图片附件】/u,1)[0].slice(0,4000);
  return async(target,signal)=>{
+  if(!trigger.trim())return [];
   target.assertCurrent();if(signal.aborted||!admit(target.sessionId))return [];
   const stored=snapshot(resolve);if(!stored)return [];
   const {root,revision}=stored;const current=()=>{target.assertCurrent();return !signal.aborted&&admit(target.sessionId)&&snapshot(resolve)?.revision===revision;};
@@ -28,9 +34,22 @@ export function worldbookRunEvidence(resolve:()=>string|null,query:string,previo
   const ref={v:1 as const,source:"worldbook" as const,sourceId:"configured-worldbook",revision,sourceGeneration:0,grantEpoch:target.grantEpoch,scope};
   const projector=createEvidenceProjector({audience:()=>({...scope,projectKey:target.projectKey}),isCurrent:current,async readCurrent(){
     if(!current())return null;const book=new WorldbookManager(root,{debug:false});await book.loadFromDirectory();if(!current())return null;
-    book.updateActivation(trigger,previous.slice(0,4000),1);
-    const text=[...book.getPermanentEntries(),...book.getActiveEntries(),...book.getCascadeEntries().map(s=>s.content)].join("\n\n").slice(0,12000);
-    return text?{ref,text:maskContextSecrets(text)}:null;
+    const {entries,truncated}=book.selectCurrentUserEntries(trigger),parts:string[]=[];
+    let omitted=truncated;
+    const limit=mode==="chat"?1500:800;
+    const render=(items:readonly string[],mark:boolean)=>maskContextSecrets([...items,...(mark?[omission]:[])].join("\n\n"));
+    for(const [index,entry] of entries.entries()){
+      const title=entry.id.replace(/^wb_[^_]+_/,"").replace(/_/g," ");
+      const candidate=[...parts,"【"+title+"】\n"+entry.content];
+      const framed=formatUntrustedMemory("worldbook",render(candidate,omitted||index<entries.length-1));
+      let fits=false;try{fits=framed!==null&&skillTokens(framed)<=limit}catch{/* Oversized or uncountable complete entry is omitted. */}
+      if(fits)parts.push(candidate.at(-1)!);else omitted=true;
+    }
+    if(!entries.length)return null;
+    const text=render(parts,omitted),framed=formatUntrustedMemory("worldbook",text);
+    if(!framed)return null;
+    const localTokens=skillTokens(framed);
+    return localTokens<=limit?{ref,text,details:{entries:parts.length,localTokens,status:omitted?"partial":"complete"}}:null;
   }});
   const prepared=await projector.projectUntrustedMemory(ref,signal);
   // No selection must not register the shared empty projection as a run-owned handle.
@@ -38,4 +57,4 @@ export function worldbookRunEvidence(resolve:()=>string|null,query:string,previo
   return prepared.atSend()?[prepared]:[];
  };
 }
-export const configuredWorldbookEvidence=(query:string,previous:string,admit:(id:string)=>boolean)=>worldbookRunEvidence(()=>findPromptPath("worldbook"),query,previous,admit);
+export const configuredWorldbookEvidence=(query:string,mode:WorldbookMode,admit:(id:string)=>boolean)=>worldbookRunEvidence(()=>findPromptPath("worldbook"),query,mode,admit);

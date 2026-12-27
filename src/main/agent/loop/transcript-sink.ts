@@ -16,7 +16,7 @@ import type {TranscriptEntry} from "../../conversation/transcript/conversation-t
 
 import type {HistoricalReadProof} from "./observe-retrieval";
 import { bindStoredRetrievalMessage, retireStoredRetrievalMessages } from "./scoped-retrieval-evidence";
-import { TranscriptPersistenceError, type TranscriptAppendGuard } from "../../conversation/transcript/conversation-transcript-store";
+import { TranscriptPersistenceError, type TranscriptAppendGuard, type DurableToolResultReceipt } from "../../conversation/transcript/conversation-transcript-store";
 import {
   copySAssistantBinding, copySAssistantMessage, copySAssistantSettlementPayload,
   type SAssistantBinding, type SAssistantSettlementBinding,
@@ -63,7 +63,7 @@ export type TranscriptSink = {
   /** 写入一条规范 assistant 消息，返回它的 entryId；工具结果就挂在这个 ID 下面。 */
   appendAssistant(input: { message: ChatMessage; roundId?: string; guard?: TranscriptAppendGuard }): Promise<string>;
   /** 写入一条规范的工具结果，挂在所属的 assistant 条目之下。 */
-  appendToolResult(input: ToolResultAppendInput): Promise<void>;
+  appendToolResult(input: ToolResultAppendInput): Promise<DurableToolResultReceipt|void>;
   /** 取消时的收尾：为 started / planned 工具补上合成结果，并写入 interruption 边界。 */
   closeInterruption(input: {
     runSession: AgentRunSession | null;
@@ -77,7 +77,13 @@ export type TranscriptSink = {
   checkpoint(): Promise<void>;
 };
 
-const bindings=new WeakMap<object,{store:ConversationTranscriptStore;conversationId:string;runId:string;assistantTurnId?:string}>();
+const bindings=new WeakMap<object,{store:ConversationTranscriptStore;conversationId:string;runId:string;assistantTurnId?:string;nextAssistantId:(round?:string)=>string}>();
+const assistantOrigins = new WeakMap<object, (message:ChatMessage,row:string)=>ChatMessage>();
+export function bindAssistantOrigin(sink:TranscriptSink, append:(message:ChatMessage,row:string)=>ChatMessage) {
+  const owner=bindings.get(sink); if (!owner) throw Error("MEMORY_CONTEXT_STREAM_SINK_DENIED");
+  assistantOrigins.set(sink, append);
+}
+const issuedAssistantOrigin = new WeakMap<object, string>();
 type CodeSinkSidecar={
   assistant?:{id:string;seq:number};
   pending:Map<string,{assistant:string;call:string;key:string;mark:CodeCommandMark}>;
@@ -265,6 +271,15 @@ export function wrapTranscriptSink(sink: TranscriptSink, hooks: TranscriptSinkHo
     // immutable payload; caller mutation cannot race a queued validation/write.
     input = snapshotGuardedInput(binding!,method, input);
     return run(method, async () => {
+      const mark = assistantOrigins.get(facade);
+      if (method === "appendAssistant" && mark) {
+        const arg=input as Parameters<TranscriptSink["appendAssistant"]>[0];
+        const row=binding!.nextAssistantId(arg.roundId);
+        const message=freezeSinkData(mark(arg.message, row));
+        if (message.continuationOrigin) issuedAssistantOrigin.set(binding!,message.continuationOrigin.seal);
+        else issuedAssistantOrigin.delete(binding!);
+        input=Object.freeze({...arg,message}) as Parameters<TranscriptSink[K]>[0];
+      }
       const supplied = await injectGuard?.(method, input);
       const guard = combinedGuard(input.guard, supplied === input.guard ? supplied : snapshotGuard(supplied));
       return invoke({ ...input, ...(guard ? { guard } : {}) });
@@ -331,6 +346,9 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
     },
     async appendAssistant({ message, roundId, guard }) {
       const entryId = `${runId}:assistant:${roundId ?? `n${assistantCounter++}`}`;
+      const {continuationOrigin: _inputOrigin, ...ordinary}=message;
+      if (!_inputOrigin || _inputOrigin.row!==entryId || _inputOrigin.seal!==issuedAssistantOrigin.get(binding)) message=ordinary;
+      issuedAssistantOrigin.delete(binding);
       for (const call of message.toolCalls ?? []) assistantEntryOfCall.set(call.id, entryId);
       const entry = await store.append(conversationId, {
         kind: "assistant", id: entryId, at: Date.now(), runId,
@@ -349,8 +367,10 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
       const channel=codeChannels.get(binding),mark=sealedToolMark(binding,{assistantEntryId,message,codeCommand});
       if(mark)channel?.pending.delete(mark.id);
       const payload=canonicalToolResultPayload({assistantEntryId,message,outcome,fullRef,fileRead},toolCallId,mark);
-      const row=await store.append(conversationId, { kind: "tool_result", id: `${runId}:tool:${toolCallId}`, at: Date.now(), runId, ...(roundId ? { roundId } : {}), payload }, guard);
+      let durable:DurableToolResultReceipt|undefined;
+      const row=await store.append(conversationId, { kind: "tool_result", id: `${runId}:tool:${toolCallId}`, at: Date.now(), runId, ...(roundId ? { roundId } : {}), payload }, guard,receipt=>{durable=receipt});
       if(mark && channel && channel===codeChannels.get(binding))channel.returned.set(mark.id,row);
+      return durable;
     },
 
     async closeInterruption({ reason, runSession, createGuard, assertCurrent }) {
@@ -432,6 +452,6 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
       await store.checkpoint(conversationId);
     },
   };
-  const binding={store,conversationId,runId,assistantTurnId};
+  const binding={store,conversationId,runId,assistantTurnId,nextAssistantId:(round?:string)=>`${runId}:assistant:${round??`n${assistantCounter}`}`};
   bindings.set(sink,binding);return Object.freeze(sink);
 }

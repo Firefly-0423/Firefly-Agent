@@ -61,3 +61,36 @@ describe("run lifetime is independent of the visible page",()=>{
   expect(binding.signal.aborted).toBe(true);expect(()=>f.authority.require(run,'session-a')).toThrow('MEMORY_DESKTOP_SESSION_DENIED');f.authority.dispose();
  });
 });
+
+it("private side memory admission uses its own live lease and not the selected primary page", async () => {
+ const f=fixture(), {createSideChatOwner}=await import("../../platform/interaction/side-chat-owner");
+ const doc=new AbortController(), scope={};
+ const primary=f.authority.bind(f.event as any,"session-a");
+ const mainRun=f.authority.retainRun(primary,"session-a"), primaryBinding=f.authority.require(mainRun,"session-a");
+ const owner=createSideChatOwner({
+  targets:f.targets,getChatWindow:()=>({webContents:f.sender as never,isDestroyed:()=>false}),
+  readParent:()=>({id:"session-a",mode:"chat",modelProfileId:"controlled",scope,selectionRevision:0}),
+  getDocumentSignal:(_caller,key)=>key==="page-key"?doc.signal:undefined,
+  createTemporary:modelProfileId=>{const s={id:"side-memory-fixture",mode:"chat",modelProfileId,temporary:true};f.sessions.set(s.id,s);return s},
+  acquireModelLease:()=>({signal:new AbortController().signal,release(){}}),
+  onRevoked(){},onParentAuthorityChanged:()=>()=>{},
+ });
+ try{
+  const lease=owner.open(f.event as any,"session-a","page-key");
+  expect(()=>f.authority.bind(f.event as any,lease.sessionId)).toThrow("MEMORY_DESKTOP_SESSION_DENIED");
+  expect(()=>f.authority.bindSideRun({...lease,current:()=>true})).toThrow("MEMORY_DESKTOP_SESSION_DENIED");
+  const grant=f.authority.bindSideRun(lease);
+  expect(Object.keys(grant)).toEqual([]);
+  const binding=f.authority.require(grant,lease.sessionId);
+  expect(binding).toMatchObject({conversationId:lease.sessionId,webContentsId:7,scopeKey:"profile-a",actorKey:"local-user"});
+  expect(()=>f.authority.require(grant,"session-a")).toThrow("MEMORY_DESKTOP_SESSION_DENIED");
+  expect(()=>f.authority.retainRun(grant,lease.sessionId)).toThrow("MEMORY_DESKTOP_SESSION_DENIED");
+  expect(f.authority.require(mainRun,"session-a")).toBe(primaryBinding);
+  doc.abort();
+  expect(binding.signal.aborted).toBe(true);
+  expect(()=>f.authority.require(grant,lease.sessionId)).toThrow("MEMORY_DESKTOP_SESSION_DENIED");
+  expect(()=>f.authority.bindSideRun(lease)).toThrow("MEMORY_DESKTOP_SESSION_DENIED");
+  expect(primaryBinding.signal.aborted).toBe(false);
+  expect(f.targets.getActive()?.sessionId).toBe("session-a");
+ }finally{owner.dispose();f.authority.dispose();f.targets.dispose();}
+});

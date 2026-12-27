@@ -5,7 +5,7 @@ import type { UiTheme } from "../../shared/ui-theme";
 export const DEMO_THEME_MESSAGE = "firefly-demo:theme";
 
 export function demoThemeFrom(value: unknown): UiTheme {
-  return value === "dark" ? "firefly-dark" : "pearl-white";
+  return value === "dark" ? "firefly-dark" : "firefly-white";
 }
 
 let current = demoThemeFrom(new URLSearchParams(window.location.search).get("theme"));

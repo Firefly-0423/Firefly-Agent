@@ -7,11 +7,6 @@ asar: true
 asarUnpack:
   - "**/vendor/srt-win/**"
   - "**/node_modules/@ast-grep/**"
-  # Playwright MCP 以 ELECTRON_RUN_AS_NODE 模式运行，读不了 asar 虚拟路径，
-  # 需真实磁盘文件（cli.js + 其依赖的 playwright / playwright-core）
-  - "**/node_modules/@playwright/**"
-  - "**/node_modules/playwright/**"
-  - "**/node_modules/playwright-core/**"
 electronDist: node_modules/electron/dist
 # 界面只有 zh-CN / en；其余 Chromium 语言包不进安装包
 electronLanguages:
@@ -53,6 +48,8 @@ extraFiles:
     to: legal/disclaimer.en.md
   - from: node_modules/katex/LICENSE
     to: licenses/KaTeX-LICENSE
+  - from: node_modules/@xterm/xterm/LICENSE
+    to: licenses/Xterm-LICENSE
   - from: node_modules/@fontsource-variable/noto-sans-sc/LICENSE
     to: licenses/NotoSansSC-OFL.txt
   - from: node_modules/@fontsource-variable/jetbrains-mono/LICENSE
@@ -70,8 +67,14 @@ extraResources:
     to: bin/firefly-text-search.exe
   - from: native/target/release/firefly-workspace.exe
     to: bin/firefly-workspace.exe
+  - from: native/target/workspace-restart-stage/firefly-workspace-restart.exe
+    to: bin/firefly-workspace-restart.exe
   - from: native/target/release/firefly-cua-supervisor.exe
     to: bin/firefly-cua-supervisor.exe
+  - from: native/target/release/firefly-user-terminal.exe
+    to: bin/firefly-user-terminal.exe
+  - from: native/target/release/firefly-user-terminal-manifest.json
+    to: bin/firefly-user-terminal-manifest.json
   - from: native/.cache/mxc/stage/firefly-command-host.exe
     to: bin/command-sandbox/firefly-command-host.exe
   - from: native/.cache/mxc/stage/mxc_ffi.dll

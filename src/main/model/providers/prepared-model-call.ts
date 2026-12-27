@@ -1,4 +1,6 @@
-import { markSent, noteHttpStatus } from "./wire-attempt";
+import { authorizeDetachedContinuations } from "./native-continuation";
+import { markSent, noteHttpStatus, attachWireFailure, discardHttpFailureForRetry } from "./wire-attempt";
+import {readProjectedEvidenceMetadata,type ProjectedEvidenceMetadata} from "../../../shared/evidence/untrusted-memory";
 import { recordLlmSpan } from "../../base/telemetry";
 import { createDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
@@ -18,7 +20,7 @@ import { readManagedGoogleCache } from "./google-managed-cache";
 import { capTaskModelOutput, reserveTaskWire, settleTaskWire } from "./task-budget-wire";
 import { isTaskModelBudgetError } from "../context/task-model-budget";
 import type { UnifiedStreamDelta } from "./sdk-stream/types";
-import type { ChatRequest, ChatResponse, ChatVendorAdapter, Transport, VendorConfig } from "./types";
+import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, Transport, VendorConfig } from "./types";
 
 /** Main-only counting view. Authentication headers and credentials never enter this object. */
 export type PreparedModelCall = Readonly<{
@@ -62,8 +64,16 @@ export function resolveModelIdleDefaults(config: Pick<VendorConfig, "provider" |
 }
 const IDLE_REASON = "Model stream idle";
 export interface PreparedModelCallOptions {
+  authorizeContinuation?: (message: ChatMessage) => boolean;
   /** Only the composition owner can attach evidence. Not a ChatRequest or vendor parameter. */
   evidence?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
+  /** The Main frame's established required permits and its guard without those
+   * permit reads. Delegate them to the original byte-matched witnesses only
+   * when every required permit is present in this actual request. */
+  requiredEvidence?: Readonly<{
+    permits:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
+    validateIndependentCurrent:()=>void;
+  }>;
   /** Main-only ephemeral content, not a caller chat field. */
   dynamicTail?: string;
   /** Main supplies the live grant/profile revision check. Never serialized into the counting frame. */
@@ -88,9 +98,13 @@ interface PrivateCall {
   parseResponse: ChatVendorAdapter["parseResponse"];
   validateCurrent?: () => void;
   persistDiagnostics: boolean;
+  evidenceMetadata:readonly ProjectedEvidenceMetadata[];
   consumed: boolean;
 }
 const calls = new WeakMap<PreparedModelCall, PrivateCall>();
+export function preparedEvidenceMetadata(prepared:PreparedModelCall):readonly ProjectedEvidenceMetadata[] {
+  return calls.get(prepared)?.evidenceMetadata??[];
+}
 class RetrievalEvidenceRevoked extends Error {
   constructor(){super("RETRIEVAL_EVIDENCE_REVOKED");}
 }
@@ -219,6 +233,7 @@ export function prepareModelCall(
 ): PreparedModelCall {
   options.validateCurrent?.();
   const detached = capTaskModelOutput(copy(request), adapter.transport), detachedConfig = copy(config), detachedIdentity = copy(identity);
+  authorizeDetachedContinuations(detached.messages, options.authorizeContinuation);
   if (detached.model !== detachedConfig.model || detachedIdentity.model !== detached.model
     || (detachedIdentity.providerId !== adapter.id && detachedIdentity.providerId !== requestProviderIdentity(detachedConfig.baseUrl)) || detachedIdentity.transport !== adapter.transport
     || Object.keys(detachedIdentity).some(key => !["providerId", "model", "transport", "framingVersion"].includes(key))
@@ -227,6 +242,12 @@ export function prepareModelCall(
   // Exact bytes are admitted and counted once. Recheck every original witness (including SDK
   // retries) and refuse stale bytes rather than editing a counted/native request in place.
   const witnesses=(options.evidence??[]).map(permit=>({permit,message:permit.atSend()})).filter(row=>row.message!==null);
+  const required = new Set(options.requiredEvidence?.permits ?? []);
+  if ([...required].some(permit=>!witnesses.some(row=>row.permit===permit))) contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+  // Never substitute a lookalike or drop a missing permit. If a malformed list
+  // repeats one identity, retain the original full guard.
+  const independentGuard = options.requiredEvidence && [...required].every(permit=>witnesses.filter(row=>row.permit===permit).length===1)
+    ? options.requiredEvidence.validateIndependentCurrent : undefined;
   if(witnesses.length){
     let offset=detached.messages.map(m=>m.role).lastIndexOf("user");if(offset<0)offset=detached.messages.length;
     detached.messages.splice(offset,0,...witnesses.map(row=>({...row.message!})));
@@ -235,9 +256,18 @@ export function prepareModelCall(
     adapter, config: freeze(detachedConfig), sourceConfig: config, headers: {}, fingerprint: fingerprint(config),
     runtimeFingerprint: fingerprint(getVendorRuntimeSettings()), adapterFingerprint: adapterFingerprint(adapter),
     buildRequest: adapter.buildRequest, buildStreamRequest: adapter.buildStreamRequest, parseResponse: adapter.parseResponse,
-    validateCurrent: ()=>{options.validateCurrent?.();for(const row of witnesses){const now=row.permit.atSend();if(!now||now.role!=="user"||now.content!==row.message!.content)throw new RetrievalEvidenceRevoked();}},
+    validateCurrent: ()=>{
+      (independentGuard ?? options.validateCurrent)?.();
+      for(const row of witnesses){
+        const now=row.permit.atSend();
+        if(!now&&independentGuard&&required.has(row.permit))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+        if(!now||now.role!=="user"||now.content!==row.message!.content)throw new RetrievalEvidenceRevoked();
+      }
+    },
     // Request and response share this gate. A response may repeat transient telemetry.
-    persistDiagnostics: options.persistDiagnostics !== false && !options.dynamicTail && !witnesses.length, consumed: false,
+    persistDiagnostics: options.persistDiagnostics !== false && !options.dynamicTail && !witnesses.length,
+    evidenceMetadata:Object.freeze(witnesses.flatMap(row=>{const metadata=readProjectedEvidenceMetadata(row.message);return metadata?[metadata]:[]})),
+    consumed: false,
   };
   if (options.dynamicTail) detached.messages.push(createDynamicRequestTail(options.dynamicTail));
   let http: ReturnType<ChatVendorAdapter["buildRequest"]>;
@@ -490,6 +520,9 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
             return attemptOnce(spares[attempt-1]);
           },attempt);
           if(!TEMPORARY_PROVIDER_STATUSES.has(answered.status)||attempt>=spares.length||outgoing.signal.aborted)return answered;
+          // The original retry policy has elected to discard this answer. A
+          // subsequent denied retry is not a terminal HTTP response.
+          discardHttpFailureForRetry(wireAttempt);
           const wait=providerRetryDelayMs(attempt,answered.headers.get("retry-after"));
           await answered.body?.cancel().catch(()=>undefined);
           await pause(wait,outgoing.signal);
@@ -535,6 +568,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       throw new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", `模型服务长时间没有任何响应（超过 ${seconds} 秒），已停止等待。可以稍后重试，或换一个模型。`, { cause: error });
     }
     if (boundaryError instanceof RetrievalEvidenceRevoked || isTaskModelBudgetError(boundaryError) || !dispatched && boundaryError !== undefined) throw boundaryError;
+    attachWireFailure(error,input.wireAttempt);
     throw error;
   } finally {
     wireLease?.settle();

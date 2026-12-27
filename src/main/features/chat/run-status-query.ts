@@ -1,8 +1,10 @@
 import type { IpcMainInvokeEvent } from "electron";
 import type { ChatSession } from "../../../shared/chat-types";
 import type { RunStatusItem, RunStatusRequest } from "../../../shared/run-status";
+import { withoutPrivateReasoning } from "../../../shared/run-display";
 import type { GetChatWindowFn } from "./agui-bridge";
 import type { ActiveChatTarget } from "../../platform/interaction/active-chat-target";
+import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
 
 interface QueryContext {
   window: ReturnType<GetChatWindowFn>;
@@ -19,6 +21,7 @@ export function queryRunStatus(event: Pick<IpcMainInvokeEvent, "sender" | "sende
       || !Array.isArray(request.candidates) || request.candidates.length > 512
       || request.candidates.some(candidate => !candidate || !validId(candidate.assistantTurnId) || (candidate.runId !== undefined && !validId(candidate.runId)))) return [];
   const unavailable = (): RunStatusItem[] => request.candidates.map(({ assistantTurnId }) => ({ assistantTurnId, phase: "unavailable" }));
+  if (isPrivateSideSession(request.sessionId)) return unavailable();
   const { sender, senderFrame } = event;
   const { window, target } = context;
   if (!sender || sender.isDestroyed() || !window || window.isDestroyed() || window.webContents !== sender
@@ -29,7 +32,7 @@ export function queryRunStatus(event: Pick<IpcMainInvokeEvent, "sender" | "sende
     return request.candidates.map(({ assistantTurnId, runId }) => {
       const status = context.getStatus(request.sessionId, assistantTurnId, session);
       if (!status || status.phase === "unavailable" || status.sessionId !== request.sessionId || status.assistantTurnId !== assistantTurnId || (runId !== undefined && runId !== status.runId)) return { assistantTurnId, phase: "unavailable" };
-      return status;
+      return status.phase === "finished" ? { ...status, message: withoutPrivateReasoning(status.message) } : status;
     });
   } catch { return unavailable(); }
 }

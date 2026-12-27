@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { hostCredentialProtection } from "../security/host-credential-vault";
 import { logger, LogTag } from "../../base/logging/logger";
+import type { MigratedCredentialDocument } from "../../base/identity/data-migration";
 import { LOCAL_ENDPOINT_NO_AUTH } from "../../../shared/custom-endpoint-state";
 
 export const MODEL_CREDENTIAL_FIELDS = new Set(["apiKey"]);
@@ -31,6 +32,35 @@ export function decodeCredentials<T>(value: T, fields: ReadonlySet<string>): T {
   }) as T;
 }
 
+/** Only the already-authenticated, initial 1.3 migration document may call this.
+ * Keep successful ciphertext unchanged; use the existing host protection to
+ * classify a single unreadable value without returning/logging its plaintext.
+ * Ordinary decode/write still reject damaged documents. */
+export function reviewMigratedCredentialDocument(file:MigratedCredentialDocument,value:unknown):{value:unknown;invalid:number} {
+  if(!encryptionAvailable())throw Error("CREDENTIAL_STORAGE_UNAVAILABLE");
+  const fields=file==="model-settings.json"?MODEL_CREDENTIAL_FIELDS:file==="tts-settings.json"?TTS_CREDENTIAL_FIELDS:
+    file==="app-settings.json"?GENERAL_CREDENTIAL_FIELDS:new Set(["sharedSecret"]);
+  let invalid=0;
+  let result=mapCredentials(value,fields,secret=>{
+    if(!secret||typeof secret!=="object")return secret;
+    try{hostCredentialProtection.unseal(secret);return secret;}catch{invalid++;return "";}
+  });
+  if(file==="channels-settings.json"){
+    result=mapCredentials(result,new Set(["appSecret","accessToken"]),secret=>{
+      if(typeof secret!=="string"||!secret.startsWith("enc:"))return secret;
+      try{hostCredentialProtection.decryptString(Buffer.from(secret.slice(4),"base64"));return secret;}catch{invalid++;return "";}
+    });
+  }
+  if(invalid){
+    // A system-wide protection failure is not evidence that individual old keys
+    // are corrupt. Require a fresh synthetic roundtrip before clearing any field.
+    try{
+      const marker=randomUUID();
+      if(hostCredentialProtection.unseal(hostCredentialProtection.seal(marker))!==marker)throw Error("roundtrip");
+    }catch{throw Error("CREDENTIAL_STORAGE_UNAVAILABLE");}
+  }
+  return {value:result,invalid};
+}
 function needsProtection(secret: unknown, fields: ReadonlySet<string>): secret is string {
   return typeof secret === "string" && secret !== "" && !(fields === MODEL_CREDENTIAL_FIELDS && secret === LOCAL_ENDPOINT_NO_AUTH);
 }

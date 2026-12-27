@@ -6,6 +6,10 @@ import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
 import { parseDesktopOperatorRequest } from "../../agent/runtime/desktop-operator-request";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
+import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
+import { randomUUID } from "node:crypto";
+import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
+import type { SideTerminal } from "../../../shared/side-chat";
 import { queryRunStatus } from "./run-status-query";
 import { publicRunFailure } from "../../../shared/run-failure";
 import {readMainAttachmentGrant,type MainAttachmentGrant} from "../../memory/context/main-attachment-projection";
@@ -95,6 +99,8 @@ export interface AguiConversationLifecycle {
   onConversationRunEnded?(conversationId: string, runId: string): void;
 }
 
+// The prefix is exclusively issued by Main. It denies ordinary ingress, never grants authority.
+const isSideRunId = (id: string): boolean => id.startsWith("side-run-");
 const runsById = new Map<string, {
   subscription: Subscription;
   endLifecycle: () => void;
@@ -117,12 +123,14 @@ export function hasActiveConversationRun(): boolean {
 }
 
 export function isActiveConversationRun(sessionId: string, runId: string): boolean {
+  if (isPrivateSideSession(sessionId) || isSideRunId(runId)) return false;
   const entry = runsById.get(runId);
   return runsByConversation.get(sessionId)?.runId === runId && !!entry && !entry.abortController.signal.aborted;
 }
 
 /** 运行仍在进行（未中止）时返回它所属的会话 id；已结束、已取消、被接管或不经本桥的运行返回 undefined。 */
 export function findActiveConversationForRun(runId: string): string | undefined {
+  if (isSideRunId(runId)) return undefined;
   const entry = runsById.get(runId);
   if (!entry || entry.abortController.signal.aborted) return undefined;
   for (const [sessionId, active] of runsByConversation) if (active.runId === runId) return sessionId;
@@ -282,6 +290,19 @@ export interface AguiTtsAutoReadHook {
   abortAutoReadRun(runId: string): void;
 }
 
+/** Main-only admission; never accepted as an IPC payload or inferred from a renderer flag. */
+export interface SideAguiRunRequest {
+  readonly lease: SideChatLease;
+  readonly userTurnId: string;
+  readonly assistantTurnId: string;
+  readonly signal: AbortSignal;
+  onPacket(packet: { type: string; runId: string; delta?: string }): void;
+  onSettled(outcome: { runId: string; status: SideTerminal; saved: boolean }): void;
+}
+export interface SideAguiIngress {
+  startSide(invocation: IpcMainInvokeEvent, pageTargetKey: string, request: SideAguiRunRequest): Promise<AguiRunAck>;
+}
+
 export function registerAgUiIpc(
   buildOptions: BuildOptionsFn,
   onRunFinished: OnRunFinishedFn,
@@ -290,6 +311,7 @@ export function registerAgUiIpc(
   ipcOption?: IpcScope,
   pendingTurns?: PendingTurnLifecycle,
   memory?:Pick<MainDesktopMemory,"authorizeRun"|"afterTranscript"> & {
+    authorizeSideRun?:(lease:SideChatLease)=>ReturnType<MainDesktopMemory["authorizeRun"]>;
     readonly usesCanonicalUserContent?:boolean;
     readonly retiresLegacyHistoryIndex?:boolean;
     canSkipEmptyHistoryBackfill?(id:string,userTurnId:string,authorization?:object):boolean;
@@ -299,7 +321,7 @@ export function registerAgUiIpc(
   },
   ttsAutoRead?: AguiTtsAutoReadHook,
   codeWritePilot?: CodeWritePilot,
-): void {
+): SideAguiIngress {
   const routes = ipcOption ?? createIpcScope();
   optionBuilder = buildOptions;
   resolveChatWindow = getChatWindow;
@@ -309,7 +331,7 @@ export function registerAgUiIpc(
     routes.on(IPC.AGUI_RUN_PERSISTED, (_notice, data: unknown) => {
       const confirmation = data as { runId?: unknown; finalMessageId?: unknown };
       if (typeof confirmation?.runId !== "string" || !confirmation.runId) return;
-      if (mainOwnedRuns.has(confirmation.runId)) return;
+      if (mainOwnedRuns.has(confirmation.runId) || isSideRunId(confirmation.runId)) return;
       pendingTurns.confirmPersistence(confirmation.runId, {
         ...(typeof confirmation.finalMessageId === "string" && confirmation.finalMessageId
           ? { finalMessageId: confirmation.finalMessageId } : {}),
@@ -318,7 +340,7 @@ export function registerAgUiIpc(
   }
 
   routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (_notice, id: unknown) => {
-    if (typeof id !== "string" || !id) return null;
+    if (typeof id !== "string" || !id || isPrivateSideSession(id)) return null;
     const checkpoint = getAgentRunStore(app.getPath("userData")).getLatestInterrupted(id);
     return checkpoint ? {
       runId: checkpoint.runId,
@@ -335,23 +357,30 @@ export function registerAgUiIpc(
   }));
 
   const finishTurn = onRunFinished;
-  routes.handle(IPC.AGUI_RUN, async (invocation: IpcMainInvokeEvent, payload: unknown) => perf.withTurn(async (telemetry) => {
+  const startRun = async (invocation: IpcMainInvokeEvent, payload: unknown, side?: SideAguiRunRequest): Promise<AguiRunAck> => perf.withTurn(async (telemetry) => {
+    const activeLifecycle = side ? undefined : lifecycle;
+    const activePendingTurns = side ? undefined : pendingTurns;
+    const requestedSessionId = (payload as AguiRunInput)?.sessionId;
+    if (!side && isPrivateSideSession(requestedSessionId)) throw Error(`AGUI_RUN 会话不存在: ${requestedSessionId}`);
+    if (side && (!isLiveSideChatLease(side.lease) || side.signal.aborted ||
+        requestedSessionId !== side.lease.sessionId || !memory?.authorizeSideRun)) throw Error("SIDE_CHAT_UNAVAILABLE");
     if (!optionBuilder || !finishTurn) throw new Error("AG-UI 桥未初始化");
     const suppliedMode = (payload as AguiRunInput)?.mode;
     if (suppliedMode !== undefined && suppliedMode !== "chat" && suppliedMode !== "work" && suppliedMode !== "code") {
       throw new Error("INVALID_CONVERSATION_MODE");
     }
-    lifecycle?.onUserMessage();
-    lifecycle?.onConversationStarted();
+    activeLifecycle?.onUserMessage();
+    activeLifecycle?.onConversationStarted();
     const request = payload as AguiRunInput;
     const origin = invocation.sender;
-    const executionId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const executionId = side ? `side-run-${randomUUID()}` : `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     telemetry.beginTurn(`desktop:${executionId}`);
     const beganAt = Date.now();
     let isControlled = false;
 
     const runRecipients = (): WebContents[] => {
       const recipients: WebContents[] = [];
+      if (side) return recipients;
       if (!origin.isDestroyed()) recipients.push(origin);
       const companion = resolveChatWindow();
       if (companion && !companion.isDestroyed() && companion.webContents !== origin) {
@@ -366,20 +395,46 @@ export function registerAgUiIpc(
       ? (realCodeEnd ? codeReport?.display() : undefined) ?? unavailableCodeStatus() : undefined;
     let recordDisplayProgress: ((event: unknown) => void) | undefined;
     const emit = (packet: unknown): void => {
-      const stamped = packet && typeof packet === "object"
-        ? { ...(packet as Record<string, unknown>), runId: (packet as { runId?: unknown }).runId ?? executionId }
+      let stamped = packet && typeof packet === "object"
+        ? { ...(packet as Record<string, unknown>), runId: side ? executionId : (packet as { runId?: unknown }).runId ?? executionId }
         : packet;
       if (stamped && typeof stamped === "object") {
         // Only Main may add host status, and only to its registered terminal. Never forward a supplier-provided field.
-        const frame=stamped as Record<string,unknown>;
+        let frame=stamped as Record<string,unknown>;
+        if (typeof frame.type === "string" && frame.type.startsWith("REASONING_")) {
+          if (frame.type !== "REASONING_MESSAGE_START" && frame.type !== "REASONING_MESSAGE_END") return;
+          // Reasoning is private continuation; only Main-run lifecycle identity crosses to display or IPC.
+          frame = { type: frame.type, runId: executionId, threadId: threadKey, messageId: frame.messageId,
+            ...(frame.type === "REASONING_MESSAGE_START" ? { role: frame.role === "reasoning" ? "reasoning" : "assistant" } : {}) };
+          stamped = frame;
+        }
         if(Object.hasOwn(frame,"observedCode"))delete frame.observedCode;
         // In particular, loss of observation must never fall back to publishing a plan-success event.
         if(codeTurn && frame.type==="CUSTOM" && frame.name==="firefly.plan.completed")return;
         if(frame.type==="RUN_FINISHED" && frame.runId===executionId && codeTurn){
           frame.observedCode={runId:executionId,sessionId:conversationId,assistantTurnId:request.assistantTurnId,observation:codeFacts()};
         }
-        display?.accept(stamped);
-        recordDisplayProgress?.(stamped);
+        // The private F0 display is text-only. Keep protocol-native events in their
+        // existing execution/transcript path, but never retain hidden reasoning, tool
+        // metadata or arbitrary process/custom data in the temporary display message.
+        if (!side || frame.type === "RUN_STARTED" || frame.type === "TEXT_MESSAGE_START"
+            || frame.type === "TEXT_MESSAGE_CONTENT" || frame.type === "TEXT_MESSAGE_END"
+            || frame.type === "RUN_FINISHED" || frame.type === "RUN_ERROR") {
+          display?.accept(frame);
+          recordDisplayProgress?.(frame);
+        }
+      }
+      if (side) {
+        const frame = stamped as { type?: unknown; delta?: unknown } | null;
+        if (!side.signal.aborted && isLiveSideChatLease(side.lease) && !gate.isSettled() &&
+            frame && (frame.type === "RUN_STARTED" || frame.type === "TEXT_MESSAGE_START" ||
+            frame.type === "TEXT_MESSAGE_CONTENT" || frame.type === "TEXT_MESSAGE_END")) {
+          // A private, allowlisted projection only; no provider metadata, reasoning, tools or internal session identity.
+          try { side.onPacket({ type: frame.type, runId: executionId,
+            ...(frame.type === "TEXT_MESSAGE_CONTENT" && typeof frame.delta === "string" ? { delta: frame.delta } : {}) }); }
+          catch { cancelRun(); }
+        }
+        return;
       }
       for (const recipient of runRecipients()) {
         try {
@@ -397,12 +452,12 @@ export function registerAgUiIpc(
 
     const conversationId = request.sessionId;
     if (!conversationId) {
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationEnded();
       throw new Error("AGUI_RUN 缺少 sessionId");
     }
     let storedSession = chatsStore.getSession(conversationId);
     if (!storedSession) {
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationEnded();
       throw new Error(`AGUI_RUN 会话不存在: ${conversationId}`);
     }
     const transcriptStore = getConversationTranscriptStore(app.getPath("userData"));
@@ -417,7 +472,7 @@ export function registerAgUiIpc(
         &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode
         &&(request.workspaceBindingSessionId===undefined||request.workspaceBindingSessionId===conversationId);
     }):undefined;
-    if(originScope===null){lifecycle?.onConversationEnded();throw Error("WORKSPACE_AUTHORITY_REVOKED");}
+    if(originScope===null){activeLifecycle?.onConversationEnded();throw Error("WORKSPACE_AUTHORITY_REVOKED");}
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
     // Sample the original native Code selection before *any* asynchronous preparation. A new
     // binding at the same path must never supply proof for the already-started turn.
@@ -472,7 +527,7 @@ export function registerAgUiIpc(
       }
       else if (conversationMode !== "chat" && request.transcriptRewind) throw Error(WORK_CODE_TURN_EDIT_DENIED);
     } catch (failure) {
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationEnded();
       throw failure;
     }
     const userRecord = request.userTurnId
@@ -482,7 +537,7 @@ export function registerAgUiIpc(
       ? (userRecord?.attachments ?? []).filter((entry) => entry.kind === "document") : [];
     let readScopes = documents.flatMap((entry) => entry.kind === "document" && entry.readScope ? [entry.readScope] : []);
     if ((conversationMode === "work" || conversationMode === "code") && !(originScope!==undefined?originScope.binding.workspaceRoot:storedSession.workspaceBinding?.workspaceRoot)) {
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationEnded();
       throw new Error(`${conversationMode} 模式需要先绑定项目工作区`);
     }
 
@@ -507,11 +562,11 @@ export function registerAgUiIpc(
         break;
       }
       if (taskEdit || request.takeoverFromRunId !== incumbent.runId) {
-        lifecycle?.onConversationEnded();
+        activeLifecycle?.onConversationEnded();
         throw new Error(`SESSION_RUN_ACTIVE:${incumbent.runId}`);
       }
       if (attempts >= 2) {
-        lifecycle?.onConversationEnded();
+        activeLifecycle?.onConversationEnded();
         throw new Error(`SESSION_RUN_TAKEOVER_STUCK:${incumbent.runId}`);
       }
       incumbent.abort();
@@ -524,6 +579,18 @@ export function registerAgUiIpc(
     }
 
     try {
+      if (side) {
+        const stopSide = () => cancelRun();
+        const freeGuard = relinquish!;
+        side.signal.addEventListener("abort", stopSide, { once: true });
+        side.lease.signal.addEventListener("abort", stopSide, { once: true });
+        relinquish = () => {
+          side.signal.removeEventListener("abort", stopSide);
+          side.lease.signal.removeEventListener("abort", stopSide);
+          freeGuard();
+        };
+        if (side.signal.aborted || !isLiveSideChatLease(side.lease)) throw Error("SIDE_CHAT_UNAVAILABLE");
+      }
       if(originScope!==undefined){
         turnAttempt=originScope.beginTurn();
         if(!turnAttempt||taskEdit&&turnAttempt.previous!==originalEditProof)throw Error(WORK_CODE_TURN_EDIT_DENIED);
@@ -536,7 +603,9 @@ export function registerAgUiIpc(
         if (mustUseTranscript && (!request.userTurnId || request.userTurnId === recovered.recoveredAnchor))
           throw Error(WORK_CODE_TURN_EDIT_DENIED); // A committed but unstarted edit is not an instruction to replay it.
       }
-      const authorization = memoryAuthorization = memory?.authorizeRun(invocation, conversationId);
+      const authorization = memoryAuthorization = side
+        ? memory?.authorizeSideRun?.(side.lease) : memory?.authorizeRun(invocation, conversationId);
+      if (side && !authorization) throw Error("SIDE_CHAT_UNAVAILABLE");
       if (authorization) {
         if (!request.userTurnId || !request.assistantTurnId) {
           authorization.release();
@@ -555,14 +624,14 @@ export function registerAgUiIpc(
     } catch (failure) {
       relinquish?.();
       relinquish = null;
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationEnded();
       throw failure;
     }
 
     if (!memory?.prepareAttachmentGrant && readScopes.some((range) => !isWorkReadScopeCurrent(range))) {
       relinquish?.();
       relinquish = null;
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationEnded();
       throw new Error("WORK_READ_SCOPE_CHANGED:所选文件已变化，请重新发送并确认读取范围");
     }
 
@@ -578,8 +647,8 @@ export function registerAgUiIpc(
       try { chatsStore.resetPendingAdjustByRun(conversationId, executionId); } catch { /* 保留原失败原因 */ }
       relinquish?.();
       relinquish = null;
-      lifecycle?.onConversationRunEnded?.(conversationId, executionId);
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationRunEnded?.(conversationId, executionId);
+      activeLifecycle?.onConversationEnded();
     };
     const assertCurrentEdit = () => {
       if (abortSource.signal.aborted || runsByConversation.get(conversationId)?.runId !== executionId
@@ -594,7 +663,7 @@ export function registerAgUiIpc(
     if (request.userTurnId) {
       const canonicalUserTurnId=request.userTurnId;
       try {
-        await optionBuilder.prepareTranscript?.({
+        if (!side) await optionBuilder.prepareTranscript?.({
           ...request, mode: conversationMode, executionMode: conversationMode, modelProfileId: storedSession.modelProfileId,
         });
         const canonicalUser=await prepareTranscriptDispatch({
@@ -609,10 +678,10 @@ export function registerAgUiIpc(
             oldText: editProjection.oldText, oldModelText: editProjection.oldModelText, assertCurrent: assertCurrentEdit,
             ...(originalEditProof?{proof:originalEditProof}:{}),
           } } : {}),
-          ...(memory?.usesCanonicalUserContent === true ? {
+          ...(side || memory?.usesCanonicalUserContent === true ? {
             forceUserContent: true,
-            ...(memory.canSkipEmptyHistoryBackfill ? {
-              canSkipEmptyBackfill:()=>request.userTurnId===canonicalUserTurnId&&memory.canSkipEmptyHistoryBackfill?.(conversationId,canonicalUserTurnId,memoryAuthorization)===true,
+            ...(!side && memory?.canSkipEmptyHistoryBackfill ? {
+              canSkipEmptyBackfill:()=>request.userTurnId===canonicalUserTurnId&&memory?.canSkipEmptyHistoryBackfill?.(conversationId,canonicalUserTurnId,memoryAuthorization)===true,
             } : {}),
           } : {}),
         });
@@ -626,23 +695,23 @@ export function registerAgUiIpc(
           request.messages = saved.messages.slice(0, -1).map(({ role, content, at, modelContext }) => ({ role, content: modelContext?.trim() || content, at }));
           broadcastChatsChanged(origin);
         }
-        await memory?.afterTranscript(conversationId, request);
+        if (!side) await memory?.afterTranscript(conversationId, request);
       } catch (failure) {
         abandonPreparedRun();
         throw failure;
       }
     }
-    request.useTranscriptContext = Boolean(request.userTurnId) && (Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
+    request.useTranscriptContext = Boolean(request.userTurnId) && (Boolean(side) || Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
     const executionMode: AgentExecutionMode = conversationMode === "chat" ? "chat" : "work";
     let preparation;
     try {
-      const attachmentContext: MainBuildOptionsContext | undefined = memory?.prepareAttachmentGrant && request.userTurnId
+      const attachmentContext: MainBuildOptionsContext | undefined = !side && memory?.prepareAttachmentGrant && request.userTurnId
         ? { attachmentGrant: await memory.prepareAttachmentGrant(invocation, conversationId, { userTurnId: request.userTurnId, ...(memoryAuthorization ? { authorization: memoryAuthorization } : {}) }) }
         : undefined;
-      const mainContext = originScope!==undefined
+      const mainContext = side ? { sideChat: side.lease } : originScope!==undefined
         ? { ...attachmentContext, ...(pilotToken?{codeWritePilot:true as const}:{}), workspaceAuthority:originScope }
         : pilotToken ? { ...attachmentContext, codeWritePilot: true as const } : attachmentContext;
-      if (memory?.prepareAttachmentGrant) {
+      if (!side && memory?.prepareAttachmentGrant) {
         if (readScopes.length && !attachmentContext?.attachmentGrant) throw Error("MEMORY_ATTACHMENT_DENIED");
         if (attachmentContext?.attachmentGrant) {
           const projection = readMainAttachmentGrant(attachmentContext.attachmentGrant);
@@ -673,6 +742,20 @@ export function registerAgUiIpc(
         modelProfileId: storedSession.modelProfileId,
         executionMode,
       }));
+      if (side) {
+        const options = preparation.options;
+        if (abortSource.signal.aborted || !isLiveSideChatLease(side.lease) || options.privateSide !== side.lease || !options.openMemoryRun
+            || preparation.boundRunWorkspace || options.resolvedWorkspaceRoot || options.workspaceAuthority
+            || options.controlledResponses || options.memoryRun || options.backgroundMemory || options.imageCaptionFallback
+            || options.localRetrieval || options.availableSkills?.length || options.socialContext
+            || options.collectTurnPluginContext || options.currentScopedExternalTools || options.refreshScopedExternalTools
+            || options.desktopOperatorRequest || options.codeWritePilot || options.workspaceAutoPermit
+            || !Array.isArray(options.tools) || options.tools.length || options.capabilities?.tools.length
+            || options.capabilities?.skills.length || options.capabilities?.toolIds.size || options.capabilities?.skillIds.size
+            || options.allowedBuiltinToolIds?.size) throw Error("SIDE_CHAT_UNAVAILABLE");
+        // Host-owned identity cannot be changed by generic options preparation.
+        options.conversationId = conversationId;
+      }
       if(originScope!==undefined&&(!originScope.directoryCurrent()||preparation.options.resolvedWorkspaceRoot!==originScope.binding.workspaceRoot))
         throw Error("WORKSPACE_AUTHORITY_REVOKED");
       if (taskEdit) {
@@ -742,7 +825,7 @@ export function registerAgUiIpc(
       }
       runOptions.codeWritePilot = admitted;
     }
-    if (target?.sessionId === conversationId && target.webContentsId === origin.id
+    if (!side && target?.sessionId === conversationId && target.webContentsId === origin.id
       && !runOptions.controlledResponses) {
       const isCurrent = (senderId?: number) => {
         const current = activeChatTargetRegistry.getActive();
@@ -843,7 +926,7 @@ export function registerAgUiIpc(
         request.assistantTurnId ? { assistantTurnId: request.assistantTurnId } : {},
       );
     }
-    runOptions.requestUserClarification = (question) => requestUserClarification(
+    if (!side) runOptions.requestUserClarification = (question) => requestUserClarification(
       question,
       (card) => { emit({ type: "CUSTOM", name: "firefly.choice", value: card, threadId: threadKey, runId: executionId }); },
       (closed) => { emit({ type: "CUSTOM", name: "firefly.choice.dismiss", value: closed, threadId: threadKey, runId: executionId }); },
@@ -879,15 +962,15 @@ export function registerAgUiIpc(
         &&policyFor(runOptions.permissionMode==="allow_all"?"full":getCurrentLevel(),"fs-write")==="allow";}
       catch{return false;}
     };
-    const learningSpace=learnWorkspaceCurrent
+    const learningSpace=side?undefined:learnWorkspaceCurrent
       ?learnWorkspaceCurrent()?openKnowledgeWorkspace(conversationMode,originScope?.binding.workspaceRoot):undefined
       :openKnowledgeWorkspace(conversationMode,storedSession.workspaceBinding?.workspaceRoot);
-    const threadKey = `thread-${Date.now()}`;
+    const threadKey = side ? `side-thread-${randomUUID()}` : `thread-${Date.now()}`;
     const runner = new FireflyAgent({ threadId: threadKey, description: "流萤主聊天" });
 
     let unwatchOrigin: (() => void) | null = null;
-    if (pendingTurns) {
-      pendingTurns.beginTurn({
+    if (activePendingTurns) {
+      activePendingTurns.beginTurn({
         runId: executionId,
         conversationId,
         mode: conversationMode,
@@ -896,7 +979,7 @@ export function registerAgUiIpc(
         startedAt: beganAt,
         runTimeoutMs: runOptions.timeoutMs,
       });
-      const disposePendingTurn = (): void => { pendingTurns?.disposeEntry(executionId); };
+      const disposePendingTurn = (): void => { activePendingTurns?.disposeEntry(executionId); };
       if (!identity) origin.once("destroyed", disposePendingTurn);
       if (!identity) origin.once("did-start-navigation", disposePendingTurn);
       unwatchOrigin = () => {
@@ -954,8 +1037,8 @@ export function registerAgUiIpc(
       }
       relinquish?.();
       relinquish = null;
-      lifecycle?.onConversationRunEnded?.(conversationId, executionId);
-      lifecycle?.onConversationEnded();
+      activeLifecycle?.onConversationRunEnded?.(conversationId, executionId);
+      activeLifecycle?.onConversationEnded();
     };
 
     let explicitSuccessfulTerminal=false,ordinaryCompleted=false;
@@ -976,35 +1059,43 @@ export function registerAgUiIpc(
         if(proof)turnAttempt.publish(proof);
       });
     }
+    let sideSettled = false;
+    const notifySideSettled = (status: SideTerminal, saved: boolean): void => {
+      if (!side || sideSettled) return;
+      sideSettled = true;
+      try { side.onSettled({ runId: executionId, status, saved }); } catch { /* no callback can reopen admission */ }
+    };
     const persistMainTerminal = (): void => {
-      if (!identity || !display) { endLifecycle(); return; }
+      if (!identity || !display) { endLifecycle(); notifySideSettled("runtime_error", false); return; }
       const outcome = gate.get();
       if (!outcome) {
         logger.warn(LogTag.AgUiBridge, "run display settlement missing; releasing lifecycle");
         endLifecycle();
+        notifySideSettled("runtime_error", false);
         return;
       }
       const frozen = display.freeze(outcome,Date.now(),codeFacts());
       chatsStore.retryRunTerminal(identity, frozen, (saved) => {
         if (saved) {
-          pendingTurns?.confirmPersistence(executionId, { finalMessageId: identity.assistantTurnId });
+          activePendingTurns?.confirmPersistence(executionId, { finalMessageId: identity.assistantTurnId });
           if(turnAttempt&&outcome.status==="success"){
             // Retain the existing session owner until the Main-only canonical proof is published.
             void publishCurrentTurnProof().catch(()=>undefined).finally(()=>{broadcastChatsChanged();endLifecycle();});
             return;
           }
-          broadcastChatsChanged();
+          if (!side) broadcastChatsChanged();
         } else {
-          pendingTurns?.disposeEntry(executionId);
+          activePendingTurns?.disposeEntry(executionId);
         }
         endLifecycle();
+        notifySideSettled(saved ? outcome.status : "runtime_error", saved);
       });
     };
     const beginMainSettlement = (): void => {
       clearCheckpoint();
       if (!identity) return;
       try { chatsStore.beginRunSettlement(identity); } catch { /* commit retries the durable barrier */ }
-      broadcastChatsChanged();
+      if (!side) broadcastChatsChanged();
     };
     let thoughtStream: ThinkStreamFilter | null = null;
     let clockStream: ChatTimeStreamPrefixFilter | null = null;
@@ -1029,10 +1120,6 @@ export function registerAgUiIpc(
           threadId: threadKey, runId: executionId,
         });
       }
-      emit({
-        type: "REASONING_MESSAGE_CONTENT", messageId: reasoningId, delta: piece,
-        threadId: threadKey, runId: executionId,
-      });
     };
     const endEmbeddedReasoning = (): void => {
       if (!reasoningOpen) return;
@@ -1041,7 +1128,7 @@ export function registerAgUiIpc(
     };
 
     // 正文开始延迟到可见文本出现；终态延迟到该轮副作用结束。
-    const ttsAutoReadActive = Boolean(
+    const ttsAutoReadActive = Boolean(!side &&
       ttsAutoRead?.startAutoReadRun({
         ownerId: origin.id,
         sessionId: conversationId,
@@ -1069,6 +1156,11 @@ export function registerAgUiIpc(
             withheldStart = null;
             bodyOpened = false;
             let outcome = extractTerminalFromRunFinished(packet);
+            if (side) {
+              const claimed = (packet as { runId?: unknown; result?: { status?: unknown } }).result?.status;
+              if ((packet as { runId?: unknown }).runId !== executionId || !["success", "cancelled", "timeout", "runtime_error"].includes(String(claimed)))
+                outcome = { status: "runtime_error", reason: "SIDE_CHAT_UNAVAILABLE", externalEffectsMayContinue: false };
+            }
             if (runOptions.controlledResponses) {
               const durableState = settlementPort ? controlledSettlement(settlementPort).get() : "unknown";
               if (durableState === "success") outcome = { status: "success", externalEffectsMayContinue: false };
@@ -1178,7 +1270,7 @@ export function registerAgUiIpc(
           }
           const priorOutcome = gate.get();
           if (priorOutcome) {
-            pendingTurns?.settleTerminal(executionId, {
+            activePendingTurns?.settleTerminal(executionId, {
               status: priorOutcome.status, durationMs: Date.now() - beganAt,
             });
           }
@@ -1187,7 +1279,7 @@ export function registerAgUiIpc(
           return;
         }
         beginMainSettlement();
-        pendingTurns?.settleTerminal(executionId, {
+        activePendingTurns?.settleTerminal(executionId, {
           status: "runtime_error", durationMs: Date.now() - beganAt,
         });
         emit({
@@ -1202,7 +1294,7 @@ export function registerAgUiIpc(
         telemetry.mark("agent_run_complete");
         cleanupRunState();
         if (!gate.isSettled()) {
-          const unconfirmed = Boolean(runOptions.controlledResponses)
+          const unconfirmed = Boolean(side) || Boolean(runOptions.controlledResponses)
             && (!settlementPort || controlledSettlement(settlementPort).get() !== "success");
           const fallback: FireflyRunTerminalResult = unconfirmed
             ? { status: "runtime_error", reason: "MEMORY_CONTEXT_SETTLEMENT_UNKNOWN", externalEffectsMayContinue: false }
@@ -1228,12 +1320,12 @@ export function registerAgUiIpc(
           }
         }
         if (finalState) {
-          pendingTurns?.settleTerminal(executionId, {
+          activePendingTurns?.settleTerminal(executionId, {
             status: finalState.status, durationMs: Date.now() - beganAt,
           });
         }
         try {
-          if (runner.lastResult && succeeded) {
+          if (!side && runner.lastResult && succeeded) {
             const response = runner.lastResult;
             const extras = runOptions.codeWritePilot ? undefined : await telemetry.track("on_run_finished", async () => finishTurn(response, userText, {
               source: "desktop",
@@ -1310,10 +1402,12 @@ export function registerAgUiIpc(
       });
     }
     return { success: true, runId: executionId, ...(identity ? { mainOwnsTerminal: true } : {}), ...(codeTurn ? {observedCodeTurn:true as const} : {}) };
-  }));
+  });
+  routes.handle(IPC.AGUI_RUN, (invocation, payload) => startRun(invocation, payload));
 
   routes.handle(IPC.AGUI_CANCEL, (_notice, runId?: string) => {
     const abortRun = (execution: string): void => {
+      if (isSideRunId(execution)) return;
       const running = runsById.get(execution);
       if (running && !running.abortController.signal.aborted) running.cancel();
       cancelPendingChoicesForRun(execution);
@@ -1333,6 +1427,7 @@ export function registerAgUiIpc(
     const conversation = typeof adjustment?.sessionId === "string" ? adjustment.sessionId : "";
     const message = typeof adjustment?.messageId === "string" ? adjustment.messageId : "";
     if (!conversation || !message) return { ok: false, error: "invalid-payload" };
+    if (isPrivateSideSession(conversation)) return { ok: false, error: "session-not-found" };
     const saved = chatsStore.getSession(conversation);
     if (!saved) return { ok: false, error: "session-not-found" };
     const owner = runsByConversation.get(conversation);
@@ -1346,5 +1441,25 @@ export function registerAgUiIpc(
     const marked = chatsStore.markPendingAdjust(conversation, message, owner.runId);
     if (marked.ok) broadcastChatsChanged(invocation.sender);
     return marked;
+  });
+  return Object.freeze({
+    async startSide(invocation: IpcMainInvokeEvent, pageTargetKey: string, side: SideAguiRunRequest): Promise<AguiRunAck> {
+      if (!isLiveSideChatLease(side?.lease, invocation, pageTargetKey) || side.signal.aborted)
+        throw Error("SIDE_CHAT_UNAVAILABLE");
+      const session = chatsStore.getSession(side.lease.sessionId);
+      const user = session?.messages.at(-2), answer = session?.messages.at(-1);
+      if (!session || !isPrivateSideSession(session.id) || !ephemeralConversations.has(session.id)
+          || session.temporary !== true || session.mode !== "chat" || session.purpose || session.workspaceBinding
+          || session.modelProfileId !== side.lease.modelProfileId || user?.role !== "user" || user.id !== side.userTurnId
+          || answer?.role !== "model" || answer.id !== side.assistantTurnId || answer.answersUserMessageId !== user.id
+          || answer.content !== "" || answer.runSnapshot || session.messages.some(row => row.attachments?.length || row.modelContext))
+        throw Error("SIDE_CHAT_UNAVAILABLE");
+      return startRun(invocation, {
+        sessionId: session.id, userTurnId: user.id, assistantTurnId: answer.id,
+        modelProfileId: side.lease.modelProfileId, mode: "chat", executionMode: "chat",
+        workspaceBindingSessionId: null, useTranscriptContext: true,
+        messages: session.messages.slice(0, -1).map(row => ({ role: row.role, content: row.content, at: row.at })),
+      } satisfies AguiRunInput, side);
+    },
   });
 }

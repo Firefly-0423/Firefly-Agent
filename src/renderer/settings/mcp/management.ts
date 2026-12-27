@@ -76,64 +76,49 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
         body.append(note);
       }
       card.append(body);
-      // This built-in is owned by syncPlaywrightMcp and its existing toggle.
-      if (server.id === "playwright-mcp") {
-        const note = document.createElement("p");
-        note.className = "panel-hint";
-        note.textContent = label("builtin");
-        body.append(note);
-        // The Playwright toggle lives on the Tools page, which is hidden while this page is open.
-        const openTools = document.createElement("button");
-        openTools.type = "button";
-        openTools.className = "btn-secondary";
-        openTools.textContent = label("openTools");
-        openTools.addEventListener("click", () => { document.querySelector<HTMLButtonElement>('.nav-item[data-section="plugins"]')?.click(); });
-        card.append(openTools);
-      } else {
-        const actions = document.createElement("div");
-        actions.className = "mcp-server-actions";
-        const control = (text: string, aria: string, run: () => void, key: string) => {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "btn-secondary";
-          button.textContent = text;
-          button.setAttribute("aria-label", aria);
-          button.dataset.mcpAction = `${key}:${server.id}`;
-          button.disabled = pending || !window.settings?.setMcpServerEnabled;
-          button.addEventListener("click", run);
-          return button;
-        };
-        if (!server.quarantined) {
-          if (server.canAuthorizeOAuth) {
-            const oauthButton = document.createElement("button");
-            oauthButton.type = "button";
-            oauthButton.className = "btn-secondary";
-            oauthButton.textContent = label(server.hasOAuth ? "reauthorize" : "authorize");
-            oauthButton.setAttribute("aria-label", label(server.hasOAuth ? "reauthorizeNamed" : "authorizeNamed", { name: server.name }));
-            oauthButton.dataset.mcpAction = `oauth:${server.id}`;
-            oauthButton.disabled = pending || !window.settings?.authorizeMcpServer;
-            oauthButton.addEventListener("click", () => { void authorize(server); });
-            actions.append(oauthButton);
-          }
-          if (!server.pendingOAuth) {
-            if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
-            else {
-              if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
-              actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
-            }
+      const actions = document.createElement("div");
+      actions.className = "mcp-server-actions";
+      const control = (text: string, aria: string, run: () => void, key: string) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn-secondary";
+        button.textContent = text;
+        button.setAttribute("aria-label", aria);
+        button.dataset.mcpAction = `${key}:${server.id}`;
+        button.disabled = pending || !window.settings?.setMcpServerEnabled;
+        button.addEventListener("click", run);
+        return button;
+      };
+      if (!server.quarantined) {
+        if (server.canAuthorizeOAuth) {
+          const oauthButton = document.createElement("button");
+          oauthButton.type = "button";
+          oauthButton.className = "btn-secondary";
+          oauthButton.textContent = label(server.hasOAuth ? "reauthorize" : "authorize");
+          oauthButton.setAttribute("aria-label", label(server.hasOAuth ? "reauthorizeNamed" : "authorizeNamed", { name: server.name }));
+          oauthButton.dataset.mcpAction = `oauth:${server.id}`;
+          oauthButton.disabled = pending || !window.settings?.authorizeMcpServer;
+          oauthButton.addEventListener("click", () => { void authorize(server); });
+          actions.append(oauthButton);
+        }
+        if (!server.pendingOAuth) {
+          if (!server.enabled) actions.append(control(label("enable"), label("enableNamed", { name: server.name }), () => { void setEnabled(server, true, "enabledNotice"); }, "enable"));
+          else {
+            if (!server.connected) actions.append(control(label("reconnect"), label("reconnectNamed", { name: server.name }), () => { void setEnabled(server, true, "reconnectedNotice"); }, "enable"));
+            actions.append(control(label("disable"), label("disableNamed", { name: server.name }), () => { void setEnabled(server, false, "disabledNotice"); }, "disable"));
           }
         }
-        const removeButton = document.createElement("button");
-        removeButton.type = "button";
-        removeButton.className = "btn-secondary btn-danger";
-        removeButton.textContent = label("remove");
-        removeButton.setAttribute("aria-label", label("removeNamed", { name: server.name }));
-        removeButton.dataset.mcpRemove = server.id;
-        removeButton.disabled = pending || !window.settings?.removeMcpServer;
-        removeButton.addEventListener("click", () => { void remove(server); });
-        actions.append(removeButton);
-        card.append(actions);
       }
+      const removeButton = document.createElement("button");
+      removeButton.type = "button";
+      removeButton.className = "btn-secondary btn-danger";
+      removeButton.textContent = label("remove");
+      removeButton.setAttribute("aria-label", label("removeNamed", { name: server.name }));
+      removeButton.dataset.mcpRemove = server.id;
+      removeButton.disabled = pending || !window.settings?.removeMcpServer;
+      removeButton.addEventListener("click", () => { void remove(server); });
+      actions.append(removeButton);
+      card.append(actions);
       list.append(card);
     }
     if (servers.length === 0 && loaded && !readError) {
@@ -254,7 +239,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
 
   async function setEnabled(server: McpServer, enabled: boolean, notice: "enabledNotice" | "reconnectedNotice" | "disabledNotice"): Promise<void> {
     const action = enabled ? "enable" : "disable";
-    if (server.id === "playwright-mcp" || !begin()) return;
+    if (!begin()) return;
     try {
       if (!window.settings?.setMcpServerEnabled) { await failure(action); return; }
       invalidateRead();
@@ -280,7 +265,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
   }
 
   async function authorize(server: McpServer): Promise<void> {
-    if (server.id === "playwright-mcp" || !server.canAuthorizeOAuth || !begin()) return;
+    if (!server.canAuthorizeOAuth || !begin()) return;
     try {
       if (!window.settings?.authorizeMcpServer) { await failure("oauth"); return; }
       invalidateRead();
@@ -305,7 +290,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
   }
 
   async function remove(server: McpServer): Promise<void> {
-    if (server.id === "playwright-mcp" || !begin()) return;
+    if (!begin()) return;
     try {
       const approved = await showConfirm({ tone: "warning", dangerous: true, title: label("removeTitle"), message: label("removeMessage", { name: server.name }), confirmText: label("remove"), cancelText: label("cancel") });
       if (!alive() || !approved) return;

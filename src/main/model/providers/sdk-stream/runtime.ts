@@ -1,3 +1,4 @@
+import { captureDeepSeekField } from "../native-continuation";
 import { markSent, noteHttpStatus } from "../wire-attempt";
 import Anthropic from "@anthropic-ai/sdk";
 export { getOllamaDirectDispatcher } from "../ollama-native-guard";
@@ -87,15 +88,6 @@ function serialize(adapter: ChatVendorAdapter, request: ChatRequest, config: Ven
 function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted", "AbortError");
 }
-function describeModelError(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
-  const metadata = error as Error & { status?: unknown; code?: unknown; type?: unknown };
-  const attributes: string[] = [];
-  if (metadata.status !== undefined && metadata.status !== null) attributes.push(`status=${String(metadata.status)}`);
-  if (metadata.code) attributes.push(`code=${String(metadata.code)}`);
-  if (metadata.type) attributes.push(`type=${String(metadata.type)}`);
-  return `${error.name}: ${error.message}${attributes.length > 0 ? ` (${attributes.join(", ")})` : ""}`;
-}
 function containsOpaqueCompaction(body: Record<string, unknown>): boolean {
   const hasCompaction = (value: unknown): boolean => Array.isArray(value) &&
     value.some(item => item && typeof item === "object" && (item.type === "compaction" || hasCompaction(item.content)));
@@ -138,7 +130,6 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
   const tags = createThinkFilter("leading-only");
   let trace: string | null = null;
   let directLease: ReturnType<typeof reserveTaskWire>;
-  let endpoint = "";
   let sensitiveNative = input.adapter.transport === "google-genai" || input.adapter.transport === "ollama-native" || Boolean(input.config.anthropicNative);
   const active = () => { if (cancellation.signal.aborted) throw abortReason(cancellation.signal); };
   const publish = (patch: UnifiedStreamDelta) => {
@@ -182,7 +173,6 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
   try {
     if (cancellation.signal.aborted) throw abortReason(cancellation.signal);
     const payload = prepare();
-    endpoint = payload.endpoint;
     sensitiveNative ||= containsOpaqueCompaction(payload.body);
     trace = dumpRequest({ transport: input.adapter.transport, endpoint: payload.endpoint, body: payload.body },
       input.persistDiagnostics !== false && !sensitiveNative);
@@ -271,19 +261,26 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
           ...(transportFetch ? { fetch: transportFetch, logLevel: "off" as const } : {}) },
         body: payload.body, signal: cancellation.signal,
       });
-      let lastChunk: unknown = null;
+      let lastChunk: unknown = null, deepSeekParts:string[]|undefined;
       let terminal: Record<string, unknown> | undefined;
       for await (const frame of events) {
         if (isResponses) {
           const completed = responsesTerminalResponse(frame);
           if (completed) terminal = completed;
-        } else lastChunk = frame;
+        } else {
+          lastChunk = frame;
+          if (input.adapter.id === "deepseek") {
+            const choice=(frame as {choices?:{index?:number;delta?:{reasoning_content?:unknown}}[]})?.choices?.[0];
+            if ((choice?.index??0)===0 && typeof choice?.delta?.reasoning_content==="string")
+              (deepSeekParts??=[]).push(choice.delta.reasoning_content);
+          }
+        }
         for (const patch of (isResponses ? normalizeResponsesEvent : normalizeOpenAIChunk)(frame)) dispatch(patch);
       }
       active();
       flush();
       const response = collected.finalize(isResponses ? terminal : lastChunk);
-      if (!isResponses) return success("openai", response);
+      if (!isResponses) return success("openai", deepSeekParts ? captureDeepSeekField(response, deepSeekParts.join("")) : response);
       const outputs = terminal !== undefined && Array.isArray(terminal.output) ? terminal.output : undefined;
       const replayable = outputs !== undefined ? {
         ...response, assistantMessage: { ...response.assistantMessage, rawAssistant: outputs },
@@ -319,12 +316,9 @@ async function runSdkStream(input: Omit<SdkStreamRunInput, "request"> & { model:
     const code = deadlineExpired ? "E_MODEL_REQUEST_TIMEOUT" : input.signal?.aborted ? "MEMORY_CONTEXT_CANCELLED"
       : cause instanceof ProviderProtocolError || cause instanceof AgentRuntimeError ? cause.code
       : connectionLost(cause) ? "E_MODEL_CONNECTION_LOST" : "E_MODEL_REQUEST_FAILED";
-    const description = preparedFetch || sensitiveNative ? code : describeModelError(cause);
-    // Only error names and codes along the cause chain (e.g. APIConnectionError <- TypeError <- ECONNRESET), never messages.
-    if (preparedFetch || sensitiveNative) console.error("[model-request] 流式请求失败:", code, causeCodes(cause));
-    else console.error("[image-send] 流式请求失败:", `\n  model id: ${input.model}`,
-      `\n  baseUrl: ${endpoint || "请求未发出"}`, `\n  error: ${description}`);
-    if (trace) dumpResponse(trace, { transport: input.adapter.transport, ok: false, raw: null, error: description });
+    // Provider errors may carry arbitrary names, codes or messages: log only the host classification.
+    console.error("[model-request] 流式请求失败:", code, input.adapter.transport);
+    if (trace) dumpResponse(trace, { transport: input.adapter.transport, ok: false, raw: null, error: code });
     if (deadlineExpired) throw new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", "模型响应超时，请稍后重试。", { cause });
     if (input.signal?.aborted) throw abortReason(input.signal);
     if (cause instanceof ProviderProtocolError || cause instanceof AgentRuntimeError || isTaskModelBudgetError(cause)) throw cause;

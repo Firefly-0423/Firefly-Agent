@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // Shared form controls: one height ladder, one action colour, the same states in the chat window and the settings window.
@@ -50,7 +50,7 @@ describe("shared controls", () => {
   it("keeps the chat window's primary background equal to the action colour in both themes", () => {
     expect(token(block(rootCss, ":root"), "--ff-primary-bg")).toBe(token(block(controls, ":root"), "--ff-action"));
     expect(token(block(rootCss, ':root[data-ui-theme="firefly-dark"]'), "--ff-primary-bg")).toBe(token(block(controls, ':root[data-ui-theme="firefly-dark"]'), "--ff-action"));
-    expect(providers).toContain('"pearl-white": { colorPrimary: "#2d7a5f"');
+    expect(providers).toContain('"firefly-white": { colorPrimary: "#0c8570"');
   });
 
   it("paints the send button and the approval button with the same action colour in the light theme", () => {
@@ -92,7 +92,7 @@ describe("shared controls", () => {
 
   it("keeps field text WCAG AA (4.5:1) against field background in light and dark themes", () => {
     const themeCss = read("./theme.css");
-    for (const selector of ['[data-ui-theme="pearl-white"]', '[data-ui-theme="firefly-dark"]']) {
+    for (const selector of ['[data-ui-theme="firefly-white"]', '[data-ui-theme="firefly-dark"]']) {
       const body = block(themeCss, selector);
       const fg = token(body, "--rb-input-text");
       const bg = token(body, "--rb-input-bg");
@@ -139,11 +139,11 @@ describe("shared controls", () => {
     expect(read("../react/features/chat/components/ExternalSkillsPanel.tsx")).toContain("external-skills__sources ff-segmented");
   });
 
-  it("unifies switches across ToolModePanel, settings toggles, and antd Switch", () => {
+  it("keeps shared settings switches aligned with antd and does not revive the retired tool panel", () => {
     const root = block(controls, ":root");
     expect([token(root, "--ff-switch-w"), token(root, "--ff-switch-h"), token(root, "--ff-switch-thumb"), token(root, "--ff-switch-pad")]).toEqual(["44px", "24px", "18px", "3px"]);
     expect(providers).toContain("Switch: { trackHeight: 24, trackMinWidth: 44, handleSize: 18 }");
-    expect(read("../react/features/chat/components/ToolModePanel.tsx")).toContain("tool-card__pill ff-switch");
+    expect(existsSync(new URL("../react/features/chat/components/ToolModePanel.tsx", import.meta.url))).toBe(false);
     expect(systemCss).toContain("var(--ff-switch-w, 44px)");
   });
 });

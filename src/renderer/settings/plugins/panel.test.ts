@@ -1,31 +1,46 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { afterEach,beforeEach,expect,it,vi } from "vitest";
+const html = readFileSync("src/renderer/settings/index.html","utf8");
 const getGeneral = vi.fn(), saveGeneral = vi.fn();
-const el = (id: string) => document.getElementById(id) as HTMLInputElement;
-beforeEach(() => { vi.resetModules(); vi.useFakeTimers(); getGeneral.mockReset().mockResolvedValue({}); saveGeneral.mockReset().mockResolvedValue(undefined); Object.assign(window, { settings: { getGeneral, saveGeneral } }); document.body.innerHTML = ["weather", "travel", "music", "playwright-mcp"].map(f => `<input type="checkbox" id="plugin-${f}-enabled">`).join("") + '<div id="plugin-weather-config"></div><div id="plugin-travel-config"></div><div id="amap-fields"></div><select id="weather-source"><option value="open-meteo">open</option><option value="amap">amap</option></select><input id="amap-key"><input id="travel-amap-key">'; vi.spyOn(console, "warn").mockImplementation(() => {}); });
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); delete (window as any).settings; });
-it("defaults weather/travel/browser off, music on, source to open-meteo", async () => { await import("./panel"); await Promise.resolve(); expect(el("plugin-music-enabled").checked).toBe(true); expect(el("plugin-playwright-mcp-enabled").checked).toBe(false); expect(el("weather-source").value).toBe("open-meteo"); expect(el("plugin-weather-config").style.display).toBe("none"); expect(el("plugin-travel-config").style.display).toBe("none"); expect(el("amap-fields").style.display).toBe("none"); });
-it("loads shared key and all enabled flags", async () => { getGeneral.mockResolvedValue({ weatherEnabled: true, weatherSource: "amap", travelEnabled: true, amapKey: "key", musicEnabled: false, playwrightMcpEnabled: true }); await import("./panel"); await Promise.resolve(); expect(el("plugin-weather-config").style.display).toBe("block"); expect(el("plugin-travel-config").style.display).toBe("block"); expect(el("amap-fields").style.display).toBe("block"); expect(el("amap-key").value).toBe(""); expect(el("travel-amap-key").value).toBe(""); expect(el("amap-key").dataset.credentialConfigured).toBe("true"); expect(el("travel-amap-key").dataset.credentialConfigured).toBe("true"); expect(el("plugin-music-enabled").checked).toBe(false); expect(el("plugin-playwright-mcp-enabled").checked).toBe(true); });
-it.each([["plugin-weather-enabled", "weatherEnabled"], ["plugin-travel-enabled", "travelEnabled"], ["plugin-music-enabled", "musicEnabled"], ["plugin-playwright-mcp-enabled", "playwrightMcpEnabled"]])("saves %s immediately", async (id, field) => { await import("./panel"); await Promise.resolve(); el(id).checked = true; el(id).dispatchEvent(new Event("change")); expect(saveGeneral).toHaveBeenCalledWith({ [field]: true }); });
-it("switches source visibility and persists the selected source", async () => { await import("./panel"); await Promise.resolve(); el("weather-source").value = "amap"; el("weather-source").dispatchEvent(new Event("change")); expect(el("amap-fields").style.display).toBe("block"); expect(saveGeneral).toHaveBeenCalledWith({ weatherSource: "amap" }); });
-it.each(["amap-key", "travel-amap-key"])("trims the finished edit in %s before writing it", async id => { await import("./panel"); el(id).value = " complete-fixture "; el(id).dispatchEvent(new Event("change")); await Promise.resolve(); expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({ amapKey: "complete-fixture" }); });
-it("normalizes unknown sources and contains read/write failures", async () => {
-  getGeneral.mockResolvedValue({ weatherSource: "unknown" }); const api = await import("./panel"); await api.loadWeatherConfig(); expect(el("weather-source").value).toBe("open-meteo"); getGeneral.mockRejectedValue(Error("read")); await Promise.all([api.loadWeatherConfig(), api.loadTravelConfig(), api.loadBuiltinMcpToggles()]); saveGeneral.mockRejectedValue(Error("write")); await Promise.all([api.saveWeatherField("a", 1), api.saveTravelField("a", 1), api.saveBuiltinMcpField("a", 1)]); delete (window as any).settings; await Promise.all([api.saveWeatherField("a", 1), api.saveTravelField("a", 1), api.saveBuiltinMcpField("a", 1)]);
+const el = (id:string) => document.getElementById(id) as HTMLInputElement;
+beforeEach(() => {
+  vi.resetModules(); getGeneral.mockReset().mockResolvedValue({}); saveGeneral.mockReset().mockResolvedValue({});
+  Object.assign(window,{settings:{getGeneral,saveGeneral}}); document.body.innerHTML=html;
 });
-it("supports an absent bridge and optional DOM", async () => { delete (window as any).settings; document.body.innerHTML = ""; const api = await import("./panel"); await Promise.all([api.loadWeatherConfig(), api.loadTravelConfig(), api.loadBuiltinMcpToggles()]); expect(saveGeneral).not.toHaveBeenCalled(); });
-
-it("commits a completed key edit once and refreshes both shared controls without repopulating the value", async () => {
-  await import("./panel");
-  await Promise.resolve();
-  const first = el("amap-key"), other = el("travel-amap-key");
-  first.value = "temporary-prefix"; first.dispatchEvent(new Event("input"));
-  await vi.advanceTimersByTimeAsync(1000);
+afterEach(()=>{vi.restoreAllMocks(); delete window.settings; document.body.replaceChildren();});
+it("keeps weather and routing disconnected with no configuration and doesn't silently write", async () => {
+  await import("./panel"); await Promise.resolve();
+  expect(el("weather-source").value).toBe("off"); expect(el("travel-provider").value).toBe("off");
+  expect(el("plugin-music-enabled").checked).toBe(true); expect(saveGeneral).not.toHaveBeenCalled();
+});
+it("displays existing independent preferences without repopulating the credential", async () => {
+  getGeneral.mockResolvedValue({weatherEnabled:false,weatherSource:"amap",travelEnabled:true,musicEnabled:false,amapKey:"configured"});
+  await import("./panel"); await Promise.resolve(); expect(el("weather-source").value).toBe("off");
+  expect(el("travel-provider").value).toBe("amap"); expect(el("plugin-music-enabled").checked).toBe(false);
+  expect(el("amap-key").value).toBe(""); expect(el("amap-key").dataset.credentialConfigured).toBe("true");
   expect(saveGeneral).not.toHaveBeenCalled();
-  first.value = "complete-fixture";
-  first.dispatchEvent(new Event("change")); first.dispatchEvent(new Event("blur"));
-  await Promise.resolve(); await Promise.resolve();
-  expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({ amapKey: "complete-fixture" });
-  expect(first.value).toBe(""); expect(other.value).toBe("");
-  expect(first.dataset.credentialConfigured).toBe("true");
-  expect(other.dataset.credentialConfigured).toBe("true");
+});
+it.each([["weather-source","amap",{weatherEnabled:true,weatherSource:"amap"}],["weather-source","off",{weatherEnabled:false}],
+  ["weather-source","open-meteo",{weatherEnabled:true,weatherSource:"open-meteo"}],["travel-provider","amap",{travelEnabled:true}],
+  ["travel-provider","off",{travelEnabled:false}]] as const)("saves just the changed service %s → %s", async (id,value,patch) => {
+  await import("./panel"); await Promise.resolve(); el(id).value=value; el(id).dispatchEvent(new Event("change"));
+  expect(saveGeneral).toHaveBeenCalledExactlyOnceWith(patch);
+});
+it("saves only music consent and recovers saved state after a failed update", async () => {
+  getGeneral.mockResolvedValue({musicEnabled:true}); saveGeneral.mockRejectedValueOnce(Error("fixture"));
+  await import("./panel"); await Promise.resolve();const music=el("plugin-music-enabled");music.checked=false;music.dispatchEvent(new Event("change"));
+  await vi.waitFor(()=>expect(music.disabled).toBe(false));expect(music.checked).toBe(true);
+  expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({musicEnabled:false});
+});
+it("saves the single completed credential edit once, never while typing, and clears the input", async () => {
+  await import("./panel");await Promise.resolve();const input=el("amap-key");
+  input.value="fixture-prefix";input.dispatchEvent(new Event("input"));expect(saveGeneral).not.toHaveBeenCalled();
+  input.value=" complete-fixture ";input.dispatchEvent(new Event("change"));input.dispatchEvent(new Event("blur"));
+  await vi.waitFor(()=>expect(input.value).toBe(""));expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({amapKey:"complete-fixture"});
+  expect(input.dataset.credentialConfigured).toBe("true");
+});
+it("keeps unconfigured view safe when host or DOM is absent", async () => {
+  delete window.settings;document.body.replaceChildren();const {loadConnections}=await import("./panel");
+  await expect(loadConnections()).resolves.toBeUndefined();expect(saveGeneral).not.toHaveBeenCalled();
 });

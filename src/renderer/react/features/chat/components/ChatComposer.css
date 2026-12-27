@@ -14,11 +14,10 @@
 .ff-composer-stack.is-docked {
   width: min(100%, var(--ff-reading-width));
 }
-/* In a conversation the composer is as wide as the reply text above it: the row minus an avatar column (38px avatar,
-   20px gap) on each side and the message list's 12px wider inset on each side. Never narrower than 420px. */
+/* Align the docked composer cleanly with the centered reading column above it. */
 .ff-composer-stack.is-docked,
 .ff-floating-composer__body .ff-composer-stack.is-docked {
-  width: min(100%, max(calc(100% - 140px), 420px));
+  width: min(100%, var(--ff-reading-width));
   margin-inline: auto;
 }
 
@@ -103,15 +102,16 @@
   position: relative;
   z-index: 0;
   box-sizing: border-box;
-  width: calc(100% - 28px);
-  margin: 0 auto -5px;
-  padding: 3px 6px 8px;
+  width: calc(100% - 24px);
+  margin: 0 auto -10px;
+  padding: 5px 8px 14px;
   overflow: hidden;
   border: 1px solid var(--ff-border);
   border-bottom: 0;
-  border-radius: 12px;
-  background: var(--ff-bg-hover);
+  border-radius: 16px 16px 0 0;
+  background: var(--ff-layer-side, var(--ff-bg-hover));
   color: var(--ff-text);
+  transition: border-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease), background-color var(--ff-dur-snap, 120ms) var(--ff-ease-snap, ease);
 }
 
 .ff-queue-dock__header,
@@ -304,106 +304,223 @@
   stroke-linecap: round;
 }
 
+/* ===== Uploaded attachment cards inside composer (HeroUI Pro chat-attachment grammar) ===== */
 .ff-composer__attachments {
-  padding: 10px 12px 0;
+  padding: 12px 14px 2px;
   gap: 8px;
   flex-wrap: wrap;
   display: flex;
+  align-items: center;
 }
 
 .ff-composer__attachment {
-  font: 500 var(--ff-fs-caption)/1.2 var(--rb-font-sans, sans-serif);
-  color: var(--ff-text);
-  background: var(--ff-bg-subtle);
+  position: relative;
+  box-sizing: border-box;
   border-radius: 12px;
   border: 1px solid var(--ff-border);
-  padding: 5px 8px;
-  gap: 7px;
-  align-items: center;
-  max-width: 240px;
-  min-width: 0;
-  display: inline-flex;
+  background: var(--ff-bg-workspace);
+  color: var(--ff-text);
+  flex-shrink: 0;
+  transition: border-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease), background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
-.ff-composer__attachment img {
-  object-fit: cover;
-  border-radius: 12px;
+.ff-composer__attachment:hover {
+  border-color: color-mix(in srgb, var(--ff-text-muted) 38%, var(--ff-border));
+}
+
+.ff-composer__attachment.is-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 56px;
+  max-width: 248px;
+  min-width: 148px;
+  padding: 0 8px 0 10px;
+}
+
+.ff-composer__attachment.is-file.is-error {
+  border-color: color-mix(in srgb, var(--ff-danger) 45%, var(--ff-border));
+}
+
+.ff-composer__attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   flex: none;
-  height: 30px;
-  width: 36px;
+  background: color-mix(in srgb, var(--ff-text) 6%, transparent);
+  color: var(--ff-text-secondary);
+}
+
+.ff-composer__attachment-icon svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ff-composer__attachment[data-file-kind="pdf"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-danger) 12%, transparent);
+  color: var(--ff-danger);
+}
+.ff-composer__attachment[data-file-kind="doc"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-file-type-code, #3b82c4) 13%, transparent);
+  color: var(--ff-file-type-code, #3b82c4);
+}
+.ff-composer__attachment[data-file-kind="sheet"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-file-type-text, #2f9e6a) 13%, transparent);
+  color: var(--ff-file-type-text, #2f9e6a);
+}
+.ff-composer__attachment[data-file-kind="code"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-file-type-data, #d98a2b) 14%, transparent);
+  color: var(--ff-file-type-data, #d98a2b);
+}
+.ff-composer__attachment[data-file-kind="text"] .ff-composer__attachment-icon {
+  background: color-mix(in srgb, var(--ff-accent) 11%, transparent);
+  color: var(--ff-accent);
+}
+
+.ff-composer__attachment-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ff-composer__attachment-name {
+  font: 500 var(--ff-fs-ui)/1.25 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ff-composer__attachment-meta {
+  font: 400 var(--ff-fs-caption)/1.2 var(--rb-font-sans, sans-serif);
+  color: var(--ff-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ff-composer__attachment.is-error .ff-composer__attachment-meta {
+  color: var(--ff-danger);
+}
+
+/* Media cards (images & stickers): 56x56 rounded tile matching file card height for flush alignment. */
+.ff-composer__attachment.is-image,
+.ff-composer__attachment--sticker {
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  overflow: hidden;
+  display: block;
 }
 
 .ff-composer__attachment.is-image {
   background: var(--ff-bg-hover);
-  overflow: hidden;
-  padding: 0;
-  height: 58px;
-  width: 76px;
-  display: block;
-  position: relative;
 }
 
 .ff-composer__attachment--sticker {
   background: var(--ff-bg-page);
-  overflow: hidden;
-  padding: 0;
-  height: 58px;
-  width: 62px;
+  padding: 4px;
+}
+
+.ff-composer__attachment.is-image img {
+  object-fit: cover;
+  border-radius: 0;
+  height: 100%;
+  width: 100%;
   display: block;
-  position: relative;
 }
 
 .ff-composer__attachment--sticker img {
   object-fit: contain;
-  border-radius: 12px;
+  border-radius: 8px;
   height: 100%;
   width: 100%;
+  display: block;
 }
 
-.ff-composer__attachment--sticker button {
-  color: var(--ff-white);
-  background: var(--ff-black-alpha-52);
-  border-radius: 50%;
-  right: 3px;
-  top: 3px;
+.ff-composer__attachment-overlay {
   position: absolute;
-}
-
-.ff-composer__attachment.is-image img {
-  border-radius: 12px;
-  height: 100%;
-  width: 100%;
-}
-
-.ff-composer__attachment.is-image button {
-  color: var(--ff-white);
-  background: var(--ff-black-alpha-52);
-  border-radius: 50%;
-  right: 3px;
-  top: 3px;
-  position: absolute;
-}
-
-.ff-composer__attachment span {
+  inset-inline: 0;
+  bottom: 0;
+  padding: 14px 6px 4px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.72), transparent);
+  color: #ffffff;
+  font: 500 var(--ff-fs-caption)/1.15 var(--rb-font-sans, sans-serif);
   white-space: nowrap;
-  text-overflow: ellipsis;
   overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
 }
 
-.ff-composer__attachment button {
-  cursor: pointer;
-  font: 500 var(--ff-fs-title)/1.1 var(--rb-font-sans);
-  color: var(--ff-text-muted);
-  background: transparent;
-  border: 0;
+.ff-composer__attachment.is-image:hover .ff-composer__attachment-overlay,
+.ff-composer__attachment.is-image:focus-within .ff-composer__attachment-overlay {
+  opacity: 1;
+}
+
+.ff-composer__attachment-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ff-text-muted);
+  cursor: pointer;
   flex: none;
-  height: 18px;
-  width: 18px;
+  transition: background-color var(--ff-dur-snap, 120ms) ease, color var(--ff-dur-snap, 120ms) ease, opacity var(--ff-dur-snap, 120ms) ease;
 }
 
-.ff-composer__attachment button:hover {
-  color: var(--ff-accent);
+.ff-composer__attachment-remove svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ff-composer__attachment-remove:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+
+.ff-composer__attachment[data-variant="media"] .ff-composer__attachment-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  background: rgba(18, 20, 28, 0.62);
+  color: #ffffff;
+  backdrop-filter: blur(6px);
+  opacity: 0.78;
+}
+
+.ff-composer__attachment[data-variant="media"]:hover .ff-composer__attachment-remove,
+.ff-composer__attachment[data-variant="media"]:focus-within .ff-composer__attachment-remove {
+  opacity: 1;
+}
+
+.ff-composer__attachment[data-variant="media"] .ff-composer__attachment-remove:hover {
+  background: rgba(18, 20, 28, 0.85);
+  color: #ffffff;
 }
 
 .ff-sticker-picker {
@@ -524,14 +641,28 @@
 .ff-composer-stack.is-centered,
 .ff-composer-stack.is-centered .ff-composer-shell { transform: none; }
 .ff-composer-shell {
-  transition: border-color 160ms ease, box-shadow 160ms ease;
-  box-shadow: 0 2px 16px var(--ff-palette-1f2330-6);
-  background: var(--ff-surface, var(--ff-surface));
-  border-radius: 22px;
+  transition:
+    border-color var(--ff-dur-base, 200ms) var(--ff-ease-out, ease),
+    box-shadow var(--ff-dur-base, 200ms) var(--ff-ease-out, ease);
+  box-shadow: 0 2px 12px rgba(24, 28, 42, 0.045), 0 1px 2px rgba(24, 28, 42, 0.03);
+  background: var(--ff-layer-raised, var(--ff-surface));
+  border-radius: 20px;
   border: 1px solid var(--ff-border, var(--ff-palette-1f2330-9));
 }
-.ff-composer-shell:hover { border-color: var(--ff-text-muted); }
-.ff-composer-shell:focus-within { border-color: var(--ff-text-secondary); box-shadow: 0 6px 26px var(--ff-palette-1f2330-10); }
+.ff-composer-shell:hover {
+  border-color: color-mix(in srgb, var(--ff-text-muted) 42%, var(--ff-border));
+}
+.ff-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ff-accent) 46%, var(--ff-border));
+  box-shadow: 0 8px 28px rgba(24, 28, 42, 0.08), 0 0 0 3px color-mix(in srgb, var(--ff-accent) 9%, transparent);
+}
+:root[data-ui-theme="firefly-dark"] .ff-composer-shell {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+:root[data-ui-theme="firefly-dark"] .ff-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ff-accent) 52%, var(--ff-border));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), 0 0 0 3px color-mix(in srgb, var(--ff-accent) 14%, transparent);
+}
 .ff-composer.ant-sender,
 .ff-composer.ant-sender:hover,
 .ff-composer.ant-sender:focus-within { border: 0; border-radius: 22px 22px 0 0; background: transparent; box-shadow: none; }
@@ -600,50 +731,171 @@
 .ff-add-menu__back { color: var(--ff-text-muted); font-size: var(--ff-fs-caption); }
 .ff-add-menu .ff-sticker-picker { width: 100%; padding: 4px; }
 
-/* Permission chip: neutral by default, warm when the agent has full access. */
+/* Permission chip: unified transparent trigger matching neighboring dock controls (no colored fill block). */
 .ff-permission-control { border-radius: var(--ff-ctl-radius); }
-.ff-permission-control.is-full { background: var(--ff-caution-soft); }
-.ff-permission-control.is-full:hover:not(:disabled) { background: var(--ff-caution-soft-hover); color: var(--ff-caution); }
+.ff-permission-control.is-full { background: transparent; }
+.ff-permission-control.is-full:hover:not(:disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
 
 /* 输入框上下留白收紧：空输入框不再占一大块高度，多行时仍随内容增高 */
 .ff-composer .ant-sender-content { min-height: 76px; padding: 12px 16px 6px; row-gap: 0; }
 .ff-composer .ant-sender-input { min-height: 40px; }
 .ff-composer__footer { padding: 0 12px 8px; }
 
-/* ===== Composer, after the Codex window: every control in the row is plain text with an icon, no fills and no outlines;
-   they only gain a soft hover. One height (30px), one radius (8px), one gap. ===== */
-.ff-composer-shell { border-radius: 20px; }
-.ff-composer .ant-sender-content { min-height: 76px; padding: 14px 16px 4px; }
-.ff-composer .ant-sender-input { font-size: var(--ff-fs-body); line-height: 1.55; }
-.ff-composer__footer { padding: 0 12px 10px; }
-.ff-composer__prefix-actions,
-.ff-composer__suffix { gap: 4px; }
+/* ===== Sculpted seamless command dock (HeroUI Pro prompt-input + Claude Desktop) ===== */
+.ff-composer-shell {
+  container-type: inline-size;
+  container-name: composer;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--ff-text) 10%, transparent);
+  background: var(--ff-layer-raised, var(--ff-surface));
+  box-shadow: 0 3px 16px rgba(20, 24, 38, 0.05), 0 1px 2px rgba(20, 24, 38, 0.03);
+}
+.ff-composer-shell:hover {
+  border-color: color-mix(in srgb, var(--ff-text) 18%, transparent);
+  box-shadow: 0 5px 22px rgba(20, 24, 38, 0.065), 0 1px 3px rgba(20, 24, 38, 0.04);
+}
+.ff-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ff-action) 52%, var(--ff-border));
+  box-shadow:
+    0 10px 28px rgba(20, 24, 38, 0.085),
+    0 0 0 3px color-mix(in srgb, var(--ff-action) 12%, transparent);
+}
+:root[data-ui-theme="firefly-dark"] .ff-composer-shell {
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+:root[data-ui-theme="firefly-dark"] .ff-composer-shell:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+:root[data-ui-theme="firefly-dark"] .ff-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ff-action) 62%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.48),
+    0 0 0 3px color-mix(in srgb, var(--ff-action) 18%, transparent);
+}
 
-.ff-composer__add-button,
-.ff-composer__mic { width: 30px; height: 30px; border-radius: 8px; }
+/* Strip AntD's inner .ant-input surface & radius completely so textarea and shell form one seamless piece. */
+.ff-composer.ant-sender,
+.ff-composer .ant-sender-content {
+  background: transparent;
+}
+.ff-composer .ant-sender-input,
+.ff-composer textarea.ant-input,
+.ff-composer textarea.ant-input:is(:hover, :focus, :focus-visible) {
+  min-height: 44px;
+  padding: 0;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  font-size: var(--ff-fs-body);
+  line-height: 1.6;
+}
+
+.ff-composer .ant-sender-content { min-height: 88px; padding: 15px 16px 10px; row-gap: 8px; }
+.ff-composer__footer { padding: 0 14px 10px; }
+.ff-composer__prefix-actions,
+.ff-composer__suffix { gap: 6px; align-items: center; }
+
+/* Seamless dock controls: unified 32px circular icon buttons matching the circular Send/Stop button, zero wobble. */
+.ff-composer__add-button {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--ff-text-secondary);
+  transition:
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
+}
+.ff-composer__add-button svg { width: 17px; height: 17px; }
+.ff-composer__add-button:hover:not(:disabled) {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+.ff-composer__mic { width: 32px; height: 32px; border-radius: 50%; }
+.ff-composer__mic svg { width: 16px; height: 16px; }
+
 .ff-composer__prefix-actions .ff-composer__footer-button,
 .ff-composer__prefix-actions .ff-composer__agent-button,
 .ff-composer__suffix .ff-composer__agent-button {
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
   font: 500 var(--ff-fs-ui)/1 var(--rb-font-sans, sans-serif);
   color: var(--ff-text-secondary);
   background: transparent;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 0;
-  padding: 0 8px;
-  height: 30px;
-  min-height: 30px;
+  padding: 0 10px;
+  height: 32px;
+  min-height: 32px;
 }
 .ff-composer__prefix-actions .ff-composer__footer-button:hover:not(:disabled),
 .ff-composer__prefix-actions .ff-composer__agent-button:hover,
-.ff-composer__suffix .ff-composer__agent-button:hover { background: var(--ff-bg-hover); color: var(--ff-text); }
-/* Full access: no warm block or ring, just the label; the shield icon alone keeps the warm hint. */
-.ff-composer .ff-permission-control.is-full { background: transparent; color: var(--ff-text-secondary); box-shadow: none; }
-.ff-composer .ff-permission-control.is-full:hover:not(:disabled) { background: var(--ff-bg-hover); color: var(--ff-text); }
+.ff-composer__suffix .ff-composer__agent-button:hover {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
+.ff-composer__prefix-actions .ff-composer__footer-button:active:not(:disabled),
+.ff-composer__prefix-actions .ff-composer__agent-button:active,
+.ff-composer__suffix .ff-composer__agent-button:active,
+.ff-composer__add-button:active:not(:disabled),
+.ff-composer__mic:active:not(:disabled) {
+  background: var(--ff-bg-active);
+}
+/* Full access permission chip stays flat & transparent like neighboring controls; only the shield icon carries subtle amber. */
+.ff-composer .ff-permission-control.is-full {
+  background: transparent;
+  color: var(--ff-text-secondary);
+  box-shadow: none;
+}
+.ff-composer .ff-permission-control.is-full:hover:not(:disabled) {
+  background: var(--ff-bg-hover);
+  color: var(--ff-text);
+}
 .ff-composer .ff-permission-control.is-full > svg:first-child { color: var(--ff-caution); }
-/* The model button: plain text like the rest, the effort a shade lighter. */
+
+/* Model + effort chip: seamless quiet hover pill. */
 .ff-composer__suffix .ff-model-effort { border: 0; background: transparent; }
-.ff-composer .ant-sender-actions-btn { width: 32px; height: 32px; border-radius: 50%; }
+.ff-composer__suffix .ff-model-effort:hover { background: var(--ff-bg-hover); }
+
+/* Circular send / stop button: force full circle over AntD LoadingButton's 10px default borderRadius. */
+.ff-composer .ant-btn.ant-sender-actions-btn,
+.ff-composer .ant-sender-actions-btn-loading-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0;
+  border-radius: 999px !important;
+  overflow: hidden;
+  transition:
+    background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    filter var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    box-shadow var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease),
+    transform 120ms var(--ff-ease-out, ease);
+}
+.ff-composer .ant-btn.ant-sender-actions-btn:not(:disabled) {
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--ff-action) 24%, transparent);
+}
+.ff-composer .ant-btn.ant-sender-actions-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.ff-composer .ant-btn.ant-sender-actions-btn:disabled {
+  background: color-mix(in srgb, var(--ff-text) 7%, transparent);
+  color: var(--ff-text-muted);
+  box-shadow: none;
+}
+.ff-composer .ant-btn.ant-sender-actions-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  transition: transform var(--ff-dur-fast, 60ms) ease-out;
+}
 
 /* The permission chip's dropdown arrow: small and muted like the model button's, not a bold dark caret. */
 .ff-composer .ff-permission-control > svg:last-child:not(:first-child) { width: 12px; height: 12px; color: var(--ff-text-muted); stroke-width: 2; }
@@ -667,26 +919,71 @@
 .ff-add-menu .ff-sticker-picker::-webkit-scrollbar { width: 6px; }
 .ff-add-menu .ff-sticker-picker::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--ff-border); }
 
-/* Send: the shared action colour (--ff-action in ui/controls.css), no extra shadow. */
-.ff-composer .ant-sender-actions-btn:not(:disabled) { box-shadow: none; }
-
-/* The workspace chip (Work and Code) sits in the card's bottom row next to the add button; a long folder name
-   truncates instead of pushing the model picker and send button out. */
-.ff-composer .ant-sender-prefix { flex: 1 1 0; min-width: 0; }
-.ff-composer .ant-sender-actions-list { flex: 0 0 auto; }
+/* Lock the composer into one unified 2-row grid (textarea full-width on row 1, prefix + suffix locked on one row 2)
+   so narrowing the chat column can never break the bottom toolbar into stacked rows. */
+.ff-composer .ant-sender-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 8px;
+}
+.ff-composer .ant-sender-input {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+.ff-composer .ant-sender-prefix {
+  grid-column: 1;
+  flex: none;
+  min-width: 0;
+  margin-right: 0;
+  overflow: hidden;
+}
+.ff-composer .ant-sender-actions-list {
+  grid-column: 2;
+  justify-self: end;
+  flex: none;
+  min-width: 0;
+}
+.ff-composer__prefix-actions { min-width: 0; overflow: hidden; }
 .ff-composer__prefix-actions > * { flex: 0 0 auto; }
-.ff-composer__prefix-actions > .ff-composer__workspace { flex: 0 1 auto; min-width: 56px; max-width: min(220px, 32vw); }
+.ff-composer__prefix-actions > .ff-composer__workspace { flex: 0 1 auto; min-width: 40px; max-width: min(180px, 28vw); }
 .ff-composer__workspace > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ff-composer__workspace svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .ff-composer__workspace .ff-composer__code-folder-icon,
 .ff-composer__workspace .ff-composer__terminal-folder-icon { stroke-width: 3.4; }
 .ff-composer__workspace > svg:last-child { width: 12px; height: 12px; color: var(--ff-text-muted); }
+.ff-composer__suffix { min-width: 0; flex-wrap: nowrap; }
+.ff-composer__suffix .ff-model-effort { min-width: 0; flex: 0 1 auto; }
 
-/* Stop button icon (ComposerStopIcon): sized like antd X's loading icon; the arc turns on the compositor. */
+/* Progressive compacting when side panels narrow the chat column — keeps all controls on one unified bottom row. */
+@container composer (max-width: 640px) {
+  .ff-composer__prefix-actions,
+  .ff-composer__suffix { gap: 3px; }
+  .ff-composer__prefix-actions .ff-composer__footer-button,
+  .ff-composer__prefix-actions .ff-composer__agent-button,
+  .ff-composer__suffix .ff-composer__agent-button { padding: 0 7px; }
+  .ff-composer__prefix-actions > .ff-composer__workspace { max-width: 112px; }
+}
+@container composer (max-width: 560px) {
+  .ff-composer .ant-sender-content { padding: 13px 12px 9px; }
+  .ff-composer__prefix-actions > .ff-composer__workspace { min-width: 0; padding: 0 6px; gap: 3px; }
+  .ff-composer__workspace > span { display: none; }
+}
+@container composer (max-width: 460px) {
+  .ff-composer .ff-permission-control { padding: 0 6px; gap: 3px; }
+  .ff-composer .ff-permission-control > span { display: none; }
+  .ff-composer .ff-model-effort__effort { display: none; }
+}
+@container composer (max-width: 350px) {
+  .ff-composer .ff-model-effort__model { display: none; }
+}
+
+/* Stop button icon (ComposerStopIcon): cleanly inset inside the 32px circular button with uniform breathing room. */
 .ff-composer__stop-icon {
-  height: var(--ant-control-height, 32px);
-  width: var(--ant-control-height, 32px);
-  vertical-align: top;
+  display: block;
+  height: 22px;
+  width: 22px;
 }
 .ff-composer__stop-arc {
   transform-box: view-box;

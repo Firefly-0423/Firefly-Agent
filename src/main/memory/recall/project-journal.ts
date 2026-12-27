@@ -8,7 +8,7 @@ export interface ProjectEpochSnapshot {
  originRunId:string;consumerSession:string;destination:string;workspaceBindingId:string;lessonEpoch:number;rootKey:string;
  fileDigest:string|null;fileRevision:number;receiptIds:string[];
 }
-export interface JournalEntry {row:CommittedVerificationV1;file:string;failureCallId:string;repairCallId:string;lessonKind?:RepairLessonKind}
+export interface JournalEntry {row:CommittedVerificationV1;file:string;failureCallId:string;repairCallId:string;lessonKind?:RepairLessonKind;verifiedAt?:number}
 export interface PendingProjectWriter {
  sessionId:string;bindingId:string;rootKey:string;writeEpoch:number;receiptId:string;
 }
@@ -40,7 +40,7 @@ export function parseProjectJournal(value:unknown,actor:string,scope:string,proj
  if(!nat(j.revision)||!nat(j.epoch)||!nat(j.fileRevision)||j.writeEpoch!==undefined&&!nat(j.writeEpoch)||typeof j.write!=="boolean"||j.rootKey!==null&&!text(j.rootKey)||j.readProfile!==null&&!text(j.readProfile)||!Array.isArray(j.entries)||j.entries.length>16)invalid();
  for(const d of [j.fileDigest,j.pendingDigest,j.fileStamp??null,j.pendingStamp??null])if(d!==null&&!(typeof d==="string"&&/^[a-f0-9]{64}$/.test(d)))invalid();
  const ids=new Set<string>();for(const item of j.entries){
-  const e=objectFields(item,["row","file","failureCallId","repairCallId"],["lessonKind"]);if(e.lessonKind!==undefined&&!isRepairLessonKind(e.lessonKind))invalid();if(!text(e.file)||!/^([\w -]+\/)*[\w .-]+\.(?:[cm]?[jt]sx?|rs)$/i.test(e.file)||e.file.split("/").some(p=>p.startsWith(".")||p===".."||/^(node_modules|build|dist|target)$/i.test(p))||!text(e.failureCallId)||!text(e.repairCallId))invalid();
+  const e=objectFields(item,["row","file","failureCallId","repairCallId"],["lessonKind","verifiedAt"]);if(e.verifiedAt!==undefined&&!nat(e.verifiedAt))invalid();if(e.lessonKind!==undefined&&!isRepairLessonKind(e.lessonKind))invalid();if(!text(e.file)||!/^([\w -]+\/)*[\w .-]+\.(?:[cm]?[jt]sx?|rs)$/i.test(e.file)||e.file.split("/").some(p=>p.startsWith(".")||p===".."||/^(node_modules|build|dist|target)$/i.test(p))||!text(e.failureCallId)||!text(e.repairCallId))invalid();
   const r=objectFields(e.row,["v","receiptId","binding","toolId","runnerStepId","committed","paired","startRootKey","endRootKey","startFingerprint","endFingerprint","passed","exitCode","timedOut","skipped","cancelled"]);
   const b=objectFields(r.binding,["accountKey","actorKey","projectKey","workspaceRootKey","sessionKey","runId","callId","verificationType","repairFingerprint"]);
   if(!Object.values(b).every(text)||b.actorKey!==actor||b.accountKey!==scope||b.projectKey!==project||b.workspaceRootKey!==j.rootKey||!["test","typecheck","build","lint"].includes(String(b.verificationType))||!text(r.receiptId)||ids.has(r.receiptId)||r.v!==1||r.toolId!=="run_verification"||!text(r.runnerStepId)||r.committed!==true||r.paired!==true||r.passed!==true||r.exitCode!==0||r.timedOut!==false||r.cancelled!==false||r.skipped!==false||r.startRootKey!==b.workspaceRootKey||r.endRootKey!==b.workspaceRootKey||r.startFingerprint!==b.repairFingerprint||r.endFingerprint!==b.repairFingerprint)invalid();

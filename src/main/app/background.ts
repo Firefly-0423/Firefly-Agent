@@ -29,7 +29,6 @@ export interface BackgroundDependencies {
   scheduleEmbeddingRefresh(signal: AbortSignal): Promise<{ dispose(): void | Promise<void> } | void>;
   reconcileMemory(signal: AbortSignal): Promise<void>;
   restoreMcp(signal: AbortSignal): Promise<void>;
-  syncBuiltInMcp(signal: AbortSignal): Promise<void>;
   pruneRemovedMcp(signal: AbortSignal): Promise<void>;
   shutdown: ShutdownCoordinator;
   readiness: StartupReadiness;
@@ -176,7 +175,6 @@ export function startBackground(deps: BackgroundDependencies): BackgroundHandle 
 
   const runGroupA = async (): Promise<void> => {
     await track("mcp-prune", "mcp", (signal) => deps.pruneRemovedMcp(signal));
-    await track("mcp-sync-builtin", "mcp", (signal) => deps.syncBuiltInMcp(signal));
 
     // 恢复屏障：等恢复尝试结算（成功、失败或 30 秒超时）。
     // 超时后恢复任务仍留在 runner 里，所有权不丢。

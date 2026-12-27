@@ -1,7 +1,8 @@
 import { Popover } from "antd";
-import { useEffect, useRef, useState } from "react";
-import { Brain, Plus, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Brain, Cpu, Info, Plus } from "lucide-react";
 import { EffortBar } from "./EffortBar";
+import { resolveProviderIcon, type ProviderIconSpec } from "./provider-icon";
 import { useTranslation } from "../../../i18n";
 import { computeReasoningDropdown, type ReasoningDropdownView } from "../../../../lib/reasoning-dropdown";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../../../shared/reasoning";
@@ -75,6 +76,40 @@ function CheckIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>;
 }
 
+function ProviderBadge({ provider, model, size = 16 }: { provider?: string; model?: string; size?: number }) {
+  const spec: ProviderIconSpec | null = resolveProviderIcon(provider, model);
+  if (!spec) {
+    return (
+      <span className="ff-provider-icon ff-provider-icon--fallback" aria-hidden="true">
+        <Cpu size={size - 2} strokeWidth={1.7} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`ff-provider-icon${spec.monochrome ? " is-mono" : ""}`}
+      data-has-dark-icon={spec.darkUrl ? "true" : undefined}
+      aria-hidden="true"
+    >
+      <img className="ff-provider-icon__img ff-provider-icon__img--light" src={spec.url} alt="" draggable={false} width={size} height={size} />
+      {spec.darkUrl && (
+        <img className="ff-provider-icon__img ff-provider-icon__img--dark" src={spec.darkUrl} alt="" draggable={false} width={size} height={size} />
+      )}
+    </span>
+  );
+}
+
+function groupProfilesByProvider(profiles: readonly ModelProfile[]): Array<{ provider: string; items: ModelProfile[] }> {
+  const groups = new Map<string, ModelProfile[]>();
+  for (const profile of profiles) {
+    const key = profile.provider?.trim() || "Models";
+    const list = groups.get(key);
+    if (list) list.push(profile);
+    else groups.set(key, [profile]);
+  }
+  return Array.from(groups, ([provider, items]) => ({ provider, items }));
+}
+
 /**
  * One control for "which model, how hard it thinks": the trigger shows both, the panel has a slider over the
  * levels the current model supports, and the model name opens the list of saved model profiles.
@@ -92,7 +127,6 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const [resolvedProfileId, setResolvedProfileId] = useState<string | null>(null);
   const [view, setView] = useState<ReasoningDropdownView>();
   const [open, setOpen] = useState(false);
-  const [panel, setPanel] = useState<"effort" | "models">("effort");
   const [preview, setPreview] = useState<number | null>(null);
   const catalogRequest = useRef(0), reasoningRequest = useRef(0), selection = useRef(0);
 
@@ -158,17 +192,31 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const items = view?.items ?? [];
   const activeKey = view ? preferenceKey(view.activePreference) : "";
   const activeIndex = Math.max(0, items.findIndex((item) => preferenceKey(item.preference) === activeKey));
+  const autoIndex = items.findIndex((item) => item.preference.mode === "auto");
   const adjustable = Boolean(view && !view.disabled && items.length > 1);
   const hasEffortLevels = items.some((item) => Boolean(item.preference.effort));
-  const shownIndex = preview ?? activeIndex;
-  const shownItem = adjustable ? items[shownIndex] : undefined;
+  // Keep Auto out of the linear Faster <-> Smarter slider when there are at least 2 concrete stops (e.g. off, high, max).
+  const manualStops = useMemo(() => {
+    if (!hasEffortLevels) return items;
+    const withoutAuto = items.filter((item) => item.preference.mode !== "auto");
+    return withoutAuto.length >= 2 ? withoutAuto : items;
+  }, [hasEffortLevels, items]);
+  const separateAuto = hasEffortLevels && autoIndex >= 0 && manualStops.length < items.length;
+  const isAutoSelected = separateAuto && view?.activePreference.mode === "auto";
+  const sliderActiveIndex = separateAuto
+    ? manualStops.findIndex((item) => preferenceKey(item.preference) === activeKey)
+    : activeIndex;
+  const shownItem = adjustable
+    ? (preview !== null
+      ? (separateAuto ? manualStops[preview] : items[preview])
+      : items[activeIndex])
+    : undefined;
   const shownLabel = adjustable ? shownItem?.label : view?.statusText;
   const triggerLevel = view ? (adjustable ? items[activeIndex]?.label : view.statusText) : undefined;
   const meaningText = shownItem?.hint ?? (adjustable ? t(effortMeaningKey(shownItem?.preference)) : view?.items[0]?.hint ?? t("modelEffort.unsupported"));
 
-  async function commit(index: number) {
+  async function commitPreference(item: typeof items[number] | undefined) {
     setPreview(null);
-    const item = items[index];
     const api = reasoningApi();
     if (!item || item.disabled || !api || !providerKey) return;
     const currentSelection = selection.current;
@@ -176,11 +224,15 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     if (currentSelection === selection.current) await refreshReasoning();
   }
 
+  async function commit(index: number) {
+    await commitPreference(items[index]);
+  }
+
   function chooseModel(id: string) {
     onSelectModelProfile?.(id);
-    setPanel("effort");
-    setOpen(false);
   }
+
+  const groupedProfiles = useMemo(() => groupProfilesByProvider(profiles), [profiles]);
 
   const stepToggle = (from: number, direction: 1 | -1) => {
     for (let i = from + direction; i >= 0 && i < items.length; i += direction) {
@@ -189,10 +241,9 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     return from;
   };
 
-  const effortPanel = (
+  const unifiedPanel = (
     <div
-      key="effort"
-      className="ff-model-panel ff-effort ff-model-panel--back"
+      className="ff-model-panel ff-effort ff-model-panel--unified"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -200,36 +251,94 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
         }
       }}
     >
-      <button type="button" className="ff-effort__model" title={t("modelSelector.switchTitle")} onClick={() => setPanel("models")}>
-        <span className="ff-effort__model-name">{modelName}</span>
-        <span className="ff-effort__model-action">
-          <span>{t("modelSelector.switchShort")}</span>
-          <ChevronIcon direction="right" />
-        </span>
-      </button>
+      <div className="ff-effort__models" role="region" aria-label={t("modelSelector.chooseModel")}>
+        <div className="ff-effort__models-title">{t("modelSelector.chooseModel")}</div>
+        {loadState === "loading" ? (
+          <span className="ff-model-list__note">{t("common.loading")}</span>
+        ) : loadState === "error" ? (
+          <span className="ff-model-list__note" role="alert">{t("modelPanel.loadFailed")}</span>
+        ) : profiles.length === 0 ? (
+          <span className="ff-model-list__note">{t("modelSelector.emptyHint")}</span>
+        ) : (
+          <div className="ff-model-list">
+            {groupedProfiles.map((group) => (
+              <div key={group.provider} className="ff-model-group">
+                <div className="ff-model-group__label">{group.provider}</div>
+                {group.items.map((profile) => {
+                  const selected = profile.id === active?.id;
+                  const title = profile.displayName || profile.model || profile.provider;
+                  const showSubModel = Boolean(profile.displayName && profile.model && profile.displayName !== profile.model);
+                  return (
+                    <button
+                      type="button"
+                      key={profile.id}
+                      className={`ff-model-list__item${selected ? " is-active" : ""}`}
+                      aria-pressed={selected}
+                      onClick={() => chooseModel(profile.id)}
+                    >
+                      <ProviderBadge provider={profile.provider} model={profile.model} size={16} />
+                      <span className="ff-model-list__name">
+                        <strong>{title}</strong>
+                        {showSubModel && <small>{profile.model}</small>}
+                      </span>
+                      {selected && <CheckIcon />}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="ff-effort__divider" aria-hidden="true" />
+
       <div className="ff-effort__section">
         <div className="ff-effort__head">
-          <span className="ff-effort__title">{t("modelEffort.sliderLabel")}</span>
-          <div className="ff-effort__head-right">
+          <div className="ff-effort__head-left">
+            <span className="ff-effort__title">{t("modelEffort.sliderLabel")}</span>
             {/* Keyed by the label, so each change replays a short crossfade instead of the text swapping in place. */}
             {shownLabel && <span key={shownLabel} className="ff-effort__value">{shownLabel}</span>}
-            {adjustable && activeIndex !== 0 && (
-              <button type="button" className="ff-effort__reset" aria-label={t("modelEffort.reset")} title={t("modelEffort.reset")}
-                onClick={() => void commit(0)}>
-                <RotateCcw size={13} strokeWidth={1.7} aria-hidden="true" />
-              </button>
-            )}
           </div>
+          {adjustable && separateAuto && (
+            <button
+              type="button"
+              className={`ff-effort__auto-btn${isAutoSelected && preview === null ? " is-active" : ""}`}
+              aria-pressed={isAutoSelected && preview === null}
+              title={t("modelEffort.meaningAuto")}
+              onClick={() => void commitPreference(items[autoIndex])}
+            >
+              {t("modelEffort.autoButton")}
+            </button>
+          )}
         </div>
         {adjustable && hasEffortLevels ? (
           <EffortBar
-            count={items.length}
-            value={activeIndex}
-            disabled={items.map((item) => Boolean(item.disabled))}
-            labels={items.map((item) => shortEffortLabel(item.label))}
+            count={manualStops.length}
+            value={sliderActiveIndex}
+            autoActive={isAutoSelected}
+            disabled={manualStops.map((item) => Boolean(item.disabled))}
+            labels={manualStops.map((item) => shortEffortLabel(item.label))}
+            gradientStops={manualStops.map((item, idx) =>
+              item.preference.mode === "on" && (
+                idx === manualStops.length - 1
+                || (manualStops.length >= 3 && idx === manualStops.length - 2)
+              )
+            )}
+            sparkleLevels={manualStops.map((item, idx) => {
+              if (item.preference.mode === "off") return 0;
+              if (idx === manualStops.length - 1) return 1;
+              if (manualStops.length >= 3 && idx === manualStops.length - 2) return 0.55;
+              return 0.25;
+            })}
+            peakStops={manualStops.map((item, idx) =>
+              item.preference.mode === "on" && idx === manualStops.length - 1
+            )}
             label={t("modelEffort.sliderLabel")}
+            fasterLabel={t("modelEffort.fasterLabel")}
+            smarterLabel={t("modelEffort.smarterLabel")}
             onPreview={setPreview}
-            onCommit={(index) => void commit(index)}
+            onCommit={(index) => void commitPreference(manualStops[index])}
           />
         ) : adjustable ? (
           <div
@@ -266,26 +375,11 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             ))}
           </div>
         ) : null}
-        <p className="ff-effort__meaning">{meaningText}</p>
+        <p className="ff-effort__meaning">
+          <Info size={13} strokeWidth={1.7} aria-hidden="true" />
+          <span>{meaningText}</span>
+        </p>
       </div>
-    </div>
-  );
-
-  const modelsPanel = (
-    <div key="models" className="ff-model-panel ff-model-list ff-model-panel--forward">
-      <button type="button" className="ff-model-list__back" onClick={() => setPanel("effort")}>
-        <ChevronIcon direction="left" />
-        <span>{t("modelSelector.chooseModel")}</span>
-      </button>
-      {loadState === "loading" ? <span className="ff-model-list__note">{t("common.loading")}</span>
-        : loadState === "error" ? <span className="ff-model-list__note" role="alert">{t("modelPanel.loadFailed")}</span>
-        : profiles.length === 0 ? <span className="ff-model-list__note">{t("modelSelector.emptyHint")}</span>
-        : profiles.map((profile) => (
-          <button type="button" key={profile.id} className={`ff-model-list__item ${profile.id === active?.id ? "is-active" : ""}`} onClick={() => chooseModel(profile.id)}>
-            <span className="ff-model-list__name"><strong>{profile.displayName || profile.provider}</strong><small>{profile.model}</small></span>
-            {profile.id === active?.id && <CheckIcon />}
-          </button>
-        ))}
     </div>
   );
 
@@ -305,7 +399,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
 
   return (
     <Popover
-      content={panel === "models" ? modelsPanel : effortPanel}
+      content={unifiedPanel}
       trigger="click"
       placement="topRight"
       open={open}
@@ -314,10 +408,11 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
       overlayClassName="ff-model-popover"
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) { setPanel("effort"); void loadProfiles(); void refreshReasoning(); }
+        if (next) { void loadProfiles(); void refreshReasoning(); }
       }}
     >
       <button type="button" className={`ff-composer__agent-button ff-model-effort${open ? " is-open" : ""}`} title={t("modelSelector.switchTitle")}>
+        {active && <ProviderBadge provider={active.provider} model={active.model} size={15} />}
         <span key={modelName} className="ff-model-effort__model">{modelName}</span>
         {/* The level is the thinking effort, not a second model: an icon and "思考：" keep it from reading as part of the model name. */}
         {triggerLevel && (

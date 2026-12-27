@@ -78,19 +78,21 @@ function collectProtectedRoots(roots:readonly string[],observe=false,budget?:Sea
 export function createProtectedFilePolicy(roots:readonly string[]):(file:string)=>boolean {
   return policyForRoots(collectProtectedRoots(roots).names);
 }
-function policyForRoots(protectedRoots:ReadonlySet<string>):(file:string)=>boolean {
+function policyForRoots(protectedRoots:ReadonlySet<string>,ownLesson?:string):(file:string)=>boolean {
+  const sameLesson=(value:string)=>ownLesson!==undefined&&(windows?value.toLowerCase()===ownLesson.toLowerCase():value===ownLesson);
   const protectedName = (value: string) => {
     const target = policyName(value);
     const components = target.split(path.sep);
     return components.some((name, index) => name === ".env" || name === "host-credential-vault.json"
-      || (name === "hooks" && components[index - 1] === ".git"))
+      || (name === "hooks" && components[index - 1] === ".git")
+      || (name === "learned-rules.md" && components[index - 1] === ".firefly" && !(sameLesson(value)&&index===components.length-1)))
       || [...protectedRoots].some(root => target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
   };
   return file => {
     const lexical = localAbsolute(file);
-    if (!lexical || protectedName(lexical)) return true;
+    if (!lexical || (ownLesson!==undefined&&!sameLesson(lexical)) || protectedName(lexical)) return true;
     const canonical = canonicalExistingPrefix(lexical);
-    if (!canonical || protectedName(canonical)) return true;
+    if (!canonical || (ownLesson!==undefined&&!sameLesson(canonical)) || protectedName(canonical)) return true;
     try {
       const stat = fs.statSync(canonical);
       return !stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1);
@@ -152,6 +154,16 @@ export function assertUnprotectedFileTargets(files: readonly string[]): void {
   if (files.length === 0) return;
   const blocked = protectedFilePolicy();
   for (const candidate of files) {
-    if (blocked(candidate)) throw new ToolExecutionError("E_PROTECTED_TARGET", "当前工具不允许访问该文件位置", "permission_denied", false, "not_applied", false);
+    if (blocked(candidate)) denyProtectedFileTarget();
   }
+}
+
+function denyProtectedFileTarget():never {
+  throw new ToolExecutionError("E_PROTECTED_TARGET", "当前工具不允许访问该文件位置", "permission_denied", false, "not_applied", false);
+}
+/** Only the existing native project-lesson owner uses this exact output path.
+ * The ordinary protected-root/name/link policy still applies to its lexical and physical target. */
+export function assertUnprotectedLessonTarget(root:string,file:string):void {
+  const fixed=localAbsolute(path.join(root,".firefly","learned-rules.md"));
+  if(!fixed||policyForRoots(observeProtectedRoots().names,fixed)(file))denyProtectedFileTarget();
 }

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const colors = vi.hoisted(() => ({ connectUiColors: vi.fn() }));
 vi.mock("./colors", () => colors);
 const theme = { get: vi.fn(), onChanged: vi.fn(), getColors: vi.fn(), onColorsChanged: vi.fn() }, font = { get: vi.fn(), onChanged: vi.fn() };
-beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); localStorage.clear(); document.documentElement.removeAttribute("data-ui-theme"); document.documentElement.removeAttribute("data-ui-font"); document.getElementById("firefly-custom-font")?.remove(); theme.get.mockResolvedValue("pearl-white"); font.get.mockResolvedValue({ kind: "source-han" }); Object.assign(window, { fireflyTheme: theme, fireflyFont: font }); vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false }))); });
+beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); localStorage.clear(); document.documentElement.removeAttribute("data-ui-theme"); document.documentElement.removeAttribute("data-ui-font"); document.getElementById("firefly-custom-font")?.remove(); theme.get.mockResolvedValue("firefly-white"); font.get.mockResolvedValue({ kind: "source-han" }); Object.assign(window, { fireflyTheme: theme, fireflyFont: font }); vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false }))); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (document as any).startViewTransition; delete (window as any).fireflyTheme; delete (window as any).fireflyFont; });
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
 it("keeps the cached dark theme through a slow main-process response", async () => {
@@ -17,14 +17,14 @@ it("keeps the cached dark theme through a slow main-process response", async () 
   vi.advanceTimersByTime(250);
   expect(document.documentElement.dataset.uiTheme).toBe("firefly-dark");
   expect(document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(false);
-  resolve("pearl-white");
+  resolve("firefly-white");
   await settle();
-  expect(document.documentElement.dataset.uiTheme).toBe("pearl-white");
-  expect(localStorage.getItem("firefly.uiTheme")).toBe("pearl-white");
+  expect(document.documentElement.dataset.uiTheme).toBe("firefly-white");
+  expect(localStorage.getItem("firefly.uiTheme")).toBe("firefly-white");
   expect(colors.connectUiColors).toHaveBeenCalledWith(theme);
 });
-it("uses defaults without preload and normalizes unknown cached themes", async () => { delete (window as any).fireflyTheme; delete (window as any).fireflyFont; localStorage.setItem("firefly.uiTheme", "invalid"); await import("./theme"); expect(document.documentElement.dataset.uiTheme).toBe("pearl-white"); expect(document.documentElement.dataset.uiFont).toBe("source-han"); expect(colors.connectUiColors).not.toHaveBeenCalled(); });
-it("handles unavailable storage and rejected bridge requests", async () => { vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw Error("blocked"); }); vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("blocked"); }); theme.get.mockRejectedValue(Error("offline")); font.get.mockRejectedValue(Error("offline")); await import("./theme"); await settle(); expect(document.documentElement.dataset.uiTheme).toBe("pearl-white"); expect(document.documentElement.dataset.uiFont).toBe("source-han"); });
+it("uses defaults without preload and normalizes unknown cached themes", async () => { delete (window as any).fireflyTheme; delete (window as any).fireflyFont; localStorage.setItem("firefly.uiTheme", "invalid"); await import("./theme"); expect(document.documentElement.dataset.uiTheme).toBe("firefly-white"); expect(document.documentElement.dataset.uiFont).toBe("source-han"); expect(colors.connectUiColors).not.toHaveBeenCalled(); });
+it("handles unavailable storage and rejected bridge requests", async () => { vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw Error("blocked"); }); vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("blocked"); }); theme.get.mockRejectedValue(Error("offline")); font.get.mockRejectedValue(Error("offline")); await import("./theme"); await settle(); expect(document.documentElement.dataset.uiTheme).toBe("firefly-white"); expect(document.documentElement.dataset.uiFont).toBe("source-han"); });
 it("cross-fades only subsequent real changes", async () => { const transition = vi.fn((update: () => void) => update()); Object.assign(document, { startViewTransition: transition }); await import("./theme"); await settle(); expect(transition).not.toHaveBeenCalled(); const changed = theme.onChanged.mock.calls[0][0]; changed("firefly-dark"); changed("firefly-dark"); expect(transition).toHaveBeenCalledOnce(); expect(document.documentElement.dataset.uiTheme).toBe("firefly-dark"); });
 it("honors reduced motion", async () => { vi.stubGlobal("matchMedia", () => ({ matches: true })); const transition = vi.fn(); Object.assign(document, { startViewTransition: transition }); await import("./theme"); theme.onChanged.mock.calls[0][0]("firefly-dark"); expect(transition).not.toHaveBeenCalled(); expect(document.documentElement.dataset.uiTheme).toBe("firefly-dark"); });
 it.each([["font.ttf", "truetype"], ["font.OTF", "opentype"]])("loads and replaces custom %s fonts then removes custom styles on reset", async (fileName, format) => { font.get.mockResolvedValue({ kind: "custom", fileName, displayName: "Font" }); await import("./theme"); await settle(); expect(document.documentElement.dataset.uiFont).toBe("custom"); expect(document.getElementById("firefly-custom-font")?.textContent).toContain(`local-font://${fileName}`); expect(document.getElementById("firefly-custom-font")?.textContent).toContain(`format("${format}")`); const changed = font.onChanged.mock.calls[0][0]; changed({ kind: "custom", fileName: "other.ttf", displayName: "Other" }); expect(document.querySelectorAll("#firefly-custom-font")).toHaveLength(1); changed({ kind: "custom", fileName: "../bad.ttf", displayName: "bad" }); expect(document.getElementById("firefly-custom-font")).toBeNull(); expect(document.documentElement.dataset.uiFont).toBe("source-han"); expect(document.documentElement.style.getPropertyValue("--rb-font-sans")).toMatch(/^"Noto Sans SC Variable", "Noto Sans SC"/); });
@@ -37,6 +37,6 @@ it("keeps data-ui-theme-pending until fireflyTheme.get resolves, and falls back 
   expect(document.documentElement.dataset.uiTheme).toBeUndefined();
   vi.advanceTimersByTime(250);
   expect(document.documentElement.hasAttribute("data-ui-theme-pending")).toBe(false);
-  expect(document.documentElement.dataset.uiTheme).toBe("pearl-white");
+  expect(document.documentElement.dataset.uiTheme).toBe("firefly-white");
   vi.useRealTimers();
 });

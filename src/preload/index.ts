@@ -14,7 +14,8 @@ import { createPluginsApi } from "./plugins";
 import { createSchedulerApi, createSchedulerEventsApi } from "./scheduler";
 import { createAppUpdateApi, createComputerUseBannerApi, createSidebarApi, createToastApi } from "./window-shell";
 import { createCodeGitApi, createOpenInAppApi, createReviewApi, createWorkspaceFilesApi } from "./workspace";
-const pageTargetKey = crypto.randomUUID();
+// Internal preload-module identity; it is not a window global.
+export const pageTargetKey = crypto.randomUUID();
 contextBridge.exposeInMainWorld("desktopAsr", createDesktopAsrApi(ipcRenderer));
 contextBridge.exposeInMainWorld("chatTts", createChatTtsApi(ipcRenderer));
 contextBridge.exposeInMainWorld("firefly", createFireflyApi(ipcRenderer));

@@ -80,3 +80,14 @@ describe("Validated structured response execution", () => {
     expect(generate).toHaveBeenCalledTimes(3);
   });
 });
+
+it("structured output logs only bounded failure metadata, not provider names, bodies or unverified HTTP status",async()=>{
+ const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+ try{
+  const error=Object.assign(new Error("H3_PROTECTED_STRUCTURED_BODY"),{name:"H3PrivateName",code:"EPRIVATECANARY",status:418});
+  const {input,generate}=scenario(error);
+  expect(await runStructuredOutput(input)).toMatchObject({outcome:"failure",failure:{code:"MODEL_REQUEST_FAILED",toolExecuted:false}});
+  expect(generate).toHaveBeenCalledTimes(1);
+  const logged=JSON.stringify(log.mock.calls);expect(logged).not.toMatch(/H3_PROTECTED_STRUCTURED_BODY|H3PrivateName|EPRIVATECANARY|418/);
+ }finally{log.mockRestore()}
+});

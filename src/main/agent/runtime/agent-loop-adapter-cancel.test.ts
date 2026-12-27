@@ -7,7 +7,7 @@ const services = vi.hoisted(() => ({ root: "", run: vi.fn(), permission: vi.fn()
 vi.mock("../loop", async original => ({ ...await original<typeof import("../loop")>(), runAgentLoop: services.run }));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: { getEnabledTools: () => [], getById: services.lookup } }));
 vi.mock("../../platform/permission/permission", () => ({ checkPermission: services.permission, getCurrentLevel: () => "read-only" }));
-vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: () => "Fixture execution instructions" }));
+vi.mock("../../base/prompts/prompt-loader", async original => ({ ...await original<typeof import("../../base/prompts/prompt-loader")>(), loadFirstPartyPromptFile: () => "Fixture execution instructions" }));
 vi.mock("electron", () => ({ app: { getPath: () => services.root } }));
 import { runAgentLoopWithAdapter } from "./agent-loop-adapter";
 import type { AgentLoopInput } from "../loop";

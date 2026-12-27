@@ -6,9 +6,12 @@ import type { ContextUsageCategory, ContextUsageCategoryKey, ContextUsagePhase, 
 export function contextUsageSignals(run?: Pick<import("./run-ports").MainMemoryRun,"getTurnMeter"> & {
   getContextPolicy?(): import("../../../shared/context-usage").ContextPolicyUsage | undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-usage").ContextCompactionDiagnostics | undefined;
-}): Pick<ContextUsageSnapshot,"meter" | "policy" | "diagnostics"> {
+  getEvidenceUse?():import("../../../shared/context-usage").EvidenceDeliveryReceipt|undefined;
+},phase:ContextUsagePhase="preRequest"): Pick<ContextUsageSnapshot,"meter" | "policy" | "diagnostics" | "evidenceDelivery"> {
   const policy = run?.getContextPolicy?.(), meter = run?.getTurnMeter?.(), diagnostics = run?.getCompactionDiagnostics?.();
+  const evidenceDelivery=phase==="terminal"?run?.getEvidenceUse?.():undefined;
   return {
+    ...(evidenceDelivery?{evidenceDelivery}:{}),
     ...(meter ? {meter} : {}),
     ...(policy ? {policy:{
       hardWindowTokens:policy.hardWindowTokens, hardUsableInputTokens:policy.hardUsableInputTokens,

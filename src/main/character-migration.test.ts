@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildModePrompt } from "./agent/runtime/mode-prompt-profile";
 
 const root = path.resolve(__dirname, "..", "..");
 
@@ -37,29 +38,21 @@ describe("Firefly character assets", () => {
   });
 
   it("uses Firefly identity in every effective mode prompt and the dynamic worldbook", () => {
-    const promptFiles = [
-      "prompts/soul.md",
-      "prompts/chat_system.md",
-      "prompts/work_system.md",
-      "prompts/knowledge_workflow.md",
-      "prompts/code_system.md",
-      "prompts/firefly_harness.md",
-      "prompts/chat_identity.md",
-      "prompts/work_identity.md",
-      "prompts/code_identity.md",
-      "prompts/plan_identity.md",
-      "prompts/canon_quotes.md",
-      "prompts/canon_quotes_lite.md",
-    ];
-    for (const file of promptFiles) {
-      const content = read(file);
-      expect(content, file).toContain("流萤");
+    // The actual effective modes share one persona. Mode-only format files need not restate the identity.
+    for(const mode of ["chat","work","code"] as const) {
+      const assembled=buildModePrompt(mode,name=>read("prompts/"+name).trim());
+      expect(assembled.split("# 流萤 · 人格核心")).toHaveLength(2);
+      expect(assembled.split("AR-26710")).toHaveLength(2);
+      expect(assembled).toContain("火萤Ⅳ型战略强袭装甲");
     }
+    for (const reference of ["knowledge_workflow.md","firefly_harness.md","plan_identity.md","canon_quotes.md","canon_quotes_lite.md"])
+      expect(read("prompts/"+reference),reference).toContain("流萤");
     expect(read("prompts/soul.md")).toMatch(/^# 流萤 · 人格核心/);
     expect(read("prompts/soul.md")).not.toMatch(/^character:|^daily_mode:|^work_mode:/m);
     expect(read("prompts/soul.md")).toContain("火萤Ⅳ型战略强袭装甲");
     expect(read("prompts/soul.md")).toContain("AR-26710");
-    expect(read("prompts/soul.md")).toContain("没有对应聊天记录时，不声称记得与当前用户一起");
+    expect(read("prompts/soul.md")).toContain("关系取真实对话和有效记录");
+    expect(read("prompts/soul.md")).toContain("不编共同经历");
     for (const file of ["prompts/canon_quotes.md", "prompts/canon_quotes_lite.md"]) {
       const quotes = read(file);
       expect(quotes).toContain("不是官方台词");
@@ -86,6 +79,7 @@ describe("Firefly character assets", () => {
 
   it("does not render old character artwork in the active chat and settings UI", () => {
     const activeFiles = [
+      "src/renderer/react/features/chat/components/SidebarNavActions.tsx",
       "src/renderer/react/features/chat/components/ChatComposer.tsx",
       "src/renderer/react/features/chat/components/ChatMessageList.tsx",
       "src/renderer/react/features/chat/components/ChatWorkspaceNotices.tsx",
@@ -93,7 +87,6 @@ describe("Firefly character assets", () => {
       "src/renderer/react/features/chat/components/InteractionPanel.tsx",
       "src/renderer/react/features/chat/components/ModelModePanel.tsx",
       "src/renderer/react/features/chat/components/PluginModePanel.tsx",
-      "src/renderer/react/features/chat/components/ToolModePanel.tsx",
       "src/renderer/react/components/ui/NewTaskButton.tsx",
       "src/renderer/settings/index.html",
       "src/renderer/settings/settings.ts",

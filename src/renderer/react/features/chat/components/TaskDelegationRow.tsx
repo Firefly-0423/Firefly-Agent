@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import type { TaskDelegationDisplayRecord } from "../../../../../shared/chat-types";
 import { getCharacterPortraitByAssetFileName } from "../../../character-portraits";
@@ -22,11 +22,19 @@ export function TaskDelegationRow({ delegation }: { delegation: TaskDelegationDi
 function TaskDelegationDisclosure({ delegation }: { delegation: TaskDelegationDisplayRecord }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const detailsRef = useRef<HTMLDivElement>(null);
   // useId keeps duplicate historical renderings distinct without exposing private task data.
   // https://react.dev/reference/react/useId
   const detailsId = useId();
   // Inside the chat the row opens the result in the right-hand panel; elsewhere it unfolds the public description in place.
   const { openDelegation } = useChatInspectorActions();
+  useEffect(() => {
+    const node = detailsRef.current;
+    if (!node || openDelegation) return undefined;
+    const onBeforeMatch = () => setExpanded(true);
+    node.addEventListener("beforematch", onBeforeMatch);
+    return () => node.removeEventListener("beforematch", onBeforeMatch);
+  }, [openDelegation]);
   const portraitUrl = getSpecialistRunAvatarUrl(delegation.assetFileName, delegation.status === "running")
     ?? getCharacterPortraitByAssetFileName(delegation.assetFileName);
   return (
@@ -52,7 +60,7 @@ function TaskDelegationDisclosure({ delegation }: { delegation: TaskDelegationDi
           <path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </button>
-      {!openDelegation && <div id={detailsId} className="ff-task-delegation__details" hidden={!expanded}>
+      {!openDelegation && <div ref={detailsRef} id={detailsId} className="ff-task-delegation__details" hidden={expanded ? undefined : ("until-found" as unknown as boolean)}>
         <p>{delegation.description}</p>
         <dl><dt>{t("taskDelegation.taskReference")}</dt><dd>{delegation.taskId}</dd></dl>
       </div>}

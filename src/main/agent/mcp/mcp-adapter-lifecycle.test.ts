@@ -58,7 +58,6 @@ vi.mock("../../base/storage/atomic-json-store", () => ({
 
 import { connectMcpServer, disconnectMcpServer, getMcpServerStates } from "./mcp-adapter";
 import { initMcpManager, addMcpServer } from "./mcp-manager";
-import { buildPlaywrightMcpConfig, syncPlaywrightMcp } from "./sync-mcp-builtin";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 
 const config: McpServerConfig = { id: "fixture", name: "Fixture", transport: "stdio", command: "synthetic-node" };
@@ -86,13 +85,11 @@ describe("MCP connection ownership", () => {
     vi.restoreAllMocks();
   });
 
-  it.each(["missing", "stale"])("sync then restore connects a %s built-in once", async (kind) => {
-    if (kind === "stale") fixture.configs = [{ ...buildPlaywrightMcpConfig(), command: "old-npx" }];
-    await syncPlaywrightMcp({ playwrightMcpEnabled: true });
+  it("restores a user stdio MCP once without installing a built-in browser", async () => {
+    fixture.configs = [config];
     await initMcpManager();
     expect(fixture.clients).toHaveLength(1);
-    expect(getMcpServerStates()[0].toolIds).toEqual(["playwright-mcp-inspect"]);
-    expect(await toolRegistry.getById("playwright-mcp-inspect")?.execute({})).toBe("client-0");
+    expect(getMcpServerStates().map(state => state.id)).toEqual([config.id]);
   });
 
   it("merges concurrent connections with the same configuration", async () => {

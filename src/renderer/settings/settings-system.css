@@ -1,7 +1,7 @@
 /* 设置面板统一设计层（最后加载）。
  *
  * 配色与聊天面板一致：窗口 = 聊天的页面底，卡片 = 聊天的面板色，选中项 = 聊天侧栏的选中灰，
- * 描边与文字也沿用同一套 --rb-*（浅色 pearl-white / 深色 firefly-dark / 自定义配色都从这里派生）。
+ * 描边与文字也沿用同一套 --rb-*（浅色 firefly-white / 深色 firefly-dark / 自定义配色都从这里派生）。
  * 窗口与卡片带一点透明度（窗口本身是透明窗口），数值集中在下面的 --st-win-alpha / --st-card-alpha。
  *
  * 结构：窗口 = 大圆角（24）；页面 = 标题 + 说明 + 一串卡片，卡片间距固定；
@@ -902,7 +902,7 @@ body { font-size: var(--ff-ui-font-size, 16px); }
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
-.settings-shell { animation: st-shell-in 260ms cubic-bezier(.2, .8, .2, 1) both; }
+/* 窗口整体不再淡入：亚克力窗口在 opacity 0 时只剩透明底，会闪出一屏白。 */
 .settings-shell .settings-panel:not(.is-hidden),
 .settings-shell #disclaimer-panel:not(.is-hidden) { animation: st-panel-in 240ms cubic-bezier(.2, .8, .2, 1) both; }
 .settings-shell .nav-item { transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease; }

@@ -13,14 +13,24 @@ describe("Firefly persona injection", () => {
     const prompt = buildModePrompt(mode, load);
     expect(count(prompt, "# 流萤 · 人格核心")).toBe(1);
     expect(count(prompt, "编号 AR-26710")).toBe(1);
-    expect(prompt).toContain("表达校准");
+    expect(prompt.includes("表达校准")).toBe(mode === "chat");
   });
 
   it("keeps the honest AI-role identity and drops the old model-versus-persona framing", () => {
-    for (const mode of ["chat", "work"] as const) {
+    for (const mode of ["chat", "work", "code"] as const) {
       const prompt = buildModePrompt(mode, load);
       expect(prompt).toContain("以流萤为角色的 AI 对话");
       expect(prompt).not.toMatch(/认知引擎|动态情绪|不把底层语言模型直接等同于流萤/);
+    }
+  });
+
+  it("keeps original facts, ordinary wishes, agency and honest relationship boundaries in the shared core", () => {
+    const core = load("soul.md");
+    for (const fact of ["星核猎手", "格拉默", "编号 AR-26710", "火萤Ⅳ型", "萨姆", "失熵", "艾利欧", "活下去", "郊外", "上学", "睡眠", "小物", "甜点", "恋人", "共同经历", "只有你", "开拓者", "以流萤为角色的 AI 对话"]) {
+      expect(core).toContain(fact);
+    }
+    for (const mode of ["chat", "work", "code"] as const) {
+      expect(load(mode + "_identity.md")).not.toMatch(/你是流萤|星核猎手|AR-26710|另一套人格/);
     }
   });
 

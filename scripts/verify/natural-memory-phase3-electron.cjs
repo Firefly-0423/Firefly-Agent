@@ -94,15 +94,15 @@ async function close() {
   let timer; const status = await Promise.race([exit, new Promise((_, reject) => { timer = setTimeout(() => reject(Error("QA_OWN_PROCESS_DID_NOT_EXIT")), 15000); })]).finally(() => clearTimeout(timer));
   assert.equal(status.code, 0); record("owned-process-and-worker-closed", status);
 }
-async function turn(text, { temporary = false } = {}) {
+async function turn(text) {
   const mode = chat.locator(".ff-mode-menu__trigger:visible").first();
   if (!(await mode.innerText()).includes("Chat")) {
     await mode.click(); await chat.getByRole("menuitemradio", { name: /^Chat/ }).click();
     await eventually(() => mode.innerText(), label => label.includes("Chat"), "explicit Chat mode selection");
   }
-  console.log("STEP", temporary ? "new temporary chat" : "new Chat draft");
+  console.log("STEP", "new Chat draft");
   const previous = await application.evaluate(() => global.__memoryQa.target()?.sessionId);
-  await chat.getByRole("button", { name: temporary ? "临时聊天" : "新对话", exact: true }).click();
+  await chat.getByRole("button", { name: "新对话", exact: true }).click();
   // New-chat opens a draft; the real session and its Main target exist only after first submit.
   await chat.evaluate(() => { window.__phase3Events = []; });
   const before = await application.evaluate(() => global.__memoryQa.requests.length);
@@ -114,7 +114,7 @@ async function turn(text, { temporary = false } = {}) {
   const session = { id: target.sessionId }; await chat.evaluate(({ id, title }) => window.chatStore.rename(id, title), { id: session.id, title: `Offline phase3 ${evidence.checks.length}` });
   const requests = await eventually(() => application.evaluate((_electron, start) => global.__memoryQa.requests.slice(start), before), requests => requests.some(request => request.kind === "chat"), "actual model request");
   const request = requests.find(request => request.kind === "chat").body;
-  record("real-ui-turn-finished", { sessionId: session.id, temporary, runId: terminal.runId }); return request;
+  record("real-ui-turn-finished", { sessionId: session.id, temporary: false, runId: terminal.runId }); return request;
 }
 function selected(request, assertion) {
   const messages = request.messages || [], memory = messages.find(message => typeof message.content === "string" && message.content.startsWith("User-stated memory with source and time metadata") && message.content.includes(assertion));
@@ -144,7 +144,11 @@ const card = assertion => settings.locator("#memory-entries-body article").filte
     state=await eventually(memoryState,s=>s.facts.length===2,'two disjoint intervals');record('same-slot-nonoverlapping-periods-coexist');
     request=await turn('What language did I prefer on 2025-02-15?');selected(request,'用户回复语言：zh');assert.ok(!JSON.stringify(request).includes('用户回复语言：en'));record('historical-question-selects-matching-period');
     const beforeTemporary=await eventually(automationState,s=>s.counts.unsent===0&&s.counts['result-unknown']===0&&s.counts['result-saved']===0,'prior durable jobs drained'),beforeCount=await application.evaluate(()=>global.__memoryQa.requests.filter(r=>r.kind==='natural').length);
-    await turn(seeds[0][0],{temporary:true});assert.deepEqual(await automationState(),beforeTemporary);assert.equal(await application.evaluate(()=>global.__memoryQa.requests.filter(r=>r.kind==='natural').length),beforeCount);record('temporary-dated-statement-no-journal');
+    assert.equal(await chat.getByRole("button",{name:"临时聊天",exact:true}).count(),0);
+    const deniedRequestCount=await application.evaluate(()=>global.__memoryQa.requests.length);
+    await assert.rejects(chat.evaluate(()=>window.chatStore.create({mode:"chat",temporary:true})),/TEMPORARY_CHAT_RETIRED/);
+    assert.equal(await application.evaluate(()=>global.__memoryQa.requests.length),deniedRequestCount);
+    assert.deepEqual(await automationState(),beforeTemporary);assert.equal(await application.evaluate(()=>global.__memoryQa.requests.filter(r=>r.kind==='natural').length),beforeCount);record('retired-public-temporary-no-request-or-journal');
     await refreshEntries();await card('用户回复语言：en').locator('[data-memory-action="correct"]').click();await card('用户回复语言：en').locator('textarea').fill('Chinese');await card('用户回复语言：en').locator('[data-memory-action="save-correction"]').click();
     state=await eventually(memoryState,s=>s.facts.some(f=>f.factId===fact.factId&&f.revision===2),'correct past fact');const corrected=state.facts.find(f=>f.factId===fact.factId);assert.equal(corrected.assertion,'用户回复语言：zh');assert.equal(corrected.time.validFrom,fact.time.validFrom);assert.equal(corrected.time.validTo,fact.time.validTo);record('historical-correction-preserves-period');await screenshot('02-corrected-periods.png');
     request=await turn('What language did I prefer on 2025-01-15?');selected(request,'用户回复语言：zh');assert.ok(!JSON.stringify(request).includes('用户回复语言：en'));record('incorrect-old-revision-never-recalled-as-history');

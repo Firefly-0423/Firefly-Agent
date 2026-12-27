@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { McpServerConfig } from "./mcp-adapter";
 const st = vi.hoisted(() => ({ available:true, connect:vi.fn(), disconnect:vi.fn(), connected:new Set<string>() }));
-vi.mock("electron", () => ({safeStorage:{
+vi.mock("electron", () => ({app:{getAppPath:()=>path.join(root,"package","app.asar")},safeStorage:{
   isEncryptionAvailable:()=>st.available, getSelectedStorageBackend:()=>"gnome_libsecret",
   encryptString:(value:string)=>Buffer.from(value).reverse(), decryptString:(value:Buffer)=>Buffer.from(value).reverse().toString(),
 }}));
@@ -152,4 +152,38 @@ it("still treats an unexpected flag value or an ambiguous alias as sensitive", a
   await manager.setMcpServerEnabled(local.id,true,true);
   const access=st.connect.mock.lastCall?.[2];
   expect(access.redact('fixture-opaque and 0')).toBe('[REDACTED] and [REDACTED]');
+});
+
+it("does not reconnect the exact retired managed Playwright entry at startup", async () => {
+  const { state, manager } = await fixture();
+  const managed = { id:"playwright-mcp", name:"Playwright 浏览器", transport:"stdio", command:process.execPath,
+    args:[path.join(root,"package","app.asar.unpacked","node_modules","@playwright","mcp","cli.js"), "--isolated", "--headless", "--browser", "msedge"], env:{ ELECTRON_RUN_AS_NODE:"1" } };
+  fs.writeFileSync(state.files.mcp, JSON.stringify([managed, plain]));
+  await manager.initMcpManager();
+  expect(st.connect.mock.calls.map(([entry]) => entry.id)).toEqual(["plain"]);
+});
+
+it("preserves and restores a user-managed MCP even with the retired entry's ID and label", async () => {
+  const { state, manager } = await fixture();
+  const custom = { ...plain, id:"playwright-mcp", name:"Playwright 浏览器" };
+  fs.writeFileSync(state.files.mcp, JSON.stringify([custom]));
+  await manager.initMcpManager();
+  expect(st.connect.mock.calls.map(([entry]) => entry.id)).toEqual(["playwright-mcp"]);
+  expect(manager.listMcpServerConfigs()).toEqual([custom]);
+});
+
+it("keeps a user Playwright namesake's stdio secret in the vault and does not inherit consent", async () => {
+  const { state, manager } = await fixture();
+  const custom = { ...local, id: "playwright-mcp", name: "Playwright 浏览器" };
+  fs.writeFileSync(state.files.mcp, JSON.stringify([custom]));
+  await manager.initMcpManager();
+  expect(st.connect).not.toHaveBeenCalled();
+  expect(manager.listMcpServerConfigs()).toEqual([{ id: custom.id, name: custom.name,
+    transport: custom.transport, command: custom.command, vaultRef: expect.any(String) }]);
+  expect(fs.readFileSync(state.files.mcp, "utf8")).not.toContain(fake);
+  expect(await manager.setMcpServerEnabled(custom.id, true)).toMatchObject({ ok: false, reason: "permission-denied" });
+  expect(await manager.setMcpServerEnabled(custom.id, true, true)).toMatchObject({ ok: true });
+  const access = st.connect.mock.lastCall?.[2];
+  expect(access.prepareStdio()).toEqual(local.env);
+  expect(() => access.prepareStdio()).toThrow("MCP_STDIO_CREDENTIAL_GRANT_REQUIRED");
 });

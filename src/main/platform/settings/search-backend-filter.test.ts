@@ -46,11 +46,11 @@ describe("Mutually exclusive search exposure", () => {
     ["off", ["calendar_read", "agenda_export"]],
     ["tavily", ["calendar_read", "web_search", "agenda_export"]],
     ["bocha", ["calendar_read", "web_search", "agenda_export"]],
-    ["minimax", ["calendar_read", "minimax-web-search-web_search", "agenda_export"]],
+    ["minimax", ["calendar_read", "web_search", "agenda_export"]],
   ])("keeps the complete ordered inventory for backend %s", (backend, expected) => {
     expect(filter(inventory, backend).map(({ id }) => id)).toStrictEqual(expected);
-    expect(visible("web_search", backend)).toEqual(backend === "bocha" || backend === "tavily");
-    expect(visible("minimax-web-search-web_search", backend)).toEqual(backend === "minimax");
+    expect(visible("web_search", backend)).toEqual(backend !== "off");
+    expect(visible("minimax-web-search-web_search", backend)).toEqual(false);
     expect(visible("calendar_read", backend)).toEqual(true);
   });
 
@@ -62,3 +62,12 @@ describe("Mutually exclusive search exposure", () => {
     expect(visible("file_create", "bocha")).toEqual(true);
   });
 });
+
+it.each(["off", "bocha", "tavily", "minimax", "anySearch"] as const)(
+  "uses one public search ID for %s without hiding the selected MiniMax vision capability", (backend) => {
+    const inventory = ["web_search", "minimax-web-search-web_search", "minimax-web-search-understand_image"];
+    const exposed = filter(inventory.map(id => ({ id })), backend).map(tool => tool.id);
+    expect(exposed.filter(id => id !== "minimax-web-search-understand_image")).toEqual(backend === "off" ? [] : ["web_search"]);
+    expect(exposed.includes("minimax-web-search-understand_image")).toBe(backend === "minimax");
+  },
+);

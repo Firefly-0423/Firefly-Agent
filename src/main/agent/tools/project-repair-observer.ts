@@ -1,4 +1,5 @@
 import path from "node:path";
+import {isDurableToolResultReceipt,type DurableToolResultReceipt} from "../../conversation/transcript/conversation-transcript-store";
 import {createHash} from "node:crypto";
 import {getToolRunScope,type ToolContext} from "../../tooling/registry/tool-context";
 import {createRepairCapture,type RepairHost,type RepairEditTool} from "./project-repair-capture";
@@ -119,10 +120,14 @@ export function noteOtherRepairMutation(ctx:ToolContext|undefined){
   if(ctx)runs.get(getToolRunScope(ctx))?.capture.invalidateEpisode();
 }
 /** Runs only after the actual transcript write and checkpoint. Enqueues metadata without awaiting storage. */
-export function afterDurableRepairPair(ctx:ToolContext|undefined,id:string,tool:string,ok:boolean,sink:object){
+export function afterDurableRepairPair(ctx:ToolContext|undefined,id:string,tool:string,ok:boolean,sink:object,receipt?:DurableToolResultReceipt|void){
   if(!ctx||!resolveOwner)return;
   try{
     const r=runs.get(getToolRunScope(ctx));if(!r)return;
-    if(!ok||ctx.signal?.aborted||!r.ownsSink(sink))r.capture.discard(id);else r.capture.committed(id,tool);
+    if(!ok||ctx.signal?.aborted||!r.ownsSink(sink))r.capture.discard(id);
+    else {
+      const at=isDurableToolResultReceipt(receipt)&&receipt.runId===ctx.runId&&receipt.callId===id?receipt.at:undefined;
+      r.capture.committed(id,tool,at);
+    }
   }catch{/* Do not modify the legitimate tool result. */}
 }

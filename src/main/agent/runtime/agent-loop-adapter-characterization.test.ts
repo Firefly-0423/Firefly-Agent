@@ -1,3 +1,4 @@
+import { createInteractiveExecutionExclusion } from "../../base/lifecycle/interactive-execution-exclusion";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,7 @@ vi.mock("../../tooling/registry/tool-registry", async original => ({
   ...await original<typeof import("../../tooling/registry/tool-registry")>(),
   toolRegistry: { getEnabledTools: () => [], getById: collaborators.getById },
 }));
-vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: () => "Auditing policy" }));
+vi.mock("../../base/prompts/prompt-loader", async original => ({ ...await original<typeof import("../../base/prompts/prompt-loader")>(), loadFirstPartyPromptFile: () => "Auditing policy" }));
 import { runAgentLoopWithAdapter } from "./agent-loop-adapter";
 import { DEFAULT_AGENT_LOOP_CONFIG, type AgentLoopInput } from "../loop/types";
 import { createDesktopControlTool } from "./desktop-control-tool";
@@ -86,6 +87,7 @@ describe("Adapter orchestration boundaries", () => {
 
   it("routes March 7 to bounded background despite Firefly foreground and a text-only model", async () => {
     const desktop = createDesktopControlTool(createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getSelectedMode: () => "foreground", getGrant: () => ({ mode: "readonly", grantedAt: 0, expiresAt: 0 }),
       grantSignal: () => new AbortController().signal, isGrantCurrent: () => false,
       pick: async () => null, executor: () => { throw Error("unexpected native work"); },
@@ -136,6 +138,7 @@ describe("Adapter orchestration boundaries", () => {
     const observe = vi.fn(async () => { throw Error("private native reply"); });
     const act = vi.fn(async () => ({ state: "confirmed" as const }));
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getSelectedMode: () => "background", getGrant: () => grant, grantSignal: () => targetSignal,
       isGrantCurrent: value => value === grant,
       authorize: async () => {
@@ -212,6 +215,7 @@ describe("Adapter orchestration boundaries", () => {
       .mockRejectedValueOnce(new Error("private observe failure"));
     const act = vi.fn(async () => ({ state: actionState }));
     const owner = createDesktopControlOwner({
+      tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getGrant: () => grant,
       getSelectedMode: () => "background",
       authorize: async () => grant,

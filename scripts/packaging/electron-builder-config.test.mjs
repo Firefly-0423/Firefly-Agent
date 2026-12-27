@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, mkdtemp, rm, access, readdir, mkdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, mkdtemp, rm, access, readdir, mkdir, writeFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -158,6 +159,32 @@ test("the workspace helper resource is copied outside ASAR and remains a valid P
   assert.equal((await verifyWorkspaceHelper(path.join(root, "resources", "bin"))).size, syntheticHistoryHelper().length);
 });
 
+test("the manual terminal package copies exactly the executable and SHA manifest outside ASAR", async context => {
+  const entries = YAML.parse(source).extraResources.filter(entry => entry.from.startsWith("native/target/release/firefly-user-terminal"));
+  assert.deepEqual(entries, [
+    { from: "native/target/release/firefly-user-terminal.exe", to: "bin/firefly-user-terminal.exe" },
+    { from: "native/target/release/firefly-user-terminal-manifest.json", to: "bin/firefly-user-terminal-manifest.json" },
+  ]);
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "firefly-terminal-resource-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = syntheticHistoryHelper();
+  const manifest = { schemaVersion: 1, binaryName: "firefly-user-terminal.exe", platform: "win32", arch: "x64",
+    size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  await mkdir(path.dirname(path.join(root, entries[0].from)), { recursive: true });
+  await writeFile(path.join(root, entries[0].from), bytes);
+  await writeFile(path.join(root, entries[1].from), `${JSON.stringify(manifest)}\n`);
+  const destination = path.join(root, "resources");
+  for (const entry of entries) {
+    await copyFiles([new FileMatcher(path.join(root, entry.from), path.join(destination, entry.to), value => value)], undefined, false);
+  }
+  assert.deepEqual((await readdir(path.join(destination, "bin"))).sort(), ["firefly-user-terminal-manifest.json", "firefly-user-terminal.exe"]);
+  const { verifyUserTerminalHelper } = await import("../build/user-terminal-helper.mjs");
+  assert.equal((await verifyUserTerminalHelper(path.join(destination, "bin"))).sha256, manifest.sha256);
+  const changed = Buffer.from(bytes); changed[500] = 1;
+  await writeFile(path.join(destination, entries[0].to), changed);
+  await assert.rejects(verifyUserTerminalHelper(path.join(destination, "bin")), /integrity/i);
+});
+
 test("command sandbox resources ship exact allowlisted files outside ASAR", async context => {
   const entries = YAML.parse(source).extraResources.filter(entry => entry.from.startsWith("native/.cache/mxc/stage"));
   assert.deepEqual(entries, [
@@ -215,6 +242,10 @@ test("both Windows package entrypoints prepare and verify helpers and Cua Driver
     const cuaSupervisorBuild = steps.indexOf("pnpm run build:cua-supervisor");
     const cuaSupervisorVerify = steps.indexOf("pnpm run verify:cua-supervisor");
     assert.ok(cuaSupervisorBuild < cuaSupervisorVerify && cuaSupervisorVerify < pack);
+    const userTerminalBuild = steps.indexOf("pnpm run build:user-terminal-helper");
+    const userTerminalVerify = steps.indexOf("pnpm run verify:user-terminal-helper");
+    assert.ok(userTerminalBuild >= 0 && userTerminalBuild < userTerminalVerify && userTerminalVerify < pack);
+    assert.ok(steps.indexOf("pnpm run verify:user-terminal-helper release/win-unpacked/resources/bin") > pack);
     assert.ok(steps.indexOf("pnpm run prepare:command-sandbox") >= 0 && steps.indexOf("pnpm run prepare:command-sandbox") < pack);
     assert.ok(steps.indexOf("pnpm run verify:command-sandbox") > steps.indexOf("pnpm run prepare:command-sandbox") && steps.indexOf("pnpm run verify:command-sandbox") < pack);
     assert.ok(steps.indexOf("pnpm run verify:command-sandbox release/win-unpacked/resources/bin/command-sandbox") > pack);
@@ -231,12 +262,12 @@ test("both Windows package entrypoints prepare and verify helpers and Cua Driver
   assert.equal(packageJson.scripts["verify:command-sandbox"], "node scripts/verify/command-sandbox/package.mjs");
   assert.equal(packageJson.scripts["prepare:cua-driver"], "node scripts/build/prepare-cua-driver.mjs");
   assert.equal(packageJson.scripts["verify:cua-driver:package"], "node scripts/verify/cua-driver/package.mjs");
-  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && node scripts\/verify\/text-search-helper\.mjs release\/win-unpacked\/resources\/bin && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:cua-supervisor release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver$/);
-  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver && pnpm run verify:installer$/);
+  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && node scripts\/verify\/text-search-helper\.mjs release\/win-unpacked\/resources\/bin && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:cua-supervisor release\/win-unpacked\/resources\/bin && pnpm run verify:user-terminal-helper release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver$/);
+  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:user-terminal-helper release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver && pnpm run verify:installer$/);
 });
 
 test("installer verification rejects missing packaged helpers before checking legacy artifacts", () => {
-  assert.equal(packageJson.scripts["verify:installer"], "node scripts/verify/text-search-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs");
+  assert.equal(packageJson.scripts["verify:installer"], "node scripts/verify/text-search-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/build/user-terminal-helper.mjs --verify release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs");
 });
 
 test("the real Windows NSIS workflow uses the same verified package entrypoint", () => {
@@ -393,4 +424,18 @@ test("silent preservation follows the pinned electron-builder mode switch withou
   assert.match(section, /!insertmacro uninstallOldVersion SHELL_CONTEXT[\s\S]*?!insertmacro installApplicationFiles/);
   const init = installerInclude.match(/!macro customInit[\s\S]*?!macroend/)?.[0] ?? "";
   assert.match(init, /\$hasPerMachineInstallation == "1"\s+\$\{If\} \$\{UAC_IsAdmin\}\s+!insertmacro setInstallModePerAllUsers\s+!insertmacro FireflyPrepareUpgrade\s+\$\{EndIf\}\s+\$\{Else\}\s+!insertmacro FireflyPrepareUpgrade/);
+});
+
+test("workspace restart helper ships outside ASAR and packaged bytes match the verified single-link staging resource", async context=>{
+  const entry=YAML.parse(source).extraResources.find(entry=>entry.to==="bin/firefly-workspace-restart.exe");
+  assert.deepEqual(entry,{from:"native/target/workspace-restart-stage/firefly-workspace-restart.exe",to:"bin/firefly-workspace-restart.exe"});
+  const root=await mkdtemp(path.join(await realpath(os.tmpdir()),"workspace-restart-package-"));
+  context.after(()=>rm(root,{recursive:true,force:true}));
+  const staged=path.join(root,entry.from);await mkdir(path.dirname(staged),{recursive:true});await writeFile(staged,syntheticHistoryHelper());
+  const destination=path.join(root,"resources",entry.to);
+  await copyFiles([new FileMatcher(staged,destination,value=>value,entry.filter)],undefined,false);
+  const {verifyWorkspaceRestartHelper}=await import("../verify/workspace-helper.mjs");
+  assert.equal((await verifyWorkspaceRestartHelper(path.dirname(destination),staged)).size,syntheticHistoryHelper().length);
+  await writeFile(destination,Buffer.concat([syntheticHistoryHelper(),Buffer.from("different")]));
+  await assert.rejects(verifyWorkspaceRestartHelper(path.dirname(destination),staged),/mismatch/i);
 });

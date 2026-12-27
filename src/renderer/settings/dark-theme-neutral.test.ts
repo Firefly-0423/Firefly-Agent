@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// The default dark theme ("深色 · 流萤") is neutral grey-black layers; emerald is kept for primary actions only.
+// Default dark: cool charcoal reading surfaces and muted cool text; emerald remains the primary action color.
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const themeCss = read("../ui/theme.css");
 const rootCss = read("../react/styles/react-root.css");
@@ -29,18 +29,24 @@ describe("default dark theme palette", () => {
       expect(isNeutralHex(token(darkRb, name)), `${name}: ${token(darkRb, name)}`).toBe(true);
     });
 
-  it.each(["--ff-bg-page", "--ff-bg-workspace", "--ff-bg-subtle", "--ff-rail", "--ff-surface", "--ff-popover", "--ff-text", "--ff-text-secondary", "--ff-text-muted"])(
-    "%s is a pure grey with no green cast", name => {
-      expect(isNeutralHex(token(darkRoot, name)), `${name}: ${token(darkRoot, name)}`).toBe(true);
-    });
+  // The approved cool-charcoal palette intentionally uses slight blue offsets, not monochrome RGB.
+  it.each([
+    ["--ff-bg-page", "#111216"], ["--ff-bg-workspace", "#1c1e24"], ["--ff-bg-subtle", "#21242c"],
+    ["--ff-rail", "#111216"], ["--ff-surface", "#24272f"], ["--ff-popover", "#2c303a"],
+    ["--ff-text", "#eef0f5"], ["--ff-text-secondary", "#adb2bf"], ["--ff-text-muted", "#828898"],
+  ])("%s uses the cool-charcoal design palette", (name, expected) => {
+    expect(token(darkRoot, name)).toBe(expected);
+  });
 
-  it("steps the layers up by at least 3% lightness each: rail, list sidebar, conversation, cards, menus", () => {
-    const grey = (value: string) => parseInt(value.slice(1, 3), 16);
-    const ladder = ["--ff-rail", "--ff-bg-page", "--ff-bg-workspace", "--ff-surface", "--ff-popover"].map(name => grey(token(darkRoot, name)));
-    ladder.slice(1).forEach((level, i) => expect(level - ladder[i], `step ${i + 1}`).toBeGreaterThanOrEqual(8));
-    // The named layers carry the same values the areas read.
+  it("keeps the five documented charcoal tiers ordered from frame to floating surface", () => {
+    const names = ["--ff-layer-frame", "--ff-layer-side", "--ff-layer-main", "--ff-layer-raised", "--ff-layer-float"];
+    const values = names.map(name => token(darkRoot, name));
+    expect(values).toEqual(["#111216", "#16181d", "#1c1e24", "#24272f", "#2c303a"]);
+    const levels = values.map(value => parseInt(value.slice(1, 3), 16));
+    levels.slice(1).forEach((level, i) => expect(level).toBeGreaterThan(levels[i]));
+    // Seamless frame/rail share the darkest tier; the separate side token is used by inset surfaces.
     expect(token(darkRoot, "--ff-layer-frame")).toBe(token(darkRoot, "--ff-rail"));
-    expect(token(darkRoot, "--ff-layer-side")).toBe(token(darkRoot, "--ff-bg-page"));
+    expect(token(darkRoot, "--ff-layer-frame")).toBe(token(darkRoot, "--ff-bg-page"));
     expect(token(darkRoot, "--ff-layer-main")).toBe(token(darkRoot, "--ff-bg-workspace"));
     expect(token(darkRoot, "--ff-layer-raised")).toBe(token(darkRoot, "--ff-surface"));
     expect(token(darkRoot, "--ff-layer-float")).toBe(token(darkRoot, "--ff-popover"));
@@ -115,11 +121,13 @@ describe("default dark chat content", () => {
     }
   });
 
-  it("paints the user's own bubble and the inserted-while-running bubble as a solid emerald pill with near-black text", () => {
+  it("paints both ordinary and inserted user bubbles with the same contrast-paired elevated slate tokens", () => {
     const found = emeraldRules.find(item => item.selector.includes(".ff-message--user .ant-bubble-content") && item.selector.includes(".ff-run-activity__insertion"));
     expect(found).toBeDefined();
-    expect(found!.body).toContain("background: var(--ff-accent)");
-    expect(found!.body).toContain("color: var(--ff-on-accent)");
+    expect(found!.body).toContain("background: var(--ff-user-bubble-bg)");
+    expect(found!.body).toContain("color: var(--ff-user-bubble-fg)");
+    expect(token(darkRoot, "--ff-user-bubble-bg")).toBe("#292d38");
+    expect(token(darkRoot, "--ff-user-bubble-fg")).toBe("#eef0f5");
     expect(token(darkRoot, "--ff-accent")).toBe("#10b981");
     expect(token(darkRoot, "--ff-on-accent")).toBe("#0a0a0a");
   });

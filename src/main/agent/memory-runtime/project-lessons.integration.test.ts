@@ -1,3 +1,4 @@
+import {skillTokens} from "../../model/prompt/skill-budget";
 import fs from "node:fs";import os from "node:os";import path from "node:path";
 import {expect,it,vi} from "vitest";
 const projectionPause=vi.hoisted(()=>({afterRead:undefined as (()=>Promise<void>)|undefined}));
@@ -28,7 +29,8 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
  const f=recallFixture(),root=fs.mkdtempSync(path.join(os.tmpdir(),"p32-lesson-real-")),sessions=new Map<string,LessonSession>();
  const run="run-proof",sid="producer",newSid="consumer",project=projectKeyForWorkspaceRoot(root),account=f.repo?"scope-a":"",actor="actor-a",profileId="local",dest="local-model";
  const start=(id:string)=>sessions.set(id,{sessionId:id,root,project,actor,account,profileId,destination:dest,bindingId:"initial-"+id});start(sid);start(newSid);
- const store=new ConversationTranscriptStore(path.join(f.root,"transcripts"));let sink=createTranscriptSink({store,conversationId:sid,runId:run,assistantTurnId:"assistant-1"});
+ const transcriptRoot=path.join(f.root,"transcripts");fs.mkdirSync(transcriptRoot);
+ const store=new ConversationTranscriptStore(transcriptRoot),transcriptOwner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:transcriptRoot});let sink=createTranscriptSink({store,conversationId:sid,runId:run,assistantTurnId:"assistant-1"});
  const port={epoch:(project:string,epochRequest:ProjectEpochRequest)=>f.command("projectEpoch",{project,epochRequest}) as Promise<ProjectEpochSnapshot|null>,read:(project:string)=>f.command("projectRead",{project}) as Promise<ProjectJournal>,cas:(project:string,previous:number,journal:ProjectJournal)=>f.command("projectCas",{project,previous,journal},crypto.randomUUID()) as Promise<ProjectJournal>};
  let lessons=createProjectLessons({...port,cas:(...args)=>port.cas(...args),session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:(sink,id,r)=>{try{const v=readTranscriptSinkBinding(sink as TranscriptSink,store);return v.conversationId===id&&v.runId===r}catch{return false}}});
  const unregister=registerProjectRepairHost(ctx=>lessons.resolveHost(ctx)),file=path.join(root,"lesson.ts"),output=path.join(root,".firefly","learned-rules.md");
@@ -41,8 +43,8 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   const ctx=createToolInvocationContext(base,{toolCallId:id,authorizedToolCall:{toolId:name,args,approvalRequired:false}});
   const a=await sink.appendAssistant({roundId:id,message:{role:"assistant",content:"",toolCalls:[{id,name,arguments:JSON.stringify(args)}]}});
   const result=await (name==="run_verification"?runVerificationTool:toolRegistry.getById(name)!).execute(args,ctx);
-  await sink.appendToolResult({assistantEntryId:a,roundId:id,outcome:"success",message:{role:"tool",name,toolCallId:id,content:result}});
-  await afterDurableRepairPair(base,id,name,true,sink);return JSON.parse(result);
+  const durable=await sink.appendToolResult({assistantEntryId:a,roundId:id,outcome:"success",message:{role:"tool",name,toolCallId:id,content:result}});
+  await afterDurableRepairPair(base,id,name,true,sink,durable);return JSON.parse(result);
  };
  try{
   fs.writeFileSync(path.join(root,"package.json"),'{"name":"p32-fixture","private":true}');fs.writeFileSync(path.join(root,"tsconfig.json"),'{"compilerOptions":{"skipLibCheck":true,"noEmit":true},"include":["lesson.ts","other.ts"]}');fs.writeFileSync(file,'const count: number = "bad";\n');
@@ -118,6 +120,8 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
     expect((await port.read(project)).entries).toEqual(pendingBeforeForeground);
   }finally{releaseCommit();await passed;await admission;port.cas=original;}
   expect(fs.existsSync(output)).toBe(false);const before=await port.read(project);expect(before.entries).toHaveLength(1);expect(before.entries[0]).toMatchObject({failureCallId:"failed",repairCallId:"changed",row:{binding:{runId:run,callId:"passed",verificationType:"typecheck"},exitCode:0}});expect(JSON.stringify(before)).not.toContain("count:");expect(before.entries[0].lessonKind).toBe("typed-literal");
+  const verificationRow=(await store.read(sid)).entries.find(e=>e.kind==="tool_result"&&e.runId===run&&e.payload.toolCallId==="passed");
+  expect(verificationRow).toBeDefined();expect(before.entries[0].verifiedAt).toBe(verificationRow!.at);
   // Simulate losing the durable acknowledgment after the native file write returned.
   f.setFault("projectCas");await expect(lessons.drainOne(signal)).rejects.toThrow("MEMORY_RECALL_INJECTED_FAULT");
   expect(fs.readFileSync(output,"utf8")).toContain("typecheck");
@@ -139,7 +143,7 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   lessons=createProjectLessons({...port,session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:()=>false});
   await grants();await lessons.drainOne(signal);
   const committed=await port.read(project);
-  expect(committed.entries).toHaveLength(1);expect(committed.pendingDigest).toBeNull();expect(committed.fileRevision).toBe(1);
+  expect(committed.entries).toHaveLength(1);expect(committed.entries[0].verifiedAt).toBe(verificationRow!.at);expect(committed.pendingDigest).toBeNull();expect(committed.fileRevision).toBe(1);
   expect(fs.statSync(output,{bigint:true}).mtimeNs).toBe(recorded.mtimeNs);
   const target={accountKey:account,actorKey:actor,sessionId:newSid,projectKey:project,runId:"next-run",modelProfileId:profileId,grantEpoch:1,
     evidenceEpoch:{kind:"new" as const,originRunId:"next-run"},assertCurrent(){}};
@@ -149,7 +153,7 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   expect(await lessons.prepare({...target,sessionId:sid,runId:run,evidenceEpoch:{kind:"new",originRunId:run}},signal)).toEqual([]);
   const sameSession={...target,sessionId:sid,runId:"same-session-new",evidenceEpoch:{kind:"new" as const,originRunId:"same-session-new"}};
   expect((await lessons.prepare(sameSession,signal))[0]?.atSend()?.content).toContain("typecheck");
-  const [p]=await lessons.prepare(target,signal);expect(p.atSend()?.role).toBe("user");expect(p.atSend()?.content).toContain("typecheck");expect(await lessons.prepare({...target,accountKey:"other"},signal)).toEqual([]);
+  const [p]=await lessons.prepare(target,signal);expect(p.atSend()?.role).toBe("user");expect(p.atSend()?.content).toContain("typecheck");expect(skillTokens(p.atSend()!.content)).toBeLessThanOrEqual(2000);expect(await lessons.prepare({...target,accountKey:"other"},signal)).toEqual([]);
   lessons.close();f.reopen();
   lessons=createProjectLessons({...port,session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:()=>false});
   const [restored]=await lessons.prepare(resume,signal);expect(restored.atSend()?.content).toContain("typecheck");
@@ -206,5 +210,5 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   fs.writeFileSync(output,"Manual notes; not Firefly input.\n");expect(p.atSend()).toBe(null);expect(restored.atSend()).toBe(null);
   await set("read",false);await set("read",true);expect(p.atSend()).toBe(null);expect(await lessons.prepare({...target,runId:"later",evidenceEpoch:{kind:"new",originRunId:"later"}},signal)).toEqual([]);
   expect(fs.readFileSync(output,"utf8")).toBe("Manual notes; not Firefly input.\n");expect(fs.existsSync(path.join(root,".gitignore"))).toBe(false);
- }finally{unregister();lessons.close();f.close();fs.rmSync(root,{recursive:true,force:true})}
+ }finally{unregister();lessons.close();transcriptOwner.close();f.close();fs.rmSync(root,{recursive:true,force:true})}
 },30000);

@@ -1,5 +1,6 @@
-import { httpFailure, markSent, noteHttpStatus, wasSent } from "../../model/providers/wire-attempt";
-import { STORED_FACT_POLICY } from "../../model/context/working-context";
+import {modelDiagnosticErrorType} from "../../model/providers/error-chain";
+import {ContextError} from "../../model/context/context-contracts";
+import { markSent, noteHttpStatus, wasSent, attachWireFailure, httpFailure } from "../../model/providers/wire-attempt";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
@@ -19,10 +20,12 @@ import { isExplicitStreamUnsupported } from "../../model/providers/stream-suppor
 import { composePromptLayers } from "../../model/prompt/prompt-layers";
 import type { TranscriptSink } from "../loop/transcript-sink";
 import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
-import { EXTERNAL_DATA_UNTRUSTED_POLICY } from "../../../shared/external-data-policy";
+import { buildRunPromptLayers } from "./adapter/prompt-builder";
 import { recordLlmSpan } from "../../base/telemetry";
 
 export interface ChatLoopOptions {
+  /** Private side conversations never retain vendor tool or hidden reasoning metadata. */
+  strictTextOnly?: true;
   runId?: string;
   targetCompactWindowTokens?: number;
   lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks;
@@ -36,6 +39,7 @@ export interface ChatLoopOptions {
   imageCaptionFallback?: () => Promise<ChatMessage[]>;
   timeoutMs: number;
   runtimeContext?: string;
+  runtimeEnvironmentContext?: string;
   soulSystemBaseContent: string;
   messages: ChatMessage[];
   adapter: ChatVendorAdapter;
@@ -69,8 +73,23 @@ function stripToolProtocol(text: string): string {
     .replace(/\[tool_call\][\s\S]*?\[\/tool_call\]/gi, "").replace(/<invoke\b[^>]*>[\s\S]*?<\/invoke>/gi, "").trim();
 }
 
+// Keep the existing telemetry abort classification when passing a finite errorType
+// instead of a raw provider error to recordLlmSpan. This does not govern retries.
+function isTelemetryAbort(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  try {
+    const candidate = error as { name?: unknown; code?: unknown };
+    return candidate.name === "AbortError" || candidate.code === "ABORT_ERR";
+  } catch { return false; }
+}
+
 export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> {
   if (options.memoryRun && options.transcriptSink) options = { ...options, transcriptSink: options.memoryRun.bindSink(options.transcriptSink) };
+  const layers = buildRunPromptLayers({
+    soulSystemBaseContent: options.soulSystemBaseContent, toolSystemContent: "",
+    soulRuntimeContext: options.runtimeContext, runtimeEnvironmentContext: options.runtimeEnvironmentContext,
+    conversationMode: options.mode,
+  }, "chat");
   const began = Date.now();
   const account = options.recordUsage ?? ((input, output, calls, cachedInput, cacheCreation) => recordUsage(input, output, calls, cachedInput, options.settings.model, cacheCreation));
   let captionAttempted = false;
@@ -117,31 +136,34 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         return compacted;
       } catch (error) {
         if (dispatched) {
-          const aborted = compactSignal?.aborted === true || (error instanceof Error && error.name === "AbortError");
+          const aborted = compactSignal?.aborted === true || isTelemetryAbort(error);
           recordLlmSpan({
             kind: "compaction", operationName: "compaction", primitive: "compaction", name: "compaction.responses_native",
             providerName, model: vendor.model, cacheAccounting: "included",
             usage: compactUsage,
             ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
             startedAtMs: compactStartedAtMs, durationMs: Math.max(0, performance.now() - compactBegan),
-            status: aborted ? "cancelled" : "error", error, ...(options.runId ? { runId: options.runId } : {}),
+            status: aborted ? "cancelled" : "error", errorType:aborted?"cancelled":modelDiagnosticErrorType(error), ...(options.runId ? { runId: options.runId } : {}),
           });
         }
         throw error;
       }
     } } : {}),
-    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: [options.soulSystemBaseContent,options.runtimeContext].filter(Boolean).join("\n\n"),
+    messages: options.messages, adapter: options.adapter, settings: options.settings, systemContent: [layers.stablePrefix, layers.runtimeContext].filter(Boolean).join("\n\n"),
     runId: options.runId, lifecycleHooks: options.lifecycleHooks, targetCompactWindowTokens: options.targetCompactWindowTokens,
     mode: options.mode, onEvent: options.onEvent, signal: options.signal,
   });
-  const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number }): void => {
+  let terminalUsagePublished=false;
+  const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number },actualOnly=false): void => {
     const memoryUse = phase === "terminal" ? options.memoryRun?.getMemoryUse?.() : undefined;
-    const signals = contextUsageSignals(options.memoryRun);
+    const signals = contextUsageSignals(options.memoryRun,phase);
+    if(actualOnly&&!signals.evidenceDelivery)return;
+    if(phase==="terminal")terminalUsagePublished=true;
     const snapshot = buildContextUsageSnapshot({
-      phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: options.soulSystemBaseContent,
+      phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: layers.stablePrefix,
       // The request also carried what the memory run added (facts, retrieved history): only the provider's count sees it.
       ...(usage ? { measured: { inputTokens: promptTokensOf(usage), outputTokens: usage.output, messageCount: measuredMessages.length } } : {}),
-      ...(options.runtimeContext ? { runtimeContext: options.runtimeContext } : {}),
+      ...(layers.runtimeContext ? { runtimeContext: layers.runtimeContext } : {}),
       ...(reply !== undefined ? { messages: [...measuredMessages, { role: "assistant" as const, content: reply }] } : { messages: measuredMessages }),
     });
     options.onEvent?.({ type: "context_usage", contextUsage: { ...snapshot, ...signals, ...(memoryUse ? { memoryUse } : {}) } });
@@ -155,13 +177,9 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     return Math.max(1, Math.min(perRequest, left));
   };
   const makeRequest = (history: ChatMessage[], stream: boolean): ChatRequest => {
-    const stablePrefix = [options.soulSystemBaseContent,
-      options.soulSystemBaseContent.includes("[EXTERNAL_CONTENT_POLICY]") ? "" : `[EXTERNAL_CONTENT_POLICY]\n${EXTERNAL_DATA_UNTRUSTED_POLICY}`,
-      options.soulSystemBaseContent.includes(STORED_FACT_POLICY) ? "" : STORED_FACT_POLICY,
-    ].filter(Boolean).join("\n\n---\n\n");
     return {
       model: options.settings.model,
-      ...composePromptLayers({ stablePrefix, runtimeContext: options.runtimeContext, mode: options.mode }, history),
+      ...composePromptLayers(layers, history),
       stream,
     };
   };
@@ -183,7 +201,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         if (hasResponsesCompaction(hinted.messages) || options.adapter.transport === "google-genai" || vendor.anthropicNative)
           throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "HTTP " + response.status);
         const detail = await response.text().catch(() => "");
-        console.error(`[image-send] ChatLoop 请求被拒 HTTP ${response.status}:`, detail.slice(0, 500) || "(无响应体)");
+        console.error(`[model-request] ChatLoop 请求被拒 HTTP ${response.status}`);
         throw new AgentRuntimeError("E_MODEL_REQUEST_FAILED", `模型请求失败：HTTP ${response.status}${detail ? ` - ${detail.slice(0, 200)}` : ""}`);
       }
       return options.adapter.parseResponse(await response.json(), vendor);
@@ -224,6 +242,8 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     detail?: { usage?: ChatResponse["usage"]; error?: unknown },
   ): void => {
     const ended = performance.now();
+    if(status==="error"&&detail?.error!==undefined&&wasSent(wireAttempt)&&!(detail.error instanceof ContextError&&detail.error.code==="MEMORY_CONTEXT_SEND_UNKNOWN"))attachWireFailure(detail.error,wireAttempt);
+    const cancelled = status === "cancelled" || (status === "error" && !httpFailure(wireAttempt) && isTelemetryAbort(detail?.error));
     recordLlmSpan({
       name: "gen_ai.chat",
       operationName: "chat",
@@ -236,8 +256,8 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       startedAtMs: attemptStartedAtMs,
       durationMs: Math.max(0, ended - attemptBegan),
       ...(firstContentAt !== undefined ? { ttftMs: Math.max(0, firstContentAt - attemptBegan) } : {}),
-      status,
-      ...(detail?.error !== undefined ? { error: status === "error" ? httpFailure(wireAttempt) ?? detail.error : detail.error } : {}),
+      status: cancelled ? "cancelled" : status,
+      ...(detail?.error !== undefined ? { errorType: cancelled ? "cancelled" : modelDiagnosticErrorType(detail.error,wireAttempt) } : {}),
       ...(options.runId ? { runId: options.runId } : {}),
       round: 1,
     });
@@ -258,7 +278,6 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       if (delta.type !== "usage" && (!("delta" in delta) || delta.delta.length > 0)) { partial = true; firstContentAt ??= performance.now(); }
       if (delta.type === "reasoning_delta" && delta.delta) {
         beginThought();
-        options.onEvent?.({ type: "reasoning_message_content", messageId: thoughtId, delta: delta.delta });
       } else if (delta.type === "text_delta" && delta.delta) publishText(timeFilter.push(delta.delta));
     };
     try {
@@ -349,7 +368,6 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     if (response.safety?.blockReason) throw new AgentRuntimeError("E_MODEL_SAFETY_BLOCKED", "模型供应商安全策略已拦截本次请求");
     if (completed.needsReveal && response.thinking) {
       beginThought();
-      options.onEvent?.({ type: "reasoning_message_content", messageId: thoughtId, delta: response.thinking });
       finishThought();
     }
     const ended = performance.now();
@@ -357,12 +375,22 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       ...(firstContentAt !== undefined ? { ttftMs: firstContentAt - attemptBegan, generationMs: ended - firstContentAt } : {}), outputTokens: response.usage?.output });
     recordRequest(options.settings.model);
     if (response.usage) account(response.usage.input, response.usage.output, 1, response.usage.cachedInput, response.usage.cacheCreation);
+    if (options.strictTextOnly && (response.toolCalls.length || response.assistantMessage.toolCalls?.length || response.finishReason === "tool_calls"))
+      throw new AgentRuntimeError("E_MODEL_RESPONSE_PARSE_FAILED", "SIDE_CHAT_TEXT_ONLY");
     const reply = stripLeakedChatTimeContext(stripToolProtocol(response.text)) || "刚才没有生成正常回复，请再试一次。";
-    const canonical: ChatMessage = { ...response.assistantMessage, role: "assistant", content: reply };
+    const canonical: ChatMessage = options.strictTextOnly ? { role: "assistant", content: reply }
+      : { ...response.assistantMessage, role: "assistant", content: reply };
     await options.transcriptSink?.appendAssistant({ message: canonical });
     publishUsage("terminal", reply, response.usage);
     if (completed.needsReveal) { beginText(); await emitFallbackText(options.onEvent, textId, reply, options.fallbackRevealIntervalMs ?? 20, options.signal); }
     finishText();
     return { reply, toolResults: [], totalUsage: response.usage, completionReason: "no_tool" };
+  } catch(failure) {
+    // A still-visible ordinary Chat may report the actual failure's physical
+    // sends (including a genuine zero). Private/revoked/cancelled runs expose none.
+    if(!terminalUsagePublished&&!options.strictTextOnly&&!options.signal?.aborted&&options.memoryRun){
+      try{publishUsage("terminal",undefined,undefined,true)}catch{/* Diagnostics cannot replace the original failure. */}
+    }
+    throw failure;
   } finally { finishThought(); finishText(); options.onEvent?.({ type: "step_finished", stepName: "chat" }); }
 }

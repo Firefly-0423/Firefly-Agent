@@ -17,7 +17,7 @@ import { useSidebarWidth } from "../pages/useSidebarWidth";
 import { useSidebarFold } from "./use-sidebar-fold";
 import { reportChatPerfRender } from "./chat-perf-probe";
 
-export type ChatPagePanel = "tool" | "skill" | "model" | "plugin" | "scheduled";
+export type ChatPagePanel = "skill" | "model" | "plugin" | "scheduled";
 
 export interface ChatPageNavigationProps {
   collapsed: boolean;
@@ -33,7 +33,6 @@ export interface ChatPageNavigationProps {
   /** Start a new conversation inside the given project folder. */
   onNewProjectTask?: (workspaceRoot: string, displayName?: string, intent?: ProjectTaskIntent) => void;
   /** 仅 Chat 模式显示；缺省则不渲染入口。 */
-  onNewTemporaryChat?: () => void;
   /** Sessions with a run in flight, shown with a spinner in the list. */
   runningSessionIds?: readonly string[];
   /** Sessions waiting on the user (approval, question or plan review). */
@@ -70,7 +69,6 @@ export const ChatPageNavigation = React.memo(function ChatPageNavigation({
   onModeChange,
   onNewTask,
   onNewProjectTask,
-  onNewTemporaryChat,
   runningSessionIds,
   needsInputSessionIds,
   onTogglePanel,
@@ -192,7 +190,6 @@ export const ChatPageNavigation = React.memo(function ChatPageNavigation({
           mode={mode}
           activePanel={activePanel}
           onNewTask={onNewTask}
-          onNewTemporaryChat={onNewTemporaryChat}
           onOpenSearch={() => setSearchOpen(true)}
           onTogglePanel={onTogglePanel}
         />

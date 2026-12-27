@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { ChatSession, ToolFileChange } from "../../../../../../shared/chat-types";
+import type { ChatMessage, ChatSession, ToolFileChange } from "../../../../../../shared/chat-types";
 import type { FireflyTerminalStatus } from "../../../../../../shared/run-terminal";
 import type { AguiApi, AguiEvent, ChatStoreApi } from "../chat-page-bridge";
 import type { TodoStateBySession } from "../session-runtime-state";
@@ -354,6 +354,15 @@ describe("Formal answer commitment and failure reporting", () => {
   });
 });
 
+test("missing provider continuation gives actionable guidance without exposing private text or internal codes",async()=>{
+  const s=runScenario(); await s.ready();
+  await s.fail("synthetic untrusted provider error",{code:"MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE",errorSource:"context"});
+  const visible=JSON.stringify(s.disk.upsert.mock.calls.at(-1));
+  expect(visible).toContain("请新建对话"); expect(visible).toContain("手动更改");
+  expect(visible).toContain("后续请求已停止"); expect(visible).toContain("未自动重跑工具");
+  expect(visible).not.toContain("synthetic untrusted provider error");
+  expect(visible).not.toContain("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+});
 test.each([
   ["MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE", "调低对应模型档案的 num_ctx"],
   ["MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED", "无法确认 Ollama 模型的上下文上限"],
@@ -655,7 +664,7 @@ describe("ChatPage package A: run and persistence baseline", () => {
     expect(saved.runSnapshot).toMatchObject({ runId: "run-1", status: "terminal", terminalStatus: "runtime_error" });
     expect(saved.content).toEqual("");
     expect(saved.reasoning).toEqual("Run the checks.");
-    expect(saved.processMessages.map((record: any) => record.content)).toEqual([notice]);
+    expect(saved.processMessages.map((record: any) => record.content)).toEqual([notice+"\n"+t("chatPage.errorRunSupport",{runId:"run-1"})]);
     expect(s.patches().at(-1)).toMatchObject({ content: "", runStage: { kind: "failed" }, loading: false, streaming: false, responseStarted: false });
     for (const evidence of [JSON.stringify(s.disk.upsert.mock.calls), JSON.stringify(s.host.patchMessage.mock.calls)]) {
       expect(evidence).not.toContain("SYNTHETIC-PRIVATE-TOKEN");
@@ -783,7 +792,7 @@ describe("Terminal checkpoint saves are confirmed before they are reported", () 
     expect(terminalWrites).toHaveLength(3);
     expect(terminalWrites[0].runSnapshot.terminalStatus).toEqual("runtime_error");
     expect(s.patches().at(-1)?.processMessages?.map(record => record.content)).toEqual([
-      t("chatPage.errorNetworkInterrupted", { code: "E_MODEL_CONNECTION_LOST" }), t("chatPage.terminalSaveFailed"),
+      t("chatPage.errorNetworkInterrupted", { code: "E_MODEL_CONNECTION_LOST" })+"\n"+t("chatPage.errorRunSupport",{runId:"run-1"}), t("chatPage.terminalSaveFailed"),
     ]);
     expect(s.bridge.reportRunPersisted).not.toHaveBeenCalled();
     expect(s.host.setModeBusy).toHaveBeenLastCalledWith("chat", false);
@@ -796,6 +805,39 @@ describe("Terminal checkpoint saves are confirmed before they are reported", () 
     await s.ready(); s.text("visible answer");
     if (status === "runtime_error") await s.fail("E_HARNESS_FAILURE"); else await s.finish();
     expect(s.saved().filter(row => row.runSnapshot?.status === "terminal")).toEqual([]);
+    expect(s.bridge.reportRunPersisted).not.toHaveBeenCalled();
+  });
+
+  test.each(["match", "missing", "other-run", "other-session", "other-assistant", "other-snapshot", "hostile-code"] as const)
+  ("ordinary Main HTTP failure uses only its actual finished canonical status: %s", async variant => {
+    const runId="run-1", code=variant==="hostile-code"?"ARBITRARY_PROVIDER_SECRET":"E_MODEL_HTTP_ERROR";
+    const terminal: ChatMessage = { id:"assistant-1", role:"model", at:1, content:"",
+      processMessages:[{ id:"main-partial", content:"canonical interrupted witness", interrupted:true },
+        { id:"main-error", content:code }],
+      runSnapshot:{runId,status:"terminal",terminalStatus:"runtime_error",updatedAt:2} };
+    const disk=Object.assign(memory(),{get:vi.fn(async()=>({id:"session-1",mode:"chat",messages:[terminal]} as ChatSession))});
+    const host=Object.assign(observer(),{observeMainFailure:vi.fn()});
+    const s=runScenario({disk,host,ack:{success:true,runId,mainOwnsTerminal:true}});
+    const getRunStatus=vi.fn<NonNullable<AguiApi["getRunStatus"]>>(async()=>variant==="missing"?[]:[{
+      sessionId:variant==="other-session"?"other":"session-1",assistantTurnId:variant==="other-assistant"?"other":"assistant-1",
+      runId:variant==="other-run"?"run-other":runId,seq:2,phase:"finished",
+      message:variant==="other-snapshot"?{...terminal,runSnapshot:{...terminal.runSnapshot!,runId:"run-other"}}:terminal,
+    }]);
+    (s.bridge as AguiApi).getRunStatus=getRunStatus;
+    await s.ready();await s.fail("E_MODEL_HTTP_ERROR",{code:"E_MODEL_HTTP_ERROR",errorSource:"model"});
+    const patches=s.patches(), last=patches.at(-1);
+    const notice=t("chatPage.errorModelRequestFailedWith",{message:"E_MODEL_HTTP_ERROR"})+"\n"+t("chatPage.errorRunSupport",{runId});
+    if(variant==="match"){
+      expect(last?.processMessages?.map(entry=>entry.content)).toEqual(["canonical interrupted witness",notice]);
+      expect(last).toMatchObject({runId,loading:false,runStage:{kind:"failed"}});
+      expect(host.observeMainFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({runId,sessionId:"session-1",assistantTurnId:"assistant-1",phase:"finished"}));
+    }else {
+      expect(host.observeMainFailure).not.toHaveBeenCalled();
+      expect(patches.flatMap(p=>p.processMessages??[]).map(entry=>entry.content)).not.toContain("canonical interrupted witness");
+      expect(JSON.stringify(patches)).not.toContain("ARBITRARY_PROVIDER_SECRET");
+    }
+    expect(getRunStatus).toHaveBeenCalledExactlyOnceWith({sessionId:"session-1",candidates:[{assistantTurnId:"assistant-1",runId}]});
+    expect(s.saved().filter(row=>row.runSnapshot?.status==="terminal")).toEqual([]);
     expect(s.bridge.reportRunPersisted).not.toHaveBeenCalled();
   });
 
@@ -1009,4 +1051,14 @@ describe("A held trailing character in the candidate preview never blocks its cl
     expect(s.patches().at(-1)).toMatchObject({ transientText: undefined, processMessages: [expect.objectContaining({ content: "先检查文件" })] });
     await s.finish();
   });
+});
+
+test.each([
+ ["MEMORY_ATTACHMENT_DENIED","chatPage.errorAttachmentDenied"],
+ ["MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE","chatPage.errorAttachmentDocumentUnavailable"],
+])("attachment failure %s is direct and carries only the acknowledged run reference",async(code,key)=>{
+ const s=runScenario();await s.ready();await s.fail("H3_PRIVATE_ATTACHMENT_PATH",{code,errorSource:"context"});
+ const shown=JSON.stringify(s.disk.upsert.mock.calls.at(-1));
+ expect(shown).toContain(t(key,{code}));expect(shown).toContain(code);expect(shown).toContain("run-1");
+ expect(shown).not.toMatch(/H3_PRIVATE_ATTACHMENT_PATH|E_HARNESS_FAILURE/);
 });

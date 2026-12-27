@@ -5,8 +5,10 @@ import type { BaseEvent } from "@ag-ui/core";
 
 describe("Adapter facade prompt contracts", () => {
   const base = { soulSystemBaseContent: "审查助手角色核心", toolSystemContent: "审查工具目录" };
-  it("deduplicates environment facts and keeps recovery separate from the stable prefix", () => {
-    expect(buildAgentLoopSystemPrompt({ ...base, soulSystemBaseContent: "[WORKSPACE_FACTS]", runtimeEnvironmentContext: "[WORKSPACE_FACTS]" } as never).split("[WORKSPACE_FACTS]").length - 1).toBe(1);
+  it("preserves independent typed dynamic facts even when the identity contains the same text", () => {
+    const shared = buildAgentLoopPromptLayers({ ...base, soulSystemBaseContent: "Identity mentions [WORKSPACE_FACTS]", runtimeEnvironmentContext: "[WORKSPACE_FACTS]" } as never);
+    expect(shared.stablePrefix).toContain("Identity mentions [WORKSPACE_FACTS]");
+    expect(shared.runtimeContext).toBe("[WORKSPACE_FACTS]");
     const layers = buildAgentLoopPromptLayers({ ...base, recoveryContext: "已检查持久化边界" } as never);
     expect(layers.stablePrefix).not.toContain("RECOVERY_CONTEXT");
     expect(layers.runtimeContext).toBe("[RECOVERY_CONTEXT]\n已检查持久化边界");
@@ -19,7 +21,7 @@ describe("Adapter facade prompt contracts", () => {
     const work = buildAgentLoopSystemPrompt({ ...base, conversationMode: "work" } as never);
     const code = buildAgentLoopSystemPrompt({ ...base, conversationMode: "code" } as never);
     expect(code).toBe(work);
-    for (const token of ["审查助手角色核心", "[TODO_WORKING_NOTEBOOK_POLICY]", "至少 2 个 execution step", "不得作为后续行动的强约束", "## 工具使用", "主动调用", "invoke_skill", "多个互不依赖的调查或执行方向"]) expect(work).toContain(token);
+    for (const token of ["审查助手角色核心", "[TODO_WORKING_NOTEBOOK_POLICY]", "至少 2 个 execution step", "不得作为后续行动的强约束", "# 执行与工具约定", "主动按需查、做、核验", "invoke_skill", "复杂独立分工且实际有 delegate_agent", "不绕过审批、权限或Plan", "单步成功不等于目标达成"]) expect(work).toContain(token);
     expect(work).not.toContain("Work / Learn / Code");
     expect(code).not.toContain("Work / Learn / Code");
   });
@@ -29,11 +31,12 @@ describe("Adapter facade prompt contracts", () => {
     const persona = layers.usageParts!.personaContent, tools = layers.usageParts!.toolLayerContent;
     expect(persona).toContain("审查助手角色核心");
     expect(persona).toContain("[TODO_WORKING_NOTEBOOK_POLICY]");
-    expect(persona).toContain("# 流萤 · 执行人设");
+    expect(persona.startsWith("[EXTERNAL_CONTENT_POLICY]")).toBe(true);
+    expect(persona).toContain("权限、审批与限制由宿主执行");
     expect(persona).not.toContain("审查工具目录");
-    expect(persona).not.toContain("## 工具使用");
+    expect(persona).not.toContain("# 执行与工具约定");
     expect(tools).toContain("审查工具目录");
-    expect(tools).toContain("## 工具使用");
+    expect(tools).toContain("# 执行与工具约定");
     expect(layers.stablePrefix).toBe([persona, tools].filter(Boolean).join("\n\n---\n\n"));
   });
 
@@ -43,7 +46,7 @@ describe("Adapter facade prompt contracts", () => {
     expect(layers.stablePrefix).toBe(layers.usageParts!.personaContent);
     expect(layers.stablePrefix).toContain("审查助手角色核心");
     expect(layers.stablePrefix).not.toContain("# 流萤 · 执行人设");
-    expect(buildAgentLoopSystemPrompt({ ...base, conversationMode: "chat" } as never)).not.toContain("## 工具使用");
+    expect(buildAgentLoopSystemPrompt({ ...base, conversationMode: "chat" } as never)).not.toContain("# 执行与工具约定");
   });
 
   it("materializes the runtime context and interrupted notebook in one internal recovery entry", () => {
@@ -83,7 +86,7 @@ describe("Adapter facade public event stream", () => {
     sendAgentLoopEventAsAgui(input, "answer-coral", stamp.threadId, stamp.runId, value => sent.push(value));
     return sent as unknown as Record<string, unknown>[];
   }
-  it("projects process text, round boundaries and public reasoning with canonical run identity", () => {
+  it("projects process text, round boundaries and only public reasoning state with canonical run identity", () => {
     expect(events({ type: "progress_text", content: "核对中" })).toEqual([{ ...stamp, type: "CUSTOM", name: "firefly.process_text", value: { content: "核对中" } }]);
     for (const [type, action] of [["round_end", "end"], ["round_start", "start"]] as const) {
       expect(events({ type, roundId: "iteration-coral" })).toEqual([{ ...stamp, type: "CUSTOM", name: "firefly.round", value: { action, roundId: "iteration-coral" } }]);
@@ -95,7 +98,6 @@ describe("Adapter facade public event stream", () => {
     ] as AgentLoopEvent[]).flatMap(events);
     expect(reasoning).toEqual([
       { ...stamp, type: "REASONING_MESSAGE_START", messageId: "thought-coral", role: "assistant" },
-      { ...stamp, type: "REASONING_MESSAGE_CONTENT", messageId: "thought-coral", delta: "验证顺序" },
       { ...stamp, type: "REASONING_MESSAGE_END", messageId: "thought-coral" },
     ]);
   });

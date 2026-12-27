@@ -5,6 +5,7 @@ export {
   recordToolSpan,
   startSpan,
   withSpan,
+  withTelemetrySuppressed,
   type RecordLlmSpanInput,
   type RecordToolSpanInput,
   type StartSpanInput,

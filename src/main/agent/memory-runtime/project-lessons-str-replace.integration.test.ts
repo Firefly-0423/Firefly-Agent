@@ -7,7 +7,7 @@ vi.mock("electron", () => ({ app: { isPackaged: false, getAppPath: () => process
 vi.mock("../../platform/permission/permission", () => ({ getCurrentLevel: () => "full" }));
 
 import { recallFixture } from "../../../../scripts/verify/memory-recall/recall-fixture";
-import { createProjectLessons, type LessonSession } from "./project-lessons";
+import { createProjectLessons, describeProjectLessonReview, type LessonSession } from "./project-lessons";
 import { projectKeyForWorkspaceRoot } from "../../memory/policy/project-scope";
 import type { ProjectEpochRequest, ProjectEpochSnapshot, ProjectJournal } from "../../memory/recall/project-journal";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -40,10 +40,12 @@ function setup(mode: "work" | "code") {
     ? { sessionId, root, project, profileId: "offline", destination: "fixed-offline", bindingId: sessionId,
       account: "scope-a", actor: "actor-a" }
     : null;
-  const store = new ConversationTranscriptStore(path.join(fixture.root, "transcripts"));
+  const transcriptRoot=path.join(fixture.root,"transcripts");fs.mkdirSync(transcriptRoot);
+  const store=new ConversationTranscriptStore(transcriptRoot),transcriptOwner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:transcriptRoot});
+  let reviewClock:number|undefined;
   const read = (project: string) => fixture.command("projectRead", { project }) as Promise<ProjectJournal>;
   const lessons = createProjectLessons({
-    read, session, hint: () => {},
+    read, session, hint: () => {},clock:()=>reviewClock??Date.now(),
     epoch: (project: string, epochRequest: ProjectEpochRequest) =>
       fixture.command("projectEpoch", { project, epochRequest }) as Promise<ProjectEpochSnapshot | null>,
     cas: (project, previous, journal) =>
@@ -108,11 +110,12 @@ function setup(mode: "work" | "code") {
     return Object.assign(async (id: string, name: Name, args: object) => (await batch([id, name, args]))[0], { batch });
   }
   const close = async () => {
-    closeOwner(); lessons.close(); fixture.close();
+    closeOwner(); lessons.close(); transcriptOwner.close(); fixture.close();
     for (const group of groups) await coordinator.closeGroup(group);
     fs.rmSync(root, { recursive: true, force: true });
   };
   return { allow, close, coordinator, file, lesson: () => read(project), lessons, loop, output, signal, target, producer, consumer,
+    reviewAt:(at:number)=>{reviewClock=at},reopenJournal:()=>fixture.reopen(),store,
     verify: { cwd: root, verificationType: "typecheck" } };
 }
 
@@ -264,3 +267,69 @@ it.runIf(process.platform === "win32").each(["missing-after", "unknown-outcome"]
     } finally { await f.close(); }
   }, 30_000,
 );
+it.runIf(process.platform==="win32")("H3 true independent durable repairs yield only a read-only promotion and archive review",async()=>{
+ const f=setup("work");
+ try{
+  const root=path.dirname(f.file);
+  fs.writeFileSync(path.join(root,"tsconfig.json"),'{"compilerOptions":{"skipLibCheck":true,"noEmit":true},"include":["*.ts"]}');
+  await f.allow("write",true);await f.allow("read",true);
+  const badFile=path.join(root,"not-verified.ts");
+  fs.writeFileSync(badFile,'export const rejected: number = "bad";');
+  const rejected=f.loop("unpaired-failure");
+  expect((await rejected("failed","run_verification",f.verify)).body).toMatchObject({passed:false});
+  expect(f.lessons.hasQueued()).toBe(false);fs.writeFileSync(badFile,"export const rejected: number=0;");
+  for(let index=0;index<3;index++){
+   const file=path.join(root,"verified-"+index+".ts"),run="verified-run-"+index;
+   fs.writeFileSync(file,'export const repaired: number = "bad";\n');
+   const call=f.loop(run);
+   expect((await call("failed","run_verification",f.verify)).body).toMatchObject({passed:false,exitCode:2});
+   expect((await call("fixed","str_replace",{file_path:file,old_string:'"bad"',new_string:"1"})).body).toMatchObject({success:true});
+   expect((await call("verified","run_verification",f.verify)).body).toMatchObject({passed:true,exitCode:0});
+   for(let i=0;i<6&&f.lessons.hasQueued();i++)await f.lessons.drainOne(f.signal);
+   const current=await f.lesson(),actual=(await f.store.read(f.producer)).entries.find(e=>e.kind==="tool_result"&&e.runId===run&&e.payload.toolCallId==="verified");
+   expect(current.pendingDigest).toBeNull();expect(current.entries).toHaveLength(index+1);
+   expect(current.entries.find(e=>e.row.binding.runId===run)?.verifiedAt).toBe(actual!.at);
+   const grant=await f.lessons.getGrant(f.consumer,()=>{});
+   expect(grant.review?.verifiedPairs).toBe(index+1);
+   expect(grant.review?.promotionCandidates).toBe(index===2?1:0);
+  }
+  const original=await f.lesson(),before=fs.readFileSync(f.output),last=Math.max(...original.entries.map(e=>e.verifiedAt!));
+  const old=60*24*60*60*1000;
+  expect(new Set(original.entries.map(e=>e.row.runnerStepId)).size).toBe(1);
+  expect(new Set(original.entries.map(e=>e.row.binding.runId)).size).toBe(3);
+  // Exercise duplicate metadata only as read-only synthetic inputs; none is stored.
+  const duplicate=structuredClone(original.entries[0]);duplicate.verifiedAt=last+old;
+  const sameStep={...original.entries[0],verifiedAt:last+old,row:{...original.entries[0].row,receiptId:"wrong-invocation-replay"}};
+  const sameRun={...original.entries[0],row:{...original.entries[0].row,receiptId:"another-real-pair-same-run",runnerStepId:"another-step",binding:{...original.entries[0].row.binding,callId:"another-call"}}};
+  const reviewed=describeProjectLessonReview([...original.entries,duplicate,sameStep,sameRun],last+old);
+  expect(reviewed.summary).toMatchObject({archiveCandidates:1,promotionCandidates:1,verifiedPairs:3});
+  const undated={...original.entries[0],verifiedAt:undefined as number|undefined,row:{...original.entries[0].row,receiptId:"undated-old-row",runnerStepId:"undated-step",binding:{...original.entries[0].row.binding,runId:"undated-run"}}};
+  expect(describeProjectLessonReview([...original.entries,undated],last+old).summary).toMatchObject({archiveCandidates:0,unknownAgeKinds:1,verifiedPairs:3});
+  undated.verifiedAt=last+old+1;
+  expect(describeProjectLessonReview([...original.entries,undated],last+old).summary).toMatchObject({archiveCandidates:0,unknownAgeKinds:1,verifiedPairs:3});
+  f.reviewAt(last+old-1);
+  expect((await f.lessons.getGrant(f.consumer,()=>{})).review).toMatchObject({archiveCandidates:0,promotionCandidates:1,verifiedPairs:3});
+  f.reviewAt(last+old);
+  expect((await f.lessons.getGrant(f.consumer,()=>{})).review).toMatchObject({archiveCandidates:1,promotionCandidates:1,verifiedPairs:3});
+  const draft=await f.lessons.previewReview(f.consumer,()=>{});
+  expect(draft?.promotions).toEqual([{kind:"typed-literal",verificationType:"typecheck",independentPairs:3,guidance:expect.any(String)}]);
+  expect(draft?.archive).toEqual([{kind:"typed-literal",status:"archive_candidate",lastVerifiedAt:last}]);
+  expect(JSON.stringify(draft)).not.toContain(root);
+  f.reviewAt(Math.min(...original.entries.map(e=>e.verifiedAt!))-1);
+  expect((await f.lessons.getGrant(f.consumer,()=>{})).review).toMatchObject({archiveCandidates:0,unknownAgeKinds:1,promotionCandidates:0,verifiedPairs:0});
+  f.reviewAt(last+old);f.reopenJournal();
+  expect(await f.lesson()).toEqual(original);
+  expect((await f.lessons.getGrant(f.consumer,()=>{})).review).toMatchObject({archiveCandidates:1,promotionCandidates:1});
+  expect((await f.lesson()).entries).toEqual(original.entries);
+  expect(fs.readFileSync(f.output).equals(before)).toBe(true);
+  expect(fs.existsSync(path.join(root,"FIREFLY.md"))).toBe(false);
+  await f.allow("read",false);
+  expect((await f.lessons.getGrant(f.consumer,()=>{})).review).toBeUndefined();
+  expect(await f.lessons.previewReview(f.consumer,()=>{})).toBeNull();
+  await f.allow("read",true);
+  fs.writeFileSync(path.join(root,"verified-0.ts"),"export const repaired: number = 2;");
+  expect(await f.lessons.previewReview(f.consumer,()=>{})).toBeNull();
+  expect((await f.lessons.getGrant(f.consumer,()=>{})).review).toBeUndefined();
+  expect(fs.readFileSync(f.output).equals(before)).toBe(true);
+ }finally{await f.close()}
+},30000);

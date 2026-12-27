@@ -11,6 +11,7 @@ const sources = {
  MEMORY_CONTEXT_TOOL_PAIR_INVALID:"context", MEMORY_CONTEXT_CAPTURE_FAILED:"context",
  MEMORY_CONTEXT_REQUEST_CHANGED:"context", MEMORY_CONTEXT_RECENT_INCOMPLETE:"context",
  MEMORY_CONTEXT_SEND_UNKNOWN:"context", MEMORY_CONTEXT_SETTLEMENT_UNKNOWN:"context",
+ MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE:"context",
  MEMORY_CONTEXT_SOURCE_UNAVAILABLE:"context", MEMORY_CONTEXT_RESPONSE_FAILED:"context",
  MEMORY_CONTEXT_CANCELLED:"context", MEMORY_CONTEXT_BOUND_SUMMARY_UNAVAILABLE:"context",
  MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE:"context", MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED:"context",
@@ -19,7 +20,7 @@ const sources = {
  MEMORY_CONTEXT_RECENT_OVER_BUDGET:"context", MEMORY_CONTEXT_FIXED_OVER_BUDGET:"context", MEMORY_CONTEXT_OVER_BUDGET:"context",
  MEMORY_CONTEXT_COUNT_FAILED:"context", MEMORY_CONTEXT_COUNTER_MISMATCH:"context", MEMORY_CONTEXT_COUNTER_UNSUPPORTED:"context",
  MEMORY_SOURCE_STALE:"context",
- MEMORY_ATTACHMENT_NEEDS_WORK_MODE:"context",
+ MEMORY_ATTACHMENT_NEEDS_WORK_MODE:"context", MEMORY_ATTACHMENT_DENIED:"context", MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE:"context",
 } as const;
 
 export function isOllamaContextLimitCode(code: unknown): code is "MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE" | "MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED" {
@@ -30,10 +31,13 @@ export type RunFailureSource = "context" | "model" | "tool" | "runtime";
 export interface RunFailure { code: keyof typeof sources; source: RunFailureSource }
 const fallbackCodes = {context:"E_CONTEXT_FAILURE",model:"E_MODEL_REQUEST_FAILED",tool:"E_TOOL_EXECUTION_FAILED",runtime:"E_HARNESS_FAILURE"} as const;
 
+export function isRunFailureCode(value:unknown):value is RunFailure["code"] {
+ return typeof value==="string"&&Object.hasOwn(sources,value);
+}
 export function publicRunFailure(error: unknown, fallback: RunFailureSource = "runtime"): RunFailure {
  const candidate = typeof error === "object" && error !== null ? error as {code?:unknown;message?:unknown} : {};
  for (const value of [candidate.code, candidate.message]) {
-  if (typeof value === "string" && Object.hasOwn(sources,value)) {
+  if (isRunFailureCode(value)) {
    const code=value as keyof typeof sources;
    return {code,source:sources[code]};
   }

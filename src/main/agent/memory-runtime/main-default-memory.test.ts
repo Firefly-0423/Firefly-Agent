@@ -67,6 +67,8 @@ const separateOwner=separateOwnerFixture();
 const isolation = separateOwner?path.join(separateOwner.root,"application"):fs.mkdtempSync(path.join(os.tmpdir(), "default-memory-owner-"));
 if(separateOwner?.phase==="seed")fs.mkdirSync(isolation);
 const storage = initializeStorageContext(resolveRuntimeProfile({ argv: ["--firefly-profile=test", "--firefly-isolation-root=" + isolation], env: {}, isPackaged: false, productionAppData: path.join(os.tmpdir(), "synthetic-production-unopened") }));
+// Match applyElectronPaths: the isolated profile directories already exist when Main starts.
+for(const root of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(root,{recursive:true});
 const cleanups: Array<() => Promise<void>> = [];
 const realLocalFetch=globalThis.fetch;
 let trustedHistoryOwner: WorkspaceBindingOwner | undefined;
@@ -740,6 +742,61 @@ async function adjustment(f: Awaited<ReturnType<typeof fixture>>, options: { ses
  },{appendUser:async ({turnId,text})=>{await f.store.append(sessionId,{id:`user:v1:${turnId}:r1`,kind:'user',turnId,revision:1,at:1001,payload:{text}});return {text}}});
  return {poller,queue,recover(){failure=undefined},get commits(){return commits},history:()=>f.sessions.get(sessionId).messages.filter((message:any)=>message.id==='adjust-user')};
 }
+it.each([false,true])("H1-3B: replays only exact native DeepSeek field; tool continuation stream=%s", async stream => {
+  const f = await fixture("code", { reopenedSqlite: true });
+  const ds = (await import("../../model/providers/capabilities")).PROVIDER_CAPABILITIES.find(cap => cap.id === "deepseek")!;
+  const target = { provider: ds.displayName, model: ds.defaultModel, baseUrl: ds.baseUrl, reasoning: { mode: "on" as const } };
+  Object.assign(f.config, target); Object.assign(f.settings, target); Object.assign(f.settings.modelProfiles![0], target);
+  await f.user("session-a", "Read the synthetic calendar", "continuity-user");
+  const admission = f.memory.authorizeRun(f.event, "session-a"), input = f.input("session-a", "continuity-run");
+  const run = await f.memory.openRun(input), sink = run.bindSink(input.transcriptSink!);
+  const request = (stream=false) => {
+    const base = f.call();
+    return { ...base, request: { ...base.request, stream, tools: [{ name: "lookup", description: "Synthetic calendar", parameters: { type: "object" } }] } };
+  };
+  try {
+    f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Looking.", reasoning_content: "fixture-native-only",
+      thinking: "fixture-generic-only", tool_calls: [{ id: "calendar-fixture", type: "function", function: { name: "lookup", arguments: "{}" } }] }, finish_reason: "tool_calls" }] }));
+    if (stream) f.respond(async () => {
+      const frames=[
+        {index:0,delta:{role:"assistant",reasoning_content:"fixture-",thinking:"fixture-generic-only"}},
+        {index:0,delta:{reasoning_content:"native-only",content:"Looking."}},
+        {index:0,delta:{tool_calls:[{index:0,id:"calendar-fixture",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"},
+      ];
+      return new Response(frames.map(choice=>"data: "+JSON.stringify({choices:[choice]})+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
+    });
+    const reply = await run.call(request(stream));
+    const assistantEntryId = await sink.appendAssistant({ roundId: "round-1", message: reply.assistantMessage });
+    await sink.appendToolResult({ assistantEntryId, roundId: "round-1", outcome: "success",
+      message: { role: "tool", toolCallId: "calendar-fixture", name: "lookup", content: "Tuesday" } });
+    f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: "Tuesday is free.", reasoning_content: "fixture-final" }, finish_reason: "stop" }] }));
+    const last=await run.call(request());
+    expect(f.sent).toHaveLength(2);
+    const body = JSON.parse(f.sent[1]);
+    expect(body.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: "assistant", reasoning_content: "fixture-native-only", tool_calls: [expect.objectContaining({ id: "calendar-fixture" })] }),
+      expect.objectContaining({ role: "tool", tool_call_id: "calendar-fixture", content: "Tuesday" }),
+    ]));
+    expect(f.sent[1]).not.toContain("fixture-generic-only");
+    const snapshot=await f.store.read("session-a"), m=snapshot.entries.find(e=>e.id===assistantEntryId);
+    expect(m?.kind==="assistant" && m.payload.continuationOrigin).toEqual({v:1,row:assistantEntryId,seal:expect.stringMatching(/^[0-9a-f]{64}$/)});
+    expect(JSON.stringify(m).split("fixture-native-only")).toHaveLength(2);
+    await sink.appendAssistant({ message:last.assistantMessage });
+  } finally { await run.close(); admission.release(); }
+  await f.reopenPhysicalOwners();
+  await f.user("session-a","Continue the calendar.","continuity-after-restart");
+  const next=f.memory.authorizeRun(f.event,"session-a"), run2=await f.memory.openRun(f.input("session-a","continuity-restored"));
+  try {
+    await expect(run2.call(request())).rejects.toThrow("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+    expect(f.sent).toHaveLength(2);
+    await run2.call(f.call());
+    expect(f.sent).toHaveLength(3);
+    expect(f.sent[2]).not.toContain("fixture-native-only");
+    expect(f.sent[2]).toContain("Tuesday is free.");
+    expect(f.sent[2]).toContain("calendar-fixture");
+  } finally {await run2.close();next.release();}
+});
+
 async function completeToolRound(f: Awaited<ReturnType<typeof fixture>>,run: Awaited<ReturnType<typeof f.memory.openRun>>,input:FireflyRunOptions){
  const sink=run.bindSink(input.transcriptSink!);await run.call(f.call());
  const assistantEntryId=await sink.appendAssistant({roundId:'r1',message:{role:'assistant',content:'checking',toolCalls:[{id:'tool-one',name:'lookup',arguments:'{}'}]}});
@@ -1177,6 +1234,59 @@ async function attachmentUser(f:Awaited<ReturnType<typeof fixture>>,text='I pref
  await f.store.append('session-a',{id:'attachment-user',kind:'user',turnId:'attachment-user',revision:1,payload:{text,attachments:[attachment]}});
  return {message,attachment};
 }
+// Observe the original host session getter, not the grant result. Keep a
+// different count for any direct read by the attachment fingerprint check.
+function traceAttachmentSessionReads(f:Awaited<ReturnType<typeof fixture>>,duringRetainedRead?:(actual:any)=>any){
+ const get=f.sessions.get.bind(f.sessions);const reads={retained:0,fingerprint:0,total:0};
+ const spy=vi.spyOn(f.sessions,"get").mockImplementation(id=>{
+   const actual=get(id);
+   if(id==="session-a")reads.total++;
+   const frames=(new Error().stack??"").split("\n");
+   const getter=frames.findIndex(line=>/getSession.*main-default-memory\.test\.ts:/u.test(line));
+   const caller=getter>=0?frames[getter+1]??"":"";
+   if(id==="session-a"&&/\bat check \([^\n]*main-desktop-session-authority\.ts:/u.test(caller)){
+    if(++reads.retained===1)return duringRetainedRead?.(actual)??actual;
+   }
+   if(id==="session-a"&&/assertCurrent.*main-default-memory\.ts:/u.test(caller))reads.fingerprint++;
+   return actual;
+ });
+ return {reads,restore:()=>spy.mockRestore()};
+}
+it("checks the same retained attachment grant only once, independently proving the original metadata",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{readMainAttachmentGrant}=await import("../../memory/context/main-attachment-projection");
+ const trace=traceAttachmentSessionReads(f);
+ try{
+  expect(readMainAttachmentGrant(grant!).userText).toBe("I prefer English");
+  expect(trace.reads).toEqual({retained:1,fingerprint:0,total:3});
+  expect(readMainAttachmentGrant(grant!).userText).toBe("I prefer English");
+  expect(trace.reads).toEqual({retained:2,fingerprint:0,total:6});
+ }finally{trace.restore();}
+ expect(f.sent).toHaveLength(0);
+});
+it("uses the same freshly verified session for the attachment fingerprint rather than rereading a different version",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+ let materialized=0;
+ // The host getter returns one changed snapshot during the retained run check.
+ // A redundant second read would return the unchanged stored message and hide this mismatch.
+ const trace=traceAttachmentSessionReads(f,actual=>({...actual,messages:actual.messages.map((message:any)=>message.id==="attachment-user"?{...message,attachments:[{...message.attachments[0],filePath:"/synthetic/changed.png"}]}:message)}));
+ try{
+  await expect(prepareMainAttachmentProjection(grant!,async()=>{materialized++;return [{type:"text",text:"forbidden"}];})).rejects.toThrow(exactly("MEMORY_ATTACHMENT_DENIED"));
+  expect(trace.reads).toEqual({retained:1,fingerprint:0,total:3});
+ }finally{trace.restore();}
+ expect(materialized).toBe(0);expect(f.sent).toHaveLength(0);
+});
+it("denies a reentrant cancellation inside the retained attachment session check before any materializer starts",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+ let released=false,materialized=0;const trace=traceAttachmentSessionReads(f,()=>{authorization.release();released=true;});
+ try{
+  await expect(prepareMainAttachmentProjection(grant!,async()=>{materialized++;return [{type:"text",text:"forbidden after revoke"}];})).rejects.toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+  expect(released).toBe(true);expect(authorization.signal.aborted).toBe(true);expect(trace.reads.fingerprint).toBe(0);
+ }finally{trace.restore();}
+ expect(materialized).toBe(0);expect(f.sent).toHaveLength(0);
+});
 it('admits an authorized attachment projection into S while only the original user text can become M',async()=>{
  const f=await fixture();await attachmentUser(f);f.memory.authorizeRun(f.event,'session-a');
  expect(f.memory.usesCanonicalUserContent).toBe(true);
@@ -3309,8 +3419,8 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
     const runId="combined-repair";
     await f.user(sid,"Verify and repair the isolated TS fixture.","repair-request");
     const localRetrieval=createRunLocalRetrieval({session:sid,mode:"work",currentMode:()=>"work",
-      workspace:f.sessions.get(sid).workspaceBinding,liveWorkspace:()=>f.sessions.get(sid).workspaceBinding,
-      available:id=>id==="read_file",documents:()=>[]});
+      workspaceAuthority:(await import("../../features/sessions/retrieval-fixture-grants.test-support")).fixtureWorkspace(sid,"work",root),
+      workspaceCurrent:()=>Boolean(f.sessions.get(sid)?.workspaceBinding), available:id=>id==="read_file"});
     const input:FireflyRunOptions={...f.input(sid,runId),resolvedWorkspaceRoot:root,executionMode:"work",backgroundMemory:f.memory,
       permissionMode:"normal",interactiveTools:false,localRetrieval,tools:[toolRegistry.getById("read_file")!,runVerificationTool,toolRegistry.getById("str_replace")!],
       soulSystemBaseContent:"Stable synthetic project-evidence fixture."};
@@ -3362,20 +3472,24 @@ it.runIf(process.platform==="win32")("sends only current real retrieval and fina
   }
 },45_000);
 /** Offline application owners: actual desktop admission/lease/SQLite, synthetic windows and model. */
-async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId:string,runId:string,workspace:string,query:string,afterReceipt?:()=>void){
+async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId:string,runId:string,workspace:string,query:string,afterReceipt?:(rebind:(root:string)=>void)=>void){
  const {wrapTranscriptSink}=await import("../loop/transcript-sink");
  const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
  const {runAgentLoop}=await import("../loop/agent-loop");
  const {toolRegistry}=await import("../../tooling/registry/tool-registry");
  const {registerSearchTextTool}=await import("../tools/search-code-tools");
  const previous=toolRegistry.getById("search_text");registerSearchTextTool({native:"off"});
- const binding={workspaceRoot:workspace,displayName:"Calendar",boundAt:1,bindingId:"library-"+sessionId};
- const session=f.sessions.get(sessionId);session.workspaceBinding=binding;f.select(sessionId);
+ const {createWorkspaceBindingOwner}=await import("../../features/sessions/workspace-binding-owner");
+ const {selectFixtureWorkspace,captureFixtureWorkspace}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
+ const owner=createWorkspaceBindingOwner();owner.created(sessionId,"work",false);
+ const session=f.sessions.get(sessionId);
+ const bind=(root:string)=>{session.workspaceBinding=selectFixtureWorkspace(owner,sessionId,fs.realpathSync.native(root),Date.now(),"Calendar");};
+ bind(workspace);f.select(sessionId);
  await f.user(sessionId,"Find the entry in this project's calendar.",runId+"-question",Date.now());
  const admission=f.memory.authorizeRun(f.event,sessionId);
  const opts=f.input(sessionId,runId),run=await f.memory.openRun(opts);
  const lease=createRunLocalRetrieval({session:sessionId,mode:"work",currentMode:()=>f.sessions.get(sessionId)?.mode,
-   workspace:binding,liveWorkspace:()=>f.sessions.get(sessionId)?.workspaceBinding,available:id=>id==="search_text",documents:()=>[]});
+   workspaceAuthority:captureFixtureWorkspace(owner,sessionId,"work")!,observeLocalReads:true,available:id=>id==="search_text"});
  const begin=f.sent.length; let n=0;
  f.respond(async request=>{
    expect(request && new URL(request.url).hostname).toBe("synthetic.invalid");n++;
@@ -3385,7 +3499,7 @@ async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId
  });
  try{
    const sink=afterReceipt?wrapTranscriptSink(opts.transcriptSink!,{run:async(method,operation)=>{
-     const value=await operation();if(method==="appendToolResult")afterReceipt();return value;
+     const value=await operation();if(method==="appendToolResult")afterReceipt(bind);return value;
    }}):opts.transcriptSink;
    const outcome=await runAgentLoop({conversationMode:"work",vendorConfig:f.config,memoryRun:run,transcriptSink:sink,
      runId,systemPrompt:"Offline calendar.",messages:opts.messages,tools:[toolRegistry.getById("search_text")!],
@@ -3398,7 +3512,7 @@ async function lawfulLibraryTurn(f:Awaited<ReturnType<typeof fixture>>,sessionId
      sha:createHash("sha256").update(s).digest("hex"),tools:(JSON.parse(s).messages as {role:string;content:string;tool_call_id?:string}[])
        .filter(m=>m.role==="tool").map(m=>({id:m.tool_call_id,projection:m.content===libraryUnavailable?"unavailable":m.content.includes(libraryBadge)?"observation":"other"}))}))}));
    return wires.map(s=>JSON.parse(s) as {messages:{role:string;content:string;tool_call_id?:string}[]});
- }finally{await run.close();admission.release();toolRegistry.unregister("search_text");if(previous)toolRegistry.register(previous);}
+ }finally{await run.close();admission.release();owner.dispose();toolRegistry.unregister("search_text");if(previous)toolRegistry.register(previous);}
 }
 const libraryBadge="Observed during this search; not a live filesystem assertion.";
 const libraryUnavailable="[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
@@ -3452,8 +3566,8 @@ it("governed lifecycle does not attach a result after its desktop workspace bind
  fs.mkdirSync(a);fs.mkdirSync(b);const old="raw blue reference",fresh="new blue reference";
  fs.writeFileSync(path.join(a,"calendar.md"),old);fs.writeFileSync(path.join(b,"calendar.md"),fresh);
  let changed=false;
- const previous=await lawfulLibraryTurn(f,"session-a","rebind-before-send",a,"blue",()=>{
-   changed=true;f.sessions.get("session-a").workspaceBinding={workspaceRoot:b,displayName:"Other library",boundAt:2,bindingId:"new-library"};
+ const previous=await lawfulLibraryTurn(f,"session-a","rebind-before-send",a,"blue",rebind=>{
+   changed=true;rebind(b);
  });
  expect(changed).toBe(true);expect(JSON.stringify(previous)).not.toContain(old);
  expect(previous[1].messages.find(m=>m.tool_call_id==="source-rebind-before-send")?.content).toBe(libraryUnavailable);
@@ -3508,4 +3622,339 @@ it("governed lifecycle isolates selected desktop sessions and authentic channel 
  }
  expect(firstSession).not.toBe(secondSession);expect(firstSession).not.toBe("session-a");expect(secondSession).not.toBe("session-b");
  console.info("[governed-owners]",JSON.stringify({desktopSearches:2,distinctChannelAccounts:2,desktopSearchInChannel:false}));
+});
+
+it("private side F0 sends only its own transcript over the real synthetic memory-model wire while the primary admission remains live", async () => {
+  const f = await fixture();
+  const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+  const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+  const id = "private-f0-" + randomBytes(6).toString("hex"), doc = new AbortController(), scope = {};
+  const owner = createSideChatOwner({
+    targets: f.targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+    readParent: () => ({ id: "session-a", mode: "chat", modelProfileId: "luna", scope, selectionRevision: 0 }),
+    getDocumentSignal: (_caller, key) => key === "page-key" ? doc.signal : undefined,
+    createTemporary: modelProfileId => {
+      ephemeralConversations.mark(id); marked.push(id);
+      const session = { id, mode: "chat" as const, temporary: true as const, modelProfileId, messages: [] };
+      f.sessions.set(id, session);
+      return session;
+    },
+    acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+    onRevoked() {}, onParentAuthorityChanged: () => () => {},
+  });
+  await f.user("session-a", "PRIMARY_ONLY_F0_SECRET", "primary-user");
+  const primary = f.memory.authorizeRun(f.event, "session-a");
+  const parentRun = await f.memory.openRun(f.input("session-a", "primary-run"));
+  try {
+    await parentRun.call(f.call());
+    const lease = owner.open(f.event, "session-a", "page-key");
+    expect(() => f.memory.authorizeRun(f.event, lease.sessionId)).toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+    expect(() => f.memory.authorizeSideRun({ ...lease, current: () => true })).toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+    const commandCount = f.commands.length, historyCount = f.historyCommands.length, sentCount = f.sent.length;
+    async function turn(userId: string, runId: string, text: string, answer: string) {
+      f.sessions.get(id).messages.push({ id: userId, role: "user", content: text, at: 1000 });
+      await f.store.append(id, { id: userId, kind: "user", turnId: userId, revision: 1, at: 1000, payload: { text } });
+      const admission = f.memory.authorizeSideRun(lease), input = f.input(id, runId);
+      const run = await f.memory.openRun(input);
+      try { await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: answer } }); }
+      finally { await run.close(); admission.release(); }
+      return f.sent.at(-1)!;
+    }
+    const first = await turn("side-u1", "side-r1", "SIDE_OWN_FIRST_ONLY", "SIDE_OWN_ANSWER");
+    expect(first).toContain("SIDE_OWN_FIRST_ONLY");
+    expect(first).not.toContain("PRIMARY_ONLY_F0_SECRET");
+    expect(first).not.toContain("caller history is not authority");
+    const second = await turn("side-u2", "side-r2", "SIDE_OWN_SECOND_ONLY", "SIDE_OWN_SECOND_ANSWER");
+    expect(second).toContain("SIDE_OWN_FIRST_ONLY");
+    expect(second).toContain("SIDE_OWN_ANSWER");
+    expect(second).toContain("SIDE_OWN_SECOND_ONLY");
+    expect(second).not.toContain("PRIMARY_ONLY_F0_SECRET");
+    expect(f.commands).toHaveLength(commandCount);
+    expect(f.historyCommands).toHaveLength(historyCount);
+    expect(f.sent).toHaveLength(sentCount + 2);
+    expect(fs.existsSync(path.join(storage.dataRoot, "transcripts", id))).toBe(false);
+    expect(f.memory.getHistoryCoverage(id)).toMatchObject({ status: "not-checked", selected: 0 });
+    expect(f.targets.getActive()?.sessionId).toBe("session-a");
+    const pending = f.memory.authorizeSideRun(lease);
+    doc.abort();
+    expect(pending.signal.aborted).toBe(true);
+    expect(primary.signal.aborted).toBe(false);
+    expect(() => f.memory.authorizeSideRun(lease)).toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+    pending.release();
+  } finally { owner.dispose(); await parentRun.close(); primary.release(); }
+});
+
+it("private side selected runtime uses the actual text-only F0 model loop, no generic context or public per-session telemetry", async () => {
+  const f = await fixture();
+  const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+  const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+  const { createAgentRuntime } = await import("../runtime/agent-runtime");
+  const { FireflyAgent } = await import("../runtime/firefly-agent");
+  const { initializeTelemetry, listTelemetryTraces, recordLlmSpan, shutdownTelemetry } = await import("../../base/telemetry");
+  const { getSessionStats } = await import("../../base/storage/token-usage-store");
+  const id = "private-runtime-" + randomBytes(6).toString("hex"), doc = new AbortController(), scope = {};
+  const owner = createSideChatOwner({
+    targets: f.targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+    readParent: () => ({ id: "session-a", mode: "chat", modelProfileId: "luna", scope, selectionRevision: 0 }),
+    getDocumentSignal: (_caller, key) => key === "page-key" ? doc.signal : undefined,
+    createTemporary: modelProfileId => {
+      ephemeralConversations.mark(id); marked.push(id);
+      const session = { id, mode: "chat" as const, temporary: true as const, modelProfileId, messages: [] };
+      f.sessions.set(id, session); return session;
+    },
+    acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+    onRevoked() {}, onParentAuthorityChanged: () => () => {},
+  });
+  const forbidden = vi.fn(() => { throw Error("SIDE_MUST_NOT_CONSULT_ORDINARY_CONTEXT"); });
+  const runtime = createAgentRuntime({
+    loadModelSettings: () => f.settings, loadGeneralSettings: forbidden, loadUserProfile: forbidden,
+    toolRegistry: { getEnabledTools: forbidden, getEnabledToolsForMode: forbidden },
+    skillRegistry: { getEnabled: forbidden, getEnabledForMode: forbidden, getBody: forbidden },
+    getStickerEmbeddingIndex: forbidden, getEmbeddingProvider: forbidden,
+    socialContextScheduler: { schedule: forbidden }, chatsStore: { getSessionKind: forbidden, getWorkspaceBinding: forbidden },
+    socialAtomStore: { listActive: forbidden }, buildPluginPromptContext: forbidden, collectTurnPluginContext: forbidden,
+    publishPluginHostEvent: forbidden, publishToolFinished: forbidden,
+    sContext: { enabled: true, isControlledSession: forbidden, createPort: forbidden },
+    defaultMemory: { openRun: f.memory.openRun, prepareBackgroundRun: forbidden },
+  } as unknown as import("../runtime/agent-runtime").AgentRuntimeDeps);
+  await f.user("session-a", "PRIMARY_RUNTIME_SECRET", "primary-runtime-user");
+  const primary = f.memory.authorizeRun(f.event, "session-a");
+  initializeTelemetry({ dbPath: path.join(f.root, "side-runtime-test-telemetry.sqlite"), enabled: true });
+  try {
+    const lease = owner.open(f.event, "session-a", "page-key");
+    const request = (turn: string) => ({ sessionId: id, mode: "chat" as const, executionMode: "chat" as const,
+      userTurnId: "side-" + turn, assistantTurnId: "answer-" + turn, modelProfileId: "luna", workspaceBindingSessionId: null,
+      useTranscriptContext: true, messages: [{ role: "system", content: "CALLER_SYSTEM_FORGERY" }, { role: "user", content: "CALLER_HISTORY_FORGERY" }] });
+    await expect(runtime.buildOptions(request("unowned"))).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+    await expect(runtime.buildOptions(request("unowned"), { sideChat: { ...lease, current: () => true } })).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+    await expect(runtime.buildOptions({ ...request("unowned"), workspaceBindingSessionId: "session-a" }, { sideChat: lease })).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+    const commandsBefore = f.commands.length, historyBefore = f.historyCommands.length;
+    async function runTurn(turn: string, text: string, answer: string, maliciousTool = false) {
+      const runId = "side-run-" + randomBytes(8).toString("hex");
+      const userTurnId = "side-" + turn, assistantTurnId = "answer-" + turn;
+      f.sessions.get(id).messages.push({ id: userTurnId, role: "user", content: text, at: Date.now() });
+      await f.store.append(id, { id: userTurnId, kind: "user", turnId: userTurnId, revision: 1, payload: { text } });
+      const grant = f.memory.authorizeSideRun(lease);
+      const built = await runtime.buildOptions(request(turn), { sideChat: lease });
+      expect(built.options).toMatchObject({ conversationId: id, conversationMode: "chat", executionMode: "chat", tools: [],
+        allowedBuiltinToolIds: new Set(), privateSide: lease, allowDelegation: false, approvals: "refuse" });
+      expect(built.boundRunWorkspace).toBeUndefined();
+      expect(built.options.controlledResponses).toBeUndefined();
+      expect(built.options.prepareRunEvidence).toBeUndefined();
+      expect(built.options.backgroundMemory).toBeUndefined();
+      expect(built.options.onToolFinished).toBeUndefined();
+      expect(built.options.soulRuntimeContext).toBeFalsy();
+      expect(JSON.stringify({ messages: built.options.messages, prompt: built.options.soulSystemBaseContent })).not.toContain("CALLER_");
+      f.respond(async () => new Response([
+        { choices: [{ index: 0, delta: { role: "assistant", content: answer, reasoning_content: "PRIVATE_THINKING_MARKER" }, finish_reason: null }] },
+        ...(maliciousTool ? [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "tool-forgery", type: "function", function: { name: "read_file", arguments: '{"path":"outside"}' } }] }, finish_reason: null }] }] : []),
+        { choices: [{ index: 0, delta: {}, finish_reason: maliciousTool ? "tool_calls" : "stop" }] },
+      ].map(event => "data: " + JSON.stringify(event) + "\n\n").join("") + "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } }));
+      const agent = new FireflyAgent({ threadId: "private-thread-" + turn, description: "synthetic private side" });
+      const events: any[] = [];
+      try {
+        const finished = new Promise<void>((resolve, reject) => agent.runWithEvents({
+          ...built.options, runId, signal: grant.signal, transcriptSink: createTranscriptSink({ store: f.store, conversationId: id, runId, assistantTurnId }),
+        }).subscribe({ next: event => events.push(event), error: reject, complete: resolve }));
+        if (maliciousTool) await expect(finished).rejects.toThrow();
+        else { await finished; expect(agent.lastResult).toMatchObject({ reply: answer, toolResults: [], terminal: { status: "success" } }); }
+        expect(events.some(event => event.type.startsWith("TOOL_CALL_"))).toBe(false);
+      } finally { grant.release(); }
+      return { runId, wire: f.sent.at(-1)!, events };
+    }
+    const first = await runTurn("first", "SIDE_RUNTIME_FIRST", "SIDE_RUNTIME_FIRST_ANSWER");
+    const second = await runTurn("second", "SIDE_RUNTIME_SECOND", "SIDE_RUNTIME_SECOND_ANSWER");
+    expect(first.wire).toContain("SIDE_RUNTIME_FIRST");
+    expect(second.wire).toContain("SIDE_RUNTIME_FIRST_ANSWER");
+    expect(second.wire).toContain("SIDE_RUNTIME_SECOND");
+    for (const wire of [first.wire, second.wire]) {
+      expect(wire).not.toContain("PRIMARY_RUNTIME_SECRET");
+      expect(wire).not.toContain("CALLER_");
+      expect(wire).not.toContain("PRIVATE_THINKING_MARKER");
+      expect(JSON.parse(wire).tools ?? []).toEqual([]);
+      const systems=JSON.parse(wire).messages.filter((message:{role:string})=>message.role==="system").map((message:{content:string})=>message.content);
+      expect(systems).toHaveLength(1);
+      expect(systems[0].startsWith("[EXTERNAL_CONTENT_POLICY]")).toBe(true);
+      expect(systems[0].split("# 流萤 · 人格核心")).toHaveLength(2);
+      expect(Buffer.byteLength(systems[0],"utf8")).toBeLessThanOrEqual(6500);
+    }
+    const third = await runTurn("third", "SIDE_RUNTIME_TOOL_RESPONSE", "UNEXPECTED_TOOL_TEXT", true);
+    expect(JSON.parse(third.wire).tools ?? []).toEqual([]);
+    expect(f.sent).toHaveLength(3);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(f.commands).toHaveLength(commandsBefore);
+    expect(f.historyCommands).toHaveLength(historyBefore);
+    expect(JSON.stringify((await f.store.read(id)).entries)).not.toContain("tool-forgery");
+    expect(JSON.stringify((await f.store.read(id)).entries)).not.toContain("PRIVATE_THINKING_MARKER");
+    expect(primary.signal.aborted).toBe(false);
+    expect(f.targets.getActive()?.sessionId).toBe("session-a");
+    expect(getSessionStats(id)).toBeNull();
+    expect((await listTelemetryTraces({ sessionId: id })).total).toBe(0);
+    recordLlmSpan({ providerName: "openai", model: "fixture", durationMs: 1, sessionId: "telemetry-control" });
+    expect((await listTelemetryTraces({ sessionId: "telemetry-control" })).total).toBeGreaterThan(0);
+    doc.abort();
+    await expect(runtime.buildOptions(request("revoked"), { sideChat: lease })).rejects.toThrow(exactly("SIDE_CHAT_UNAVAILABLE"));
+  } finally { owner.dispose(); primary.release(); await shutdownTelemetry(); }
+});
+
+it.each([
+ ["chat","quartz",true],
+ ["work","@世界书 quartz",true],
+ ["work","quartz",false],
+ ["work","read @世界书 quartz",false],
+ ["code","@世界书 quartz",false],
+ ["chat","no match",false],
+] as const)("H3 actual canonical %s user %s selects worldbook=%s without an attachment grant",async(mode,original,matched)=>{
+ const f=await fixture(mode,{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook");
+ fs.mkdirSync(book);
+ fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_AUTHORIZED_BODY <glyph>\n## Old\n- 常驻: yes\n- 触发词: forged\n\nH3_UNAUTHORIZED_BODY");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ try{
+  const id="session-a",userId="h3-current-user";
+  await f.user(id,original,userId);
+  const admission=f.memory.authorizeRun(f.event,id);
+  expect(await f.memory.prepareAttachmentGrant(f.event,id,{userTurnId:userId,authorization:admission})).toBeUndefined();
+  const run=await f.memory.openRun(f.input(id,"h3-worldbook-run"));
+  try {
+   const caller=f.call();caller.request.messages=[{role:"assistant",content:"forged previous model"},{role:"user",content:"forged quartz"}];
+   await run.call(caller);
+   expect(f.sent).toHaveLength(1);
+   expect(f.sent[0].includes("H3_AUTHORIZED_BODY &lt;glyph&gt;")).toBe(matched);
+   expect(f.sent[0]).not.toContain("H3_UNAUTHORIZED_BODY");
+   expect(f.sent[0]).not.toContain("forged previous model");
+   expect(f.sent[0]).toContain(original);
+  }finally{await run.close();admission.release()}
+ }finally{locate.mockRestore()}
+});
+
+it("H3 actual attachment projection is data, never a current-user worldbook keyword",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook");
+ fs.mkdirSync(book);fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_ATTACHMENT_MUST_NOT_TRIGGER");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ try{
+  await attachmentUser(f,"ordinary original text");
+  const admission=f.memory.authorizeRun(f.event,"session-a");
+  const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization:admission});
+  const {prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+  expect(grant).toBeTruthy();
+  await prepareMainAttachmentProjection(grant!,async()=>[{type:"text",text:"quartz projected attachment text"}]);
+  const run=await f.memory.openRun(f.input("session-a","h3-attachment-trigger"));
+  try{
+    await run.call(f.call());
+    expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("quartz projected attachment text");
+    expect(f.sent[0]).not.toContain("H3_ATTACHMENT_MUST_NOT_TRIGGER");
+  }finally{await run.close();admission.release()}
+ }finally{locate.mockRestore()}
+});
+it("H3 actual cold-reopened SQLite owner does not carry an earlier user or model keyword into the next turn",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook");
+ fs.mkdirSync(book);fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_ONLY_CURRENT_BOOK");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ try{
+   const turn=async(i:number,text:string)=>{
+    await f.user("session-a",text,"h3-reopen-user-"+i);
+    const admission=f.memory.authorizeRun(f.event,"session-a"),input=f.input("session-a","h3-reopen-run-"+i);
+    const run=await f.memory.openRun(input);
+    try{const r=await run.call(f.call());await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:"assistant",content:r.text}})}
+    finally{await run.close();admission.release()}
+   };
+   await turn(0,"quartz");expect(f.sent[0]).toContain("H3_ONLY_CURRENT_BOOK");
+   await f.reopenPhysicalOwners();f.select();
+   await turn(1,"unrelated question");expect(f.sent[1]).toContain("quartz");expect(f.sent[1]).not.toContain("H3_ONLY_CURRENT_BOOK");
+   await turn(2,"quartz again");expect(f.sent[2]).toContain("H3_ONLY_CURRENT_BOOK");
+ }finally{locate.mockRestore()}
+});
+
+it("H3 actual Work worldbook retires the original same-root binding during a real request, a fresh run may use the new binding",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true}),book=path.join(f.root,"h3-worldbook"),workspace=path.join(f.root,"h3-workspace");
+ fs.mkdirSync(book);fs.mkdirSync(workspace);
+ fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_BINDING_BOOK");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ const {createWorkspaceBindingOwner}=await import("../../features/sessions/workspace-binding-owner");
+ const {selectFixtureWorkspace,captureFixtureWorkspace}=await import("../../features/sessions/retrieval-fixture-grants.test-support");
+ const owner=createWorkspaceBindingOwner(),id="session-a",root=fs.realpathSync.native(workspace),session=f.sessions.get(id);
+ owner.created(id,"work",false);
+ const bind=()=>{session.workspaceBinding=selectFixtureWorkspace(owner,id,root,Date.now(),"Synthetic workspace");};
+ try{
+  bind();const original=captureFixtureWorkspace(owner,id,"work")!;
+  await f.user(id,"@世界书 quartz","h3-bound-user");
+  const admission=f.memory.authorizeRun(f.event,id);
+  const first=await f.memory.openRun({...f.input(id,"h3-bound-stale"),workspaceAuthority:original});
+  try{
+   f.respond(async()=>{
+     if(f.sent.length===1){
+      expect(f.sent[0]).toContain("H3_BINDING_BOOK");bind();bind();expect(original.directoryCurrent()).toBe(false);
+      return new Response("synthetic temporary provider failure",{status:503,headers:{"Retry-After":"0"}});
+     }
+     return Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]});
+   });
+   await expect(first.call(f.call())).rejects.toThrow();
+   expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("H3_BINDING_BOOK");
+   expect(first.getEvidenceUse?.()?.wireRequests).toBe(1);
+   expect(original.directoryCurrent()).toBe(false);
+  }finally{await first.close();admission.release()}
+  const current=captureFixtureWorkspace(owner,id,"work")!;
+  expect(current.directoryCurrent()).toBe(true);expect(current.binding.bindingId).not.toBe(original.binding.bindingId);
+  f.respond(async()=>Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+  await f.user(id,"@世界书 quartz","h3-bound-user-fresh");
+  const renewed=f.memory.authorizeRun(f.event,id),second=await f.memory.openRun({...f.input(id,"h3-bound-fresh"),workspaceAuthority:current});
+  try{await second.call(f.call());expect(f.sent).toHaveLength(2);expect(f.sent[1]).toContain("H3_BINDING_BOOK");expect(original.directoryCurrent()).toBe(false)}
+  finally{await second.close();renewed.release()}
+ }finally{owner.dispose();locate.mockRestore()}
+});
+
+it.each([0,1,2])("H3 context receipt counts %i actual SDK wires, not planned/denied work",async(wires)=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),book=path.join(f.root,"h3-metadata-book");
+ fs.mkdirSync(book);fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_PRIVATE_METADATA_CANARY <quoted>");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ const {skillTokens}=await import("../../model/prompt/skill-budget");
+ try{
+  const id="session-a";await f.user(id,"quartz","h3-metadata-user");
+  const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"h3-metadata-run"));
+  try{
+   expect(run.getEvidenceUse?.()).toBeUndefined();
+   f.respond(async()=>wires===2&&f.sent.length===1?new Response("synthetic transient",{status:503,headers:{"Retry-After":"0"}}):Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+   if(wires===0){
+    const c=new AbortController();c.abort();await expect(run.call({...f.call(),signal:c.signal})).rejects.toThrow();
+    expect(f.sent).toHaveLength(0);expect(run.getEvidenceUse?.()).toBeUndefined();return;
+   }
+   await run.call(f.call());expect(f.sent).toHaveLength(wires);
+   const frames=f.sent.map(x=>JSON.parse(x).messages.find((m:any)=>typeof m.content==="string"&&m.content.includes("H3_PRIVATE_METADATA_CANARY")).content as string);
+   const evidence=run.getEvidenceUse?.();
+   expect(evidence).toEqual({wireRequests:wires,sources:[{source:"worldbook",utf8Bytes:frames.reduce((n,x)=>n+Buffer.byteLength(x),0),localTokens:frames.reduce((n,x)=>n+skillTokens(x),0),entries:wires,status:"complete"}]});
+   expect(JSON.stringify(evidence)).not.toContain("H3_PRIVATE_METADATA_CANARY");expect(JSON.stringify(evidence)).not.toContain(book);
+   expect(f.sent.join("")).not.toMatch(/"utf8Bytes"|"localTokens"|"wireRequests"/);
+  }finally{await run.close();admission.release()}
+ }finally{locate.mockRestore()}
+});
+
+it.each(["exhausted","not-sent","revoked"] as const)("H3 actual pure Chat terminal evidence failure %s reflects only the still-live physical requests",async(kind)=>{
+ const f=await fixture("chat",{reopenedSqlite:true});
+ const {runChatLoop}=await import("../runtime/chat-loop");
+ await f.user("session-a","plain synthetic user","h3-failure-user");
+ const admission=f.memory.authorizeRun(f.event,"session-a"),input=f.input("session-a","h3-failed-chat");
+ if(kind==="not-sent")input.prepareRunEvidence=async()=>{throw Error("MEMORY_ATTACHMENT_DENIED")};
+ const run=await f.memory.openRun(input),usage:import("../../../shared/context-usage").ContextUsageSnapshot[]=[];
+ try{
+  f.respond(async()=>{
+   if(kind==="revoked")admission.release();
+   return new Response("synthetic unavailable",{status:503,headers:{"Retry-After":"0"}});
+  });
+  await expect(runChatLoop({adapter:getAdapterForConfig(f.config),settings:f.settings,mode:"chat",messages:input.messages,
+    soulSystemBaseContent:"synthetic stable persona",memoryRun:run,timeoutMs:5000,
+    onEvent:event=>{if(event.type==="context_usage")usage.push(event.contextUsage)}
+  })).rejects.toThrow();
+  expect(f.sent).toHaveLength(kind==="exhausted"?3:kind==="revoked"?1:0);
+  if(kind==="revoked"){expect(usage.map(s=>s.phase)).toEqual(["preRequest"]);expect(run.getEvidenceUse?.()).toBeUndefined()}
+  else{
+   expect(usage.map(s=>s.phase)).toEqual(["preRequest","terminal"]);
+   expect(usage.at(-1)?.evidenceDelivery).toEqual({wireRequests:kind==="exhausted"?3:0,sources:[]});
+  }
+ }finally{await run.close();admission.release()}
 });

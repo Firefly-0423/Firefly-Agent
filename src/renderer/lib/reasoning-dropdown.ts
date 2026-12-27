@@ -47,8 +47,9 @@ export function computeReasoningDropdown(
       case "none": return lockedView(active, "跟随模型", "auto", "当前模型未配置推理控制");
     }
   }
-  const choices: ReasoningDropdownItem[] = [{ label: "跟随模型", preference: { mode: "auto" } }];
+  const choices: ReasoningDropdownItem[] = [];
   if (thinkingOverride === 1 || capability.supportsDisable) choices.push({ label: "关闭", preference: { mode: "off" } });
+  choices.push({ label: "跟随模型", preference: { mode: "auto" } });
   if (thinkingOverride === 1 || capability.control === "toggle") {
     choices.push({ label: "开启", preference: { mode: "on" } });
   } else {

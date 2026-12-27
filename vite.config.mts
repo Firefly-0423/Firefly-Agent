@@ -29,7 +29,7 @@ const PAGES: Record<string, string> = {
 function chatPageCsp(developing: boolean): string {
   const policy: Array<[string, string]> = [
     ["default-src", "'self'"],
-    ["script-src", "'self' 'sha256-zXYqeBqehpp4v+PjhyyXtw167NgmOb7ZFFOVMHKqFa8='"],
+    ["script-src", "'self' 'sha256-OYZsJp6E036yktI4Xwtb3UBMFiQbUES5irwqIx+myxk='"],
     ["style-src", "'self' 'unsafe-inline'"],
     ["img-src", "'self' data: blob: https:"],
     ["font-src", "'self' data:"],

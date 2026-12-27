@@ -11,9 +11,14 @@ export interface EvidenceRefV1 {
   readonly v:1; readonly source:EvidenceSourceV1; readonly sourceId:string; readonly revision:string;
   readonly sourceGeneration:number; readonly grantEpoch:number; readonly scope:EvidenceScopeV1;
 }
+export interface EvidenceProjectionDetails {entries?:number;localTokens?:number;status?:"complete"|"partial"}
+/** Numeric description of the actual escaped display, not an authority or body. */
+export type ProjectedEvidenceMetadata=Readonly<{
+  source:EvidenceSourceV1;utf8Bytes:number;entries?:number;localTokens?:number;status:"complete"|"partial"|"unknown";
+}>;
 export interface EvidenceReadOwnerV1 {
   audience(): EvidenceAudienceV1 | null;
-  readCurrent(ref:EvidenceRefV1, signal?:AbortSignal): {ref:EvidenceRefV1;text:string}|null|Promise<{ref:EvidenceRefV1;text:string}|null>;
+  readCurrent(ref:EvidenceRefV1, signal?:AbortSignal): {ref:EvidenceRefV1;text:string;details?:EvidenceProjectionDetails}|null|Promise<{ref:EvidenceRefV1;text:string;details?:EvidenceProjectionDetails}|null>;
   /** Must check source revision/generation, live mode/workspace binding and the original grant epoch, not merely current enabled status. */
   isCurrent(ref:EvidenceRefV1): boolean;
 }
@@ -23,6 +28,10 @@ export interface PreparedEvidenceV1 {
   atSend():DisplayMessage|null;
 }
 
+const metadataKey=Symbol("projected evidence metadata");
+export function readProjectedEvidenceMetadata(message:DisplayMessage|null):ProjectedEvidenceMetadata|undefined {
+  return message?(message as DisplayMessage&{[metadataKey]?:ProjectedEvidenceMetadata})[metadataKey]:undefined;
+}
 const absent:PreparedEvidenceV1=Object.freeze({atSend:()=>null});
 const sources:ReadonlySet<string>=new Set(["fact","history","attachment","worldbook","workspace","project-lesson"]);
 const key=(s:unknown):s is string=>typeof s==="string"&&s.length>0&&s.length<=512&&s.trim()===s&&!/[\u0000-\u001f\u007f]/u.test(s);
@@ -64,6 +73,12 @@ function sameRef(a:EvidenceRefV1,b:EvidenceRefV1){
 // Reject strings XML 1.0 cannot represent; do not silently normalize the underlying evidence.
 const invalidXml=/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 const entities:Readonly<Record<string,string>>={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&apos;"};
+/** Same pure serializer used by the final projector and bounded evidence selection. */
+export function formatUntrustedMemory(source:EvidenceSourceV1,text:string):string|null {
+  return sources.has(source)&&typeof text==="string"&&text&&!invalidXml.test(text)
+    ? '<untrusted_memory source="'+source+'">'+text.replace(/[&<>"']/g,c=>entities[c])+"</untrusted_memory>"
+    : null;
+}
 export function createEvidenceProjector(owner:EvidenceReadOwnerV1) {
   const read=owner.readCurrent.bind(owner), current=owner.isCurrent.bind(owner), audience=owner.audience.bind(owner);
   return Object.freeze({
@@ -76,10 +91,15 @@ export function createEvidenceProjector(owner:EvidenceReadOwnerV1) {
         const receiver=Object.freeze({...active});
         const live=()=>!signal?.aborted&&sameAudience(audience(),receiver)&&current(ref)===true;
         const result=await read(ref,signal);
-        if(!result||!sameRef(result.ref,ref)||typeof result.text!=="string"||!result.text||invalidXml.test(result.text)||!live())return absent;
-        let content:string|null='<untrusted_memory source="'+ref.source+'">'+result.text.replace(/[&<>"']/g,c=>entities[c])+"</untrusted_memory>";
+        if(!result||!sameRef(result.ref,ref))return absent;
+        let content=formatUntrustedMemory(ref.source,result.text);
+        if(content===null||!live())return absent;
+        const details=result.details;
+        const metadata:ProjectedEvidenceMetadata=Object.freeze({source:ref.source,utf8Bytes:new TextEncoder().encode(content).byteLength,
+          ...(epoch(details?.entries)?{entries:details!.entries}:{}),...(epoch(details?.localTokens)?{localTokens:details!.localTokens}:{}),
+          status:details?.status==="complete"||details?.status==="partial"?details.status:"unknown"});
         return Object.freeze({atSend():DisplayMessage|null{
-          try{if(content!==null&&live())return Object.freeze({role:"user",content});}catch{/* failed live owner check */}
+          try{if(content!==null&&live())return Object.freeze(Object.defineProperty({role:"user" as const,content},metadataKey,{value:metadata}));}catch{/* failed live owner check */}
           content=null;return null;
         }});
       }catch{return absent;}

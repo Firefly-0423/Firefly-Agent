@@ -10,6 +10,7 @@ it.runIf(process.platform==="win32")("a readonly witness excludes concurrent edi
  let reached=0;
  expect(await scoped.writeRules(body,null,null,digest,witnesses,async()=>{reached++;expect(()=>fs.writeFileSync(file,"const result=2;")).toThrow();return true},async stamp=>/^[a-f0-9]{64}$/.test(stamp))).toBe(true);
  expect(reached).toBe(2);expect(fs.readFileSync(rule,"utf8")).toBe(body);
+ expect(await scoped.rulesWitness()).toMatchObject({digest,stamp:scoped.ruleStamp()});
  fs.writeFileSync(file,"const result=2;");
  expect(await scoped.writeRules(body,digest,scoped.ruleStamp(),digest,witnesses,async()=>{throw Error("stale source admitted")},async()=>false)).toBe(false);
  fs.linkSync(file,path.join(root,"user-backup.ts"));expect(await scoped.sourceVersion("note.ts")).toBe(null);

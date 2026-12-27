@@ -1,4 +1,4 @@
-import type { AgentRoundRecord, ToolExecutionRecord, ToolFileChange } from "./chat-types";
+import type { AgentRoundRecord, ChatMessage, ToolExecutionRecord, ToolFileChange } from "./chat-types";
 import { publicRunFailure } from "./run-failure";
 import { normalizeToolTaskResult } from "./task-result-evidence";
 
@@ -26,6 +26,12 @@ export type AguiEvent = {
   /** RUN_FINISHED carries the shared terminal result (status, reason, externalEffectsMayContinue). */
   result?: import("./run-terminal").FireflyRunTerminalResult;
 };
+/** Read-only presentation projection; never apply to canonical model messages. */
+export function withoutPrivateReasoning(message: ChatMessage): ChatMessage {
+  const { reasoning: _reasoning, reasoningBlocks: _blocks, ...visible } = message;
+  return visible;
+}
+
 export type AgentRunStageKind =
   | "understanding" | "planning" | "executing" | "waiting_permission" | "waiting_user"
   | "responding" | "completed" | "cancelled" | "timeout" | "failed";

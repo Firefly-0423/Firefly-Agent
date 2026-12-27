@@ -82,6 +82,9 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
   const supplied = argPath(args), location = localAbsolutePath(supplied);
   if (!location) return badPath("read_file");
   if(context?.localRetrieval&&!context.localRetrieval.assertCandidate("read_file",location))throw new Error("RETRIEVAL_SCOPE_UNAVAILABLE");
+  // Capture the Main selection before any async filesystem work; a wider working directory is not a replacement selection.
+  const selectedScope=context?.localRetrieval?.document("read_file",location)?.readScope;
+  const grant=context?.localRetrieval?.captureWorkspaceReadAuthority?.("read_file");
   const observed = await readWorkspaceFile(location, context, READ_MAX_BYTES);
   if (!observed) assertWorkspacePathFallback(location, "read", context);
   const entry = observedStat(observed, location);
@@ -93,7 +96,11 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
   let canonical: string;
   try { canonical = observed ? observed.canonicalPath! : fs.realpathSync(location); }
   catch { return JSON.stringify({ success: false, errorCode: "FILE_CHANGED", error: "文件在读取前发生变化", retryable: false }); }
-  const confirmed = context?.workReadScopes?.find(scope => scope.path === canonical);
+  const requestedScope=context?.workReadScopes?.find(scope=>scope.path===canonical);
+  if(selectedScope&&(selectedScope.path!==canonical||requestedScope&&requestedScope.sha256!==selectedScope.sha256))
+    return JSON.stringify({success:false,errorCode:"FILE_CHANGED",retryable:false});
+  const confirmed=selectedScope&&requestedScope
+    ? {...selectedScope,endLine:Math.min(selectedScope.endLine,requestedScope.endLine)} : selectedScope??requestedScope;
   if (!confirmed && context?.workReadScopes?.some(scope => scope.path === location)) return JSON.stringify({ success: false, errorCode: "FILE_CHANGED", error: "文件身份已变化，确认范围失效", retryable: false });
   const start = Math.max(1, Math.floor(Number(args.startLine) || 1));
   const requested = Math.max(1, Math.min(2000, Math.floor(Number(args.maxLines) || 500)));
@@ -133,7 +140,9 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
     content: rows.map((row, index) => String(start + index).padStart(5, " ") + " | " + row).join("\n"),
     truncated: rows.some((row, index) => row !== selected.rows[index]), ...(extracted ? { extractedText: true } : {}), ...(confirmed && requested > maximum ? { scopeLimited: true } : {}) };
   logger.info(LogTag.FsTools, "read_file 完成: lines=" + start + ".." + end + "/" + selected.count);
-  const output=JSON.stringify(response);
+  const at=grant?Date.now():undefined;
+  const output=JSON.stringify(at===undefined?response:{...response,observedAt:new Date(at).toISOString()});
+  if(grant&&at!==undefined)context?.localRetrieval?.recordReadObservation?.(at,grant.policyCurrent,undefined,0,grant);
   // History affiliation only. The ordinary read's original authorization and
   // complete body are already checked above; no new capability is issued.
   if(!confirmed&&!extracted&&!concise&&start===1&&end===selected.count&&!response.truncated)

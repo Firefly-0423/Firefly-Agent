@@ -34,8 +34,8 @@
       "subagents": "子代理",
       "preferencesHint": "设置聊天窗口和输出行为的默认偏好",
       "preferences": "偏好设置",
-      "pluginsHint": "管理流萤可调用的工具能力",
-      "plugins": "工具配置",
+      "pluginsHint": "配置联网服务、共享凭据和本地网络",
+      "plugins": "外接服务与网络",
       "memoryHint": "管理长期记忆与画像",
       "memory": "记忆",
       "knowledgeHint": "管理已导入的参考文档",
@@ -560,7 +560,7 @@
           "batch": "每四轮整理一次（仅本地模型；保存前需确认）",
           "language": "自动记住回复语言（中文或英文）",
           "failed": "保存失败，已重新读取设置。",
-          "desc": "默认关闭。开启后，只有你明确、长期表达的中英文回复语言或简短/详细回复风格可自动记住；冲突及其他候选仍需你确认。临时聊天不参与。关闭不会删除已有记忆，可在下方遗忘。",
+          "desc": "默认关闭。开启后，只有你明确、长期表达的中英文回复语言或简短/详细回复风格可自动记住；冲突及其他候选仍需你确认。侧边聊天不参与。关闭不会删除已有记忆，可在下方遗忘。",
           "budget": "今日偏好提取请求 {{used}} / 20。关闭自动保存后，新候选仍需确认；提取请求仍有每日上限。"
         },
         "graph": {
@@ -729,37 +729,37 @@
           "desc": "查驾车/步行/骑行/公交的路线规划和预计时间。需要高德 Key（",
           "amapKey": "高德 Key"
         },
-        "subheading": "管理流萤可调用的工具能力；关闭后调度层不会使用对应工具。",
+        "subheading": "配置联网服务、共享凭据和本地网络。",
         "search": {
           "title": "联网搜索",
           "tavilyKey": "Tavily Key",
           "minimaxKey": "MiniMax Key",
-          "hint": "选择搜索源后填入对应 Key。MiniMax 需先安装 uvx（Python）。",
+          "hint": "选择供应商并配置所需凭据；选择未连接即可停用。",
           "engineTavily": "Tavily（海外，AI 友好）",
-          "engineMiniMax": "MiniMax（需 uvx）",
+          "engineMiniMax": "MiniMax",
           "engineLabel": "搜索源",
           "engineBocha": "博查 Bocha（国内，AI 友好）",
           "engineAnySearch": "AnySearch",
           "desc": "让流萤能搜索互联网获取实时信息。选择一个搜索源并填入对应 Key。",
           "bochaKey": "博查 Key",
-          "anySearchKey": "AnySearch Key"
+          "anySearchKey": "AnySearch Key（可选）"
         },
         "tunCompat": {
           "title": "本地代理 / TUN Fake-IP 兼容",
           "desc": "仅用于桌面端本地代理或 TUN Fake-IP（如 Clash Fake-IP）兼容。开启后将把本机代理视为桌面信任边界的一部分，并在连接前通过公共 DoH 进行二次校验；命令沙箱仍保持离线。",
           "descWarn": "默认关闭。"
         },
-        "playwright": {
-          "title": "浏览器自动化（Playwright）",
-          "descWarn": "默认关闭。",
-          "desc": "让她能点网页、填表单、截图、跑 UI 流程。使用系统自带 Edge 浏览器，无需额外下载。"
-        },
         "music": {
           "title": "音乐工具",
           "open": "状态与控制",
           "desc": "读取并控制已运行的 QQ Music 桌面客户端：状态、播放、暂停与切歌。"
         },
-        "heading": "工具配置",
+        "heading": "外接服务与网络",
+        "mapConnections": "天气与路线服务",
+        "sharedMapKey": "高德 Key（天气和路线共用）",
+        "routeSource": "路线供应商",
+        "musicConnected": "允许流萤连接已运行的 QQ Music",
+        "disconnected": "未连接",
         "file": {
           "title": "文件访问权限",
           "permRead": "只读",
@@ -1172,7 +1172,6 @@
       "reconnectNamed": "重新连接 {{name}}",
       "reconnect": "重新连接",
       "readFailed": "读取失败，当前列表可能不是最新状态。请重试；若仍失败，请检查本地 MCP 配置。",
-      "openTools": "前往工具配置",
       "nameTitle": "MCP Server 名称",
       "namePrompt": "给这个 MCP server 起个名字（仅用于展示）",
       "namePlaceholder": "例如：天气工具",
@@ -1209,7 +1208,6 @@
       "connected": "已连接 · {{count}} 个工具",
       "commandPrompt": "输入启动命令（例如 node path/to/server.js），或远程服务地址（例如 https://example.com/mcp）。不支持管道、重定向等 shell 语法。",
       "cancel": "取消",
-      "builtin": "内置服务，请在“工具配置”页的“浏览器自动化（Playwright）”开关中管理。",
       "added": "“{{name}}” 已连接，发现 {{count}} 个工具",
       "addFailedWhy": "未能添加：{{reason}}。请检查命令及本地配置后重试。错误详情可能含凭据，此处不回显。",
       "addFailedMessage": "未能完成连接或保存。请检查命令、MCP 服务及本地配置后重试。错误详情可能含凭据，此处不回显。",

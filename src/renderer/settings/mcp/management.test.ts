@@ -141,12 +141,9 @@ describe("MCP management UI", () => {
     expect(JSON.stringify(modal.showAlert.mock.calls)).not.toContain("synthetic-secret");
     expect(document.querySelector<HTMLButtonElement>('[data-mcp-remove="weather"]')?.disabled).toBe(false);
   });
-  it("leaves built-in Playwright under its existing setting instead of offering conflicting deletion", async () => {
+  it("lets a user-managed Playwright MCP be removed even with the legacy ID", async () => {
     api.listMcpServers.mockResolvedValueOnce([row("playwright-mcp", "Playwright")]); await mount();
-    expect(list()?.textContent).toContain("工具配置"); expect(list()?.querySelector("[data-mcp-remove]")).toBeNull();
-    const nav = document.createElement("button"); nav.className = "nav-item"; nav.dataset.section = "plugins"; const opened = vi.fn(); nav.addEventListener("click", opened); document.body.append(nav);
-    const open = [...list()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "前往工具配置");
-    expect(open).toBeDefined(); open!.click(); expect(opened).toHaveBeenCalledTimes(1);
+    expect(list()?.querySelector('[data-mcp-remove="playwright-mcp"]')).not.toBeNull();
   });
   it("ignores an older list result after a confirmed add refresh", async () => {
     const stale = deferred<ReturnType<typeof row>[]>(); api.listMcpServers.mockReturnValueOnce(stale.promise); await mount();
@@ -252,9 +249,9 @@ describe("MCP enable, disable and failure reasons", () => {
     expect(JSON.stringify(modal.showAlert.mock.calls)).not.toContain("synthetic-secret");
   });
 
-  it("gives the built-in server no enable or disable action", async () => {
+  it("lets the owner disable their Playwright server", async () => {
     api.listMcpServers.mockResolvedValue([row("playwright-mcp", "Playwright", true)]); await mount();
-    expect(document.querySelector('[data-mcp-action]')).toBeNull();
+    expect(document.querySelector('[data-mcp-action="disable:playwright-mcp"]')).not.toBeNull();
   });
 });
 

@@ -95,7 +95,7 @@ beforeEach(() => {
     proactiveLifecycle: { getProactiveChatService: () => null },
     reconcileUserMemoryIndex: vi.fn(async () => {}),
     embeddingIndexService: { invalidateStickerEmbeddingIndex: vi.fn(), refreshStickerEmbeddingIndex: vi.fn() },
-    syncVolcanoSearchMcp: vi.fn(async () => {}), syncPlaywrightMcp: vi.fn(async () => {}),
+    syncVolcanoSearchMcp: vi.fn(async () => {}),
   } as unknown as SettingsIpcDependencies;
   fixture.switchModel.mockResolvedValue({ ok: true, clearedEntries: 2 }); fixture.initReranker.mockResolvedValue(undefined);
   registerSettingsIpc(deps);
@@ -197,10 +197,10 @@ describe("settings IPC", () => {
   it("runs only the lifecycle actions selected by saved general settings", async () => {
     const invalidate = vi.fn(); deps.proactiveLifecycle.getProactiveChatService = () => ({ invalidate });
     await invoke(IPC.SETTINGS_SAVE_GENERAL, { language: "en" });
-    expect(deps.syncVolcanoSearchMcp).not.toHaveBeenCalled(); expect(deps.syncPlaywrightMcp).not.toHaveBeenCalled(); expect(invalidate).not.toHaveBeenCalled();
+    expect(deps.syncVolcanoSearchMcp).not.toHaveBeenCalled(); expect(invalidate).not.toHaveBeenCalled();
     const patch = { searchEngine: "fixture", playwrightMcpEnabled: true, proactiveChatMode: "fixture" };
     const saved = await invoke(IPC.SETTINGS_SAVE_GENERAL, patch);
-    expect(deps.syncVolcanoSearchMcp).toHaveBeenCalledWith(saved); expect(deps.syncPlaywrightMcp).toHaveBeenCalledWith(saved); expect(invalidate).toHaveBeenCalledOnce();
+    expect(deps.syncVolcanoSearchMcp).toHaveBeenCalledWith(saved); expect(invalidate).toHaveBeenCalledOnce();
   });
 
   it("uses a late window manager and coerces pet preferences", () => {

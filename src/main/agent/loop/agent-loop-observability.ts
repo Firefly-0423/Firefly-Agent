@@ -1,14 +1,14 @@
 import type { ChatMessage } from "../../model/providers/types";
 import { createHash } from "node:crypto";
 import { buildContextUsageSnapshot, contextUsageSignals } from "./context-usage";
-import { buildStableSystemPrefix, projectCacheRelevantRequest, type PromptLayers } from "../../model/prompt/prompt-layers";
+import { buildStableSystemPrefix, stablePromptFingerprint, projectCacheRelevantRequest, type PromptLayers } from "../../model/prompt/prompt-layers";
 import type { AgentLoopRun } from "./agent-loop";
 
 export function emitContextUsage(run: AgentLoopRun, phase: "preRequest" | "terminal", view: ChatMessage[] = run.messages, runtimeContext?: string): void {
   const request = run.input;
   const persona = request.promptLayers?.stablePrefix ?? request.systemPrompt;
   const layers = request.usageParts ?? { personaContent: persona, toolLayerContent: "" };
-  const signals = contextUsageSignals(request.memoryRun);
+  const signals = contextUsageSignals(request.memoryRun,phase);
   request.onEvent?.({ type: "context_usage", snapshot: { ...buildContextUsageSnapshot({
     phase, ...(request.runId ? { runId: request.runId } : {}), round: run.rounds,
     contextWindowTokens: signals.policy?.hardWindowTokens ?? run.config.contextWindowTokens, personaContent: layers.personaContent,
@@ -26,7 +26,7 @@ export function emitCacheDiagnostic(run: AgentLoopRun, promptLayers: PromptLayer
   const projection = projectCacheRelevantRequest({ stableSystem: buildStableSystemPrefix(promptLayers), tools: run.allToolSpecs, messages: view ?? run.messages });
   run.input.onCacheDiagnostic?.({ ...(run.input.runId ? { runId: run.input.runId } : {}),
     cacheEpoch: run.cache.cacheEpoch, round: run.rounds,
-    stablePromptFingerprint: fingerprintCacheDiagnostic(projection.stableSystem), toolSchemaFingerprint: fingerprintCacheDiagnostic(projection.tools),
+    stablePromptFingerprint: stablePromptFingerprint(promptLayers), toolSchemaFingerprint: fingerprintCacheDiagnostic(projection.tools),
     messagePrefixFingerprint: fingerprintCacheDiagnostic(projection.messages), messageCount: projection.messages.length,
   });
 }

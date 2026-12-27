@@ -41,13 +41,9 @@ describe("user message bubble colours", () => {
     expect(contrast(background, text)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("is a green tint in the light theme and the accent in the dark theme", () => {
-    const light = resolve(declarations(":root"), "--ff-user-bubble-bg");
-    const [r, g, b] = [1, 3, 5].map((at) => parseInt(light.slice(at, at + 2), 16));
-    expect(g).toBeGreaterThan(r);
-    expect(g).toBeGreaterThan(b);
-    const dark = declarations(':root[data-ui-theme="firefly-dark"]');
-    expect(dark.get("--ff-user-bubble-bg")).toBe("var(--ff-accent)");
+  it("uses the cool-slate bubble design in both themes instead of the primary action accent", () => {
+    expect(resolve(declarations(":root"), "--ff-user-bubble-bg")).toBe("#eef1f7");
+    expect(resolve(declarations(':root[data-ui-theme="firefly-dark"]'), "--ff-user-bubble-bg")).toBe("#292d38");
   });
 
   it("draws the bubble from those tokens in both themes", () => {

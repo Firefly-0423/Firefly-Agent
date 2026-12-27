@@ -8,7 +8,6 @@ import type {ChatRequest} from "../../model/providers/types";
 import type {RunResult} from "./firefly-agent";
 import {copyMainResponsesRequest} from "../../model/providers/response-request-snapshot";
 import type {MainSRuntimePort,MainSRuntimeInput,MainSRuntimeResult} from "../memory-runtime/main-s-runtime-port";
-import { loadPromptFile } from "../../base/prompts/prompt-loader";
 import type { AguiRunInput, BuildOptionsFn, MainBuildOptionsContext } from "./run-input-types";
 import type { ScheduledTask } from "../../platform/schedule/schedule-types";
 import type { ChannelId } from "../../conversation/channels/channel-types";
@@ -19,14 +18,13 @@ import { resolveCaptionVisionConfig } from "../../model/vision/image-router";
 import { getTimeoutSettings } from "../../platform/settings/timeout-manager";
 import { resolveModelSettingsProfile, getDefaultModelProfile } from "../../model/config/model-settings";
 import { resolveRunContextCapacity } from "../../model/config/ollama-show";
+import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
+import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
-import { buildEnvironmentContext } from "./environment";
+import { buildEnvironmentContext, needsCurrentClock } from "./environment";
 import { buildToneInjection } from "./tone-injector";
-import {createHash as evidenceHash} from "node:crypto";
-const scheduledEvidenceSession=(id:string)=>"scheduler-"+evidenceHash("sha256").update(id).digest("hex");
 import {workspaceBindingEpochReader,type BoundWorkspace,type WorkspaceRunAuthority} from "./run-local-retrieval";
-import {configuredWorldbookEvidence} from "../memory-runtime/worldbook-run-evidence";
 import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
 import { buildRelationshipContext, recordRelationshipTurn } from "../../knowledge/relationship/relationship-log";
@@ -102,6 +100,7 @@ export type AgentRunFinishedContext = {
 
 export type SchedulerOptionsContext = {
   strictWorkspaceAuto?: boolean;
+  effectiveTools?: readonly ToolDefinition[];
 };
 
 export type AgentRuntime = {
@@ -111,7 +110,7 @@ export type AgentRuntime = {
   runSContext(input:MainSRuntimeInput):Promise<MainSRuntimeResult>;
 };
 
-type SchedulerRunOptions = Omit<FireflyRunOptions, "toolSystemContent" | "soulSystemBaseContent">;
+type SchedulerRunOptions = FireflyRunOptions & { modelProfileId?: string };
 
 export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
   const chatsStore = rawDeps.chatsStore;
@@ -179,7 +178,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       loadModelSettings: (profile?: string) => resolveModelSettingsProfile(rawDeps.loadModelSettings(), profile),
       loadGeneralSettings: () => rawDeps.loadGeneralSettings(),
       loadUserProfile: () => rawDeps.loadUserProfile(),
-      buildEnvironmentContext: ((model, profile) => buildEnvironmentContext(model, profile as Parameters<typeof buildEnvironmentContext>[1])) as BuildOptionsDeps["buildEnvironmentContext"],
+      buildEnvironmentContext,
       buildSkillCatalog: ((entries) => buildSkillCatalog(entries as Parameters<typeof buildSkillCatalog>[0])) as BuildOptionsDeps["buildSkillCatalog"],
       buildAutoInjectedSkillContext: ((entries) => buildAutoInjectedSkillContext(entries as Parameters<typeof buildAutoInjectedSkillContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSkillContext"],
       buildAutoInjectedSoulContext: ((entries) => buildAutoInjectedSoulContext(entries as Parameters<typeof buildAutoInjectedSoulContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSoulContext"],
@@ -245,7 +244,45 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
   }
   const toolFinished = rawDeps.publishToolFinished ? (event: AgentLoopToolFinishedEvent) => rawDeps.publishToolFinished!(event) : undefined;
 
+  // Never invoke the ordinary options assembly for this ingress: it can consult workspace,
+  // F1/F2, plugin/skill/social/relationship context, and the optional controlled Responses route.
+  async function buildSideOptions(input: AguiRunInput, side: SideChatLease) {
+    if (!isLiveSideChatLease(side) || !rawDeps.defaultMemory || input.sessionId !== side.sessionId
+        || input.modelProfileId !== side.modelProfileId || input.mode !== "chat" || input.executionMode !== "chat"
+        || input.workspaceBindingSessionId !== null || input.useTranscriptContext !== true
+        || !input.userTurnId || !input.assistantTurnId || input.channel || input.promptSource || input.promptChannel
+        || input.workCodeTurnEdit || input.transcriptRewind || input.resumeFromRunId || input.takeoverFromRunId
+        || input.recoveryContext || input.attachments?.length || input.workDocuments?.length || input.imageAttachments?.length)
+      throw Error("SIDE_CHAT_UNAVAILABLE");
+    const model = resolveModelSettingsProfile(rawDeps.loadModelSettings(), side.modelProfileId);
+    // The generic resolver falls back to top-level settings for an absent profile. Side must not.
+    if (model.profileId !== side.modelProfileId || !model.baseUrl || !model.model) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const capacity = await resolveRunContextCapacity(model);
+    if (!isLiveSideChatLease(side)) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const options: FireflyRunOptions = {
+      privateSide: side, conversationId: side.sessionId, conversationMode: "chat", executionMode: "chat",
+      settings: { ...vendorConfigFromSettings(model), profileId: model.profileId, contextWindowTokens: capacity.tokens,
+        profileTargetCompactTokens: model.profileTargetCompactTokens, globalTargetCompactTokens: model.targetCompactWindowTokens,
+        ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
+        ...(model.harnessTier ? { harnessTier: model.harnessTier } : {}),
+        ...(model.meterRates ? { meterRates: model.meterRates } : {}) },
+      // The actual F0 run always materializes the canonical in-memory transcript. Renderer
+      // messages are never authority and this branch does not even copy them into the prompt.
+      messages: [], soulSystemBaseContent: buildModePrompt("chat"), toolSystemContent: "",
+      timeoutMs: getTimeoutSettings().chatRequestTimeout,
+      tools: [], capabilities: { mode: "chat", tools: [], toolIds: new Set(), skills: [], skillIds: new Set() },
+      allowedBuiltinToolIds: new Set(), allowDelegation: false, interactiveTools: false, approvals: "refuse",
+      openMemoryRun: current => {
+        if (!isLiveSideChatLease(side) || current.privateSide !== side || current.conversationId !== side.sessionId
+            || current.signal?.aborted) return Promise.reject(Error("SIDE_CHAT_UNAVAILABLE"));
+        return rawDeps.defaultMemory!.openRun(current);
+      },
+    };
+    return { options, latestUserText: "" };
+  }
   const buildOptions = Object.assign(async (input: AguiRunInput, mainContext?: MainBuildOptionsContext) => {
+    if (mainContext?.sideChat !== undefined) return buildSideOptions(input, mainContext.sideChat);
+    if (isPrivateSideSession(input.sessionId)) throw Error("SIDE_CHAT_UNAVAILABLE");
     const configuration = rawDeps.sContext;
     let controlled: { scope: { conversationId?: string; userTurnId?: string; assistantTurnId?: string }; buildRequest: (options: FireflyRunOptions) => ChatRequest } | undefined;
     if (configuration?.enabled === true && selectedSInput(configuration, input)) {
@@ -272,7 +309,6 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
     }
     if (rawDeps.defaultMemory) {
       dependencies.requireAttachmentGrant = true;
-      if(!controlled&&!mainContext?.codeWritePilot&&!input.channel&&input.promptSource!=="plugin-agent"&&input.sessionId)dependencies.worldbookEvidence=(query,previous)=>configuredWorldbookEvidence(query,previous,id=>id===input.sessionId);
       dependencies.attachmentGrant = mainContext?.attachmentGrant;
       dependencies.materializeAttachmentDocument = createAttachmentDocumentMaterializer();
       dependencies.buildRelationshipContext = async () => "";
@@ -349,20 +385,22 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const pluginPromptContext = strict
         ? ""
         : await rawDeps.buildPluginPromptContext({ source: "scheduler", mode, userText: task.prompt });
-      const prefix = [buildModePrompt(mode), buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal }, profile),
-        strict ? "" : scopedSkillSections(buildSkillCatalog(skills)),
-        pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
+      const soulSystemBaseContent = buildModePrompt(mode);
+      const runtimeEnvironmentContext = buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal },
+        { nickname: profile.nickname, callPreference: profile.callPreference, timezone: profile.timezone },
+        { mode, tools: options?.effectiveTools ?? [], includeCurrentTime: needsCurrentClock(task.prompt) });
+      const toolSystemContent = strict ? "" : scopedSkillSections(buildSkillCatalog(skills));
+      const soulRuntimeContext = [pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
-        ...(!strict&&background?{prepareRunEvidence:configuredWorldbookEvidence(task.prompt,"",id=>id===scheduledEvidenceSession(task.id))}:{}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
           summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
           responsesNativeCompaction: configuration.responsesNativeCompaction,
           googleContextCaching: configuration.googleContextCaching, ollamaNative: configuration.ollamaNative, anthropicNative: configuration.anthropicNative, profileId: configuration.profileId,
           explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: capacity.tokens,
           ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}) },
-        messages: [{ role: "system" as const, content: prefix }, ...history], timeoutMs: 0,
+        messages: history, soulSystemBaseContent, toolSystemContent, runtimeEnvironmentContext, soulRuntimeContext, timeoutMs: 0,
         ...(strict ? {} : { onToolFinished: toolFinished }),
       };
     },

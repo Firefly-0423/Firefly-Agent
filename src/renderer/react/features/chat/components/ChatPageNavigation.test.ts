@@ -26,7 +26,7 @@ const props = (patch: Partial<ComponentProps<typeof ChatPageNavigation>> = {}): 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
 test.each([
-  { activePanel: "tool" as const, sessionListStatus: "loading" as const },
+  { activePanel: "skill" as const, sessionListStatus: "loading" as const },
   { activePanel: "plugin" as const, sessionListStatus: "error" as const },
 ])("retains sidebar modes and session $sessionListStatus with the $activePanel panel open", (patch) => {
   document.body.innerHTML = renderToStaticMarkup(createElement(ChatPageNavigation, props(patch)));
@@ -46,11 +46,7 @@ test("switches mode control to compact in the titlebar when the sidebar is folde
   expect(html).not.toContain('data-mode-location="sidebar"');
 });
 
-test.each([
-  { mode: "chat" as const, handler: true, visible: true },
-  { mode: "work" as const, handler: true, visible: false },
-  { mode: "chat" as const, handler: false, visible: false },
-])("gates temporary conversation entry: %j", async ({ mode, handler, visible }) => {
+test.each(["chat", "work", "code"] as const)("only exposes the ordinary New action for %s, even with a stale temporary callback", async mode => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -59,15 +55,10 @@ test.each([
   const root = createRoot(host);
   const start = vi.fn();
   try {
-    await act(async () => root.render(createElement(ChatPageNavigation, props({ mode, onNewTemporaryChat: handler ? start : undefined }))));
-    const entry = host.querySelector<HTMLButtonElement>("button.ff-page-newtask__temporary");
-    if (!visible) expect(entry).toBeNull();
-    else {
-      expect(entry?.getAttribute("aria-label")).toBe("临时聊天");
-      expect(entry?.parentElement?.classList.contains("ff-page-newtask")).toBe(true);
-      expect(entry?.previousElementSibling?.textContent).toBe("Start conversation");
-      await act(async () => entry!.click());
-      expect(start).toHaveBeenCalledTimes(1);
-    }
+    const staleProps = { ...props({ mode }), onNewTemporaryChat: start };
+    await act(async () => root.render(createElement(ChatPageNavigation, staleProps)));
+    expect(host.querySelector("button.ff-page-newtask__temporary")).toBeNull();
+    expect(host.querySelector(".ff-page-newtask")?.textContent).toBe("Start conversation");
+    expect(start).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); }
 });
