@@ -14,7 +14,10 @@ export const runtimeProfile = resolveRuntimeProfile({
   productionAppData: app.getPath("appData"),
 });
 const productionMigration=runtimeProfile.kind==="production"&&app.isPackaged&&usesV13DataDirectory(applicationVersion)
-  ?prepareProductionMigration({appData:runtimeProfile.appData,appVersion:applicationVersion!,resourcesPath:process.resourcesPath}):undefined;
+  ?prepareProductionMigration({appData:runtimeProfile.appData,appVersion:applicationVersion!,resourcesPath:process.resourcesPath,
+    // Load the read-only market verifier only in the actual cold materialization.
+    verifyLegacyMarketSkillIds:(source:string)=>(require("../knowledge/skills/external-state") as typeof import("../knowledge/skills/external-state")).verifiedLegacyMarketSkillIds(source),
+  }):undefined;
 /** Invoked only after actual Main Global ownership and Electron ready. */
 export function finishProductionMigrationCredentials(review:Parameters<ReturnType<typeof prepareProductionMigration>["reviewCredentials"]>[0]){
   if(!productionMigration||!app.isReady())throw Error("FIREFLY_MIGRATION_CREDENTIAL_REVIEW");

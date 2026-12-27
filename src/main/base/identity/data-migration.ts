@@ -23,6 +23,8 @@ export interface DataMigrationInput {
   };
   /** Verify only the DPAPI-wrapped Chromium data key. */
   verifyCredentialKey?(wrapped: Buffer): boolean;
+  /** Cold source classification by the existing read-only market Skill verifier. */
+  verifyLegacyMarketSkillIds?(source: string): readonly string[];
   /** Process-lifetime exclusive claim for this migration target; no persistent PID or timeout lock file. */
   claimMigration():void;
   /** The startup owner must prove the legacy application's writer exclusion is still held. */
@@ -330,7 +332,26 @@ function transformedFile(relative:string):boolean {
   return ["app-settings.json","model-settings.json","tts-settings.json","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json"].includes(relative)||
     /^(?:firefly-tasks|firefly-runs)[\\/]sessions[\\/][^\\/]+\.json$/.test(relative);
 }
-function materialize(source:string,staged:string,target:string,entries:Entry[],contents:Map<string,string>,verifyCredentialKey:DataMigrationInput["verifyCredentialKey"]):PendingCredential[] {
+function materialize(source:string,staged:string,target:string,entries:Entry[],contents:Map<string,string>,verifyCredentialKey:DataMigrationInput["verifyCredentialKey"],verifyLegacyMarketSkillIds:DataMigrationInput["verifyLegacyMarketSkillIds"]):PendingCredential[] {
+  // The full source and backup have already been verified and published. Only
+  // complete, source-owned market installations can be omitted from the new slot.
+  let marketIds: ReadonlySet<string>;
+  try { marketIds = new Set(verifyLegacyMarketSkillIds?.(source) ?? []); }
+  catch { return fail("SOURCE_INCOMPATIBLE"); }
+  if(!verifyLegacyMarketSkillIds&&fs.readdirSync(source).some(name=>["skills","external-skills"].includes(name.toLowerCase())&&name!==name.toLowerCase()))fail("SOURCE_INCOMPATIBLE");
+  function marketEntry(entry: Entry): boolean {
+    const [root, id, child] = entry.relative.split(path.sep);
+    if (root === "skills" && id && marketIds.has(id)) return true;
+    if (root === "external-skills" && id && !child && !entry.directory) {
+      const marketId = id.endsWith(".json.bak") ? id.slice(0, -9) : id.endsWith(".json") ? id.slice(0, -5) : "";
+      if (marketIds.has(marketId)) return true;
+    }
+    // No classifier, a partial/unknown group, or an unrecognized market marker
+    // must not be published as an ordinary custom Skill or unusable market state.
+    if ((root === "external-skills" && (id || !entry.directory)) ||
+        (root === "skills" && id && (id.toLowerCase().startsWith("external-") || child?.toLowerCase() === ".external-skill-owner.json"))) return fail("SOURCE_INCOMPATIBLE");
+    return false;
+  }
   const pending:PendingCredential[]=[];
   let chromeKey:string|undefined;
   const local=entries.find(entry=>entry.relative==="Local State");
@@ -346,6 +367,10 @@ function materialize(source:string,staged:string,target:string,entries:Entry[],c
   // Stop rather than presenting a fresh empty memory as a migrated profile.
   if(verifyCredentialKey&&!chromeKey&&entries.some(entry=>entry.relative===path.join("memory","data","memory-key.protected")))fail("LEGACY_MEMORY_KEY_UNAVAILABLE");
   for(const entry of entries){
+    if(marketEntry(entry)){
+      if(!entry.directory&&readEntry(source,entry,()=>{})!==contents.get(entry.relative))fail("SOURCE_CHANGED");
+      continue;
+    }
     const to=path.join(staged,entry.relative);
     if(entry.directory){fs.mkdirSync(to,{mode:0o700});continue;}
     if(entry.relative==="Local State"){
@@ -490,7 +515,7 @@ export function migrateFireflyDataDirectorySync(input: DataMigrationInput): Data
       fs.linkSync(temporary, backup); // Atomic exclusive backup publication. Never overwrite an existing file.
       fs.unlinkSync(temporary);
       fs.mkdirSync(staged, { mode: 0o700 });
-      pendingCredentials=materialize(source, staged, target, entries, proof.files, input.verifyCredentialKey);
+      pendingCredentials=materialize(source, staged, target, entries, proof.files, input.verifyCredentialKey, input.verifyLegacyMarketSkillIds);
       input.assertQuiescent("publish");
       if (JSON.stringify(inventory(source)) !== JSON.stringify(entries)) fail("SOURCE_CHANGED");
     } else {

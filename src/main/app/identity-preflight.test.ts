@@ -61,7 +61,7 @@ describe("earliest identity preflight", () => {
     vi.stubEnv("FIREFLY_RUNTIME_PROFILE","production");
     vi.stubEnv("FIREFLY_ISOLATION_ROOT",undefined);
     vi.stubEnv("FIREFLY_ISOLATED_SMOKE_APPDATA",undefined);
-    fake.migration.mockImplementation(()=>{expect(fake.names).toEqual([]);expect(fs.readdirSync(production)).toEqual([]);fs.mkdirSync(path.join(production,"Firefly-1.3"));});
+    fake.migration.mockImplementation(input=>{expect(input.verifyLegacyMarketSkillIds).toBeTypeOf("function");expect(fake.names).toEqual([]);expect(fs.readdirSync(production)).toEqual([]);fs.mkdirSync(path.join(production,"Firefly-1.3"));});
     const completed=await import("./identity-preflight");
     expect(fake.migration).toHaveBeenCalledTimes(1);
     expect(completed.storageContext.dataRoot).toBe(path.join(production,"Firefly-1.3"));
