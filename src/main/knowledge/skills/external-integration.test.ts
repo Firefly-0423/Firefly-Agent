@@ -41,7 +41,7 @@ vi.mock("../../agent/memory-runtime/main-default-memory", () => ({ createMainDef
 vi.mock("../../features/plugins/host/pending-turn-lifecycle", () => ({ createPendingTurnLifecycle: () => ({ disposeAll: vi.fn() }) }));
 vi.mock("../../platform/browser/browser-host-owner", () => ({ registerBrowserHostOwner: () => ({ dispose: vi.fn() }), registerManualBrowserHostOwner: () => ({ dispose: vi.fn() }) }));
 vi.mock("../../platform/speech/asr/desktop-asr-ipc", () => ({ registerDesktopAsrIpc: () => ({ dispose: vi.fn() }) }));
-vi.mock("../../model/config/model-settings", () => ({ getDefaultModelProfile: vi.fn(), getCachedSavedModelProfile: vi.fn(), listCachedSavedModelProfileIds: vi.fn(), loadModelSettings: () => ({}), saveModelSettings: vi.fn(), onModelConnectionChanged: () => () => {} }));
+vi.mock("../../model/config/model-settings", () => ({ getDefaultModelProfile: vi.fn(), acquireSavedModelProfileLease: vi.fn(), getCachedSavedModelProfile: vi.fn(), listCachedSavedModelProfileIds: vi.fn(), loadModelSettings: () => ({}), saveModelSettings: vi.fn(), onModelConnectionChanged: () => () => {} }));
 vi.mock("../../memory/policy/memory-settings-ipc", () => ({ registerMemorySettingsIpc: vi.fn() }));
 vi.mock("../../agent/tools/browser-workspace-executor", () => ({ createBrowserWorkspaceExecutor: vi.fn() }));
 vi.mock("../../agent/memory-runtime/main-desktop-memory", () => ({ createMainDesktopMemory: vi.fn() }));
@@ -94,7 +94,7 @@ vi.mock("../../platform/windows/create-toast-window", () => ({ createToastWindow
 vi.mock("../../base/storage/token-usage-store", () => ({ flush: vi.fn() }));
 vi.mock("../../base/storage/settings-store", () => ({ loadUserProfile: vi.fn() }));
 vi.mock("../../platform/windows/app-icon", () => ({ getAppIconPath: vi.fn() }));
-vi.mock("../../features/chat/agui-bridge", () => ({ hasActiveConversationRun: vi.fn(), isActiveConversationRun: vi.fn(), registerAgUiIpc: vi.fn() }));
+vi.mock("../../features/chat/agui-bridge", () => ({ hasActiveConversationRun: vi.fn(), findActiveConversationForRun: vi.fn(), isActiveConversationRun: vi.fn(), registerAgUiIpc: vi.fn() }));
 vi.mock("../../base/identity/locale-context", () => ({ updateLocaleContext: vi.fn() }));
 vi.mock("../../features/scheduler/bootstrap", () => ({ createSchedulerSubsystem: vi.fn() }));
 vi.mock("../../features/channels/bootstrap", () => ({ createChannelsSubsystem: m.dangerous.connectorCreate }));
@@ -127,7 +127,7 @@ vi.mock("../../memory/legacy/obsidian-vault-config", () => ({ loadObsidianVaultC
 vi.mock("../../features/sessions/chats-store", () => ({
   initialize:vi.fn(),getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: () => [],
   getSessionModelSelectionRevision: vi.fn(() => 0),
-  onWorkspaceBindingChanged: () => () => {},
+  onWorkspaceBindingChanged: () => () => {}, onSessionModelSelectionChanged: () => () => {},
 }));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: { getAll: () => [], register: vi.fn() } }));
 import { initialize as initializeChatsStore } from "../../features/sessions/chats-store";
