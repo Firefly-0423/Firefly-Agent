@@ -383,6 +383,31 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
   });
 
 
+  it.each(["transport", "response"] as const)("records compaction cancellation during %s without raw error metadata", async phase => {
+    const controller = new AbortController();
+    const rawCode = "EPRIVATECANCELCODE";
+    const rawName = "ProviderPrivateCancelName";
+    const body = "H3_PRIVATE_CANCEL_BODY";
+    const failure = Object.assign(new Error(body), { code: rawCode, name: rawName });
+    const abort = () => { controller.abort(); throw failure; };
+    if (phase === "transport") fetchMock.mockImplementationOnce(async () => abort());
+    else providerMocks.parse.mockImplementationOnce(abort);
+    await expect(summarizeHistory(vendor, "sys", [{ role: "user", content: "old" }], [], controller.signal)).rejects.toBe(failure);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(providerMocks.parse).toHaveBeenCalledTimes(phase === "response" ? 1 : 0);
+    await flushTelemetryQueue();
+    const page = await listTelemetryTraces({ page: 1, pageSize: 10, accountScope: "test-acct" });
+    expect(page.items.map(item => item.status)).toEqual(["cancelled"]);
+    const json = await exportTraceToOtlpJson(page.items[0].traceId, "test-acct");
+    expect(json).toContain("cancelled");
+    for (const sentinel of [rawCode, rawName, body]) {
+      expect(json).not.toContain(sentinel);
+      for (const file of [dbPath, dbPath + "-wal"]) {
+        if (fs.existsSync(file)) expect(fs.readFileSync(file).toString("latin1")).not.toContain(sentinel);
+      }
+    }
+  });
+
   it("persists only a finite type for model/compaction errors in the real SQLite and OTLP lanes",async()=>{
     const privateCode="EPRIVATERAWTELEMETRY",privateName="ProviderPrivateDiagnostic",body="H3_PRIVATE_MODEL_BODY";
     const failure=()=>Object.assign(new Error(body),{code:privateCode,name:privateName});
