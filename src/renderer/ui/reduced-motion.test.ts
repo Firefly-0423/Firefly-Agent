@@ -28,8 +28,11 @@ describe("Reduced motion support across shared CSS and JS-driven animations", ()
     expect(inspector).toContain("moving: !prefersReducedMotion()");
 
     const rightInspector = read("react/features/chat/components/RightInspector.tsx");
-    expect(rightInspector).toContain('matchMedia("(prefers-reduced-motion: reduce)")');
-    expect(rightInspector).toContain("if (!reducedMotion())");
+    // The redesigned tab deck has no JS-driven settle animation. Tab scrolling uses
+    // the platform's default behavior, subject to the global reduced-motion CSS rule.
+    expect(rightInspector).toContain('scrollIntoView?.({ block: "nearest", inline: "nearest" })');
+    expect(rightInspector).not.toContain("requestAnimationFrame");
+    expect(rightInspector).not.toMatch(/behavior:\s*["']smooth["']/);
 
     const overview = read("react/features/chat/components/SessionOverviewPanel.tsx");
     expect(overview).toContain('matchMedia?.("(prefers-reduced-motion: reduce)")');
