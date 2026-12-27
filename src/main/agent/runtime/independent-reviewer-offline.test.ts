@@ -6,6 +6,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { resolveRuntimeProfile } from "../../base/identity/runtime-profile";
 import { initializeStorageContext } from "../../base/storage/storage-context";
 import { createGitService } from "../../platform/git/git-service";
+import {createWorkspaceBindingOwner} from "../../features/sessions/workspace-binding-owner";
+import {selectFixtureWorkspace,captureFixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
 import { createTaskModelBudget, currentTaskModelBudget, runInTaskModelBudget, type TaskModelBudgetSnapshot } from "../../model/context/task-model-budget";
 import { runWithUsageAttribution, currentUsageAttribution } from "../../base/storage/usage-attribution";
 import type { ChatMessage } from "../../model/providers/types";
@@ -71,16 +73,17 @@ async function setup(input: {staged?: boolean; files?: string[]} = {}) {
   write(image, Buffer.from([0, 99, 88, 3]));
   write("new-untracked.mjs", "export const name = 'NEW_UNTRACKED';\n");
   const conversationId = "review-main-" + id, runId = "review-run-" + id;
-  let binding = { workspaceRoot: root, boundAt: id + 100 };
-  const session = () => ({ id: conversationId, title: "Synthetic Code session", mode: "code" as const, workspaceBinding: { ...binding, displayName: "Synthetic" },
+  const owner=createWorkspaceBindingOwner();owner.created(conversationId,"code",false);
+  let binding=selectFixtureWorkspace(owner,conversationId,fs.realpathSync.native(root),id+100,"Synthetic");
+  const session = () => ({ id: conversationId, title: "Synthetic Code session", mode: "code" as const, workspaceBinding: captureFixtureWorkspace(owner,conversationId,"code")?.binding,
     schemaVersion: 1 as const, identityId: null, createdAt: 1, updatedAt: 1, messages: [] });
   const gitService = createGitService({ getSession: id => id === conversationId ? session() : null,
     resolveExecutable: async () => ({ command: "git", source: "system", version: "fixture" }) });
-  cleanup = () => gitService.dispose();
+  cleanup = async () => { owner.dispose(); await gitService.dispose(); };
   const load = () => ({ provider: "OpenAI", model: "offline-review-fixture", baseUrl: "https://review-fixture.invalid/v1", apiKey: "",
     explicitTransport: "openai", contextWindowTokens: 128_000 });
   const dependencies = {
-    getWorkspaceBinding: () => ({ ...binding, displayName: "Synthetic" }), loadModelSettings: load,
+    captureWorkspaceBindingForRun: (id:string,mode:string) => captureFixtureWorkspace(owner,id,mode), loadModelSettings: load,
     chatRequestTimeoutMs: 2_000, normalizeChatMessages: (messages: ReadonlyArray<unknown>) => messages as ChatMessage[],
     toolRegistry: { getEnabled: () => [], getEnabledToolsForMode: () => [] },
     skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null },
@@ -93,7 +96,7 @@ async function setup(input: {staged?: boolean; files?: string[]} = {}) {
   const built = await buildAgentRunOptions({ mode: "code", executionMode: "code", sessionId: conversationId, messages: [
     { role: "user", content: privateParent }, { role: "assistant", content: oldChild }, { role: "user", content: "Review this fixture change." },
   ] }, dependencies);
-  expect(built.boundRunWorkspace).toEqual(binding);
+  expect(built.boundRunWorkspace).toEqual({workspaceRoot:binding.workspaceRoot,boundAt:binding.boundAt});
   const controller = new AbortController();
   const options = { ...built.options, runId, conversationMode: "code" as const };
   const main = await prepareAgentLoopRun(options, controller.signal);
@@ -107,14 +110,14 @@ async function setup(input: {staged?: boolean; files?: string[]} = {}) {
     findings: [{ path: entry, line: 1, reasonCode: "boundary-condition" }], usage: { input: 20, output: 8 },
   }));
   const reviewer = createOfflineIndependentReviewer({
-    git: gitService, binding: id => id === conversationId ? binding : undefined,
+    git: gitService, binding: id => captureFixtureWorkspace(owner,id,"code")?.binding,
     approval: () => approved, sendFixture: send,
   });
   const prepare = (account = budget) => runInTaskModelBudget(account, () => reviewer.prepare({ ...built, options }, controller.signal));
   const execute = async (snapshot: Awaited<ReturnType<typeof prepare>>) => runWithUsageAttribution({ feature: "code", sessionId: conversationId },
     () => runInTaskModelBudget(seal(), () => reviewer.run(snapshot)));
   return { root, options, main, sent: send, controller, conversationId, runId, git, write, reviewer, seal, prepare, execute,
-    changeBinding: () => { binding = { ...binding, boundAt: binding.boundAt + 1 }; }, revoke: () => { approved = undefined; } };
+    changeBinding: () => { binding=selectFixtureWorkspace(owner,conversationId,binding.workspaceRoot,binding.boundAt+1,binding.displayName); }, revoke: () => { approved = undefined; } };
 }
 
 it.each([false, true])("uses real Code bindings and the authorized tracked diff only (staged=%s)", async staged => {

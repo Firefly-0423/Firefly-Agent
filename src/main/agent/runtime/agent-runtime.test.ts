@@ -10,6 +10,8 @@ import type { ScheduledTask } from "../../platform/schedule/schedule-types";
 import { createAgentRuntime, type AgentRuntimeDeps } from "./agent-runtime";
 import * as builders from "./build-options";
 import { exactly } from "../../../shared/testing/error-code.test-support";
+import {createWorkspaceBindingOwner} from "../../features/sessions/workspace-binding-owner";
+import {fixtureWorkspace,selectFixtureWorkspace,captureFixtureWorkspace} from "../../features/sessions/retrieval-fixture-grants.test-support";
 
 const effects = vi.hoisted(() => ({ finish: vi.fn(), legacy: vi.fn(), worldbook: vi.fn(), write: vi.fn(), root: "" }));
 vi.mock("electron", () => ({ app: { getPath: () => effects.root } }));
@@ -320,12 +322,16 @@ describe("Ordinary Main memory and attachment authority", () => {
 });
 
 it("carries the exact Main-resolved workspace scope through the real AGUI options wrapper", async () => {
+  const root=fs.realpathSync.native(temporary()),authority=fixtureWorkspace("calendar-session","work",root);
   const deps = dependencies();
+  const capture=vi.fn((id:string,mode:string)=>id==="calendar-session"&&mode==="work"?authority:null);
+  deps.chatsStore.captureWorkspaceBindingForRun=capture;
   const result = await createAgentRuntime(deps).buildOptions({ sessionId: "calendar-session", mode: "work", executionMode: "work",
     messages: [{ role: "user", content: "Check calendar in its workspace" }] });
-  expect(deps.chatsStore.getWorkspaceBinding).toHaveBeenCalledWith("calendar-session");
-  expect(result.options.resolvedWorkspaceRoot).toBe("E:/calendar-workspace");
-  expect(result.boundRunWorkspace).toEqual({ workspaceRoot: "E:/calendar-workspace", boundAt: 84 });
+  expect(capture).toHaveBeenCalledWith("calendar-session","work");
+  expect(deps.chatsStore.getWorkspaceBinding).not.toHaveBeenCalled();
+  expect(result.options.resolvedWorkspaceRoot).toBe(root);
+  expect(result.boundRunWorkspace).toEqual({workspaceRoot:authority.binding.workspaceRoot,boundAt:authority.binding.boundAt});
 });
 
 it("builds an ordinary run without granting local retrieval when the desktop owner is absent", async () => {
@@ -353,11 +359,12 @@ it("does not promote missing-owner history or attachments into an ordinary non-c
 });
 
 it("retires the old desktop workspace grant after same-tick clear and rebind, without asking the old lease to observe the gap",async()=>{
- const folder=temporary(),file=path.join(folder,"notes.md");fs.writeFileSync(file,"current workspace data");
- const fixed={workspaceRoot:folder,displayName:"Bound",boundAt:10};
- let live:typeof fixed|undefined=fixed;
+ const folder=fs.realpathSync.native(temporary()),file=path.join(folder,"notes.md");fs.writeFileSync(file,"current workspace data");
+ const owner=createWorkspaceBindingOwner();owner.created("same-tick","work",false);
+ const bind=()=>selectFixtureWorkspace(owner,"same-tick",folder,10,"Bound");bind();
  let changed:(session:string)=>void=()=>{};
- const runtime=createAgentRuntime(dependencies({chatsStore:{getSessionKind:()=>({mode:"work"}),getWorkspaceBinding:()=>live,
+ const runtime=createAgentRuntime(dependencies({chatsStore:{getSessionKind:()=>({mode:"work"}),getWorkspaceBinding:(id:string)=>owner.peek(id),
+   captureWorkspaceBindingForRun:(id:string,mode:string)=>captureFixtureWorkspace(owner,id,mode),
    onWorkspaceBindingChanged(listener:(session:string)=>void){changed=listener;return ()=>{};},
  } as unknown as AgentRuntimeDeps["chatsStore"]}));
  const request={sessionId:"same-tick",mode:"work" as const,executionMode:"work" as const,messages:[{role:"user" as const,content:"Find notes"}]};
@@ -365,9 +372,10 @@ it("retires the old desktop workspace grant after same-tick clear and rebind, wi
  expect(old.assertCandidate("search_text",file)).toBe(true);
  changed("another-session");
  expect(old.assertCandidate("search_text",file)).toBe(true);
- live=undefined;changed(request.sessionId);
- live={...fixed};changed(request.sessionId);
- live={...fixed};changed(request.sessionId);
+ expect(owner.begin(request.sessionId)).toBeDefined();changed(request.sessionId);
+ bind();changed(request.sessionId);
+ bind();changed(request.sessionId);
  expect(old.assertCandidate("search_text",file)).toBe(false);
  expect((await runtime.buildOptions(request)).options.localRetrieval!.assertCandidate("search_text",file)).toBe(true);
+ owner.dispose();
 });
