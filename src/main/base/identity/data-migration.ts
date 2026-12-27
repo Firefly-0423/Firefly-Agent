@@ -2,9 +2,9 @@ import { fileSha256, publishColdDirectory } from "../storage/cold-files";
 import fs, { type Stats } from "node:fs";
 import path from "node:path";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { FIREFLY_DATA_DIRECTORY, usesV13DataDirectory } from "./data-directory";
+import { FIREFLY_DATA_DIRECTORY, FIREFLY_V13_DATA_DIRECTORY, usesV13DataDirectory } from "./data-directory";
 
-const targetName = "Firefly";
+const targetName = FIREFLY_V13_DATA_DIRECTORY;
 const schemaFile = "schema_version.json";
 const schemaVersion = 1;
 const archiveMagic = Buffer.from("FFCB1\r\n\0");
@@ -21,6 +21,8 @@ export interface DataMigrationInput {
     seal(bytes: Buffer): Buffer;
     unseal(ciphertext: Buffer): Buffer;
   };
+  /** Verify only the DPAPI-wrapped Chromium data key. */
+  verifyCredentialKey?(wrapped: Buffer): boolean;
   /** The startup owner must prove the legacy application's writer exclusion is still held. */
   assertQuiescent(stage: "backup" | "publish"): void;
 }
@@ -76,6 +78,18 @@ function destinationSchema(target: string, appData: string, protection: DataMigr
     return known;
   } catch { return fail("DESTINATION_CONFLICT"); }
 }
+// Known business data rather than a blind copy of the Chromium profile.
+// Unknown paths remain intact in the old directory. Channel media cache may
+// contain historical message content; unlike the browser cache, keep it.
+const businessTrees = new Set(["firefly-chats","firefly-tasks","firefly-runs","session-events","transcripts","skills","external-skills","prompts","plugins","plugin-data","stickers","ui-fonts","rag-data"]);
+const businessLeaves = new Set(["app-settings.json","model-settings.json","tts-settings.json","user-profile.json","avatar.png","sticker-settings.json","sticker-manifest.json","sidebar-layout.json","chat-window-state.json","worldbook-state.json","memory.json","entity-graph.json","chat-social-atoms.json","relationship-log.json","expenses.json","timeout-settings.json","token-usage.json","host-credential-vault.json","Local State","skills-enabled.json","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json","scheduled-tasks-history.jsonl"]);
+function businessPath(relative: string): boolean {
+  const [root,child]=relative.split(path.sep);
+  if(businessTrees.has(root))return true;
+  if(root==="memory")return child===undefined||child==="data";
+  if(root==="channels")return child===undefined||["history","cache","log.jsonl"].includes(child);
+  return child===undefined&&businessLeaves.has(root);
+}
 const fingerprint = (stat: Stats): string => [stat.dev, stat.ino, stat.mode, stat.nlink, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 function inventory(source: string): Entry[] {
   const root = fs.lstatSync(source);
@@ -85,7 +99,9 @@ function inventory(source: string): Entry[] {
   function walk(directory: string): void {
     for (const leaf of fs.readdirSync(directory).sort()) {
       if (/[<>:"/\\|?*\u0000-\u001f]|[. ]$/.test(leaf) || leaf.toLowerCase() === schemaFile) fail("SOURCE_UNSAFE_ENTRY");
-      const file = path.join(directory, leaf), stats = fs.lstatSync(file);
+      const file = path.join(directory, leaf);
+      if(!businessPath(path.relative(source,file)))continue;
+      const stats=fs.lstatSync(file);
       checkPlain(file, stats);
       if (!Number.isSafeInteger(stats.size)) fail("SOURCE_UNSAFE_ENTRY");
       entries.push({ relative: path.relative(source, file), directory: stats.isDirectory(), size: stats.size, identity: fingerprint(stats) });
@@ -200,16 +216,126 @@ function verifyBackup(file: string, expectedHash: Buffer, protection: DataMigrat
     return encryptedDigest.update(tag).digest("hex");
   } catch { return fail("BACKUP_INVALID"); } finally { fs.closeSync(descriptor); }
 }
-function materialize(source: string, staged: string, entries: Entry[], contents: Map<string, string>): void {
-  for (const entry of entries) {
-    const to = path.join(staged, entry.relative);
-    if (entry.directory) { fs.mkdirSync(to, { mode: 0o700 }); continue; }
-    const out = fs.openSync(to, "wx", 0o600);
-    try {
-      const digest = readEntry(source, entry, (chunk) => writeAll(out, chunk));
-      if (digest !== contents.get(entry.relative)) fail("SOURCE_CHANGED");
+// Only these small authority-bearing configuration documents are transformed;
+// long-term records and SQLite databases retain their original content bytes.
+function plainRecord(value: unknown): value is Record<string,unknown> {
+  return value!==null&&typeof value==="object"&&!Array.isArray(value);
+}
+function document(value:unknown):Record<string,unknown>{
+  if(!plainRecord(value))return fail("SOURCE_INCOMPATIBLE");
+  return value;
+}
+function selectedJson(source:string,entry:Entry,contents:Map<string,string>):unknown {
+  if(entry.directory||entry.size>32*1024*1024)return fail("SOURCE_INCOMPATIBLE");
+  const chunks:Buffer[]=[];
+  if(readEntry(source,entry,chunk=>chunks.push(Buffer.from(chunk)))!==contents.get(entry.relative))return fail("SOURCE_CHANGED");
+  try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{return fail("SOURCE_INCOMPATIBLE");}
+}
+const credentials=new Set(["apiKey","amapKey","searchBochaKey","searchTavilyKey","searchMinimaxKey","searchAnySearchKey","emailSmtpUser","emailSmtpPass","asrMosslandKey","ttsMosslandKey","asrAliyunAppKey","asrAliyunAccessKeyId","asrAliyunAccessKeySecret","sharedSecret"]);
+function preserveProtected(value:unknown,keyAvailable:boolean):unknown {
+  if(Array.isArray(value))return value.map(item=>preserveProtected(item,keyAvailable));
+  if(!plainRecord(value))return value;
+  return Object.fromEntries(Object.entries(value).map(([name,item])=>[
+    name,credentials.has(name)?(keyAvailable&&plainRecord(item)&&item.$safeStorage===1&&typeof item.ciphertext==="string"?item:""):preserveProtected(item,keyAvailable)
+  ]));
+}
+function withoutPriorEffectApprovals(value:unknown):void {
+  if(!Array.isArray(value))return;
+  for(const effect of value)if(plainRecord(effect))delete effect.repeatAuthorization;
+}
+function sanitizeBusiness(relative:string,value:unknown,keyAvailable:boolean,source:string,target:string):unknown {
+  if(relative==="app-settings.json"||relative==="model-settings.json"||relative==="tts-settings.json"){
+    const next=document(preserveProtected(value,keyAvailable));
+    if(relative==="app-settings.json"){delete next.desktopControlGrant;next.computerUseEnabled=false;}
+    return next;
+  }
+  if(relative==="scheduled-tasks.json"){
+    const next=document(value);
+    if(!Array.isArray(next.tasks))return fail("SOURCE_INCOMPATIBLE");
+    for(const row of next.tasks){const task=document(row);task.enabled=false;task.pluginUserEnabled=false;delete task.approvalFingerprint;delete task.executionGeneration;}
+    return next;
+  }
+  if(relative==="plugin-state.json"){
+    const next=document(value),plugins=document(next.plugins);
+    delete next.pendingCleanups;
+    for(const [id,raw] of Object.entries(plugins)){
+      const row=document(raw);
+      if(typeof row.version!=="string"||!row.version||id.includes("/")||id.includes("\\")||id==="."||id===".."||row.version.includes("/")||row.version.includes("\\")||row.version==="."||row.version==="..")return fail("SOURCE_INCOMPATIBLE");
+      const oldDefault=path.join(source,"plugins",id,row.version);
+      // Outside-install folders are retained only in the old profile, never rebound to an arbitrary location.
+      if(row.installDir!==undefined&&(typeof row.installDir!=="string"||!samePath(path.resolve(row.installDir),oldDefault))){delete plugins[id];continue;}
+      row.installDir=path.join(target,"plugins",id,row.version);
+      row.enabled=false;row.grantedPermissions=[];row.confirmations={};row.reapprovalRequired=true;delete row.approvedStart;
+    }
+    return next;
+  }
+  if(relative==="mcp-servers.json"){
+    if(!Array.isArray(value))return fail("SOURCE_INCOMPATIBLE");
+    return value.flatMap(raw=>{
+      const row=document(raw);
+      // Preserve readable endpoint settings without initiating any connection or retaining OAuth authority.
+      if(row.quarantined||row.env!==undefined||row.args!==undefined&&(!Array.isArray(row.args)||row.args.some(arg=>typeof arg!=="string"||/^(?:--?|\/)(?:api[-_]?key|access[-_]?token|token|secret|authorization|password|cookie)(?:$|[=:])/i.test(arg))))return [];
+      if(typeof row.url==="string"){try{const url=new URL(row.url);if(url.username||url.password||url.search||url.hash)return [];}catch{return [];}}
+      if(Object.keys(row).some(key=>/^(?:headers|authorization|access[-_]?token|api[-_]?key|token|password|cookie|secret)$/i.test(key)))return [];
+      row.enabled=false;delete row.oauthVaultRef;delete row.pendingOAuth;if(!keyAvailable)delete row.vaultRef;
+      return [row];
+    });
+  }
+  if(relative==="channels-settings.json"){
+    const next=document(preserveProtected(value,keyAvailable));
+    for(const channel of ["qq","qqbot","wechat","feishu"]){
+      if(!plainRecord(next[channel]))continue;
+      const row=document(next[channel]);
+      row.enabled=false;row.allowAnyPrivate=false;delete row.pairingPending;
+      for(const name of ["appSecret","accessToken"])if(typeof row[name]!=="string"||!keyAvailable||!(row[name] as string).startsWith("enc:"))row[name]="";
+    }
+    next.inboundPort=0;
+    return next;
+  }
+  const next=document(value);
+  if(next.status==="running")next.status="interrupted";
+  withoutPriorEffectApprovals(next.uncertainEffects);
+  if(plainRecord(next.state))withoutPriorEffectApprovals(next.state.uncertainEffects);
+  if(Array.isArray(next.toolCalls))for(const call of next.toolCalls)if(plainRecord(call))delete call.confirmedEffectId;
+  return next;
+}
+function transformedFile(relative:string):boolean {
+  return ["app-settings.json","model-settings.json","tts-settings.json","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json"].includes(relative)||
+    /^(?:firefly-tasks|firefly-runs)[\\/]sessions[\\/][^\\/]+\.json$/.test(relative);
+}
+function materialize(source:string,staged:string,target:string,entries:Entry[],contents:Map<string,string>,verifyCredentialKey:DataMigrationInput["verifyCredentialKey"]):void {
+  let chromeKey:string|undefined;
+  const local=entries.find(entry=>entry.relative==="Local State");
+  if(local){
+    const state=document(selectedJson(source,local,contents));
+    const sealed=plainRecord(state.os_crypt)?state.os_crypt.encrypted_key:undefined;
+    if(typeof sealed==="string"&&sealed.length<=65536){
+      const bytes=Buffer.from(sealed,"base64");
+      if(bytes.toString("base64")===sealed&&bytes.subarray(0,5).toString("ascii")==="DPAPI"&&verifyCredentialKey?.(bytes.subarray(5))===true)chromeKey=sealed;
+    }
+  }
+  // A protected SMH database cannot be recovered from a missing Chromium key.
+  // Stop rather than presenting a fresh empty memory as a migrated profile.
+  if(verifyCredentialKey&&!chromeKey&&entries.some(entry=>entry.relative===path.join("memory","data","memory-key.protected")))fail("LEGACY_MEMORY_KEY_UNAVAILABLE");
+  for(const entry of entries){
+    const to=path.join(staged,entry.relative);
+    if(entry.directory){fs.mkdirSync(to,{mode:0o700});continue;}
+    if(entry.relative==="Local State"){
+      if(chromeKey)fs.writeFileSync(to,JSON.stringify({os_crypt:{encrypted_key:chromeKey}}),{flag:"wx",mode:0o600,flush:true});
+      continue;
+    }
+    if(entry.relative==="host-credential-vault.json"&&verifyCredentialKey&&!chromeKey)continue;
+    if(transformedFile(entry.relative)){
+      const value=sanitizeBusiness(entry.relative,selectedJson(source,entry,contents),chromeKey!==undefined,source,target);
+      fs.writeFileSync(to,JSON.stringify(value),{flag:"wx",mode:0o600,flush:true});
+      continue;
+    }
+    const out=fs.openSync(to,"wx",0o600);
+    try{
+      const digest=readEntry(source,entry,chunk=>writeAll(out,chunk));
+      if(digest!==contents.get(entry.relative))fail("SOURCE_CHANGED");
       fs.fsyncSync(out);
-    } finally { fs.closeSync(out); }
+    }finally{fs.closeSync(out);}
   }
 }
 function persistSchema(staged: string, target: string, schema: Schema, protection: DataMigrationInput["protection"]): void {
@@ -268,7 +394,7 @@ export async function migrateFireflyDataDirectory(input: DataMigrationInput): Pr
       fs.linkSync(temporary, backup); // Atomic exclusive backup publication. Never overwrite an existing file.
       fs.unlinkSync(temporary);
       fs.mkdirSync(staged, { mode: 0o700 });
-      materialize(source, staged, entries, proof.files);
+      materialize(source, staged, target, entries, proof.files, input.verifyCredentialKey);
       input.assertQuiescent("publish");
       if (JSON.stringify(inventory(source)) !== JSON.stringify(entries)) fail("SOURCE_CHANGED");
     } else {
