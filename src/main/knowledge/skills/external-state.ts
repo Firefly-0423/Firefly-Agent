@@ -3,8 +3,8 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { TextDecoder } from "node:util";
 import { AtomicJsonStore } from "../../base/storage/atomic-json-store";
-import { canonicalPath, within } from "../../base/identity/runtime-profile";
-import type { StorageContext } from "../../base/storage/storage-context";
+import { canonicalPath, resolveRuntimeProfile, within } from "../../base/identity/runtime-profile";
+import { createStorageContext, type StorageContext } from "../../base/storage/storage-context";
 import type { ExternalSkillErrorCode } from "../../../shared/external-skills";
 import { EXTERNAL_LIMITS, EXTERNAL_SOURCES, FIREFLY_NATIVE_POLICY_VERSION, externalSkillId, isExternalSourceId, reviewPolicyFor } from "./external-policy";
 import { FIREFLY_NATIVE_KEYS, readFireflyNative, sameFireflyNative } from "./skill-metadata";
@@ -206,6 +206,58 @@ export function verifyExternalInstallation(storage: StorageContext, record: Exte
   const parents = [storage.dataRoot, skills, outer].map(location => snapshotExternalPath(location, storage.dataRoot));
   if (parents.some(info => info.kind !== "directory") || fs.readdirSync(outer).sort().join("\n") !== [EXTERNAL_OWNER_MARKER, "content"].sort().join("\n")) return storageFailure("STATE_INVALID");
   return [...parents, verifyExternalMarker(storage, outer, record), ...verifyExternalContent(path.join(outer, "content"), record, storage.dataRoot)];
+}
+/**
+ * Cold 1.3 migration only: identify complete, committed market installations in
+ * the actual legacy production slot. Read-only; no recovery, host writer, or
+ * transfer of an old ownership marker to the new profile.
+ */
+export function verifiedLegacyMarketSkillIds(source: string): readonly string[] {
+  const storage = createStorageContext(resolveRuntimeProfile({
+    argv: [], env: {}, isPackaged: true, applicationVersion: "1.2.2", productionAppData: path.dirname(source),
+  }));
+  if (storage.dataRoot !== source || fs.realpathSync.native(source) !== source) return storageFailure("STATE_INVALID");
+
+  function entries(root: string): fs.Dirent[] {
+    if (!externalPathExists(root)) return [];
+    if (snapshotExternalPath(root, source).kind !== "directory") return storageFailure("STATE_INVALID");
+    return fs.readdirSync(root, { withFileTypes: true });
+  }
+  for (const { name } of entries(source)) {
+    if (["skills", "external-skills"].includes(name.toLowerCase()) && name !== name.toLowerCase()) return storageFailure("STATE_INVALID");
+  }
+  const skills = path.join(source, "skills"), states = path.join(source, "external-skills");
+  const ids = new Set<string>(), records = new Set<string>(), backups = new Set<string>();
+  for (const entry of entries(skills)) {
+    if (entry.name.toLowerCase().startsWith("external-")) {
+      if (!ID.test(entry.name) || !entry.isDirectory()) return storageFailure("STATE_INVALID");
+      ids.add(entry.name);
+    } else if (entry.isDirectory() && entries(path.join(skills, entry.name)).some(child => child.name.toLowerCase() === EXTERNAL_OWNER_MARKER)) {
+      // An ownership marker outside an exact manager ID is not a normal custom Skill.
+      return storageFailure("STATE_INVALID");
+    }
+  }
+  for (const entry of entries(states)) {
+    const backup = entry.name.endsWith(".json.bak"), id = entry.name.slice(0, backup ? -9 : -5);
+    if (!entry.isFile() || (!backup && !entry.name.endsWith(".json")) || !ID.test(id) || !ids.has(id)) return storageFailure("STATE_INVALID");
+    (backup ? backups : records).add(id);
+  }
+  const state = new ExternalSkillStateStore(storage);
+  for (const id of ids) {
+    const record = state.read(id);
+    if (!records.has(id) || !record || record.status !== "committed") return storageFailure("STATE_INVALID");
+    for (const proof of verifyExternalInstallation(storage, record)) assertExternalIdentity(proof, source);
+    if (backups.has(id)) {
+      const location = path.join(states, id + ".json.bak"), proof = snapshotExternalPath(location, source);
+      if (proof.kind !== "file" || proof.nlink !== 1) return storageFailure("STATE_INVALID");
+      const saved = parse(fs.readFileSync(location), MAX_STATE_BYTES, 32);
+      // AtomicJsonStore keeps the previous approved transition (including enable/disable).
+      if (!isExternalSkillRecord(saved) || (saved.status === "prepared" && record.enabled) ||
+          JSON.stringify({ ...record, status: saved.status, enabled: saved.enabled }) !== JSON.stringify(saved)) return storageFailure("STATE_INVALID");
+      assertExternalIdentity(proof, source);
+    }
+  }
+  return [...ids];
 }
 interface HostLock {
   schema: 1; kind: "external-skill-state-lock"; profileKey: string; id: string; transactionId: string; hostRunId: string;

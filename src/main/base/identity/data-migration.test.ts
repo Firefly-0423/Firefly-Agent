@@ -1,13 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { migrateFireflyDataDirectory, type DataMigrationInput } from "./data-migration";
 import { copyMemoryKeyBytes } from "../../memory/core/key-provider";
 import { loadOrCreateMemoryKey } from "../../memory/core/protected-key";
 import { acquireMemoryOpenLease } from "../../memory/core/windows-open-lock";
 import { openMemoryRepository } from "../../memory/database/repository";
+import { createStorageContext } from "../storage/storage-context";
+import { resolveRuntimeProfile } from "./runtime-profile";
+import { createExternalSkillService } from "../../knowledge/skills/external-service";
+import { ExternalSkillStateStore, verifiedLegacyMarketSkillIds } from "../../knowledge/skills/external-state";
+import { EXTERNAL_SOURCES, externalSkillId } from "../../knowledge/skills/external-policy";
+import { digestExternalFiles } from "../../knowledge/skills/external-review";
+import { createExternalFixture, rawFile } from "../../knowledge/skills/testing/external-fixtures.test-support";
+import { scanExternalSkills } from "../../knowledge/skills/external-scan";
+import { scanSkills } from "../../knowledge/skills/skill-scanner";
 
 const fixtureParent = process.env.FIREFLY_DATA_MIGRATION_TEST_ROOT || os.tmpdir();
 const roots: string[] = [];
@@ -54,7 +63,213 @@ function fixture(withLegacy = true) {
   return { root, old, target, input, protection };
 }
 
+// Use the real market prepare/token/commit flow, but only synthetic reviewed bytes and a closed local fetch.
+function marketFixture(f: ReturnType<typeof fixture>) {
+  const source = EXTERNAL_SOURCES.openai, sample = createExternalFixture(), prefix = sample.review.path;
+  const payload = new Map(Object.entries(sample.expectedFiles).map(([name, body]) => [prefix + "/" + name, Buffer.from(body)]));
+  const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const gitHash = (bytes: Buffer) => createHash("sha1").update("blob " + bytes.length + "\0").update(bytes).digest("hex");
+  const files = [...payload].map(([path, bytes]) => ({ path, blobSha1: gitHash(bytes), sha256: hash(bytes), bytes: bytes.length }));
+  const review = { ...sample.review, contentSha256: digestExternalFiles(files),
+    licenses: [{ path: prefix + "/LICENSE", sha256: hash(payload.get(prefix + "/LICENSE")!), spdx: "MIT" as const, covers: files.map(file => file.path) }] };
+  const catalog = new Map([...payload, [source.catalogPath, Buffer.from(JSON.stringify({ plugins: [{ name: "synthetic", source: { source: "local", path: "./plugins/synthetic" } }] }))],
+    ["plugins/synthetic/.codex-plugin/plugin.json", Buffer.from(JSON.stringify({ name: "synthetic", skills: "./skills", license: "MIT" }))]]);
+  const tree = [...catalog].map(([path, bytes]) => ({ path, type: "blob", mode: "100644", sha: gitHash(bytes), size: bytes.length }));
+  const base = "https://api.github.com/repos/" + source.repository, commit = review.commit, treeSha = "b".repeat(40);
+  const fetch: typeof globalThis.fetch = async input => {
+    const url = String(input);
+    if (url === base) return Response.json({ default_branch: "main" });
+    if (url === base + "/commits/main") return Response.json({ sha: commit });
+    if (url === base + "/git/commits/" + commit) return Response.json({ sha: commit, tree: { sha: treeSha } });
+    if (url === base + "/git/trees/" + treeSha + "?recursive=1") return Response.json({ sha: treeSha, truncated: false, tree });
+    return rawFile(url, source.repository, commit, catalog) ?? Response.json({}, { status: 404 });
+  };
+  const id = externalSkillId("openai", source.repository, prefix);
+  const owner = { webContentsId: 1, frameProcessId: 2, frameRoutingId: 3, generation: 0 };
+  const storageFor = (version: string) => createStorageContext(resolveRuntimeProfile({
+    argv: [], env: {}, isPackaged: true, applicationVersion: version, productionAppData: f.root,
+  }));
+  async function install(version: string) {
+    const storage = storageFor(version), host = { runId: randomUUID(), isPrimaryProcess: () => true };
+    const state = new ExternalSkillStateStore(storage, host);
+    const service = createExternalSkillService({ storage, host, fetch, now: () => 1000,
+      randomToken: () => hash(Buffer.from(randomUUID())), reviews: [review], rescan: () => scanExternalSkills(storage, state).length });
+    try {
+      const prepared = await service.prepare(owner, "openai", id);
+      expect(prepared.ok, JSON.stringify(prepared)).toBe(true);
+      if (!prepared.ok) throw Error(prepared.code);
+      const committed = await service.commit(owner, prepared.value.token);
+      expect(committed).toEqual({ ok: true, value: { id, enabled: false, contentSha256: review.contentSha256 } });
+      return state;
+    } finally { await service.dispose(); }
+  }
+  return { id, install, storageFor };
+}
+function fileSnapshot(root: string, relative: string): Map<string, Buffer> {
+  const files = new Map<string, Buffer>();
+  function visit(name: string) {
+    const location = path.join(root, name);
+    if (fs.lstatSync(location).isDirectory()) for (const child of fs.readdirSync(location)) visit(path.join(name, child));
+    else files.set(name.split(path.sep).join("/"), fs.readFileSync(location));
+  }
+  visit(relative); return files;
+}
+function archivedFiles(f: ReturnType<typeof fixture>, archivePath: string): Map<string, Buffer> {
+  const archive = fs.readFileSync(archivePath), wrappedLength = archive.readUInt32BE(8), endOfHeader = 12 + wrappedLength + 12;
+  const archivedKey = f.protection.unseal(archive.subarray(12, 12 + wrappedLength));
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", archivedKey, archive.subarray(endOfHeader - 12, endOfHeader));
+    decipher.setAAD(archive.subarray(0, endOfHeader)); decipher.setAuthTag(archive.subarray(-16));
+    const reopened = Buffer.concat([decipher.update(archive.subarray(endOfHeader, -16)), decipher.final()]);
+    let offset = 0; const files = new Map<string, Buffer>();
+    for (;;) {
+      const length = reopened.readUInt32BE(offset); offset += 4;
+      if (!length) break;
+      const entry = JSON.parse(reopened.subarray(offset, offset + length).toString("utf8")); offset += length;
+      if (!entry.directory) files.set(entry.path, reopened.subarray(offset, offset + entry.size));
+      offset += entry.size;
+    }
+    expect(offset).toBe(reopened.length); return files;
+  } finally { archivedKey.fill(0); }
+}
+
 describe("1.3 Firefly data-directory migration", () => {
+  it.runIf(process.platform === "win32").each([false, true])("preserves old market Skill (enabled=%s) in source and backup, but permits an independent disabled reinstall in the new profile", async enabled => {
+    const f = fixture(), market = marketFixture(f), oldState = await market.install("1.2.2"), id = market.id;
+    const record = oldState.read(id)!;
+    if (enabled) oldState.setEnabledOwned(id, record.transactionId, true);
+    const oldStorage = market.storageFor("1.2.2");
+    expect(scanExternalSkills(oldStorage, oldState)).toEqual([expect.objectContaining({ id, enabled, external: { status: "ready" } })]);
+    fs.mkdirSync(path.join(f.old, "skills", "personal"));
+    fs.writeFileSync(path.join(f.old, "skills", "personal", "SKILL.md"), "---\nname: Personal\ndescription: Synthetic self-authored Skill.\n---\nOnly a local fixture.\n");
+    fs.writeFileSync(path.join(f.old, "skills-enabled.json"), '{"personal":true}');
+    const original = new Map([...fileSnapshot(f.old, "skills"), ...fileSnapshot(f.old, "external-skills"), ...fileSnapshot(f.old, "skills-enabled.json")]);
+    expect(original.has("external-skills/" + id + ".json.bak")).toBe(true);
+    expect(JSON.parse(original.get("external-skills/" + id + ".json.bak")!.toString()).status).toBe(enabled ? "committed" : "prepared");
+    expect(await migrateFireflyDataDirectory({ ...f.input, appVersion: "1.2.9" })).toEqual({ status: "legacy-version" });
+
+    const result = await migrateFireflyDataDirectory({ ...f.input, verifyLegacyMarketSkillIds: verifiedLegacyMarketSkillIds });
+    if (result.status !== "migrated") throw Error("Expected successful cold migration");
+    const backup = archivedFiles(f, result.backup);
+    for (const [relative, bytes] of original) {
+      expect(fs.readFileSync(path.join(f.old, relative))).toEqual(bytes);
+      expect(backup.get(relative)).toEqual(bytes);
+    }
+    const targetStorage = market.storageFor("1.3.0");
+    expect.soft(fs.existsSync(path.join(f.target, "skills", id))).toBe(false);
+    expect.soft(fs.readdirSync(path.join(f.target, "external-skills"))).toEqual([]);
+    expect.soft(scanExternalSkills(targetStorage, new ExternalSkillStateStore(targetStorage))).toEqual([]);
+    expect(scanSkills(path.join(f.target, "skills"), "user").filter(skill => !skill.external)).toEqual([expect.objectContaining({ id: "personal", name: "Personal" })]);
+    expect(fs.readFileSync(path.join(f.target, "skills", "personal", "SKILL.md"))).toEqual(original.get("skills/personal/SKILL.md"));
+    expect(fs.readFileSync(path.join(f.target, "skills-enabled.json"))).toEqual(original.get("skills-enabled.json"));
+    const installed = await market.install("1.3.0");
+    expect(installed.read(id)).toMatchObject({ status: "committed", enabled: false });
+    expect(installed.read(id)!.transactionId).not.toBe(record.transactionId);
+    expect(scanExternalSkills(targetStorage, installed)).toEqual([expect.objectContaining({ id, enabled: false, external: { status: "ready" } })]);
+    installed.setEnabledOwned(id, installed.read(id)!.transactionId, true);
+    expect(scanExternalSkills(targetStorage, installed)).toEqual([expect.objectContaining({ id, enabled: true, external: { status: "ready" } })]);
+    expect(await migrateFireflyDataDirectory(f.input)).toEqual({ status: "current", target: f.target });
+    expect(scanExternalSkills(targetStorage, installed)).toEqual([expect.objectContaining({ id, enabled: true, external: { status: "ready" } })]);
+    for (const [relative, bytes] of original) expect(fs.readFileSync(path.join(f.old, relative))).toEqual(bytes);
+  });
+
+  it.runIf(process.platform === "win32")("includes a legitimately disabled-after-enable market backup without inheriting its previous enablement", async () => {
+    const f = fixture(), market = marketFixture(f), state = await market.install("1.2.2"), id = market.id;
+    state.setEnabledOwned(id, state.read(id)!.transactionId, true);
+    state.setEnabledOwned(id, state.read(id)!.transactionId, false);
+    const backup = path.join("external-skills", id + ".json.bak"), bytes = fs.readFileSync(path.join(f.old, backup));
+    expect(JSON.parse(bytes.toString())).toMatchObject({ status: "committed", enabled: true });
+    const result = await migrateFireflyDataDirectory({ ...f.input, verifyLegacyMarketSkillIds: verifiedLegacyMarketSkillIds });
+    if (result.status !== "migrated") throw Error("Expected successful cold migration");
+    expect(archivedFiles(f, result.backup).get(backup.split(path.sep).join("/"))).toEqual(bytes);
+    expect(fs.readFileSync(path.join(f.old, backup))).toEqual(bytes);
+    expect(fs.existsSync(path.join(f.target, backup))).toBe(false);
+    expect(scanExternalSkills(market.storageFor("1.3.0"), await market.install("1.3.0"))).toEqual([expect.objectContaining({ id, enabled: false, external: { status: "ready" } })]);
+  });
+  it.runIf(process.platform === "win32").each([
+    "no classifier", "lock", "prepared", "missing-state", "missing-content",
+    "wrong-root", "wrong-transaction", "changed-content", "extra-content",
+    "unknown-state-entry", "wrong-backup-transaction", "wrong-backup-review",
+    "unknown-name", "marker-outside-market", "case-alias",
+  ])("stops cold publication on unresolved market evidence (%s), preserving source and verified backup", async scenario => {
+    const f = fixture(), market = marketFixture(f); await market.install("1.2.2");
+    const outer = path.join(f.old, "skills", market.id), state = path.join(f.old, "external-skills", market.id + ".json");
+    const marker = path.join(outer, ".external-skill-owner.json");
+    function alter(file: string, fields: Record<string, unknown>) {
+      const value = JSON.parse(fs.readFileSync(file, "utf8"));
+      fs.writeFileSync(file, JSON.stringify({ ...value, ...fields }, null, 2));
+    }
+    switch (scenario) {
+      case "lock": fs.writeFileSync(state + ".lock", "synthetic unresolved transaction"); break;
+      case "prepared": alter(state, { status: "prepared" }); break;
+      case "missing-state": fs.unlinkSync(state); break;
+      case "missing-content": fs.renameSync(outer, path.join(f.root, "held-market-fixture")); break;
+      case "wrong-root": alter(marker, { profileKey: "0".repeat(64) }); break;
+      case "wrong-transaction": alter(marker, { transactionId: randomUUID() }); break;
+      case "changed-content": fs.writeFileSync(path.join(outer, "content", "SKILL.md"), "unverified changes"); break;
+      case "extra-content": fs.writeFileSync(path.join(outer, "unrecognized.txt"), "local extra content"); break;
+      case "unknown-state-entry": fs.writeFileSync(path.join(f.old, "external-skills", "unknown.json"), "{}"); break;
+      case "wrong-backup-transaction": alter(state + ".bak", { transactionId: randomUUID() }); break;
+      case "wrong-backup-review": {
+        const previous = JSON.parse(fs.readFileSync(state + ".bak", "utf8"));
+        alter(state + ".bak", { skill: { ...previous.skill, description: "Different review evidence." } }); break;
+      }
+      case "unknown-name": fs.mkdirSync(path.join(f.old, "skills", "external-unknown-user-copy")); break;
+      case "marker-outside-market": fs.mkdirSync(path.join(f.old, "skills", "custom"));
+        fs.copyFileSync(marker, path.join(f.old, "skills", "custom", ".external-skill-owner.json")); break;
+      case "case-alias": {
+        const temporary = path.join(f.old, "external-skills", "temporary-fixture.json");
+        fs.renameSync(state, temporary);
+        fs.renameSync(temporary, path.join(path.dirname(state), market.id.toUpperCase() + ".json"));
+        expect(fs.readdirSync(path.dirname(state))).toContain(market.id.toUpperCase() + ".json"); break;
+      }
+    }
+    const original = new Map([...fileSnapshot(f.old, "skills"), ...fileSnapshot(f.old, "external-skills")]);
+    await expect(migrateFireflyDataDirectory({ ...f.input, ...(scenario === "no classifier" ? {} : { verifyLegacyMarketSkillIds: verifiedLegacyMarketSkillIds }) })).rejects.toThrow("FIREFLY_MIGRATION_SOURCE_INCOMPATIBLE");
+    expect(fs.existsSync(f.target)).toBe(false);
+    const names = fs.readdirSync(f.root).filter(name => name.endsWith(".ffbackup"));
+    expect(names).toHaveLength(1);
+    const backup = archivedFiles(f, path.join(f.root, names[0]));
+    for (const [relative, bytes] of original) {
+      expect(fs.readFileSync(path.join(f.old, relative))).toEqual(bytes);
+      expect(backup.get(relative)).toEqual(bytes);
+    }
+    expect(new Map([...fileSnapshot(f.old, "skills"), ...fileSnapshot(f.old, "external-skills")])).toEqual(original);
+  });
+  it.runIf(process.platform === "win32")("does not publish a market group under an ambiguous legacy skills-root name", async () => {
+    const f = fixture(), market = marketFixture(f); await market.install("1.2.2");
+    const root = path.join(f.old, "skills"), intermediate = path.join(f.old, "held-skill-fixture");
+    fs.renameSync(root, intermediate); fs.renameSync(intermediate, path.join(f.old, "Skills"));
+    expect(fs.readdirSync(f.old)).toContain("Skills");
+    const bytes = fileSnapshot(f.old, "Skills");
+    await expect(migrateFireflyDataDirectory({ ...f.input, verifyLegacyMarketSkillIds: verifiedLegacyMarketSkillIds })).rejects.toThrow("FIREFLY_MIGRATION_SOURCE_INCOMPATIBLE");
+    expect(fs.existsSync(f.target)).toBe(false);
+    expect(fileSnapshot(f.old, "Skills")).toEqual(bytes);
+  });
+  it.runIf(process.platform === "win32")("retains the existing no-link inventory boundary for market files before materialization", async () => {
+    const f = fixture(), market = marketFixture(f); await market.install("1.2.2");
+    const body = path.join(f.old, "skills", market.id, "content", "SKILL.md"), link = path.join(f.root, "fixture-copy.md");
+    const bytes = fs.readFileSync(body); fs.linkSync(body, link);
+    expect(fs.statSync(body).nlink).toBe(2);
+    const verify = vi.fn(verifiedLegacyMarketSkillIds);
+    await expect(migrateFireflyDataDirectory({ ...f.input, verifyLegacyMarketSkillIds: verify })).rejects.toThrow("FIREFLY_MIGRATION_PATH_NOT_OWNED");
+    expect(verify).not.toHaveBeenCalled();
+    expect(fs.existsSync(f.target)).toBe(false);
+    expect(fs.readFileSync(body)).toEqual(bytes); expect(fs.readFileSync(link)).toEqual(bytes);
+    expect(fs.statSync(body).nlink).toBe(2);
+  });
+  it.runIf(process.platform === "win32")("does not retrofit or remove marketplace state in an already published current profile", async () => {
+    const f = fixture(), market = marketFixture(f);
+    await migrateFireflyDataDirectory(f.input);
+    await market.install("1.2.2");
+    for (const name of ["skills", "external-skills"]) fs.cpSync(path.join(f.old, name), path.join(f.target, name), { recursive: true });
+    const original = new Map([...fileSnapshot(f.target, "skills"), ...fileSnapshot(f.target, "external-skills")]);
+    expect(scanExternalSkills(market.storageFor("1.3.0"), new ExternalSkillStateStore(market.storageFor("1.3.0")))).toEqual([expect.objectContaining({ id: market.id, external: expect.objectContaining({ status: "reimport-required" }) })]);
+    const classifier = vi.fn(verifiedLegacyMarketSkillIds);
+    expect(await migrateFireflyDataDirectory({ ...f.input, verifyLegacyMarketSkillIds: classifier })).toEqual({ status: "current", target: f.target });
+    expect(classifier).not.toHaveBeenCalled();
+    expect(new Map([...fileSnapshot(f.target, "skills"), ...fileSnapshot(f.target, "external-skills")])).toEqual(original);
+  });
   it("does not migrate or create any file for 1.2.x", async () => {
     const f = fixture();
     expect(await migrateFireflyDataDirectory({ ...f.input, appVersion: "1.2.9" })).toEqual({ status: "legacy-version" });
