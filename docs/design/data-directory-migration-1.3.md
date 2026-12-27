@@ -1,36 +1,38 @@
-# Firefly 1.3 数据目录迁移候选
+# Firefly 1.3 数据目录与工作区恢复
 
-状态：Windows 合成事务已验证，正式迁移尚未接线。近期 1.2.x 目录仍固定为 `%APPDATA%\Firefly-1.2.0`，不探查或写入 1.1.x 的同名 `Firefly` 目录。
+## 用户确认的边界
 
-## 事务和失败口径
+- 1.3.x 使用独立的 Windows `%APPDATA%\Firefly-1.3`。1.2.x 仍使用 `%APPDATA%\Firefly-1.2.0`，历史 1.1.x 的 `%APPDATA%\Firefly` 不自动合并、不写入、不删除。外部项目目录和 Git 文件不搬。
+- 首次启动先于 Electron ready 验证目标；旧 1.2 使用真实 Windows Chromium `lockfile`，迁移持有独占写、delete-on-close 的原生句柄到该 Main 实际退出。旧实例仍使用目录时停止，不猜测空闲，不结束旧进程。新目录通过原有 Windows 同盘 no-replace 发布；异常不覆盖旧档。
+- 既有 FFCB1 AES-256-GCM 冷备份只覆盖选中的业务文件原字节，Windows 用户范围 DPAPI 保护冷备份密钥及目标证明。备份先独立验真，再写新目录。原目录、未识别内容及可重建缓存完整保留。当前版本每次认领已迁移目录仍核查其已发布备份。
+- 复制兼容聊天/会话原始账本、历史任务/运行及其附件、记忆`memory/data`、RAG实际数据、用户模型和使用偏好、头像/字体/贴纸、提示词、自建Skills和兼容插件/MCP设置。频道历史媒体 `channels/cache` 可能是历史资料，不等同普通浏览器缓存。未知路径、浏览器Cookie/登录会话、普通缓存/日志、旧授权/审批状态不复制。非兼容扩展原档保留，后续重新连接或安装。
+- 只迁可验证的 Windows 用户保护 `Local State.os_crypt.encrypted_key` 密文字段，不搬整个 Chromium Local State。已加密的兼容凭据保持原密文；旧明文模型/设置密钥不作为新配置复制。不能恢复受保护的 SMH 内存密钥时停止，而非伪造已迁移的空记忆。旧浏览器、桌控、工作区及自动任务执行权均不继承；插件/MCP/频道/计划任务停用，待显式重新确认。外部安装目录不重新绑定到任意路径。
+- 1.3 默认工作区恢复沿同一个 Workspace Owner、真实 session SQLite 和正常关停。Global 进程生命周期 claim 必须在 SQLite epoch 轮转前生效；与前一个真实 epoch、会话 incarnation、账号/模式和目录身份配对。原封存由受保护系统凭据一次性消费，原授权撤销/目录替换/异常退出都不恢复。升级第一次需选项目，以后的正常退出重开可自动恢复。无新权限体系、数据库、后台服务或模型请求。
 
-- 迁移器只接受明确的 1.3 版本、规范化的父目录、持有旧版写入排他权的调用者，以及可封装、可解封密钥的可信保护器。仅合成/独立环境调用过；生产启动不依赖它。
-- `Firefly` 已存在则不移位、不覆盖、不混档。空目录、1.1.x 档案、未知/未来 schema、链接、无法确认归属都停止。已由本事务初始化的当前 schema 先由宿主校验绑定到此目录的加密发布凭证，再核对冷备字节摘要；未知标记、移来的标记和改过的冷备都拒绝。不创建第二份备份。
-- 确认旧源安全且冷态后，给全树生成同卷的独立 AES-256-GCM 冷备（条目名也加密，数据密钥单独由宿主保护）；实际重新解封并校验内容摘要和认证标签后才发布备份。随后在同一父目录下的私有临时树写数据、比对文件内容并记录 `schema_version`，最后通过 Windows 同卷不可替换目录重命名发布整树。故障不删除原档，不写目标；已完成的加密备份留存。本候选未声称覆盖系统断电后的目录元数据持久性；非 Windows 未具备等价 no-replace 原语，先拒绝。
-- 本地合成星图测试分别在 C、E 盘真实打开迁移后的 SQLite 记忆库，检验同一条记录、数据库和其 `.auth`、原保护密钥，禁止以新密钥掩盖失败。实际用户档及正式安装器升级未运行；双盘单测的保护器是独立合成密钥，既有记忆仓锁与读写逻辑是真实的。独立 Electron 43.7.0 冒烟另使用真实 Windows 系统保护封存和解封合成备份，但并未模拟旧安装器或两个版本的顺序。
+## 当前候选与验收状态
 
-## 正式激活仍需通过的门槛
+1.3 源码已接入现有启动入口；正式包仅在实际版本为 1.3.x 时选择新目录。当前开发包版本仍为 1.2.2，版本发布/安装产品名变更另行确认；无正式发布、安装或覆盖当前用户 profile。
 
-1. 1.3 只读原档归属识别与独立启动：先在不绑定任何用户档的引导进程进入 Electron ready，才能由正式 Vault 验证真实系统保护。迁移成功后重启进第二进程，在 ready 前绑定最终 Chromium `sessionData`，再创建 StorageContext、日志和窗口。不能在同一进程 ready 后假切换 Chromium 目录。
-2. 必须在引导后证明 1.2.x 主进程、后台/更新进程不会再写旧档，并持有相同世代的排他约束直到发布。当前实现只消费这份证明，不声称已有生产写者排他机制；异常退出留下的迁移锁不自动清除。
-3. NSIS 仅 1.2.x 保留已有开机自启选项与旧目录交接；1.3 暂不提供这个尚未接线的选项，安装器不预创建或写两代数据档。待确定不依赖业务数据目录的安装选择通道后再恢复这项安装选项。
-4. 在独立机器或 VM，用两个真实安装版本与有冲突/无冲突用户档走完整升级，验证旧档、Windows 重启、可操作的备份归档提取与恢复，以及目标浏览器/记忆档；没有通过前，1.3 正常启动态会在所有业务写前明确拒绝启动。
+现有 `build:workspace-helper` 同时构建明确的 locked Cargo bin `firefly-workspace-restart`，从 Cargo 可能硬链接的暂存输出复制为单链接 PE；`electron-builder.yml` 放入 `resources/bin`，现有打包验证命令比对实际包与暂存 SHA-256。NSIS 仍不预先创建任何 1.3 数据目录。
 
-## 显式合成恢复和两阶段启动验证（不进入生产入口）
+合成的真实 Electron 43.7.0 C/D 盘各 6 个独立进程已通过：实际 Windows pre-ready DPAPI/旧 writer 文件锁，1.2 原始资料及 1.1 不改，实际 canonical SQLite Chat、旧 Work 授权不继承、真实 Vault 加密值/模型 API 合成密文、SMH 加密数据库，重启和独立冷备份恢复。实际普通关闭重开前一阶段已用隔离 Work/Code 开发版通过；本次正式包装 GUI、新版本实际安装及不同 Windows 登录 SessionId 的实证仍未完成。不能把同一 Windows 登录的进程互斥当作跨登录实测。
 
-Windows 工作树根目录依次运行：
+## 可重复合成测试
 
 ```powershell
 node --test scripts/verify/data-migration/restore.test.mjs
+node --test scripts/verify/data-migration/native-bootstrap.test.mjs
 node scripts/verify/data-migration/drive.mjs --synthetic
 ```
 
-只接受 `--synthetic`，不接受外部档案或输出目录。Main 临时编译到独立 `output` 子目录；默认临时目录和仓库 `output` 下各建一个全新的合成根。两处不一定跨盘，以输出的盘符为准。每处按以下顺序串行启动 6 个独立的开发版 Electron 进程，不打开界面：
+合成驱动只使用带随机标记的独立根、固定 helper、唯一配置，真实 Electron 不调用网络模型。每次真实进程退出后才继续。独立 FFCB1 读取器仅供验证合成备份，不是自动生产恢复/替换入口。正式包不得以不受信任的旧目录、旧凭据或旧聊天文件直接授予工作区。
 
-1. 生成 1.2 布局的合成档，真实写入一条 SQLite 记忆、一条聊天、一个由系统 Vault 保护的合成值，退出后给原树建立内容摘要。
-2. 隔离引导在 ready 前绑定临时 Chromium 路径，ready 后调用宿主 Vault、持有记忆锁并迁移。比对新旧树（目标新增版本凭证除外）。
-3. 新进程在 ready 前绑定新档，重读记忆、聊天和 Vault。
-4. 再次进入隔离引导，验证当前凭证、幂等状态和唯一冷备，实际解封冷备至全新目录，逐项与原树比对。
-5. 分别在新档、恢复档用两个新进程复核相同记录，禁止重建记忆密钥，最后再次核验旧档和备份数量。仅清理本次创建且路径仍受控的测试目录。
+官方机制依据：
 
-独立 FFCB1 校验器先认证再解档，限 64 MiB、1 万项及 64 层以内的小型合成包，不是通用生产恢复工具。以上证明独立进程的路径绑定和数据回读，不代表真实旧安装进程互斥、旧版安装升级、生产启动交接或系统重启已经验收；1.3 生产启动门禁不变。
+- https://www.electronjs.org/docs/latest/api/app/#apprequestsingleinstancelockadditionaldata
+- https://www.electronjs.org/docs/latest/api/safe-storage
+- https://chromium.googlesource.com/chromium/src.git/+/main/chrome/browser/process_singleton_win.cc
+- https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
+- https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata
+- https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata
+- https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces
