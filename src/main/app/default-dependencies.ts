@@ -51,8 +51,8 @@ import { getAgentRunStore } from "../agent/loop/run-store";
 import { startTranscriptPersistence } from "./transcript-startup";
 import { createWorkspaceBindingOwner, type WorkspaceBindingOwner } from "../features/sessions/workspace-binding-owner";
 import { createWorkspaceRestartLifecycle } from "../features/sessions/workspace-restart-lifecycle";
-import { createIsolatedWorkspaceRestartCredentials } from "../platform/security/workspace-restart-credentials";
-import { FIREFLY_DATA_DIRECTORY } from "../base/identity/data-directory";
+import { createIsolatedWorkspaceRestartCredentials,createPackagedWorkspaceRestartCredentials } from "../platform/security/workspace-restart-credentials";
+import { FIREFLY_DATA_DIRECTORY,FIREFLY_V13_DATA_DIRECTORY } from "../base/identity/data-directory";
 import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell, type IpcMainInvokeEvent } from "electron";
 import * as path from "path";
@@ -1378,21 +1378,23 @@ export function createDefaultApplicationDependencies(): ApplicationDependencies 
     startPersistence: () => {
       const storage = getStorageContext();
       const { dataRoot, profile } = storage;
+      const productionRestart=app.isPackaged&&profile.kind==="production"&&path.basename(dataRoot)===FIREFLY_V13_DATA_DIRECTORY;
+      const assertPrimary=()=>primaryProcess&&app.hasSingleInstanceLock();
+      // Claim the actual Global handle before the canonical SQLite epoch rotates.
+      const restartCredentials=productionRestart?createPackagedWorkspaceRestartCredentials({resourcesPath:process.resourcesPath,profile,assertPrimary})
+        :hasSwitch("firefly-workspace-restart-probe")&&!app.isPackaged&&(profile.kind==="test"||profile.kind==="smoke")
+          ?createIsolatedWorkspaceRestartCredentials({appRoot:app.getAppPath(),profile,assertPrimary}):undefined;
       startTranscriptPersistence({
         dataRoot, shutdown,
-        assertPrimary: () => primaryProcess && app.hasSingleInstanceLock(),
-        legacyDataRoot: profile.kind === "production" ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
+        assertPrimary,
+        // The production 1.3 pre-ready transaction has verified and bound the migrated source inside this slot.
+        legacyDataRoot: profile.kind === "production"&&!productionRestart ? path.join(profile.appData, FIREFLY_DATA_DIRECTORY) : dataRoot,
         onWillQuit: close => { app.once("will-quit", close); },
       });
       if (workspaceBindingOwner) throw new Error("WORKSPACE_OWNER_ALREADY_SELECTED");
-      // Explicitly isolated engineering candidate only; production/default behavior is unchanged.
-      if(hasSwitch("firefly-workspace-restart-probe")&&!app.isPackaged&&(profile.kind==="test"||profile.kind==="smoke")){
-        workspaceRestart=createWorkspaceRestartLifecycle({
-          root:dataRoot, transcript:getConversationTranscriptStore(dataRoot),
-          credentials:createIsolatedWorkspaceRestartCredentials({appRoot:app.getAppPath(),profile,
-            assertPrimary:()=>primaryProcess&&app.hasSingleInstanceLock()})
-        });
-      }
+      if(restartCredentials)workspaceRestart=createWorkspaceRestartLifecycle({
+        root:dataRoot,transcript:getConversationTranscriptStore(dataRoot),credentials:restartCredentials
+      });
       workspaceBindingOwner = workspaceRestart?.owner??createWorkspaceBindingOwner();
       try { chatsStore.initialize(workspaceBindingOwner); workspaceRestart?.restore(); }
       catch (error) { workspaceBindingOwner.dispose(); throw error; }

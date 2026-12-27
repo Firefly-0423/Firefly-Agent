@@ -6,7 +6,7 @@ import { createWorkspaceRestartRuntime, createWorkspaceRestartSnapshot } from ".
 import type { WorkspaceRestartCredentials } from "../../platform/security/workspace-restart-credentials";
 
 /** Integrates the one existing workspace Owner, ordinary session store, and SQLite incarnation.
- * Used only by the explicitly enabled isolated Main candidate until OS lifetime verification. */
+ * Used by packaged 1.3 and the separate explicit test/smoke candidate. */
 export function createWorkspaceRestartLifecycle(input:{root:string; credentials:WorkspaceRestartCredentials; transcript:ConversationTranscriptStore}) {
   const epoch=input.transcript.workspaceRestartEpoch();
   if(!epoch)throw Error("WORKSPACE_RESTART_EPOCH");

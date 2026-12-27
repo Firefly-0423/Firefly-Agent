@@ -109,7 +109,9 @@ export function createApplication(deps: ApplicationDependencies): Application {
         }
       }
 
-      const message = describeError(error);
+      const code=error instanceof Error?error.message:"";
+      const message=/^WORKSPACE_RESTART_[A-Z_]+$/.test(code)
+        ?"工作区授权暂不可恢复；原资料未删除。请关闭其他流萤窗口并重试，若仍失败请联系维护者。\n"+code:describeError(error);
       try {
         deps.dialog.showErrorBox("流萤启动失败", message);
       } catch (dialogError) {
