@@ -5,11 +5,13 @@ import {
   createPinnedNoRedirectFetch,
   type PinnedEgressDependencies,
 } from "../../../platform/security/public-egress-fetch";
+import { searchAllowedForMode, type SearchModeSettings } from "../../../platform/settings/search-backend-filter";
 import { miniMaxCodingPlanTools } from "./minimax-coding-plan-tools";
 import { TtlResultCache } from "./ttl-result-cache";
 
 type SearchReaders = { engine: (() => string) | null; bocha: (() => string) | null; tavily: (() => string) | null; any: (() => string) | null };
 const readers: SearchReaders = { engine: null, bocha: null, tavily: null, any: null };
+let readModeSettings: (() => SearchModeSettings) | undefined;
 let egressDeps: PinnedEgressDependencies | undefined;
 export function setWebSearchEgressDeps(deps?: PinnedEgressDependencies): void {
   egressDeps = deps;
@@ -18,7 +20,8 @@ export function resetWebSearchEgressDeps(): void {
   egressDeps = undefined;
 }
 function readSetting<T>(reader: (() => T) | null): T | undefined { return reader?.(); }
-export function setSearchConfig(engineGetter: () => string, bochaKeyGetter: () => string, tavilyKeyGetter: () => string, anySearchKeyGetter: () => string): void {
+export function setSearchConfig(engineGetter: () => string, bochaKeyGetter: () => string, tavilyKeyGetter: () => string, anySearchKeyGetter: () => string, modeSettings: () => SearchModeSettings): void {
+  readModeSettings = modeSettings;
   readers.engine = engineGetter;
   readers.bocha = bochaKeyGetter;
   readers.tavily = tavilyKeyGetter;
@@ -98,6 +101,7 @@ async function anySearchSearch(query: string, key: string, signal?: AbortSignal)
 async function executeWebSearch(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
   const backend = readSetting(readers.engine) ?? "off";
   if (backend === "off") throw new Error("E_SEARCH_NOT_ENABLED");
+  if (!readModeSettings || !searchAllowedForMode(backend, ctx?.mode, readModeSettings())) throw new Error("E_SEARCH_NOT_PERMITTED");
   const phrase = String(args.query ?? "").trim();
   if (!phrase) throw new Error("E_SEARCH_QUERY_EMPTY");
   if (backend === "minimax") return miniMaxCodingPlanTools.search(phrase, ctx);

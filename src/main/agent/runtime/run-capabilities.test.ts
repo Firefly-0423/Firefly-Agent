@@ -9,7 +9,7 @@ describe("Capabilities admitted to a conversation", () => {
       { id: "persona_read", modes: ["chat"], chatBuiltin: true }, { id: "persona_write", modes: ["chat"], chatBuiltin: true },
     ];
     return resolveRunCapabilities({ mode, chatToolsEnabled, activeSearchBackend, toolModeOverrides: overrides,
-      toolRegistry: { getEnabledToolsForMode: (target) => inventory.filter((entry) => overrides[entry.id]?.[target] ?? (!entry.modes || entry.modes.includes(target))) as any },
+      toolRegistry: { getEnabledToolsForMode: (target, settings) => inventory.filter((entry) => settings?.[entry.id]?.[target] ?? (!entry.modes || entry.modes.includes(target))) as any },
       skillRegistry: { getEnabledForMode: (target) => (target === "work" ? [{ id: "calendar" }, { id: "documents" }] : [{ id: "review" }]) as any },
     });
   }
@@ -27,6 +27,17 @@ describe("Capabilities admitted to a conversation", () => {
     expect(request("code", {}, false, "minimax").toolIds.has("web_search")).toBe(true);
     expect(request("chat", {}, true, "minimax").toolIds.has("web_search")).toBe(false);
     expect(request("code", { web_search:{code:false} }, false, "minimax").toolIds.has("web_search")).toBe(false);
+  });
+
+  it("keeps each legacy Chat search provider's explicit authorization tied to its own destination", () => {
+    const id = "web_search", mini = "minimax-web-search-web_search";
+    expect(request("chat", { [id]: {chat:true} }, true, "minimax").toolIds.has(id)).toBe(false);
+    expect(request("chat", { [mini]: {chat:true} }, true, "minimax").toolIds.has(id)).toBe(true);
+    expect(request("chat", { [mini]: {chat:true} }, true, "bocha").toolIds.has(id)).toBe(false);
+    expect(request("chat", { [id]: {chat:false}, [mini]: {chat:true} }, true, "minimax").toolIds.has(id)).toBe(true);
+    expect(request("chat", { [mini]: {chat:true} }, false, "minimax").toolIds.has(id)).toBe(false);
+    expect(request("chat", { [id]: {chat:true}, [mini]: {chat:false} }, true, "minimax").toolIds.has(id)).toBe(false);
+    expect(request("chat", { [id]: {chat:true}, [mini]: {chat:false} }, true, "bocha").toolIds.has(id)).toBe(true);
   });
 
   it("places builtins before opt-ins, deduplicates them, and allows explicit disabling", () => {

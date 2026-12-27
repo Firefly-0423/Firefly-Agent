@@ -36,7 +36,7 @@ import type {
 } from "../../knowledge/social/types";
 import type { ConversationMode } from "../../../shared/chat-types";
 import type { SkillRouteInfo } from "./firefly-agent";
-import { LEGACY_MINIMAX_SEARCH_ID, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
+import { effectiveSearchOverrides, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
 import type { RunCapabilities } from "./run-capabilities";
 import { buildStickerEmbeddingQuery } from "../../knowledge/stickers/sticker-query";
 import { stickerMoodGuard } from "../../knowledge/stickers/sticker-mood";
@@ -344,7 +344,10 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   let pluginContext = "";
   try { pluginContext = await deps.buildPluginPromptContext?.({ source: input.promptSource ?? "conversation", mode, userText: query, conversationId: conversation, channel: input.promptChannel ?? input.channel }) ?? ""; }
   catch (failure) { console.warn("[plugins] 构建插件提示词上下文失败，已跳过", failure); }
-  const modeTools = deps.toolRegistry.getEnabledToolsForMode(mode, style.toolModeOverrides);
+  const general = deps.loadGeneralSettings();
+  const backend = ((general as Record<string, unknown>).searchEngine as string ?? "off") as SearchBackend;
+  const effectiveOverrides = effectiveSearchOverrides(backend, mode, style);
+  const modeTools = deps.toolRegistry.getEnabledToolsForMode(mode, effectiveOverrides);
   const planning = (mode === "code" || mode === "chat") && isPlanReadOnly(conversation);
   const planTools = planning ? (modeTools as readonly ToolDefinition[]).filter(isToolAllowedInPlan) : modeTools;
   let skills = mode === "chat" ? [] : deps.skillRegistry.getEnabledForMode(mode, style.skillModeOverrides);
@@ -366,12 +369,9 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   let routes = skillRoutes(skills);
   const slashMode = mode === "chat" ? undefined : mode;
   const slash = deps.resolveSlashActivation(slim, slashMode, style.skillModeOverrides);
-  const general = deps.loadGeneralSettings();
-  const backend = ((general as Record<string, unknown>).searchEngine as string ?? "off") as SearchBackend;
-  const opted = chatting && style.chatToolsEnabled === true ? (planTools as readonly ToolDefinition[]).filter((definition) => !definition.pluginMeta && style.toolModeOverrides?.[definition.id]?.chat === true) : [];
-  const legacyMiniMaxDenied = style.toolModeOverrides?.[LEGACY_MINIMAX_SEARCH_ID]?.[mode] === false;
-  const searchFiltered = chatting ? filterToolsBySearchBackend(opted as unknown as Array<{ id: string }>, backend, legacyMiniMaxDenied)
-    : filterToolsBySearchBackend(planTools as unknown as Array<{ id: string }>, backend, legacyMiniMaxDenied);
+  const opted = chatting && style.chatToolsEnabled === true ? (planTools as readonly ToolDefinition[]).filter((definition) => !definition.pluginMeta && effectiveOverrides?.[definition.id]?.chat === true) : [];
+  const searchFiltered = chatting ? filterToolsBySearchBackend(opted as unknown as Array<{ id: string }>, backend)
+    : filterToolsBySearchBackend(planTools as unknown as Array<{ id: string }>, backend);
   const fallback: RunCapabilities = { mode, tools: searchFiltered as unknown as ToolDefinition[], toolIds: new Set(searchFiltered.map((definition) => definition.id)),
     skills: skills as never[], skillIds: new Set((skills as Array<{ id?: unknown }>).map((entry) => String(entry.id ?? "")).filter(Boolean)) };
   const currentScopedExternalTools=deps.resolveRunCapabilities?()=>{

@@ -38,7 +38,7 @@ export function bootstrapConfigGetters(environment: BootstrapConfigContext): voi
   setUserTimezoneConfig(() => loadUserProfile().timezone);
   setChoiceCardSender((choice) => sendChatCustomEvent("firefly.choice", choice));
   setChoiceDismissSender((settled) => sendChatCustomEvent("firefly.choice.dismiss", settled));
-  setSearchConfig(setting("searchEngine"), setting("searchBochaKey"), setting("searchTavilyKey"), setting("searchAnySearchKey"));
+  setSearchConfig(setting("searchEngine"), setting("searchBochaKey"), setting("searchTavilyKey"), setting("searchAnySearchKey"), readSettings);
   configureMiniMaxCodingPlan(() => readSettings().searchEngine === "minimax", setting("searchMinimaxKey"));
   setTravelConfig(setting("amapKey"), setting("travelEnabled"));
   setEmailConfig(
