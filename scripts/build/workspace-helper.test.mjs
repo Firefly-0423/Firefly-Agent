@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm, realpath } from "node:fs/promises";
 import { existsSync, writeFileSync, linkSync, lstatSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -9,7 +9,7 @@ import { verifyWorkspaceHelper } from "../verify/workspace-helper.mjs";
 import { syntheticHistoryHelper } from "../verify/history-helpers-fixture.mjs";
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "workspace-build-"));
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "workspace-build-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const release = path.join(root, "native", "target", "release"); await mkdir(release, { recursive: true });
   return { root, release, binary: path.join(release, "firefly-workspace.exe") };

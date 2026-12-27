@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, mkdtemp, rm, access, readdir, mkdir, writeFile } from "node:fs/promises";
+import { readFile, mkdtemp, rm, access, readdir, mkdir, writeFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -165,7 +165,7 @@ test("the manual terminal package copies exactly the executable and SHA manifest
     { from: "native/target/release/firefly-user-terminal.exe", to: "bin/firefly-user-terminal.exe" },
     { from: "native/target/release/firefly-user-terminal-manifest.json", to: "bin/firefly-user-terminal-manifest.json" },
   ]);
-  const root = await mkdtemp(path.join(os.tmpdir(), "firefly-terminal-resource-"));
+  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), "firefly-terminal-resource-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const bytes = syntheticHistoryHelper();
   const manifest = { schemaVersion: 1, binaryName: "firefly-user-terminal.exe", platform: "win32", arch: "x64",
@@ -429,7 +429,7 @@ test("silent preservation follows the pinned electron-builder mode switch withou
 test("workspace restart helper ships outside ASAR and packaged bytes match the verified single-link staging resource", async context=>{
   const entry=YAML.parse(source).extraResources.find(entry=>entry.to==="bin/firefly-workspace-restart.exe");
   assert.deepEqual(entry,{from:"native/target/workspace-restart-stage/firefly-workspace-restart.exe",to:"bin/firefly-workspace-restart.exe"});
-  const root=await mkdtemp(path.join(os.tmpdir(),"workspace-restart-package-"));
+  const root=await mkdtemp(path.join(await realpath(os.tmpdir()),"workspace-restart-package-"));
   context.after(()=>rm(root,{recursive:true,force:true}));
   const staged=path.join(root,entry.from);await mkdir(path.dirname(staged),{recursive:true});await writeFile(staged,syntheticHistoryHelper());
   const destination=path.join(root,"resources",entry.to);
