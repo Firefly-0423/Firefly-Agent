@@ -1,5 +1,5 @@
 import {modelDiagnosticErrorType} from "../../model/providers/error-chain";
-import { markSent, noteHttpStatus, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
+import { markSent, noteHttpStatus, wasSent, attachWireFailure, httpFailure } from "../../model/providers/wire-attempt";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
@@ -72,6 +72,16 @@ function stripToolProtocol(text: string): string {
     .replace(/\[tool_call\][\s\S]*?\[\/tool_call\]/gi, "").replace(/<invoke\b[^>]*>[\s\S]*?<\/invoke>/gi, "").trim();
 }
 
+// Keep the existing telemetry abort classification when passing a finite errorType
+// instead of a raw provider error to recordLlmSpan. This does not govern retries.
+function isTelemetryAbort(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  try {
+    const candidate = error as { name?: unknown; code?: unknown };
+    return candidate.name === "AbortError" || candidate.code === "ABORT_ERR";
+  } catch { return false; }
+}
+
 export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> {
   if (options.memoryRun && options.transcriptSink) options = { ...options, transcriptSink: options.memoryRun.bindSink(options.transcriptSink) };
   const layers = buildRunPromptLayers({
@@ -125,14 +135,14 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
         return compacted;
       } catch (error) {
         if (dispatched) {
-          const aborted = compactSignal?.aborted === true || (error instanceof Error && error.name === "AbortError");
+          const aborted = compactSignal?.aborted === true || isTelemetryAbort(error);
           recordLlmSpan({
             kind: "compaction", operationName: "compaction", primitive: "compaction", name: "compaction.responses_native",
             providerName, model: vendor.model, cacheAccounting: "included",
             usage: compactUsage,
             ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
             startedAtMs: compactStartedAtMs, durationMs: Math.max(0, performance.now() - compactBegan),
-            status: aborted ? "cancelled" : "error", error:aborted?"cancelled":modelDiagnosticErrorType(error), ...(options.runId ? { runId: options.runId } : {}),
+            status: aborted ? "cancelled" : "error", errorType:aborted?"cancelled":modelDiagnosticErrorType(error), ...(options.runId ? { runId: options.runId } : {}),
           });
         }
         throw error;
@@ -232,6 +242,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   ): void => {
     const ended = performance.now();
     if(status==="error"&&detail?.error!==undefined&&wasSent(wireAttempt))attachWireFailure(detail.error,wireAttempt);
+    const cancelled = status === "cancelled" || (status === "error" && !httpFailure(wireAttempt) && isTelemetryAbort(detail?.error));
     recordLlmSpan({
       name: "gen_ai.chat",
       operationName: "chat",
@@ -244,8 +255,8 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       startedAtMs: attemptStartedAtMs,
       durationMs: Math.max(0, ended - attemptBegan),
       ...(firstContentAt !== undefined ? { ttftMs: Math.max(0, firstContentAt - attemptBegan) } : {}),
-      status,
-      ...(detail?.error !== undefined ? { error:status==="cancelled"?"cancelled":modelDiagnosticErrorType(detail.error,wireAttempt) } : {}),
+      status: cancelled ? "cancelled" : status,
+      ...(detail?.error !== undefined ? { errorType: cancelled ? "cancelled" : modelDiagnosticErrorType(detail.error,wireAttempt) } : {}),
       ...(options.runId ? { runId: options.runId } : {}),
       round: 1,
     });
