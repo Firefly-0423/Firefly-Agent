@@ -14,7 +14,8 @@ interface Snapshot {
 }
 /** Existing Owner alone decides the rows. The two fixed system receipts order normal runs;
  * app-file bytes alone cannot grant anything. No retry on an unknown system result. */
-export function createWorkspaceRestartRuntime(io:WorkspaceRestartCredentials & Snapshot) {
+export function createWorkspaceRestartRuntime(io:WorkspaceRestartCredentials & Snapshot, epoch:Readonly<{previous:string;current:string}>) {
+  if(!epoch||!uuid.test(epoch.previous)||!uuid.test(epoch.current)||epoch.previous===epoch.current)throw Error("WORKSPACE_RESTART_EPOCH");
   const run=randomUUID();
   let active=false, spent=false, started=false;
   return {
@@ -33,13 +34,13 @@ export function createWorkspaceRestartRuntime(io:WorkspaceRestartCredentials & S
         const bytes=io.read();
         if(!bytes||bytes.length>WORKSPACE_RESTART_MAX_BYTES||hash(bytes)!==parts[2])return [];
         const record=JSON.parse(bytes.toString("utf8"));
-        return record?.run===prior?record.rows:[];
+        return record?.run===prior&&record.epoch===epoch.previous?record.rows:[];
       }catch{return [];}
     },
     prepareSeal(rows:readonly unknown[]):()=>void {
       if(!active||spent)throw Error("WORKSPACE_RESTART_STATE");
       spent=true;
-      const bytes=Buffer.from(JSON.stringify({run,rows}));
+      const bytes=Buffer.from(JSON.stringify({run,epoch:epoch.current,rows}));
       if(bytes.length>WORKSPACE_RESTART_MAX_BYTES)throw Error("WORKSPACE_RESTART_BOUNDS");
       const expected=hash(bytes); // frozen Owner bytes, NOT disk-derived authorization
       let consumed=false;

@@ -182,7 +182,7 @@ export function openSqliteTranscriptOwner(dataRoot: string, options: ColdTranscr
     if (!plain(file,false)) throw Error("TRANSCRIPT_ACTIVE_MISSING");
     for (const suffix of ["-journal","-wal","-shm"]) plain(file+suffix,false);
     const db = new DatabaseSync(file);
-    let meta: ReturnType<typeof verify>, legacyConflicts: Set<string>;
+    let meta: ReturnType<typeof verify>, legacyConflicts: Set<string>, previousEpoch:string;
     try {
       db.exec("PRAGMA busy_timeout=0; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF");
       // https://sqlite.org/pragma.html#pragma_locking_mode : a PRAGMA response
@@ -191,6 +191,7 @@ export function openSqliteTranscriptOwner(dataRoot: string, options: ColdTranscr
         throw Error("TRANSCRIPT_EXCLUSIVE_REQUIRED");
       meta = verify(db,false);
       legacyConflicts = verifyLegacy(legacy,db,primary);
+      previousEpoch=meta.epoch;
       meta.epoch = randomUUID();
       if (restoring) meta.era=randomUUID();
       write(db,()=>{
@@ -320,6 +321,7 @@ export function openSqliteTranscriptOwner(dataRoot: string, options: ColdTranscr
     }
     return {
       read,append,remove,incarnation,evidence,establishIncarnation,
+      workspaceRestartEpoch(){check();return Object.freeze({previous:previousEpoch,current:meta.epoch});},
       reconcileDeletes() {
         // Cold restore must have committed before opening can move/delete any
         // legacy leaf. On a sharing violation leave the durable intent pending.

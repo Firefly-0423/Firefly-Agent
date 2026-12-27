@@ -3,6 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import {randomUUID} from "node:crypto";
 import { registerHooks } from "node:module";
 registerHooks({resolve(specifier,context,next){try{return next(specifier,context);}catch(error){if(error.code==="ERR_MODULE_NOT_FOUND"&&specifier.startsWith("."))return next(specifier+".ts",context);throw error;}}});
 const {createWorkspaceRestartRuntime, createWorkspaceRestartSnapshot, WORKSPACE_RESTART_MAX_BYTES}=await import("../../../../src/main/features/sessions/workspace-restart-record.ts");
@@ -15,28 +16,29 @@ function fixture() {
     remove(slot){values.delete(slot);},
     read(){return bytes;},write(value){bytes=transform(value);}
   };
-  return {io,calls,transform(fn){transform=fn;}};
+  let epoch=randomUUID();
+  return {io,calls,run(){const previous=epoch;epoch=randomUUID();return createWorkspaceRestartRuntime(io,{previous,current:epoch});},transform(fn){transform=fn;}};
 }
 test("the seal matches frozen original bytes, never an altered write-back",()=>{
-  const f=fixture(), run=createWorkspaceRestartRuntime(f.io);
+  const f=fixture(), run=f.run();
   assert.deepEqual(run.consume(),[]);
   f.transform(bytes=>Buffer.from(bytes.toString().replace("original","modified")));
   assert.throws(()=>run.prepareSeal([{label:"original"}])(),/WORKSPACE_RESTART_WRITE_MISMATCH/);
-  assert.deepEqual(f.calls,["active"]);assert.deepEqual(createWorkspaceRestartRuntime(f.io).consume(),[]);
+  assert.deepEqual(f.calls,["active"]);assert.deepEqual(f.run().consume(),[]);
 });
 test("a normal bounded frozen snapshot restores once, and never from an unsealed boot",()=>{
-  const f=fixture(), run=createWorkspaceRestartRuntime(f.io);
+  const f=fixture(), run=f.run();
   assert.deepEqual(run.consume(),[]);run.prepareSeal([{label:"original"}])();
-  const next=createWorkspaceRestartRuntime(f.io);
+  const next=f.run();
   assert.deepEqual(next.consume(),[{label:"original"}]);
   assert.throws(()=>next.consume(),/WORKSPACE_RESTART_STATE/);
-  assert.deepEqual(createWorkspaceRestartRuntime(f.io).consume(),[]);
+  assert.deepEqual(f.run().consume(),[]);
 });
 test("unknown credential consumption fails closed before publishing any snapshot",()=>{
-  const f=fixture(), run=createWorkspaceRestartRuntime(f.io);
+  const f=fixture(), run=f.run();
   run.consume();run.prepareSeal([{label:"original"}])();
   f.io.remove=()=>{};
-  assert.throws(()=>createWorkspaceRestartRuntime(f.io).consume(),/WORKSPACE_RESTART_CONSUME/);
+  assert.throws(()=>f.run().consume(),/WORKSPACE_RESTART_CONSUME/);
 });
 test("a real oversized snapshot is rejected before materializing its contents",t=>{
   const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"firefly-workspace-bounded-")));
