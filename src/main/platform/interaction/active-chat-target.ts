@@ -127,13 +127,15 @@ export function createActiveChatTargetRegistry(): ActiveChatTargetRegistry {
   }
 
   function onTargetNavigated(
-    _event: unknown,
+    details: { isMainFrame?: boolean; isSameDocument?: boolean },
     _url: string,
-    _isInPlace: boolean,
+    isInPlace: boolean,
     isMainFrame: boolean,
   ): void {
-    // 只关心主框架导航。页内锚点或子框架跳转不算重载，旧渲染桥依然有效。
-    if (!isMainFrame) return;
+    // Electron 的同文档导航不重建渲染桥；旧位置参数仅用于兼容既有发射器。
+    const mainFrame = details?.isMainFrame ?? isMainFrame;
+    const sameDocument = details?.isSameDocument ?? isInPlace;
+    if (!mainFrame || sameDocument === true) return;
     const dropped = snapshot;
     update(null);
     broadcastInvalidated("navigation", dropped);
