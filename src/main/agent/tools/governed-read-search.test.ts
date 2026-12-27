@@ -79,11 +79,11 @@ describe("governed read search: real host permission and current content", () =>
     if(path.dirname(root)!==path.resolve(os.tmpdir())||!path.basename(root).startsWith("ff-governed-read-"))throw Error("fixture guard");
     await af.rm(root,{recursive:true,force:true});
   });
-  function own(documents: () => PendingChatAttachment[] = () => [], mode: "work" | "code" = "work", id = "search_text") {
+  function own(documents: () => PendingChatAttachment[] = () => [], mode: "work" | "code" = "work", id = "search_text", observed=false) {
     const binding={workspaceRoot:root,boundAt:1,bindingId:"fixture-grant-1"};
-    const access=createRunLocalRetrieval({session:"fixture-work",mode,workspaceAuthority:fixtureWorkspace("fixture-work",mode,binding.workspaceRoot),
+    const access=createRunLocalRetrieval({session:"fixture-work",mode,observeLocalReads:observed,workspaceAuthority:fixtureWorkspace("fixture-work",mode,binding.workspaceRoot),
       workspaceCurrent:()=>current,currentMode:()=>mode,available:tool=>tool===id,attachmentGrant:fixtureAttachments("fixture-work",documents)});
-    return {tools:[toolRegistry.getById(id)!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
+    return {...(observed?{checkPermission:async(tool:string)=>tool===id}:{}),tools:[toolRegistry.getById(id)!],state:{uncertainEffects:[],todoItems:[]},executionLedger:new ExecutionLedger(),
       toolContext:{mode,userQuery:"Search the test material",resolvedWorkspaceRoot:root,runId:"fixture-run",conversationId:"fixture-work",localRetrieval:access}};
   }
   async function query(ctx:ReturnType<typeof own>,needle:string) {
@@ -91,6 +91,23 @@ describe("governed read search: real host permission and current content", () =>
     expect(r.outcome,r.message).toBe("success");return JSON.parse(r.output!);
   }
   function pin(...files:string[]) {for(const file of files){const s=fs.lstatSync(file,{bigint:true});state.times.set(file,{ctimeNs:s.ctimeNs,mtimeNs:s.mtimeNs});}}
+  it("a host-granted search reads matching bytes and ordinary ignore rules only once per invocation",async()=>{
+    const isolate=await af.mkdtemp(path.join(os.tmpdir(),"ff-governed-profile-"));
+    try{
+      const testRoot=path.join(isolate,"test"),production=path.join(isolate,"unused");
+      await af.mkdir(testRoot);await af.mkdir(production);
+      const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile"),{initializeStorageContext}=await import("../../base/storage/storage-context");
+      const profile=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+testRoot],env:{},isPackaged:false,productionAppData:production}));
+      for(const dir of [profile.dataRoot,profile.sessionRoot,profile.logsRoot])await af.mkdir(dir,{recursive:true});
+      const file=path.join(root,"note.md"),rules=path.join(root,".gitignore");await af.writeFile(rules,"# public test\n");await af.writeFile(file,"BLUE paint");
+      const ctx=own(undefined,"work","search_text",true);
+      expect((await query(ctx,"paint")).matches).toEqual([expect.objectContaining({preview:"BLUE paint"})]);
+      expect([file,rules].map(target=>state.opened.filter(p=>p===target).length)).toEqual([1,1]);
+      await af.writeFile(file,"GOLD paint");state.opened.length=0;
+      expect((await query(ctx,"paint")).matches).toEqual([expect.objectContaining({preview:"GOLD paint"})]);
+      expect([file,rules].map(target=>state.opened.filter(p=>p===target).length)).toEqual([1,1]);
+    }finally{await af.rm(isolate,{recursive:true,force:true});}
+  });
   it("opens the authorized ordinary document and does not attempt to open a protected fixture",async()=>{
     const yes=path.join(root,"notes.md"), no=path.join(root,".env");await af.writeFile(yes,"copper token");await af.writeFile(no,"public test token");
     const ctx=own(),out=await query(ctx,"token");expect(out.matches.map((x:{path:string})=>x.path)).toEqual(["notes.md"]);

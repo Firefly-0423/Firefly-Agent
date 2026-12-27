@@ -670,8 +670,7 @@ export async function authorizedSearch(
             },
       );
     }
-    // Revalidate every source contributing a returned line OR lookahead/count at the last boundary.
-    // The other sources were scoped/versioned before matching and send no evidence or count.
+    // Include every matching contributor, including lookahead used only for a count.
     check();
     const contributing = [...new Set(hits.map(([i]) => docs[i]))];
     const proofDirs = new Map<string, string>();
@@ -688,21 +687,30 @@ export async function authorizedSearch(
       check();
       return JSON.stringify({ matches: [], totalMatches: 0, returnedMatches: 0, truncated: true, scanLimited: true, searchType: "content" });
     };
-    for (const [ruleKey, dir] of proofDirs) {
-      if (!debitWork()) return unverified();
-      const budgetBefore = rejectedReadBudgets;
-      const now = await readRuleInput(dir);
-      if (rejectedReadBudgets > budgetBefore) return unverified();
-      if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null, bytes:now.data?.bytes.length??0 }))
-        throw Error("SEARCH_NOT_AUTHORIZED");
-    }
-    for (const d of contributing) {
-      if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope) throw Error("SEARCH_NOT_AUTHORIZED");
-      if (!debitWork()) return unverified();
-      const budgetBefore = rejectedReadBudgets;
-      const again = await readBytes(d.file, isExtractedDocumentExt(path.extname(d.file).toLowerCase()) ? DOC_FILE : MAX_FILE);
-      if (rejectedReadBudgets > budgetBefore) return unverified();
-      if (!again || again.version !== d.version || again.digest !== d.contentDigest) throw Error("SEARCH_NOT_AUTHORIZED");
+    const needsCoverage = !contributing.length || !!rejectedPaths.length || !!skippedDirs.size || limited || oversized || incomplete;
+    // These bytes, scopes and inherited ordinary ignore rules were already verified while reading.
+    // Only an actual Main-issued observation may carry that historical result across the matcher.
+    const completeObservation=ordinary && owner.recordReadObservation && ordinary.root===root && !needsCoverage && hits.length<=maximum &&
+      [...proofDirs.keys()].every(dir=>ruleFacts.has(dir));
+    if (completeObservation) {
+      if (!ordinary.current() || ordinary.policyCurrent()!=="allowed") throw Error("SEARCH_NOT_AUTHORIZED");
+    } else {
+      for (const [ruleKey, dir] of proofDirs) {
+        if (!debitWork()) return unverified();
+        const budgetBefore = rejectedReadBudgets;
+        const now = await readRuleInput(dir);
+        if (rejectedReadBudgets > budgetBefore) return unverified();
+        if (!now || !sameRule(ruleFacts.get(ruleKey), { canonicalDir: now.canonicalDir, digest: now.data?.digest ?? null, bytes:now.data?.bytes.length??0 }))
+          throw Error("SEARCH_NOT_AUTHORIZED");
+      }
+      for (const d of contributing) {
+        if (!allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope) throw Error("SEARCH_NOT_AUTHORIZED");
+        if (!debitWork()) return unverified();
+        const budgetBefore = rejectedReadBudgets;
+        const again = await readBytes(d.file, isExtractedDocumentExt(path.extname(d.file).toLowerCase()) ? DOC_FILE : MAX_FILE);
+        if (rejectedReadBudgets > budgetBefore) return unverified();
+        if (!again || again.version !== d.version || again.digest !== d.contentDigest) throw Error("SEARCH_NOT_AUTHORIZED");
+      }
     }
     check();
     if (contributing.some((d) => !allowed(d.file) || stamp(owner.document(id, d.file)) !== d.scope))
@@ -711,7 +719,6 @@ export async function authorizedSearch(
       // Positive historical counts depend on every matching contributor, including the non-returned lookahead;
       // no claim is made about current membership of unrelated directories. Without a small proof for a
       // zero/partial result or diagnostic path list, do not silently project that aggregate.
-      const needsCoverage = !contributing.length || !!rejectedPaths.length || !!skippedDirs.size || limited || oversized || incomplete;
       const rules = needsCoverage ? Array.from(ruleFacts.values()) : [...proofDirs.keys()].map(k=>ruleFacts.get(k)!);
       const sources = contributing.map(({file,scope})=>({file,scope}));
       const fence=(facts:typeof rules,inputs:typeof sources)=>searchPolicyFence(owner,id,facts,inputs,stamp,entryLimit-entries,byteLimit-inputBytes,ctx?.signal);
@@ -743,7 +750,6 @@ export async function authorizedSearch(
       // A lower bound from the same actual reads, not a permission decision or another I/O.
       // Complete results retain their read-time body. An incomplete or mixed result
       // can disclose only a proved returned row, never a reconstructed aggregate.
-      const completeObservation=ordinary&&ordinary.root===root&&!needsCoverage&&hits.length<=maximum;
       const scopedExcerpt=mixed||needsCoverage||hits.length>maximum;
       owner.recordReadObservation(Date.now(),fence(rules,sources),excerpt,rules.reduce((n,r)=>n+r.bytes,0),
         completeObservation||scopedExcerpt&&excerpt?ordinary:undefined,scopedExcerpt?"mixed-excerpt":undefined);
