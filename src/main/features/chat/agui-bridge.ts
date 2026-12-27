@@ -420,8 +420,8 @@ export function registerAgUiIpc(
         if (!side || frame.type === "RUN_STARTED" || frame.type === "TEXT_MESSAGE_START"
             || frame.type === "TEXT_MESSAGE_CONTENT" || frame.type === "TEXT_MESSAGE_END"
             || frame.type === "RUN_FINISHED" || frame.type === "RUN_ERROR") {
-          display?.accept(stamped);
-          recordDisplayProgress?.(stamped);
+          display?.accept(frame);
+          recordDisplayProgress?.(frame);
         }
       }
       if (side) {
