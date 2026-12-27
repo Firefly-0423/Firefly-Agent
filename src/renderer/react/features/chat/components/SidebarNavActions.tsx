@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Popover } from "antd";
-import { AlarmClock, Blocks, Cpu, Ellipsis, MessageCircleDashed, Pin, Search, WandSparkles } from "lucide-react";
+import { AlarmClock, Blocks, Cpu, Ellipsis, Pin, Search, WandSparkles } from "lucide-react";
 import { NewTaskButton } from "../../../components/ui/NewTaskButton";
 import { useTranslation } from "../../../i18n";
 import type { ConversationMode } from "../../../../../shared/chat-types";
@@ -28,7 +28,6 @@ export interface SidebarNavActionsProps {
   mode: ConversationMode;
   activePanel: ChatPagePanel | null;
   onNewTask: () => void;
-  onNewTemporaryChat?: () => void;
   onOpenSearch: () => void;
   onTogglePanel: (panel: ChatPagePanel) => void;
 }
@@ -37,7 +36,6 @@ export function SidebarNavActions({
   mode,
   activePanel,
   onNewTask,
-  onNewTemporaryChat,
   onOpenSearch,
   onTogglePanel,
 }: SidebarNavActionsProps) {
@@ -126,17 +124,6 @@ export function SidebarNavActions({
       <div ref={listRef} className="ff-sidebar-nav__list" onKeyDown={roam}>
         <div className="ff-page-newtask">
           <NewTaskButton label={mode === "chat" ? undefined : t("ui.newTaskButton")} onClick={onNewTask} />
-          {mode === "chat" && onNewTemporaryChat && (
-            <button
-              type="button"
-              className="ff-page-newtask__temporary"
-              onClick={onNewTemporaryChat}
-              aria-label={t("ui.temporaryChat")}
-              title={`${t("ui.temporaryChat")}：${t("ui.temporaryChatHint")}`}
-            >
-              <MessageCircleDashed size={16} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          )}
         </div>
 
         <button

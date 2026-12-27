@@ -542,16 +542,6 @@ body {
 }
 .ff-page-newtask .ff-side-action-icon { width: 16px; height: 16px; color: var(--ff-text); opacity: 0.82; }
 .ff-page-newtask .ff-side-action-label { font: 500 var(--ff-nav-item-font-size, var(--ff-fs-ui))/1.35 var(--rb-font-sans, sans-serif); }
-/* Temporary chat: quiet matching icon button at the right end of the "新对话" row. */
-.ff-page-newtask__temporary {
-  display: grid; flex: none; width: var(--ff-nav-item-height, 36px); height: var(--ff-nav-item-height, 36px); margin-left: 0; place-items: center; padding: 0;
-  border: 0; border-radius: var(--ff-nav-item-radius, 10px); background: transparent; color: var(--ff-text-secondary); cursor: pointer;
-  transition: background-color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease), color var(--ff-dur-snap, 120ms) var(--ff-ease-out, ease);
-}
-.ff-page-newtask__temporary:hover { background: color-mix(in srgb, var(--ff-text) 6.5%, transparent); color: var(--ff-text); }
-.ff-page-newtask__temporary:active { background: color-mix(in srgb, var(--ff-text) 10%, transparent); }
-.ff-page-newtask__temporary:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 1px; }
-
 .ff-page-conversations {
   flex: 1;
   min-height: 0;
@@ -676,12 +666,6 @@ body {
   color: var(--ff-text);
   font: 600 var(--ff-fs-hero)/1.35 var(--rb-font-sans, sans-serif);
   letter-spacing: -0.01em;
-}
-.ff-temporary-chat-banner {
-  display: flex; align-items: center; justify-content: center; gap: 6px;
-  margin: 0 auto 8px; padding: 4px 12px; width: fit-content; max-width: calc(100% - 32px);
-  border-radius: 999px; background: var(--ff-surface-muted, var(--ff-surface-muted));
-  color: var(--ff-text-muted); font: 400 var(--ff-fs-caption)/1.5 var(--rb-font-sans, inherit);
 }
 .ff-workspace-greeting__hint { margin: 6px 0 0; color: var(--ff-text-muted); font: 400 var(--ff-fs-ui)/1.5 var(--rb-font-sans, sans-serif); }
 /* Like the Codex window: the greeting takes the free space and the composer stays docked at the bottom,
