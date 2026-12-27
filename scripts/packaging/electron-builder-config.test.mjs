@@ -394,3 +394,17 @@ test("silent preservation follows the pinned electron-builder mode switch withou
   const init = installerInclude.match(/!macro customInit[\s\S]*?!macroend/)?.[0] ?? "";
   assert.match(init, /\$hasPerMachineInstallation == "1"\s+\$\{If\} \$\{UAC_IsAdmin\}\s+!insertmacro setInstallModePerAllUsers\s+!insertmacro FireflyPrepareUpgrade\s+\$\{EndIf\}\s+\$\{Else\}\s+!insertmacro FireflyPrepareUpgrade/);
 });
+
+test("workspace restart helper ships outside ASAR and packaged bytes match the verified single-link staging resource", async context=>{
+  const entry=YAML.parse(source).extraResources.find(entry=>entry.to==="bin/firefly-workspace-restart.exe");
+  assert.deepEqual(entry,{from:"native/target/workspace-restart-stage/firefly-workspace-restart.exe",to:"bin/firefly-workspace-restart.exe"});
+  const root=await mkdtemp(path.join(os.tmpdir(),"workspace-restart-package-"));
+  context.after(()=>rm(root,{recursive:true,force:true}));
+  const staged=path.join(root,entry.from);await mkdir(path.dirname(staged),{recursive:true});await writeFile(staged,syntheticHistoryHelper());
+  const destination=path.join(root,"resources",entry.to);
+  await copyFiles([new FileMatcher(staged,destination,value=>value,entry.filter)],undefined,false);
+  const {verifyWorkspaceRestartHelper}=await import("../verify/workspace-helper.mjs");
+  assert.equal((await verifyWorkspaceRestartHelper(path.dirname(destination),staged)).size,syntheticHistoryHelper().length);
+  await writeFile(destination,Buffer.concat([syntheticHistoryHelper(),Buffer.from("different")]));
+  await assert.rejects(verifyWorkspaceRestartHelper(path.dirname(destination),staged),/mismatch/i);
+});

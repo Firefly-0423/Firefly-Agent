@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync, linkSync, lstatSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { buildWorkspaceHelper } from "./workspace-helper.mjs";
@@ -22,14 +22,21 @@ test("workspace packaging uses a locked release build and verifies the newly emi
     assert.equal(existsSync(f.binary), false, "old artifact must be removed before Cargo runs");
     // Synthetic Cargo output; the downstream PE verification is real.
     writeFileSync(f.binary, syntheticHistoryHelper());
+    const restart=path.join(f.release,"firefly-workspace-restart.exe");
+    writeFileSync(restart,syntheticHistoryHelper());
+    linkSync(restart,path.join(f.release,"cargo-staging-hardlink.exe"));
     return { status: 0 };
   } });
   assert.equal(result.helperPath, f.binary);
   assert.equal(call.cmd, "cargo");
-  assert.deepEqual(call.args, ["build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", "--features", "workspace-handle", "--bin", "firefly-workspace"]);
+  assert.deepEqual(call.args, ["build", "--release", "--locked", "--manifest-path", "native/Cargo.toml", "--features", "workspace-handle,workspace-restart", "--bin", "firefly-workspace","--bin","firefly-workspace-restart"]);
   assert.equal(call.options.env.CARGO_TARGET_DIR, path.join(f.root, "native", "target")); assert.equal(call.options.shell, false);
   assert.equal((await verifyWorkspaceHelper(f.release)).helperPath, f.binary);
   assert.deepEqual(await readFile(f.binary), syntheticHistoryHelper());
+  const staged=path.join(f.root,"native","target","workspace-restart-stage","firefly-workspace-restart.exe");
+  assert.deepEqual(await readFile(staged),syntheticHistoryHelper());
+  assert.equal(lstatSync(staged).nlink,1);
+  assert.equal(lstatSync(path.join(f.release,"firefly-workspace-restart.exe")).nlink,2);
 });
 test("a successful Cargo exit cannot reuse a stale binary", async t => {
   const f = await fixture(t); await writeFile(f.binary, syntheticHistoryHelper());

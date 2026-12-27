@@ -36,7 +36,7 @@ describe("runtime profile boundary", () => {
       expect(within(legacy, profile[key])).toBe(false);
     }
   });
-  it("holds normal 1.3 startup before writing either data directory, while 1.2 keeps its root", () => {
+  it("resolves the same independent directory for all 1.3.x profiles without writing, while 1.2 keeps its root", () => {
     const request = input("production");
     const oldFirefly = path.join(request.productionAppData, "Firefly");
     fs.mkdirSync(oldFirefly);
@@ -46,7 +46,8 @@ describe("runtime profile boundary", () => {
     const productionV12 = { ...request, applicationVersion: "1.2.9" };
     expect(resolveRuntimeProfile(productionV12).userData).toBe(path.join(request.productionAppData, "Firefly-1.2.0"));
     const productionV13 = { ...request, applicationVersion: "1.3.0-beta.1" };
-    expect(() => resolveRuntimeProfile(productionV13)).toThrow("FIREFLY_MIGRATION_BOOTSTRAP_NOT_ENABLED");
+    expect(resolveRuntimeProfile(productionV13).userData).toBe(path.join(request.productionAppData,"Firefly-1.3"));
+    expect(resolveRuntimeProfile({...productionV13,applicationVersion:"1.3.7"}).sessionData).toBe(path.join(request.productionAppData,"Firefly-1.3"));
     expect(fs.readdirSync(request.productionAppData)).toEqual(["Firefly"]);
     expect(fs.readFileSync(marker, "utf8")).toBe('{"old":true}');
   });
