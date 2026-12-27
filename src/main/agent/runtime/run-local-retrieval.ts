@@ -1,4 +1,5 @@
 import path from "node:path";
+import {contextFail} from "../../model/context/context-contracts";
 import {readMainAttachmentGrant,type MainAttachmentGrant} from "../../memory/context/main-attachment-projection";
 import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
@@ -41,9 +42,9 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
  let selectionRetired=false;
  const selections=():readonly PendingChatAttachment[]=>{
   if(!input.attachmentGrant)return [];
-  if(selectionRetired)return deny();
+  if(selectionRetired)return contextFail("MEMORY_ATTACHMENT_DENIED");
   try{const source=readMainAttachmentGrant(input.attachmentGrant);if(source.sessionId===input.session)return source.attachments;}catch{/* Retire only this run. */}
-  selectionRetired=true;return deny();
+  selectionRetired=true;return contextFail("MEMORY_ATTACHMENT_DENIED");
  };
  const generations=new Map(governedIds.map(id=>[id,toolModeRevocation(mode,id,mode==="chat")] as const));
  const valid=(id:string):boolean=>{

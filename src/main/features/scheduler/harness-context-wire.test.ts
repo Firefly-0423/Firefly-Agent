@@ -333,7 +333,7 @@ describe("H2 real producer and SDK host-environment projection", () => {
       const legacy = h2Dependencies("work", true, [locator]);
       legacy.getWorkspaceBinding = () => workspace.scope.binding;
       const displayOnly = await buildAgentRunOptions({ sessionId: "h2-legacy", executionMode: "work", mode: "work", messages: initial }, legacy);
-      expect(displayOnly.options.resolvedWorkspaceRoot).toBe(workspace.dir);
+      expect(displayOnly.options.resolvedWorkspaceRoot).toBeUndefined();
       expect((displayOnly.options.soulRuntimeContext ?? "") + (displayOnly.options.runtimeEnvironmentContext ?? "")).not.toContain(workspace.dir);
     } finally { workspace.owner.dispose(); }
   }, 15_000);
