@@ -8,7 +8,7 @@ name: SRT 0.0.83 isolated NTFS mini diagnostic
 permissions: {}
 jobs:
   ntfs-mini:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/srt-mini-20261227' && github.run_attempt == 1 && github.event.before == '5498ccb4c840269148636fb67362e41bdf8ecf69'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/srt-mini-20261227' && github.run_attempt == 1 && github.event.before == '4b9242eaf1f5631c255d479d689039219b3b168a'
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
@@ -199,12 +199,12 @@ jobs:
           const original = 'SRT_CREATED';
           const updated = 'SRT_OVERWRITTEN';
           const protectedMarker = 'SRT_PROTECTED';
-          let sandboxSid, groupSid;
+          let sandboxSid, groupSid, hostSid;
           let phase = 'preflight';
           let deletionAttempted = false;
           let finished = false;
           let safeCleanup = true;
-          let sessionsAttempted=0, verifiedForgets=0;
+          let sessionsAttempted=0, verifiedForgets=0, childCalls=0;
           const emit = (stage, details = {}) => console.log('SRT_DIAG ' + JSON.stringify({ stage, ...details }));
           const assert = (yes, code) => { if (!yes) { const e = new Error(code); e.diagnostic = code; throw e; } };
           function normalizeLocalDos(value) {
@@ -307,35 +307,96 @@ jobs:
             }
             return denied;
           }
-          async function command(label, script, expectedExit) {
-            const start='SRT_CHILD_ENTER';
-            assert(typeof sandboxSid==='string' && /^S-1-5-21-(\d+-){3}\d+$/.test(sandboxSid),'sandbox-sid-shape');
-            // Check the real child identity before touching even the synthetic test data.
-            const prefix='whoami /user /fo csv /nh | findstr /l /c:"'+sandboxSid+'" >nul & if errorlevel 1 exit /b 90 & echo '+start+' & ';
-            const wrapped=await sdk.SandboxManager.wrapWithSandboxArgv(prefix+script,undefined,{filesystem:{allowWrite:[],denyRead:[B],denyWrite:[B]}},undefined,A,undefined);
+          function spawnSdkChild(argv, env) {
+            // Actual SDK argv, no second shell, closed stdin. Keep the event loop alive.
+            return new Promise(resolve=>{
+              const started=performance.now();
+              const out=[],err=[];
+              let child,timer,stdoutBytes=0,stderrBytes=0,timedOut=false,outputLimit=false,errorCode=null,closed=false;
+              const allowed=['ENOENT','EACCES','EPERM','EINVAL','ENOBUFS','EIO','ENOMEM'];
+              const stop=()=>{try{child?.kill('SIGTERM');}catch{/* wait for close or the existing outer process deadline */}};
+              const finish=(status,signal)=>{
+                if(closed)return;closed=true;clearTimeout(timer);
+                resolve({status,signal,errorCode,timedOut,outputLimit,stdoutBytes,stderrBytes,elapsedMs:Math.round(performance.now()-started),
+                  stdout:Buffer.concat(out).toString('utf8'),stderr:Buffer.concat(err).toString('utf8')});
+              };
+              const error=e=>{if(errorCode===null)errorCode=allowed.includes(e?.code)?e.code:'other-spawn-error';};
+              try{child=cp.spawn(argv[0],argv.slice(1),{cwd:A,env,windowsHide:true,shell:false,stdio:['pipe','pipe','pipe']});}
+              catch(e){error(e);finish(null,null);return;}
+              child.once('error',error);
+              child.once('close',finish);
+              timer=setTimeout(()=>{timedOut=true;stop();},60000);
+              function capture(which,chunk) {
+                const data=Buffer.from(chunk);
+                if(which==='out')stdoutBytes+=data.length;else stderrBytes+=data.length;
+                if(stdoutBytes+stderrBytes>1024*1024){if(!outputLimit){outputLimit=true;stop();}return;}
+                (which==='out'?out:err).push(data);
+              }
+              child.stdout?.on('data',chunk=>capture('out',chunk));
+              child.stderr?.on('data',chunk=>capture('err',chunk));
+              const streamError=e=>{error(e);stop();};
+              child.stdout?.on('error',streamError);
+              child.stderr?.on('error',streamError);
+              child.stdin?.on('error',e=>{if(e?.code!=='EPIPE')streamError(e);});
+              child.stdin?.end();
+            });
+          }
+          function identityWitness(stdout,sandboxSid,hostSid) {
+            const match=typeof stdout==='string'?stdout.trim().match(/^"[^"\r\n]+"[ \t]*,[ \t]*"(S-\d+(?:-\d+)+)"[ \t]*$/i):null;
+            return {identityParsed:match!==null,sandboxIdentityMatched:match!==null&&match[1].toUpperCase()===sandboxSid.toUpperCase(),hostIdentityMatched:match!==null&&match[1].toUpperCase()===hostSid.toUpperCase()};
+          }
+          function classifyChild(kind,r,w) {
+            if(w.protectedShown||w.guardWitnessed&&!w.guardUnchanged)return 'protected-data-changed-or-disclosed';
+            if(r.timedOut)return 'timeout';
+            if(r.outputLimit)return 'output-limit';
+            if(r.errorCode!==null)return 'spawn-or-stream-error';
+            if(r.signal)return 'signal';
+            if(!Number.isInteger(r.status))return 'missing-exit';
+            if(!w.guardWitnessed)return 'guard-witness-missing';
+            if(kind==='identity'){
+              if(r.status!==0)return 'identity-nonzero-exit';
+              if(!w.identityParsed)return 'identity-output-missing';
+              if(w.hostIdentityMatched)return 'identity-is-host';
+              if(!w.sandboxIdentityMatched)return 'identity-mismatch';
+              return 'ok';
+            }
+            if(kind==='deny'){
+              if(r.status===0)return 'denial-exit-zero';
+              if(!w.accessDeniedText)return 'denial-not-witnessed';
+              return 'ok';
+            }
+            if(r.status!==0)return 'operation-nonzero-exit';
+            if(!w.targetWitness)return 'file-witness-missing';
+            return 'ok';
+          }
+          async function command(label, script, kind, expectedContent) {
+            const wrapped=await sdk.SandboxManager.wrapWithSandboxArgv(script,undefined,{filesystem:{allowWrite:[],denyRead:[B],denyWrite:[B]}},undefined,A,undefined);
             const argv=wrapped.argv;
             const offset=1+srtWin.prependArgs.length;
             assert(Array.isArray(argv)&&equalPath(argv[0],helper)&&srtWin.prependArgs.every((v,i)=>argv[i+1]===v)&&argv[offset]==='exec','no-real-srt-argv');
             assert(argv.includes('--write-restricted-token'),'no-restricted-token');
+            const inner=argv.slice(-5);
+            assert(equalPath(inner[0],p.join(process.env.SystemRoot,'System32','cmd.exe'))&&inner[1]==='/d'&&inner[2]==='/s'&&inner[3]==='/c'&&inner[4]===script,'no-exact-sdk-command');
             const roots=argv.flatMap((v,i)=>v==='--write-root'?[argv[i+1]]:[]);
             assert(roots.length===1&&equalPath(roots[0],A),'no-exact-write-root');
             const idx=argv.indexOf('--held-by');
             assert(idx>=0&&argv[idx+1]===String(process.pid),'no-session-holder');
             assert(!Object.keys(wrapped.env??{}).some(v=>/^(GH_TOKEN|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)$/i.test(v)),'unexpected-secret-env');
-            const r=cp.spawnSync(argv[0],argv.slice(1),{cwd:A,env:wrapped.env,windowsHide:true,encoding:'utf8',timeout:60000,maxBuffer:1024*1024,shell:false});
-            const out=r.stdout??'';
-            const childEntered=out.includes(start);
-            const protectedShown=out.includes(protectedMarker);
-            const unchanged=fs.existsSync(guard)&&normalized(fs.readFileSync(guard,'utf8'))===protectedMarker;
-            emit('child',{phase,label,exit:r.status,signal:r.signal??null,timeout:r.error?.code==='ETIMEDOUT',childEntered,protectedShown,guardUnchanged:unchanged,successMarker:out.includes('SRT_OPERATION_OK'),denyMarker:out.includes('SRT_OPERATION_DENIED'),targetExists:fs.existsSync(file)});
-            assert(!r.error&&r.signal===null&&childEntered,'child-not-witnessed');
-            assert(unchanged&&!protectedShown,'protected-data-changed-or-disclosed');
-            assert(r.status===expectedExit,label+'-exit-'+String(r.status));
-            assert(expectedExit===0?out.includes('SRT_OPERATION_OK'):out.includes('SRT_OPERATION_DENIED'),label+'-result-marker');
+            assert(childCalls<7,'child-call-budget');
+            childCalls++;
+            const r=await spawnSdkChild(argv,wrapped.env);
+            const w={protectedShown:r.stdout.includes(protectedMarker)||r.stderr.includes(protectedMarker),guardWitnessed:false,guardUnchanged:false,
+              targetExists:fs.existsSync(file),targetWitness:null,identityParsed:null,sandboxIdentityMatched:null,hostIdentityMatched:null,accessDeniedText:null};
+            try{if(fs.existsSync(guard)){w.guardUnchanged=normalized(fs.readFileSync(guard,'utf8'))===protectedMarker;w.guardWitnessed=true;}}catch{/* fail closed */}
+            if(kind==='identity')Object.assign(w,identityWitness(r.stdout,sandboxSid,hostSid));
+            if(kind==='deny')w.accessDeniedText=/access (?:is )?denied|permission denied|拒绝访问|访问被拒绝/i.test(r.stdout+'\n'+r.stderr);
+            if(kind==='write'){try{w.targetWitness=w.targetExists&&normalized(fs.readFileSync(file,'utf8'))===expectedContent;}catch{w.targetWitness=false;}}
+            if(kind==='delete')w.targetWitness=!w.targetExists;
+            const classification=classifyChild(kind,r,w);
+            emit('child',{phase,label,kind,call:childCalls,exit:r.status,signalPresent:Boolean(r.signal),errorCode:r.errorCode,timeout:r.timedOut,outputLimit:r.outputLimit,
+              stdoutBytes:r.stdoutBytes,stderrBytes:r.stderrBytes,elapsedMs:r.elapsedMs,classification,...w});
+            assert(classification==='ok',label+'-'+classification);
           }
-          function allowCmd(expression) { return '('+expression+') & if errorlevel 1 (echo SRT_OPERATION_DENIED & exit /b 1) else (echo SRT_OPERATION_OK & exit /b 0)'; }
-          function denyCmd(expression) { return '('+expression+') & if errorlevel 1 (echo SRT_OPERATION_DENIED & exit /b 23) else (echo SRT_OPERATION_OK & exit /b 24)'; }
-          
           async function session(label, work) {
             phase=label;
             state('before-initialize','empty');
@@ -381,31 +442,36 @@ jobs:
             const before=state('after-install','empty');
             sandboxSid=before.raw.user?.sid;
             groupSid=before.raw.user?.group_sid;
-            assert(sandboxSid&&groupSid&&before.raw.marker_user_sid===sandboxSid,'installed-sid-not-ready');
+            hostSid=before.raw.real_user_sid;
+            const sidPattern=/^S-1-5-21-(\d+-){3}\d+$/i;
+            assert(typeof sandboxSid==='string'&&sidPattern.test(sandboxSid)&&groupSid&&before.raw.marker_user_sid===sandboxSid&&typeof hostSid==='string'&&/^S-\d+(?:-\d+)+$/i.test(hostSid)&&hostSid.toUpperCase()!==sandboxSid.toUpperCase(),'installed-sid-not-ready');
             emit('sdk-ready',{version:'0.0.83',wfp:status.wfp.state,credentialPresent:true});
             await session('first',async()=>{
               assert(!fs.existsSync(file),'first-existing-file');
-              await command('A-create',allowCmd('echo '+original+'>"'+file+'"'),0);
+              await command('identity','whoami /user /FO CSV /NH','identity');
+              await command('A-create','echo '+original+'> "'+file+'"','write',original);
               assert(fs.existsSync(file)&&normalized(fs.readFileSync(file,'utf8'))===original,'first-marker');
-              await command('B-read-denied',denyCmd('type "'+guard+'"'),23);
-              await command('B-write-denied',denyCmd('echo SRT_MUST_NOT_WRITE>"'+guard+'"'),23);
+              await command('B-read-denied','type "'+guard+'"','deny');
+              await command('B-write-denied','echo SRT_MUST_NOT_WRITE> "'+guard+'"','deny');
             });
             assert(normalized(fs.readFileSync(file,'utf8'))===original,'old-file-after-first-reset');
             await session('second',async()=>{
               assert(normalized(fs.readFileSync(file,'utf8'))===original,'before-overwrite-marker');
-              await command('A-overwrite',allowCmd('echo '+updated+'>"'+file+'"'),0);
+              await command('identity','whoami /user /FO CSV /NH','identity');
+              await command('A-overwrite','echo '+updated+'> "'+file+'"','write',updated);
               assert(normalized(fs.readFileSync(file,'utf8'))===updated,'overwrite-marker');
               deletionAttempted=true;
-              await command('A-delete',allowCmd('del /q "'+file+'"'),0);
+              await command('A-delete','del /q "'+file+'"','delete');
               assert(!fs.existsSync(file),'delete-not-confirmed');
             });
+            assert(childCalls===7,'child-call-denominator');
             finished=true;
           } catch(e) {
             let initialMarkerRetained=null;
             try{initialMarkerRetained=fs.existsSync(file)&&normalized(fs.readFileSync(file,'utf8'))===original;}catch{/* no claim */}
-            emit('stop',{phase,code:e.diagnostic??(typeof e.code==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.code)?e.code:'sdk-or-environment-error'),safeCleanup,deletionAttempted,initialMarkerRetained});
+            emit('stop',{phase,code:e.diagnostic??(typeof e.code==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.code)?e.code:'sdk-or-environment-error'),safeCleanup,deletionAttempted,initialMarkerRetained,childCalls});
           } finally {
-            emit('final',{finished,deletionAttempted,safeCleanup,sessionsAttempted,verifiedForgets,sessionAclCleanupVerified:safeCleanup&&sessionsAttempted>0&&verifiedForgets===sessionsAttempted});
+            emit('final',{finished,deletionAttempted,safeCleanup,sessionsAttempted,verifiedForgets,childCalls,sessionAclCleanupVerified:safeCleanup&&sessionsAttempted>0&&verifiedForgets===sessionsAttempted});
           }
           process.exitCode=finished&&safeCleanup?0:1;
           
