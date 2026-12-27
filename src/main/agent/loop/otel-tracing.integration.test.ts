@@ -382,6 +382,28 @@ describe("OTel GenAI loop & runtime tracing integration", () => {
     expect(page.items.map(item => item.status)).toEqual(sent ? ["cancelled"] : []);
   });
 
+
+  it("persists only a finite type for model/compaction errors in the real SQLite and OTLP lanes",async()=>{
+    const privateCode="EPRIVATERAWTELEMETRY",privateName="ProviderPrivateDiagnostic",body="H3_PRIVATE_MODEL_BODY";
+    const failure=()=>Object.assign(new Error(body),{code:privateCode,name:privateName});
+    providerMocks.stream.mockImplementationOnce(async ({wireAttempt}:{wireAttempt:object})=>{markSent(wireAttempt);throw failure()});
+    await expect(callLLM(vendor,{stablePrefix:"sys"},[],[],{...DEFAULT_AGENT_LOOP_CONFIG,modelRequestTimeoutMs:0})).rejects.toThrow(body);
+    fetchMock.mockRejectedValueOnce(failure());
+    await expect(summarizeHistory(vendor,"sys",[{role:"user",content:"old"}],[])).rejects.toThrow(body);
+    providerMocks.parse.mockImplementationOnce(()=>{throw failure()});
+    await expect(summarizeHistory(vendor,"sys",[{role:"user",content:"old"}],[])).rejects.toThrow(body);
+    await flushTelemetryQueue();
+    const page=await listTelemetryTraces({page:1,pageSize:10,accountScope:"test-acct"});
+    expect(page.items.map(item=>item.status)).toEqual(["error","error","error"]);
+    for(const item of page.items){
+     const json=await exportTraceToOtlpJson(item.traceId,"test-acct");
+     expect(json).toContain("E_MODEL_REQUEST_FAILED");
+     for(const sentinel of [privateCode,privateName,body])expect(json).not.toContain(sentinel);
+    }
+    for(const file of [dbPath,dbPath+"-wal"]){
+     if(fs.existsSync(file))for(const sentinel of [privateCode,privateName,body])expect(fs.readFileSync(file).toString("latin1")).not.toContain(sentinel);
+    }
+  });
   it("wraps child sessions with mapped primitive and propagates usage attribution", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-otel-child-"));
     try {

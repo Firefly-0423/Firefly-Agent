@@ -1,3 +1,6 @@
+import {EventEmitter} from "node:events";
+import {createSideChatOwner} from "../../platform/interaction/side-chat-owner";
+import {createActiveChatTargetRegistry} from "../../platform/interaction/active-chat-target";
 import {markSent,noteHttpStatus,attachWireFailure} from "../../model/providers/wire-attempt";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { EventType } from "@ag-ui/core";
@@ -256,4 +259,33 @@ describe("Main memory factory ownership", () => {
     await vi.waitFor(() => expect(state.completed).toEqual(true));
     expect(factory).not.toHaveBeenCalled(); expect(supplied.close).not.toHaveBeenCalled(); expect(chat.mock.calls[0][0].memoryRun).toBe(supplied);
   });
+});
+
+it.each(["interruption","memory-close"] as const)("H3 private side %s closes with code-only logs even when cleanup fails",async(kind)=>{
+ const targets=createActiveChatTargetRegistry(),sender=Object.assign(new EventEmitter(),{id:91,mainFrame:{},isDestroyed:()=>false});
+ targets.setActive({sender:sender as never,sessionId:"parent-fixture",mode:"chat",rendererTargetId:"fixture-page"});
+ const document=new AbortController(),scope={},privateId="H3_PRIVATE_SIDE_SESSION_"+kind,privateRun="side-run-H3_PRIVATE_SIDE_RUN_"+kind;
+ const owner=createSideChatOwner({targets,getChatWindow:()=>({webContents:sender as never,isDestroyed:()=>false}),
+  getDocumentSignal:()=>document.signal,readParent:()=>({id:"parent-fixture",mode:"chat",modelProfileId:"fixture",scope,selectionRevision:0}),
+  acquireModelLease:()=>({signal:new AbortController().signal,release(){}}),
+  createTemporary:()=>({id:privateId,mode:"chat",temporary:true,modelProfileId:"fixture"}),
+  onRevoked(){},onParentAuthorityChanged:()=>()=>{},
+ });
+ const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+ try{
+  const lease=owner.open({sender,senderFrame:sender.mainFrame} as never,"parent-fixture","fixture-page"),caller=new AbortController();
+  const memory=ownedMemory(async()=>{if(kind==="memory-close")throw new Error("H3_PRIVATE_CLOSURE_BODY")});
+  const closeInterruption=vi.fn(async()=>{throw new Error("H3_PRIVATE_INTERRUPTION_BODY")});
+  if(kind==="interruption")chat.mockImplementationOnce(async (_options)=>{
+   await new Promise<void>(resolve=>caller.signal.addEventListener("abort",()=>resolve(),{once:true}));
+   throw new DOMException("H3_PRIVATE_CANCEL_BODY","AbortError");
+  });
+  const state=observe(options({conversationId:privateId,runId:privateRun,privateSide:lease,conversationMode:"chat",
+    signal:caller.signal,openMemoryRun:async()=>memory,transcriptSink:transcript({closeInterruption})}));
+  await vi.waitFor(()=>expect(chat).toHaveBeenCalledOnce());if(kind==="interruption")caller.abort();
+  await vi.waitFor(()=>expect(kind==="memory-close"?state.errors.length:terminals(state).length).toBe(1));
+  const printed=JSON.stringify(log.mock.calls);
+  expect(printed).toContain("private side");expect(printed).toContain("E_HARNESS_FAILURE");
+  expect(printed).not.toMatch(/H3_PRIVATE_(SIDE_SESSION|SIDE_RUN|CLOSURE_BODY|INTERRUPTION_BODY|CANCEL_BODY)/);
+ }finally{log.mockRestore();owner.dispose()}
 });

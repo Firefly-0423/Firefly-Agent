@@ -1,4 +1,5 @@
-import { httpFailure, markSent, noteHttpStatus, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
+import {modelDiagnosticErrorType} from "../../model/providers/error-chain";
+import { markSent, noteHttpStatus, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
@@ -131,7 +132,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
             usage: compactUsage,
             ...(options.settings.meterRates ? { rates: options.settings.meterRates } : {}),
             startedAtMs: compactStartedAtMs, durationMs: Math.max(0, performance.now() - compactBegan),
-            status: aborted ? "cancelled" : "error", error, ...(options.runId ? { runId: options.runId } : {}),
+            status: aborted ? "cancelled" : "error", error:aborted?"cancelled":modelDiagnosticErrorType(error), ...(options.runId ? { runId: options.runId } : {}),
           });
         }
         throw error;
@@ -141,9 +142,12 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     runId: options.runId, lifecycleHooks: options.lifecycleHooks, targetCompactWindowTokens: options.targetCompactWindowTokens,
     mode: options.mode, onEvent: options.onEvent, signal: options.signal,
   });
-  const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number }): void => {
+  let terminalUsagePublished=false;
+  const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number },actualOnly=false): void => {
     const memoryUse = phase === "terminal" ? options.memoryRun?.getMemoryUse?.() : undefined;
     const signals = contextUsageSignals(options.memoryRun,phase);
+    if(actualOnly&&!signals.evidenceDelivery)return;
+    if(phase==="terminal")terminalUsagePublished=true;
     const snapshot = buildContextUsageSnapshot({
       phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: layers.stablePrefix,
       // The request also carried what the memory run added (facts, retrieved history): only the provider's count sees it.
@@ -241,7 +245,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
       durationMs: Math.max(0, ended - attemptBegan),
       ...(firstContentAt !== undefined ? { ttftMs: Math.max(0, firstContentAt - attemptBegan) } : {}),
       status,
-      ...(detail?.error !== undefined ? { error: status === "error" ? httpFailure(wireAttempt) ?? detail.error : detail.error } : {}),
+      ...(detail?.error !== undefined ? { error:status==="cancelled"?"cancelled":modelDiagnosticErrorType(detail.error,wireAttempt) } : {}),
       ...(options.runId ? { runId: options.runId } : {}),
       round: 1,
     });
@@ -369,5 +373,12 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     if (completed.needsReveal) { beginText(); await emitFallbackText(options.onEvent, textId, reply, options.fallbackRevealIntervalMs ?? 20, options.signal); }
     finishText();
     return { reply, toolResults: [], totalUsage: response.usage, completionReason: "no_tool" };
+  } catch(failure) {
+    // A still-visible ordinary Chat may report the actual failure's physical
+    // sends (including a genuine zero). Private/revoked/cancelled runs expose none.
+    if(!terminalUsagePublished&&!options.strictTextOnly&&!options.signal?.aborted&&options.memoryRun){
+      try{publishUsage("terminal",undefined,undefined,true)}catch{/* Diagnostics cannot replace the original failure. */}
+    }
+    throw failure;
   } finally { finishThought(); finishText(); options.onEvent?.({ type: "step_finished", stepName: "chat" }); }
 }

@@ -664,7 +664,7 @@ describe("ChatPage package A: run and persistence baseline", () => {
     expect(saved.runSnapshot).toMatchObject({ runId: "run-1", status: "terminal", terminalStatus: "runtime_error" });
     expect(saved.content).toEqual("");
     expect(saved.reasoning).toEqual("Run the checks.");
-    expect(saved.processMessages.map((record: any) => record.content)).toEqual([notice]);
+    expect(saved.processMessages.map((record: any) => record.content)).toEqual([notice+"\n"+t("chatPage.errorRunSupport",{runId:"run-1"})]);
     expect(s.patches().at(-1)).toMatchObject({ content: "", runStage: { kind: "failed" }, loading: false, streaming: false, responseStarted: false });
     for (const evidence of [JSON.stringify(s.disk.upsert.mock.calls), JSON.stringify(s.host.patchMessage.mock.calls)]) {
       expect(evidence).not.toContain("SYNTHETIC-PRIVATE-TOKEN");
@@ -792,7 +792,7 @@ describe("Terminal checkpoint saves are confirmed before they are reported", () 
     expect(terminalWrites).toHaveLength(3);
     expect(terminalWrites[0].runSnapshot.terminalStatus).toEqual("runtime_error");
     expect(s.patches().at(-1)?.processMessages?.map(record => record.content)).toEqual([
-      t("chatPage.errorNetworkInterrupted", { code: "E_MODEL_CONNECTION_LOST" }), t("chatPage.terminalSaveFailed"),
+      t("chatPage.errorNetworkInterrupted", { code: "E_MODEL_CONNECTION_LOST" })+"\n"+t("chatPage.errorRunSupport",{runId:"run-1"}), t("chatPage.terminalSaveFailed"),
     ]);
     expect(s.bridge.reportRunPersisted).not.toHaveBeenCalled();
     expect(s.host.setModeBusy).toHaveBeenLastCalledWith("chat", false);

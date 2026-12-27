@@ -62,8 +62,8 @@ function narrow<T extends object>(value: unknown, fields: readonly string[]): va
 }
 const evidenceSources=new Set(["fact","history","attachment","worldbook","workspace","project-lesson"]);
 export function isEvidenceDeliveryReceipt(value:unknown):value is EvidenceDeliveryReceipt {
-  if(!narrow<EvidenceDeliveryReceipt>(value,["wireRequests","sources"])||!wholeCount(value.wireRequests)||value.wireRequests<1
-    ||!Array.isArray(value.sources)||value.sources.length>6)return false;
+  if(!narrow<EvidenceDeliveryReceipt>(value,["wireRequests","sources"])||!wholeCount(value.wireRequests)
+    ||!Array.isArray(value.sources)||value.sources.length>6||value.wireRequests===0&&value.sources.length!==0)return false;
   const seen=new Set<string>();
   return value.sources.every(row=>{
     if(!narrow<ProjectedEvidenceMetadata>(row,["source","utf8Bytes","entries","localTokens","status"])

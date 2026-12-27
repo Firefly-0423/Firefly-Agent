@@ -133,6 +133,7 @@ it("accepts only bounded numeric budget, meter and true-failure diagnostics", ()
 it("validates actual delivery metadata only on terminal usage and rejects sidecar payloads or unknown sources",()=>{
  const evidenceDelivery={wireRequests:2,sources:[{source:"worldbook",utf8Bytes:100,entries:2,localTokens:25,status:"partial"}]};
  expect(isContextUsageSnapshot({...snapshot({phase:"terminal"}),evidenceDelivery})).toBe(true);
+ expect(isContextUsageSnapshot({...snapshot({phase:"terminal"}),evidenceDelivery:{wireRequests:0,sources:[]}})).toBe(true);
  expect(isContextUsageSnapshot({...snapshot(),evidenceDelivery})).toBe(false);
  const row=evidenceDelivery.sources[0];
  for(const bad of [{...evidenceDelivery,wireRequests:0},{...evidenceDelivery,sources:[row,row]},

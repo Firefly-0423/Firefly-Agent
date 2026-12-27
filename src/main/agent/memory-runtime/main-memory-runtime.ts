@@ -316,6 +316,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     const probed=new WeakMap<PreparedModelCall,InboundProbeResult>();
     let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
     let evidenceUse:EvidenceDeliveryReceipt|undefined;
+    let admittedLogicalCall=false;
     const collectDelivery=(prepared:PreparedModelCall,requests:number)=>{
       // Private F0 and background sessions publish no public per-session receipt.
       if(!requests||run.identity.entry!=="desktop"||run.identity.sessionMode!=="persistent")return;
@@ -368,6 +369,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const callSignal = AbortSignal.any([signal, ...(inputSignal ? [inputSignal] : [])]);
       const result = tail.then(async () => {
         assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
+        admittedLogicalCall=true;
         responsePreparation = undefined; memoryUse = undefined;
         active = { request, signal: callSignal, desktop, artifacts, trustedPromptContext, cache: new Map(), calls: new Map() };
         const meterStarted = meter ? performance.now() : 0;
@@ -560,7 +562,12 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       getCompactionDiagnostics: () => stopped ? undefined : ("getCompactionDiagnostics" in capture ? capture.getCompactionDiagnostics?.() : undefined),
       getTurnMeter: () => stopped ? undefined : meter?.snapshot(),
       getEvidenceTaint:()=>stopped?undefined:recallTaint,
-      getMemoryUse: () => stopped ? undefined : memoryUse, getEvidenceUse:()=>stopped?undefined:evidenceUse, bindSink(sink: TranscriptSink) {
+      getMemoryUse: () => stopped ? undefined : memoryUse, getEvidenceUse:()=>{
+        if(stopped||signal.aborted||!admittedLogicalCall||run.identity.entry!=="desktop"||run.identity.sessionMode!=="persistent")return undefined;
+        // This is a read of the current run grant, not another read of any source.
+        try{assertCurrent();return evidenceUse??Object.freeze({wireRequests:0,sources:Object.freeze([])})}
+        catch{return undefined}
+      }, bindSink(sink: TranscriptSink) {
       assertCurrent();
       if (!sink || typeof sink !== "object") contextFail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
       if (ownFacades.has(sink)) return sink;

@@ -3929,6 +3929,32 @@ it.each([0,1,2])("H3 context receipt counts %i actual SDK wires, not planned/den
    const evidence=run.getEvidenceUse?.();
    expect(evidence).toEqual({wireRequests:wires,sources:[{source:"worldbook",utf8Bytes:frames.reduce((n,x)=>n+Buffer.byteLength(x),0),localTokens:frames.reduce((n,x)=>n+skillTokens(x),0),entries:wires,status:"complete"}]});
    expect(JSON.stringify(evidence)).not.toContain("H3_PRIVATE_METADATA_CANARY");expect(JSON.stringify(evidence)).not.toContain(book);
+   expect(f.sent.join("")).not.toMatch(/"utf8Bytes"|"localTokens"|"wireRequests"/);
   }finally{await run.close();admission.release()}
  }finally{locate.mockRestore()}
+});
+
+it.each(["exhausted","not-sent","revoked"] as const)("H3 actual pure Chat terminal evidence failure %s reflects only the still-live physical requests",async(kind)=>{
+ const f=await fixture("chat",{reopenedSqlite:true});
+ const {runChatLoop}=await import("../runtime/chat-loop");
+ await f.user("session-a","plain synthetic user","h3-failure-user");
+ const admission=f.memory.authorizeRun(f.event,"session-a"),input=f.input("session-a","h3-failed-chat");
+ if(kind==="not-sent")input.prepareRunEvidence=async()=>{throw Error("MEMORY_ATTACHMENT_DENIED")};
+ const run=await f.memory.openRun(input),usage:import("../../../shared/context-usage").ContextUsageSnapshot[]=[];
+ try{
+  f.respond(async()=>{
+   if(kind==="revoked")admission.release();
+   return new Response("synthetic unavailable",{status:503,headers:{"Retry-After":"0"}});
+  });
+  await expect(runChatLoop({adapter:getAdapterForConfig(f.config),settings:f.settings,mode:"chat",messages:input.messages,
+    soulSystemBaseContent:"synthetic stable persona",memoryRun:run,timeoutMs:5000,
+    onEvent:event=>{if(event.type==="context_usage")usage.push(event.contextUsage)}
+  })).rejects.toThrow();
+  expect(f.sent).toHaveLength(kind==="exhausted"?3:kind==="revoked"?1:0);
+  if(kind==="revoked"){expect(usage.map(s=>s.phase)).toEqual(["preRequest"]);expect(run.getEvidenceUse?.()).toBeUndefined()}
+  else{
+   expect(usage.map(s=>s.phase)).toEqual(["preRequest","terminal"]);
+   expect(usage.at(-1)?.evidenceDelivery).toEqual({wireRequests:kind==="exhausted"?3:0,sources:[]});
+  }
+ }finally{await run.close();admission.release()}
 });

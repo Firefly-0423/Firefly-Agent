@@ -1,5 +1,5 @@
-import {isRunFailureCode} from "../../../shared/run-failure";
-import {verifiedWireHttpStatus} from "./wire-attempt";
+import {isRunFailureCode,publicRunFailure} from "../../../shared/run-failure";
+import {verifiedWireHttpStatus,httpFailure} from "./wire-attempt";
 
 /** Finite known class/code vocabulary. No provider-controlled identifier or status text. */
 const names=new Set(["Error","TypeError","SyntaxError","RangeError","AbortError","TimeoutError","DOMException","AgentRuntimeError","AgentExecutionError",
@@ -24,4 +24,11 @@ export function causeCodes(error:unknown):string {
   }catch{break}
  }
  return parts.join(" <- ");
+}
+
+/** Model telemetry keeps a finite public class or a status from its actual wire marker.
+ * Do not pass a provider Error (or its arbitrary code/name) to the persistent sanitizer. */
+export function modelDiagnosticErrorType(error:unknown,attempt?:object):string {
+ try{return (attempt?httpFailure(attempt):undefined)??publicRunFailure(error,"model").code}
+ catch{return "E_MODEL_REQUEST_FAILED"}
 }

@@ -1,4 +1,5 @@
-import { httpFailure, markSent, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
+import {modelDiagnosticErrorType} from "../../model/providers/error-chain";
+import { markSent, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
 import { dispatchPreparedModelCall, prepareModelCall } from "../../model/providers/prepared-model-call";
 import { requestProviderIdentity } from "../../model/providers/request-provider-identity";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
@@ -118,7 +119,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
       durationMs: Math.max(0, performance.now() - began),
       ...(firstToken !== undefined ? { ttftMs: firstToken - began } : {}),
       status: isAbortLike(cause, activeSignal) ? "cancelled" : "error",
-      error: isAbortLike(cause, activeSignal) ? cause : httpFailure(wireAttempt) ?? cause,
+      error: isAbortLike(cause, activeSignal) ? "cancelled" : modelDiagnosticErrorType(cause,wireAttempt),
       sessionId: telemetry?.sessionId,
       runId: telemetry?.runId,
       round: telemetry?.round,
@@ -248,7 +249,7 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
       startedAtMs,
       durationMs: Math.max(0, performance.now() - began),
       status: isAbortLike(cause, signal) ? "cancelled" : "error",
-      error: cause,
+      error: isAbortLike(cause,signal)?"cancelled":modelDiagnosticErrorType(cause),
       sessionId: telemetry?.sessionId,
       runId: telemetry?.runId,
       round: telemetry?.round,
@@ -316,7 +317,7 @@ export async function summarizeHistory(vendorConfig: VendorConfig, systemPrompt:
       startedAtMs,
       durationMs: Math.max(0, performance.now() - began),
       status: isAbortLike(cause, signal) ? "cancelled" : "error",
-      error: cause,
+      error: isAbortLike(cause,signal)?"cancelled":modelDiagnosticErrorType(cause),
       sessionId: telemetry?.sessionId,
       runId: telemetry?.runId,
       round: telemetry?.round,

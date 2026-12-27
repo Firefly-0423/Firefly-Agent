@@ -322,7 +322,8 @@ export class FireflyAgent extends AbstractAgent {
             try { await current.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: null }); }
             catch (closureFailure) {
               stopStatus = "runtime_error";
-              console.error("[FireflyAgent]", "transcript interruption closure failed:", classifyRunError(closureFailure,undefined,run,conversation,phase,hasResults).diagnostics);
+              if(side)console.error("[FireflyAgent] private side interruption closure failed",{code:publicRunFailure(closureFailure).code});
+              else console.error("[FireflyAgent]", "transcript interruption closure failed:", classifyRunError(closureFailure,undefined,run,conversation,phase,hasResults).diagnostics);
               finishEvent = { type: EventType.RUN_FINISHED, threadId: thread, runId: run,
                 result: { status: "runtime_error", reason: "transcript_interruption_closure_failed", externalEffectsMayContinue: true } };
               return;
@@ -336,7 +337,8 @@ export class FireflyAgent extends AbstractAgent {
           try { await owned?.close(); }
           catch (closureFailure) {
             const diagnostic = classifyRunError(closureFailure, undefined, run, conversation, "unknown", false);
-            console.error("[FireflyAgent]", "memory run closure failed:", diagnostic.diagnostics);
+            if(side)console.error("[FireflyAgent] private side memory closure failed",{code:publicRunFailure(closureFailure).code});
+            else console.error("[FireflyAgent]", "memory run closure failed:", diagnostic.diagnostics);
             finishEvent = undefined;
             stopStatus = "runtime_error";
             finishError = safeTerminalError(closureFailure, diagnostic.userMessage);
