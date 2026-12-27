@@ -1,9 +1,10 @@
 /** 主进程启动入口：准备 Electron 环境，再委托 Application 管理各启动阶段。 */
 
-import "./identity-preflight";
+import {finishProductionMigrationCredentials} from "./identity-preflight";
 import { app } from "electron";
 import { createApplication } from "./application";
 import { createDefaultApplicationDependencies } from "./default-dependencies";
+import {reviewMigratedCredentialDocument} from "../platform/settings/credential-storage";
 import { installGlobalNavigationGuard } from "../platform/windows/external-link";
 import { initializeMainFileLogging, logger, LogTag } from "../base/logging/logger";
 
@@ -41,7 +42,9 @@ async function runHistoryPresenceOnce(): Promise<void> {
   } finally { app.removeListener("before-quit", cancel); }
 }
 
-const application = createApplication(createDefaultApplicationDependencies());
+const application = createApplication(createDefaultApplicationDependencies({
+  finishMigrationCredentialReview:()=>finishProductionMigrationCredentials(reviewMigratedCredentialDocument)
+}));
 
 application.installLifecycleHandlers();
 application.prepareBeforeReady();

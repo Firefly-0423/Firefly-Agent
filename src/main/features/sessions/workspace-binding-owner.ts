@@ -7,7 +7,7 @@ import type { CanonicalTurnProof } from "../../conversation/transcript/conversat
 
 type Mode = Extract<ConversationMode, "work" | "code">;
 type Cell = Readonly<{ mode: Mode; binding?: Readonly<ConversationWorkspaceBinding>; directory?: WorkspaceDirectoryProof;
-  turn?:{latest?:CanonicalTurnProof;attempt?:object} }>;
+  sessionWitness?: string; turn?:{latest?:CanonicalTurnProof;attempt?:object} }>;
 export type WorkspaceTurnAttempt=Readonly<{previous?:CanonicalTurnProof;current:()=>boolean;publish:(proof:CanonicalTurnProof)=>boolean}>;
 /** Internal host proof taken at the admitted folder selection; never a renderer field. */
 export type WorkspaceDirectoryProof = Readonly<{ root: string; key: string }>;
@@ -28,11 +28,44 @@ export interface WorkspaceScope {
   readonly latestTurn:()=>CanonicalTurnProof|undefined;
   readonly beginTurn:()=>WorkspaceTurnAttempt|undefined;
 }
+export type ColdWorkspaceRow = Readonly<{
+  id:string; mode:Mode; witness:string; root:string; key:string; label:string; at:number; previousBinding:string;
+}>;
+/** Main composition only. consumeVerified must rotate the independent run credential and
+ * confirm consumption before it returns. An unreadable credential must throw, not return []. */
+export interface WorkspaceRestartPort {
+  register(lifecycle:Readonly<{restoreAtStartup():void;freezeForNormalQuit():(()=>void)|undefined}>):void;
+  consumeVerified():unknown;
+  admitSession(id:string,mode:Mode):string|undefined;
+  currentSession(id:string,mode:Mode):string|undefined;
+  seal(rows:readonly ColdWorkspaceRow[]):void;
+}
+const isText = (value:unknown,max:number):value is string =>
+  typeof value==="string" && value.length>0 && value.length<=max && !value.includes("\0");
+function checkedRows(value:unknown):readonly ColdWorkspaceRow[]|undefined {
+  if(!Array.isArray(value)||value.length>128)return;
+  const ids=new Set<string>(), rows:ColdWorkspaceRow[]=[];let bytes=2;
+  for(const row of value){
+    if(!row || typeof row!=="object" || Object.keys(row).length!==8 ||
+      !isText(row.id,128)||!/^[A-Za-z0-9_-]+$/.test(row.id)||/^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i.test(row.id)||
+      ids.has(row.id)||(row.mode!=="work" && row.mode!=="code")||!isText(row.witness,512)||
+      !isText(row.root,8192)||!path.isAbsolute(row.root)||!isText(row.key,128)||!isText(row.label,1024)||
+      !Number.isSafeInteger(row.at)||row.at<0||!isText(row.previousBinding,128))return;
+    const clean=Object.freeze({id:row.id,mode:row.mode,witness:row.witness,root:row.root,key:row.key,
+      label:row.label,at:row.at,previousBinding:row.previousBinding});
+    const size=Buffer.byteLength(JSON.stringify(clean));
+    bytes+=size+(rows.length?1:0);
+    if(size>8192||bytes>1024*1024)return;
+    rows.push(clean);ids.add(clean.id);
+  }
+  return rows;
+}
 /** Single-process owner. The constructing chatsStore owns this instance for its lifetime;
  * neither an old session JSON nor a backup can populate it. No filename/file-read grants. */
-export function createWorkspaceBindingOwner() {
+export function createWorkspaceBindingOwner(restart?:WorkspaceRestartPort) {
   const slots = new Map<string, Cell>();
   let live = true;
+  let admitted = !restart;
   let attached: object | undefined;
   let onRetired: ((id:string)=>void)|undefined;
   const terminalListeners = new Set<() => void>();
@@ -66,10 +99,10 @@ export function createWorkspaceBindingOwner() {
         }});
       }}) : undefined;
   };
-  return Object.freeze({
+  const owner=Object.freeze({
     attach(store:object,retired:(id:string)=>void){if(!live || (attached && attached!==store))return false;attached=store;onRetired=retired;return true;},
     created(id:string, mode:ConversationMode, temporary:boolean) {
-      if(!live)return;
+      if(!live || !admitted)return;
       slots.delete(id);
       if (!temporary && (mode==="work" || mode==="code")) slots.set(id,Object.freeze({mode}));
     },
@@ -107,10 +140,69 @@ export function createWorkspaceBindingOwner() {
         },
         publish(binding:Readonly<ConversationWorkspaceBinding>,directory:WorkspaceDirectoryProof){
           if(!current() || binding.workspaceRoot!==directory.root || !matchesWorkspaceDirectory(directory) || !current())return false;
-          slots.set(id,Object.freeze({mode:pending.mode,binding,directory:Object.freeze({...directory}),turn:{}}));return true;
+          let sessionWitness:string|undefined;
+          if(restart){
+            try{sessionWitness=restart.admitSession(id,pending.mode);}catch{/* This explicit selection is still valid in this run. */}
+            if(!current() || !matchesWorkspaceDirectory(directory))return false;
+          }
+          slots.set(id,Object.freeze({mode:pending.mode,binding,directory:Object.freeze({...directory}),sessionWitness,turn:{}}));return true;
         },
       });
     },
   });
+  if(restart){
+    let started=false;
+    const sameSession=(id:string,mode:Mode,witness:string|undefined)=>{
+      if(!isText(witness,512))return false;
+      try{return restart.currentSession(id,mode)===witness;}catch{return false;}
+    };
+    restart.register(Object.freeze({
+      restoreAtStartup(){
+        if(started||!live)throw Error("WORKSPACE_RESTORE_ALREADY_STARTED");
+        started=true;
+        try{
+          const rows=checkedRows(restart.consumeVerified())??[];
+          const candidates=new Map<string,Cell>();
+          for(const r of rows){
+            const directory=Object.freeze({root:r.root,key:r.key});
+            if(!sameSession(r.id,r.mode,r.witness)||!matchesWorkspaceDirectory(directory))continue;
+            const binding=Object.freeze({workspaceRoot:r.root,displayName:r.label,boundAt:r.at,bindingId:randomUUID()});
+            candidates.set(r.id,Object.freeze({mode:r.mode,binding,directory,sessionWitness:r.witness,turn:{}}));
+          }
+          if(!live)throw Error("WORKSPACE_OWNER_FROZEN");
+          for(const [id,cell] of candidates)slots.set(id,cell);
+          admitted=true;
+        }catch(error){owner.dispose();throw error;}
+      },
+      freezeForNormalQuit(){
+        if(!admitted||!live)return;
+        const captured:{id:string;mode:Mode;binding:Readonly<ConversationWorkspaceBinding>;directory:WorkspaceDirectoryProof;witness:string}[]=[];
+        let overflow=false;
+        for(const [id,cell] of slots){
+          if(!cell.binding?.bindingId||!cell.directory||!cell.sessionWitness)continue;
+          if(captured.length===128){overflow=true;break;}
+          captured.push({id,mode:cell.mode,binding:cell.binding,directory:cell.directory,witness:cell.sessionWitness});
+        } // No callback between bounded capture and irrevocable freeze.
+        owner.dispose();
+        let spent=false;
+        return ()=>{
+          if(spent)return;
+          spent=true;
+          if(overflow)throw Error("WORKSPACE_RESTORE_RECORD_OUT_OF_BOUNDS");
+          const rows:ColdWorkspaceRow[]=[];
+          for(const {id,mode,binding,directory,witness} of captured){
+            if(!binding.bindingId||!sameSession(id,mode,witness)||
+              !matchesWorkspaceDirectory(directory))continue;
+            rows.push({id,mode,witness,root:directory.root,key:directory.key,
+              label:binding.displayName,at:binding.boundAt,previousBinding:binding.bindingId});
+          }
+          const valid=checkedRows(rows);
+          if(!valid)throw Error("WORKSPACE_RESTORE_RECORD_OUT_OF_BOUNDS");
+          restart.seal(valid);
+        };
+      }
+    }));
+  }
+  return owner;
 }
 export type WorkspaceBindingOwner = ReturnType<typeof createWorkspaceBindingOwner>;

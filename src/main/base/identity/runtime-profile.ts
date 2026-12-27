@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { FIREFLY_DATA_DIRECTORY, usesV13DataDirectory } from "./data-directory";
+import { FIREFLY_DATA_DIRECTORY, FIREFLY_V13_DATA_DIRECTORY, usesV13DataDirectory } from "./data-directory";
 
 export type RuntimeProfileKind = "production" | "development" | "test" | "smoke";
 export interface RuntimeProfile {
@@ -53,10 +53,8 @@ export function resolveRuntimeProfile(input: RuntimeProfileInput): RuntimeProfil
   const kind = requestedKind ?? (input.isPackaged ? "production" : "development");
   if (!["production", "development", "test", "smoke"].includes(kind)) throw new Error("FIREFLY_RUNTIME_PROFILE_INVALID");
   if (kind === "production") {
-    // The provisional 1.3 bootstrap is not installed. Do not bind real Chromium or business stores.
-    if (usesV13DataDirectory(input.applicationVersion)) throw new Error("FIREFLY_MIGRATION_BOOTSTRAP_NOT_ENABLED");
     if (isolation !== undefined) throw new Error("FIREFLY_RUNTIME_PRODUCTION_ISOLATION_INVALID");
-    const userData = path.join(input.productionAppData, FIREFLY_DATA_DIRECTORY);
+    const userData = path.join(input.productionAppData, usesV13DataDirectory(input.applicationVersion)?FIREFLY_V13_DATA_DIRECTORY:FIREFLY_DATA_DIRECTORY);
     return Object.freeze({ kind, applicationName: "Firefly", appData: input.productionAppData, userData, sessionData: userData, logs: path.join(userData, "logs") });
   }
   if (isolation === undefined || isolation.trim() === "") throw new Error("FIREFLY_RUNTIME_ISOLATION_REQUIRED");
@@ -86,6 +84,17 @@ export interface RuntimeProfileApp {
 }
 /** Electron requires target directories to exist. Call only after read-only preflight. */
 export function applyElectronPaths(app: RuntimeProfileApp, profile: RuntimeProfile): void {
+  if(profile.kind==="production"&&path.basename(profile.userData)===FIREFLY_V13_DATA_DIRECTORY){
+    // A 1.3 target can only be published by the cold migration transaction.
+    // Never create a missing target or follow a profile/log junction into 1.1/1.2.
+    try{
+      const expected=path.join(canonicalPath(profile.appData),FIREFLY_V13_DATA_DIRECTORY);
+      const stat=fs.lstatSync(profile.userData);
+      if(!stat.isDirectory()||stat.isSymbolicLink()||path.relative(expected,profile.userData)!==""
+        ||path.relative(expected,fs.realpathSync.native(profile.userData))!==""
+        ||path.relative(expected,profile.sessionData)!==""||!within(expected,canonicalPath(profile.logs)))throw Error("target");
+    }catch{throw Error("FIREFLY_MIGRATION_TARGET");}
+  }
   if (profile.isolationRoot !== undefined) {
     for (const target of [profile.appData, profile.userData, profile.sessionData, profile.logs]) {
       if (!within(profile.isolationRoot, canonicalPath(target))) throw new Error("FIREFLY_RUNTIME_PATH_ESCAPE");

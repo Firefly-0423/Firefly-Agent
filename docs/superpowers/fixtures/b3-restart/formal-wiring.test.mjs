@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {createHash} from "node:crypto";
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {registerHooks} from "node:module";
+import test from "node:test";
+registerHooks({resolve(specifier,context,next){try{return next(specifier,context);}catch(error){if(error.code==="ERR_MODULE_NOT_FOUND"&&specifier.startsWith("."))return next(specifier+".ts",context);throw error;}}});
+const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"../../../..");
+const source=path.join(repo,"native","target","release","firefly-workspace-restart.exe");
+test("packaged 1.3 uses the fixed native resource and real production namespace before opening SQLite",async t=>{
+ const mod=await import("../../../../src/main/platform/security/workspace-restart-credentials.ts");
+ const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"firefly-formal-workspace-")));
+ t.after(()=>{assert.equal(path.dirname(fs.realpathSync.native(root)),fs.realpathSync.native(os.tmpdir()));assert.match(path.basename(root),/^firefly-formal-workspace-/);fs.rmSync(root,{recursive:true});});
+ const resources=path.join(root,"resources"),bin=path.join(resources,"bin"),data=path.join(root,"Firefly-1.3");
+ fs.mkdirSync(bin,{recursive:true});fs.mkdirSync(data);
+ const helper=path.join(bin,"firefly-workspace-restart.exe");fs.copyFileSync(source,helper);
+ const profile={kind:"production",appData:root,userData:data,sessionData:data,logs:path.join(data,"logs"),applicationName:"Firefly"};
+ const make=()=>mod.createPackagedWorkspaceRestartCredentials({resourcesPath:resources,profile,assertPrimary:()=>true});
+ const factory=make();
+ assert.equal(typeof factory.get,"function");
+ const domain="production:"+createHash("sha256").update(data.toLowerCase()).digest("hex");
+ const lost=spawnSync(helper,[domain,"lock",String(process.pid)],{windowsHide:true});
+ assert.notEqual(lost.status,0); // held by this Main, not by the helper already exited.
+ assert.throws(make,/WORKSPACE_RESTART_PRIMARY|WORKSPACE_RESTART_NATIVE/);
+ assert.throws(()=>mod.createPackagedWorkspaceRestartCredentials({resourcesPath:resources,profile:{...profile,userData:root},assertPrimary:()=>true}),/WORKSPACE_RESTART/);
+ assert.throws(()=>mod.createPackagedWorkspaceRestartCredentials({resourcesPath:resources,profile,assertPrimary:()=>false}),/WORKSPACE_RESTART/);
+ const defaultDeps=fs.readFileSync(path.join(repo,"src","main","app","default-dependencies.ts"),"utf8");
+ const start=defaultDeps.slice(defaultDeps.indexOf("startPersistence: () => {"),defaultDeps.indexOf("startShell: () =>"));
+ assert.ok(start.indexOf("createPackagedWorkspaceRestartCredentials(")>=0);
+ assert.ok(start.indexOf("createPackagedWorkspaceRestartCredentials(")<start.indexOf("startTranscriptPersistence("));
+ assert.ok(start.indexOf("startTranscriptPersistence(")<start.indexOf("createWorkspaceRestartLifecycle("));
+});

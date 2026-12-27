@@ -36,7 +36,7 @@ describe("runtime profile boundary", () => {
       expect(within(legacy, profile[key])).toBe(false);
     }
   });
-  it("holds normal 1.3 startup before writing either data directory, while 1.2 keeps its root", () => {
+  it("resolves the same independent directory for all 1.3.x profiles without writing, while 1.2 keeps its root", () => {
     const request = input("production");
     const oldFirefly = path.join(request.productionAppData, "Firefly");
     fs.mkdirSync(oldFirefly);
@@ -46,7 +46,8 @@ describe("runtime profile boundary", () => {
     const productionV12 = { ...request, applicationVersion: "1.2.9" };
     expect(resolveRuntimeProfile(productionV12).userData).toBe(path.join(request.productionAppData, "Firefly-1.2.0"));
     const productionV13 = { ...request, applicationVersion: "1.3.0-beta.1" };
-    expect(() => resolveRuntimeProfile(productionV13)).toThrow("FIREFLY_MIGRATION_BOOTSTRAP_NOT_ENABLED");
+    expect(resolveRuntimeProfile(productionV13).userData).toBe(path.join(request.productionAppData,"Firefly-1.3"));
+    expect(resolveRuntimeProfile({...productionV13,applicationVersion:"1.3.7"}).sessionData).toBe(path.join(request.productionAppData,"Firefly-1.3"));
     expect(fs.readdirSync(request.productionAppData)).toEqual(["Firefly"]);
     expect(fs.readFileSync(marker, "utf8")).toBe('{"old":true}');
   });
@@ -238,4 +239,22 @@ it.each(["data-child", "memory-parent"])("rejects overlapping Memory roots (%s)"
   fs.symlinkSync(alias === "data-child" ? dataChild : memoryRoot, path.join(memoryRoot, "index"), "junction");
   expect(() => createStorageContext(profile)).toThrow("FIREFLY_MEMORY_ROOT_ALIAS");
   expect(fs.existsSync(dataChild)).toBe(true);
+});
+
+it("never creates a missing 1.3 target or follows a replaced profile into 1.2 during Electron binding", () => {
+  const request=input("production");
+  const old=path.join(request.productionAppData,"Firefly-1.2.0");
+  fs.mkdirSync(old);fs.writeFileSync(path.join(old,"old-marker"),"untouched");
+  const profile=resolveRuntimeProfile({...request,applicationVersion:"1.3.0"});
+  const values=new Map<string,string>([["appData",request.productionAppData]]);
+  const app={setName:vi.fn(),setPath:vi.fn((key:string,value:string)=>values.set(key,value)),setAppLogsPath:vi.fn((value:string)=>values.set("logs",value)),getPath:vi.fn((key:string)=>values.get(key)!)};
+  expect(()=>applyElectronPaths(app,profile)).toThrow("FIREFLY_MIGRATION_TARGET");
+  expect(fs.existsSync(profile.userData)).toBe(false);
+  if(process.platform==="win32"){
+    fs.symlinkSync(old,profile.userData,"junction");
+    expect(()=>applyElectronPaths(app,profile)).toThrow("FIREFLY_MIGRATION_TARGET");
+    expect(fs.readdirSync(old)).toEqual(["old-marker"]);
+    fs.unlinkSync(profile.userData);
+  }
+  expect(app.setPath).not.toHaveBeenCalled();
 });

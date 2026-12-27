@@ -202,8 +202,8 @@ export function getCachedSessionIdsForCoverage(): CachedCoverageSessions {
 export function getRootDir(): string { return directory; }
 export function getSession(id: string): ChatSession | null { return read(id); }
 // Explicit selection only, not a hot read/recall path. No old projection becomes authority.
-function workspaceSessionIdentity(id:string,mode:ConversationMode) {
-  if(!ready || unreadable || !processWorkspace?.isLive() || (mode!=="work" && mode!=="code") ||
+function workspaceSessionIdentity(id:string,mode:ConversationMode,requireLive=true) {
+  if(!ready || unreadable || (requireLive && !processWorkspace?.isLive()) || (mode!=="work" && mode!=="code") ||
     typeof id!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
     /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i.test(id) || volatile.has(id))return undefined;
   const row=catalog.filter(entry=>entry.id===id);
@@ -218,7 +218,7 @@ function workspaceSessionIdentity(id:string,mode:ConversationMode) {
   try {
     const before=version();if(!before)return undefined;
     const session=read(id);
-    const current=()=>processWorkspace?.isLive()===true && !unreadable && !volatile.has(id) &&
+    const current=()=>(!requireLive||processWorkspace?.isLive()===true) && !unreadable && !volatile.has(id) &&
       catalog.filter(entry=>entry.id===id).length===1 && catalog.includes(row[0]) &&
       version()===before;
     const temporary:unknown=session?.temporary; // Runtime history is not trusted to match the TypeScript shape.
@@ -226,6 +226,19 @@ function workspaceSessionIdentity(id:string,mode:ConversationMode) {
       (temporary!==undefined && temporary!==false) || !current())return undefined;
     return {session,current:()=>{try{return current();}catch{return false;}}};
   }catch{return undefined;}
+}
+
+/** Main composition only: restore/final seal may check current session membership even
+ * after irreversible Owner freeze. This returns identity metadata, never grants. */
+export function captureWorkspaceRestartSession(owner:WorkspaceBindingOwner,id:string,mode:ConversationMode) {
+  if(processWorkspace!==owner)return undefined;
+  const found=workspaceSessionIdentity(id,mode,false);
+  if(!found)return undefined;
+  const account:unknown=found.session.identityId??null;
+  if(account!==null&&(typeof account!=="string"||account.length>512))return undefined;
+  const row=catalog.find(entry=>entry.id===id);
+  if((row?.identityId??null)!==account||!found.current())return undefined;
+  return {account,current:found.current};
 }
 
 /** Only the trusted, active Main picker may request an empty cell for existing history. */
