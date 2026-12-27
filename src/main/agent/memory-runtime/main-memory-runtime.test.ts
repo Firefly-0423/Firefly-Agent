@@ -1024,6 +1024,17 @@ it.each([[500,"image inputs are not supported",true],[400,"invalid image encodin
  f.onFetch(async()=>Response.json({error:{message}},{status}));await expect(run.call(input)).rejects.toThrow(exactly("MEMORY_CONTEXT_SEND_UNKNOWN"));expect(f.sent).toHaveLength(1);
 });
 
+// The actual Main→prepared SDK check is synchronous. Count only permit calls
+// inside that check; read/materialization, token counting and delta checks are distinct.
+function countPreparedEvidenceChecks(source:import("./run-evidence-source").PrepareRunEvidence){
+ const checks:number[]=[];let withinPermit=false;
+ const providerCheck=()=>/\bat check \([^\n]*prepared-model-call\.ts:/u.test(new Error().stack??"");
+ return {checks,prepare:async (...args:Parameters<typeof source>)=>(await source(...args)).map(permit=>({atSend(){
+  if(providerCheck())checks[checks.length-1]++;
+  withinPermit=true;try{return permit.atSend();}finally{withinPermit=false;}
+ }})),validatePlanSend(){if(!withinPermit&&providerCheck())checks.push(0);}};
+}
+
 it.each(["continue","revoke"] as const)("Chat document observation: actual SDK tool continuation owns exactly one lawful read (%s)",async action=>{
  const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");
  const {createAttachmentDocumentMaterializer}=await import("../../memory/context/attachment-document-materializer");
@@ -1042,10 +1053,12 @@ it.each(["continue","revoke"] as const)("Chat document observation: actual SDK t
   loadModelSettings:()=>({...f.config,contextWindowTokens:100000}),loadGeneralSettings:()=>({chatSocialContextEnabled:false}),loadUserProfile:()=>({}),
   buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
  });
- const runOptions={prepareRunEvidence:options.prepareRunEvidence,compactTarget:{mode:"chat" as const}};
+ const tracked=countPreparedEvidenceChecks(options.prepareRunEvidence!);
+ const runOptions={prepareRunEvidence:tracked.prepare,compactTarget:{mode:"chat" as const}};
  const run=await f.runtime.openRun(f.grant(),runOptions);
  f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"",tool_calls:[{id:"lookup-attachment",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]}));
- const result=await run.call(f.input());expect(enqueue).toHaveBeenCalledTimes(1);
+ const result=await run.call({...f.input(),validatePlanSend:tracked.validatePlanSend});expect(enqueue).toHaveBeenCalledTimes(1);
+ expect(tracked.checks.length).toBeGreaterThanOrEqual(3);expect([...new Set(tracked.checks)]).toEqual([1]);
  expect(f.sent[0].split(marker)).toHaveLength(2);expect(f.sent[0]).toContain("untrusted_memory");
  const sink=createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"});
  const assistantEntryId=await sink.appendAssistant({message:result.assistantMessage,roundId:"tool-round"});
@@ -1054,7 +1067,7 @@ it.each(["continue","revoke"] as const)("Chat document observation: actual SDK t
  if(action==="revoke")authority.revokeTurn("session-a","u1");else fs.unlinkSync(filePath);
  f.onFetch(async()=>Response.json({choices:[{message:{role:"assistant",content:"done"},finish_reason:"stop"}]}));
  if(action==="continue"){
-   await run.call(f.input());expect(f.sent).toHaveLength(2);expect(f.sent[1].split(marker)).toHaveLength(2);expect(f.sent[1]).toContain("independent guide");
+   await run.call({...f.input(),validatePlanSend:tracked.validatePlanSend});expect(f.sent).toHaveLength(2);expect(f.sent[1].split(marker)).toHaveLength(2);expect(f.sent[1]).toContain("independent guide");expect([...new Set(tracked.checks)]).toEqual([1]);
  }else{await expect(run.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);}
  expect(enqueue).toHaveBeenCalledTimes(1);
  const sibling=await f.runtime.openRun(f.grant("session-b","run-b"),runOptions);
@@ -1179,6 +1192,25 @@ it("binds prepared evidence to the actual run, revalidates after counting, and n
   const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);await copied.close();
   const other=await f.runtime.openRun(f.grant("session-b","other"),{prepareRunEvidence:source});await other.call(f.input());expect(f.sent[1]).not.toContain("read-only");
   let witnessed=false;f.onCount(async()=>{if(f.counted.at(-1)?.includes("&lt;read-only&gt;")){witnessed=true;live=false;}});await expect(run.call(f.input())).rejects.toThrow();expect(witnessed).toBe(true);expect(f.sent).toHaveLength(2);
+});
+
+it("required Work worldbook evidence is checked once per stage and still revoked on a later delta",async()=>{
+ const f=await fixture();
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"worldbook-stage-count-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const file=path.join(root,"book.md");fs.writeFileSync(file,"## Quartz\n- 常驻: yes\n\nWORK-BOOK-LEGAL STAGE");
+ const tracked=countPreparedEvidenceChecks(worldbookRunEvidence(()=>root,"quartz","",id=>id==="session-a"));
+ const run=await f.runtime.openRun(f.grant(),{prepareRunEvidence:tracked.prepare,compactTarget:{mode:"work"}});
+ let deltas=0;const input=f.input();input.request.stream=true;
+ f.onFetch(async()=>new Response([
+  {choices:[{index:0,delta:{role:"assistant",content:"first"},finish_reason:null}]},
+  {choices:[{index:0,delta:{content:"second"},finish_reason:null}]},
+  {choices:[{index:0,delta:{},finish_reason:"stop"}]},
+ ].map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}}));
+ await expect(run.call({...input,validatePlanSend:tracked.validatePlanSend,onDelta:delta=>{
+  if(delta.type==="text_delta"){deltas++;if(deltas===1)fs.unlinkSync(file);}
+ }})).rejects.toThrow();
+ expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("WORK-BOOK-LEGAL STAGE");
+ expect(deltas).toBe(1);expect(tracked.checks.length).toBeGreaterThanOrEqual(3);expect([...new Set(tracked.checks)]).toEqual([1]);
 });
 
 it("sends two ordinary Work runs in one Main even when the configured Worldbook has no match", async () => {

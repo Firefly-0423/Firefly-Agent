@@ -196,6 +196,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       summaryProjection?: Omit<NonNullable<MainMemoryCapturedContext["summaryProjection"]>, "token">;
       recallWire?:RecallWireSet;
       extra?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
+      requiredEvidence?:import("../../model/providers/prepared-model-call").PreparedModelCallOptions["requiredEvidence"];
       meterToolTokens?: number;
       cache: Map<string, PreparedModelCall>; calls: Map<string, PreparedModelCall>; validateCurrent?: () => void;
     } | undefined;
@@ -258,6 +259,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       ) : undefined;
       const included=[...selectedEvidence,...(sOnly?[]:frame.extra??[])];
       const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { authorizeContinuation:continuity.authorize, evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
+        ...(!sOnly && !selectedEvidence.length && frame.requiredEvidence ? { requiredEvidence:frame.requiredEvidence } : {}),
         ...(dynamicTail ? { dynamicTail } : {}),
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });
       const observationGate=!sOnly && frame.searchFrame?.release(request.messages);
@@ -276,6 +278,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             for(const prepared of frame.extra){const original=evidenceAuthority.get(prepared);if(original&&original!==grant)contextFail("MEMORY_RUN_READ_DENIED");evidenceAuthority.set(prepared,grant);}
             const before=frame.extra.filter(p=>p.atSend()!==null);
             frame.validateCurrent=()=>{target.assertCurrent();if(before.some(p=>!p.atSend()))contextFail("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");};
+            // S-only, deltas and other direct frame checks keep the full guard.
+            // The prepared request may delegate the same required permit reads
+            // to its admitted body witnesses, once in each synchronous check.
+            if(before.length)frame.requiredEvidence={permits:before,validateIndependentCurrent:target.assertCurrent};
 
     }
     function authorizeRead(target: { providerId: string; sessionId: string }) {

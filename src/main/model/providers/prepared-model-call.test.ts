@@ -904,6 +904,22 @@ it.each(transports)("appends live non-instruction evidence only as data and refu
  try {await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");expect(wire).not.toHaveBeenCalled();}finally{wire.mockRestore();}
 });
 
+it("rejects a required Main evidence permit absent from the serialized witness list",async()=>{
+ const f=fixture("openai"),{permit}=await evidenceFixture();
+ const validateCurrent=()=>{if(!permit.atSend())throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");};
+ expect(()=>prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[],validateCurrent,
+  requiredEvidence:{permits:[permit],validateIndependentCurrent:()=>{}}})).toThrow("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+});
+it("retains the original required Main evidence denial when the start observer revokes it",async()=>{
+ const f=fixture("openai"),{permit,revoke}=await evidenceFixture();
+ const validateCurrent=()=>{if(!permit.atSend())throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");};
+ const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[permit],validateCurrent,
+  requiredEvidence:{permits:[permit],validateIndependentCurrent:()=>{}}});
+ const wire=vi.fn(async()=>sse("openai"));vi.stubGlobal("fetch",wire);
+ await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,onModelExecution:phase=>{if(phase==="start")revoke();}})).rejects.toThrow("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+ expect(wire).not.toHaveBeenCalled();
+});
+
 async function evidenceFixture(){
  const {createEvidenceProjector}=await import("../../../shared/evidence/untrusted-memory");
  let generation=1;
