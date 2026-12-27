@@ -22,11 +22,10 @@ export interface SearchSendFrame {
   atFinal<T>(boundary:()=>T):T;
 }
 function finalBudget():SearchDisclosureBudget{
-  const until=performance.now()+20;
-  // Per real request, not per sibling. Charging a host predicate/metadata check is not timing a syscall.
+  // Per real request, not per sibling. Elapsed time is measured by acceptance, not a disclosure condition.
   let work=2048,bytes=SEARCH_DISCLOSURE_RULE_BYTES,exhausted=false;
   return { get exhausted(){return exhausted;},debit(n=1,b=0){work-=n;bytes-=b;
-    exhausted ||= work<0 || bytes<0 || performance.now()>until;
+    exhausted ||= work<0 || bytes<0;
     return !exhausted;
   }};
 }

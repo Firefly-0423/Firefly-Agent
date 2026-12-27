@@ -1567,8 +1567,9 @@ it("governed read S3-A: an unsent observation cannot move between two real logic
     expect(x.outboundTool(1),"consumption did not happen, but this is no longer the eligible logical continuation").toBe(RETRIEVAL_RESULT_UNAVAILABLE);
   }finally{await x.run.close();}
 });
-it("governed read S3-A: siblings share one cooperative deadline including each real source-current check",async()=>{
+it.each(["elapsed","work","rule-bytes"] as const)("governed read S3-A: siblings share resource limits; elapsed time is observational (%s)",async limit=>{
   const {createSearchSendFrame,searchSource}=await import("../loop/search-observation");
+  const {SEARCH_DISCLOSURE_RULE_BYTES}=await import("../../tooling/registry/tool-context");
   const {authorizedSearch}=await import("../tools/authorized-text-search");
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"scope-batch-clock-"));cleanup.push(()=>fs.rmSync(root,{recursive:true,force:true}));
   const ws={workspaceRoot:root,boundAt:1};fs.writeFileSync(path.join(root,"note.md"),"paper cotton");
@@ -1580,9 +1581,28 @@ it("governed read S3-A: siblings share one cooperative deadline including each r
     const body=await authorizedSearch("search_text",{query},{userQuery:query,localRetrieval:o.access},{native:"off"});
     expect(JSON.parse(body).matches).toHaveLength(1);
     const source=searchSource(o.current)!;
-    const text=frame.project(id,body,()=>{if(charge)tick+=11;return o.current()},source)!;
+    const text=frame.project(id,body,budget=>{
+      if(charge){
+        if(limit==="elapsed")tick+=11;
+        if(limit==="work"&&!budget!.debit(1025))return false;
+        if(limit==="rule-bytes"&&!budget!.debit(0,Math.floor(SEARCH_DISCLOSURE_RULE_BYTES/2)+1))return false;
+      }
+      return o.current();
+    },source)!;
     expect(text).toContain("paper cotton");messages.push({role:"tool" as const,toolCallId:id,name:"search_text",content:text});
   }
   const finalGate=frame.release(messages)!;charge=true;
-  expect(()=>finalGate(),"two individually sub-budget host checks exceed one whole-batch 20ms cutoff").toThrow();
+  frame.atFinal(()=>{
+    const began=performance.now(),budget=frame.budget!;
+    if(limit==="elapsed"){
+      finalGate();
+      expect(performance.now()-began).toBe(22);
+      expect(budget.exhausted).toBe(false);
+    }else{
+      expect(finalGate).toThrow("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+      expect(budget.exhausted).toBe(true);
+      expect(performance.now()-began).toBe(0);
+    }
+  });
+  if(limit==="elapsed")expect(()=>frame.atFinal(finalGate)).toThrow("MEMORY_CONTEXT_TRANSCRIPT_STALE");
 });
