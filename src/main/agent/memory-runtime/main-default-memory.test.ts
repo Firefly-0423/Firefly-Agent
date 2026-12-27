@@ -1232,6 +1232,44 @@ async function attachmentUser(f:Awaited<ReturnType<typeof fixture>>,text='I pref
  await f.store.append('session-a',{id:'attachment-user',kind:'user',turnId:'attachment-user',revision:1,payload:{text,attachments:[attachment]}});
  return {message,attachment};
 }
+// Observe the original host session getter, not the grant result. Keep a
+// different count for the independent complete attachment fingerprint check.
+function traceAttachmentSessionReads(f:Awaited<ReturnType<typeof fixture>>,duringRetainedRead?:()=>void){
+ const get=f.sessions.get.bind(f.sessions);const reads={retained:0,fingerprint:0,total:0};
+ const spy=vi.spyOn(f.sessions,"get").mockImplementation(id=>{
+   const actual=get(id);
+   if(id==="session-a")reads.total++;
+   const frames=(new Error().stack??"").split("\n");
+   const getter=frames.findIndex(line=>/getSession.*main-default-memory\.test\.ts:/u.test(line));
+   const caller=getter>=0?frames[getter+1]??"":"";
+   if(id==="session-a"&&/\bat check \([^\n]*main-desktop-session-authority\.ts:/u.test(caller)){
+    if(++reads.retained===1)duringRetainedRead?.();
+   }
+   if(id==="session-a"&&/assertCurrent.*main-default-memory\.ts:/u.test(caller))reads.fingerprint++;
+   return actual;
+ });
+ return {reads,restore:()=>spy.mockRestore()};
+}
+it("checks the same retained attachment grant only once, independently proving the original metadata",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{readMainAttachmentGrant}=await import("../../memory/context/main-attachment-projection");
+ const trace=traceAttachmentSessionReads(f);
+ try{
+  expect(readMainAttachmentGrant(grant!).userText).toBe("I prefer English");
+  expect(trace.reads).toEqual({retained:1,fingerprint:1,total:4});
+ }finally{trace.restore();}
+ expect(f.sent).toHaveLength(0);
+});
+it("denies a reentrant cancellation inside the retained attachment session check before any materializer starts",async()=>{
+ const f=await fixture();await attachmentUser(f);const authorization=f.memory.authorizeRun(f.event,"session-a");
+ const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user",authorization}),{prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+ let released=false,materialized=0;const trace=traceAttachmentSessionReads(f,()=>{authorization.release();released=true;});
+ try{
+  await expect(prepareMainAttachmentProjection(grant!,async()=>{materialized++;return [{type:"text",text:"forbidden after revoke"}];})).rejects.toThrow(exactly("MEMORY_DESKTOP_SESSION_DENIED"));
+  expect(released).toBe(true);expect(authorization.signal.aborted).toBe(true);expect(trace.reads.fingerprint).toBe(0);
+ }finally{trace.restore();}
+ expect(materialized).toBe(0);expect(f.sent).toHaveLength(0);
+});
 it('admits an authorized attachment projection into S while only the original user text can become M',async()=>{
  const f=await fixture();await attachmentUser(f);f.memory.authorizeRun(f.event,'session-a');
  expect(f.memory.usesCanonicalUserContent).toBe(true);
