@@ -24,7 +24,7 @@ const memoryMarker = Buffer.from("SYNTHETIC_MEMORY_CONSTELLATION\u0000z");
 function fixture(withLegacy = true) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(fixtureParent), "firefly-data-migration-"));
   roots.push(root);
-  const old = path.join(root, "Firefly-1.2.0"), target = path.join(root, "Firefly");
+  const old = path.join(root, "Firefly-1.2.0"), target = path.join(root, "Firefly-1.3");
   if (withLegacy) {
     fs.mkdirSync(path.join(old, "memory", "data"), { recursive: true });
     fs.mkdirSync(path.join(old, "empty-layout"));
@@ -53,7 +53,7 @@ function fixture(withLegacy = true) {
   return { root, old, target, input, protection };
 }
 
-describe("1.3 Firefly data-directory candidate", () => {
+describe("1.3 Firefly data-directory migration", () => {
   it("does not migrate or create any file for 1.2.x", async () => {
     const f = fixture();
     expect(await migrateFireflyDataDirectory({ ...f.input, appVersion: "1.2.9" })).toEqual({ status: "legacy-version" });
@@ -67,7 +67,7 @@ describe("1.3 Firefly data-directory candidate", () => {
     await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
     expect(fs.readdirSync(f.target)).toEqual(["unrelated-user-file.txt"]);
     expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
-    expect(fs.readdirSync(f.root).sort()).toEqual(["Firefly", "Firefly-1.2.0"]);
+    expect(fs.readdirSync(f.root).sort()).toEqual(["Firefly-1.2.0", "Firefly-1.3"]);
   });
 
   it("stops on shape-correct metadata with no host-authenticated ownership proof", async () => {
@@ -142,7 +142,8 @@ describe("1.3 Firefly data-directory candidate", () => {
     } finally { archivedKey.fill(0); }
     expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
     expect(fs.readFileSync(path.join(f.target, mapPath))).toEqual(memoryMarker);
-    expect(fs.statSync(path.join(f.target, "empty-layout")).isDirectory()).toBe(true);
+    expect(fs.existsSync(path.join(f.target, "empty-layout"))).toBe(false);
+    expect(fs.statSync(path.join(f.old, "empty-layout")).isDirectory()).toBe(true);
     expect(JSON.parse(fs.readFileSync(path.join(f.target, "schema_version.json"), "utf8"))).toMatchObject({ schema_version: 1, source: "Firefly-1.2.0" });
     expect(await migrateFireflyDataDirectory(f.input)).toEqual({ status: "current", target: f.target });
     expect(fs.readdirSync(f.root).filter((name) => name.endsWith(".ffbackup"))).toHaveLength(1);
@@ -203,7 +204,7 @@ describe("1.3 Firefly data-directory candidate", () => {
   it.runIf(process.platform === "win32")("can initialize a fresh 1.3 target without fabricating a backup", async () => {
     const f = fixture(false);
     expect(await migrateFireflyDataDirectory(f.input)).toEqual({ status: "fresh", target: f.target });
-    expect(fs.readdirSync(f.root)).toEqual(["Firefly"]);
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.3"]);
     expect(JSON.parse(fs.readFileSync(path.join(f.target, "schema_version.json"), "utf8"))).toMatchObject({ schema_version: 1, source: null });
   });
   it.runIf(process.platform === "win32")("preserves an otherwise unknown same-name directory created before publication", async () => {
@@ -226,5 +227,72 @@ describe("1.3 Firefly data-directory candidate", () => {
     fs.writeFileSync(path.join(f.old, "something-unknown.json"), "other application");
     await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_SOURCE_UNKNOWN");
     expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.2.0"]);
+  });
+});
+
+describe("1.3 compatible business data only", () => {
+  it.runIf(process.platform === "win32")("leaves 1.1 and 1.2 alone; copies only known business files into the independent 1.3 slot", async () => {
+    const f=fixture();
+    const historical=path.join(f.root,"Firefly");fs.mkdirSync(historical);fs.writeFileSync(path.join(historical,"old.txt"),"1.1 only");
+    const included=["firefly-chats/index.json","firefly-tasks/index.json","firefly-runs/history.json","session-events/active/events.sqlite",
+      "transcripts/sample/history.jsonl","skills/sample/SKILL.md","prompts/soul.md","plugins/local.sample/1.0.0/main.mjs",
+      "plugin-data/local.sample/document.txt","channels/history/messages.jsonl","channels/cache/avatar.png","avatar.png","user-profile.json"];
+    const excluded=["Cache/entry","logs/firefly.log","Network/Cookies","Partitions/browser/Local Storage/data","memory/index/vec",
+      "memory/temp/stage","workspace-restart.json","agent-permission.json","browser/tools-settings.json","scheduled-tasks-workspace-auto.json","unknown-profile-file"];
+    for(const name of [...included,...excluded]){
+      const file=path.join(f.old,name);
+      fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,name);
+    }
+    const result=await migrateFireflyDataDirectory(f.input);
+    expect(result.status).toBe("migrated");
+    expect(result.target).toBe(f.target);
+    for(const name of included)expect(fs.readFileSync(path.join(f.target,name),"utf8")).toBe(name);
+    for(const name of excluded)expect(fs.existsSync(path.join(f.target,name))).toBe(false);
+    for(const name of [...included,...excluded])expect(fs.readFileSync(path.join(f.old,name),"utf8")).toBe(name);
+    expect(fs.readFileSync(path.join(historical,"old.txt"),"utf8")).toBe("1.1 only");
+  });
+
+  it.runIf(process.platform === "win32")("retains compatible settings and encrypted key material, but not desktop grants, old browser state or plaintext API secrets", async () => {
+    const f=fixture();
+    const oldKey="DPAPI"+String.fromCharCode(1,2,3,4);
+    const key=Buffer.from(oldKey,"latin1").toString("base64");
+    fs.writeFileSync(path.join(f.old,"Local State"),JSON.stringify({os_crypt:{encrypted_key:key},unrelatedBrowserPreference:"keep only in old"}));
+    const protectedApiKey={$safeStorage:1,ciphertext:Buffer.from("v10synthetic").toString("base64")};
+    const oldSettings={language:"zh-CN",desktopControlGrant:{mode:"foreground",expiresAt:86400000},computerUseEnabled:true,searchBochaKey:"legacy plaintext"};
+    fs.writeFileSync(path.join(f.old,"app-settings.json"),JSON.stringify(oldSettings));
+    const oldModel={modelProfiles:[{name:"legacy",apiKey:"plaintext"},{name:"protected",apiKey:protectedApiKey}]};
+    fs.writeFileSync(path.join(f.old,"model-settings.json"),JSON.stringify(oldModel));
+    const result=await migrateFireflyDataDirectory({...f.input,verifyCredentialKey:bytes=>bytes.equals(Buffer.from([1,2,3,4]))});
+    expect(result.status).toBe("migrated");
+    const read=(name:string)=>JSON.parse(fs.readFileSync(path.join(f.target,name),"utf8"));
+    expect(read("Local State")).toEqual({os_crypt:{encrypted_key:key}});
+    expect(read("app-settings.json")).toMatchObject({language:"zh-CN",computerUseEnabled:false,searchBochaKey:""});
+    expect(read("app-settings.json")).not.toHaveProperty("desktopControlGrant");
+    expect(read("model-settings.json").modelProfiles).toEqual([{name:"legacy",apiKey:""},{name:"protected",apiKey:protectedApiKey}]);
+    expect(JSON.parse(fs.readFileSync(path.join(f.old,"app-settings.json"),"utf8"))).toEqual(oldSettings);
+    expect(JSON.parse(fs.readFileSync(path.join(f.old,"model-settings.json"),"utf8"))).toEqual(oldModel);
+  });
+
+  it.runIf(process.platform === "win32")("preserves task and plugin history without carrying pending execution approval or auto-start into the new slot", async () => {
+    const f=fixture();
+    const pluginDir=path.join(f.old,"plugins","local.sample","1.0.0");
+    fs.mkdirSync(pluginDir,{recursive:true});fs.writeFileSync(path.join(pluginDir,"main.mjs"),"// fixture");
+    fs.writeFileSync(path.join(f.old,"plugin-state.json"),JSON.stringify({schemaVersion:1,plugins:{"local.sample":{
+      version:"1.0.0",main:"main.mjs",installDir:pluginDir,enabled:true,grantedPermissions:["workspace.read"],confirmations:{"workspace.read":1},
+      approvedStart:{contentSha256:"fixture"},manifest:{id:"local.sample"},revision:1}},pendingCleanups:{"old":{path:pluginDir}}}));
+    fs.writeFileSync(path.join(f.old,"scheduled-tasks.json"),JSON.stringify({tasks:[{id:"old",enabled:true,title:"old",prompt:"history",pluginUserEnabled:true,approvalFingerprint:"old"}]}));
+    const task=path.join(f.old,"firefly-tasks","sessions","old.json");fs.mkdirSync(path.dirname(task),{recursive:true});
+    fs.writeFileSync(task,JSON.stringify({id:"old",status:"running",uncertainEffects:[{id:"effect",repeatAuthorization:{source:"user",grantedAt:1}}]}));
+    const result=await migrateFireflyDataDirectory(f.input);
+    expect(result.status).toBe("migrated");
+    const read=(name:string)=>JSON.parse(fs.readFileSync(path.join(f.target,name),"utf8"));
+    const plugin=read("plugin-state.json");
+    expect(plugin).not.toHaveProperty("pendingCleanups");
+    expect(plugin.plugins["local.sample"]).toMatchObject({installDir:path.join(f.target,"plugins","local.sample","1.0.0"),enabled:false,grantedPermissions:[],confirmations:{},reapprovalRequired:true});
+    expect(plugin.plugins["local.sample"]).not.toHaveProperty("approvedStart");
+    expect(read("scheduled-tasks.json").tasks[0]).toMatchObject({enabled:false,pluginUserEnabled:false,title:"old",prompt:"history"});
+    expect(read("scheduled-tasks.json").tasks[0]).not.toHaveProperty("approvalFingerprint");
+    expect(read("firefly-tasks/sessions/old.json")).toMatchObject({id:"old",status:"interrupted",uncertainEffects:[{id:"effect"}]});
+    expect(read("firefly-tasks/sessions/old.json").uncertainEffects[0]).not.toHaveProperty("repeatAuthorization");
   });
 });
