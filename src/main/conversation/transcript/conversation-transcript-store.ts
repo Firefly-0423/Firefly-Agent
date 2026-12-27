@@ -442,6 +442,14 @@ export class ConversationTranscriptStore {
     if(this.memoryOf(conversationId)||!this.sqlite)return undefined;
     try{return this.sqlite.incarnation(conversationId);}catch{return undefined;}
   }
+  /** Main-only workspace selection or cold identity read. No history-only fallback;
+   * a grant is still owned solely by the existing workspace Owner. */
+  workspaceSessionIncarnation(conversationId:string,establish:boolean):string|undefined {
+    if(!this.sqlite||this.ownerFailed||this.historyOwnerRetiring||this.memoryOf(conversationId))return undefined;
+    try{
+      return establish?this.sqlite.establishIncarnation(conversationId):this.sqlite.incarnation(conversationId,true);
+    }catch{return undefined;}
+  }
   /** A durable cursor cannot use the live adapter's process-local incarnation UUID. */
   withDurableBatchReadLease<T>(
     conversationId: string,

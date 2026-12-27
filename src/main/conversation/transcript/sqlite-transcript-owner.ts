@@ -240,6 +240,20 @@ export function openSqliteTranscriptOwner(dataRoot: string, options: ColdTranscr
           if (archiveExists(legacy,session)) throw Error(cleanupConflict);
       }
     }
+    // A trusted explicit workspace selection may create the canonical incarnation of an empty chat.
+    // It writes no event, checkpoint, model turn, or workspace grant.
+    function establishIncarnation(session:string):string {
+      check(true);
+      assertArchiveWrite(session);
+      write(db,()=>{
+        check(true);
+        if(!db.prepare("SELECT session FROM p12_sessions WHERE session=?").get(session)){
+          db.prepare("INSERT INTO p12_sessions(session,imported,imported_rows,last_seq) VALUES(?,'none',0,0)").run(session);
+          db.prepare("INSERT INTO p12_incarnations VALUES(?,?)").run(session,randomUUID());
+        }
+      });
+      return incarnation(session,true);
+    }
     function append(session: string, entry: TranscriptEntry, prior: readonly TranscriptEntry[], consume: () => void) {
       check(true);
       assertArchiveWrite(session);
@@ -305,7 +319,7 @@ export function openSqliteTranscriptOwner(dataRoot: string, options: ColdTranscr
       else if (archive?.state === "deleted" && archiveExists(legacy,session)) throw Error(cleanupConflict);
     }
     return {
-      read,append,remove,incarnation,evidence,
+      read,append,remove,incarnation,evidence,establishIncarnation,
       reconcileDeletes() {
         // Cold restore must have committed before opening can move/delete any
         // legacy leaf. On a sharing violation leave the durable intent pending.

@@ -3,8 +3,10 @@ import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { registerHooks } from "node:module";
-registerHooks({resolve(specifier,context,next){try{return next(specifier,context);}catch(error){if(error.code==="ERR_MODULE_NOT_FOUND"&&specifier.startsWith("."))return next(specifier+".ts",context);throw error;}}});
+import { registerHooks, createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+const ts=createRequire(import.meta.url)("typescript");
+registerHooks({resolve(specifier,context,next){try{return next(specifier,context);}catch(error){if(error.code==="ERR_MODULE_NOT_FOUND"&&specifier.startsWith("."))return next(specifier+".ts",context);throw error;}},load(url,context,next){if(url.startsWith("file:")&&url.endsWith(".ts"))return {format:"module",source:ts.transpileModule(fs.readFileSync(fileURLToPath(url),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.ESNext}}).outputText,shortCircuit:true};return next(url,context);}});
 const {ConversationTranscriptStore}=await import("../../../../src/main/conversation/transcript/conversation-transcript-store.ts");
 test("workspace selection creates a real empty SQLite session, survives process owner reopen, then delete permanently rotates its generation",async t=>{
   const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"firefly-workspace-sqlite-")));
@@ -14,7 +16,7 @@ test("workspace selection creates a real empty SQLite session, survives process 
     active=store.startSqliteOwner({legacyDataRoot:root,assertPrimary:()=>true});
     return store;
   }
-  t.after(()=>{active?.close();fs.rmSync(root,{recursive:true});});
+  t.after(()=>{active?.close();assert.equal(path.dirname(fs.realpathSync.native(root)),fs.realpathSync.native(os.tmpdir()));assert.match(path.basename(root),/^firefly-workspace-sqlite-/);fs.rmSync(root,{recursive:true});});
   let store=start();
   assert.equal(store.workspaceSessionIncarnation("empty",false),undefined);
   const witness=store.workspaceSessionIncarnation("empty",true);
@@ -32,10 +34,12 @@ test("restoration never invents a missing identity or uses an already retiring S
   const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"firefly-workspace-sqlite-")));
   const store=new ConversationTranscriptStore(root);
   const handle=store.startSqliteOwner({legacyDataRoot:root,assertPrimary:()=>true});
-  t.after(()=>{handle.close();fs.rmSync(root,{recursive:true});});
+  t.after(()=>{handle.close();assert.equal(path.dirname(fs.realpathSync.native(root)),fs.realpathSync.native(os.tmpdir()));assert.match(path.basename(root),/^firefly-workspace-sqlite-/);fs.rmSync(root,{recursive:true});});
   assert.equal(store.workspaceSessionIncarnation("not-present",false),undefined);
   assert.equal(store.historyOriginIncarnation("not-present"),undefined);
   assert.ok(store.workspaceSessionIncarnation("id",true));handle.close();
   assert.equal(store.workspaceSessionIncarnation("id",false),undefined);
   assert.equal(store.workspaceSessionIncarnation("id",true),undefined);
 });
+
+
