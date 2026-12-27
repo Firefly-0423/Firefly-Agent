@@ -43,3 +43,35 @@ test("restoration never invents a missing identity or uses an already retiring S
 });
 
 
+test("a sealed workspace is rejected after an intervening ordinary SQLite startup even when the session itself is unchanged",async t=>{
+  const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"firefly-workspace-sqlite-")));
+  let active;
+  const values=new Map();
+  let bytes;
+  const io={get:key=>values.get(key)??null,set:(key,value)=>values.set(key,value),remove:key=>values.delete(key),read:()=>bytes,write:value=>{bytes=Buffer.from(value)}};
+  const {createWorkspaceRestartRuntime}=await import("../../../../src/main/features/sessions/workspace-restart-record.ts");
+  function start(){
+    const store=new ConversationTranscriptStore(root);
+    active=store.startSqliteOwner({legacyDataRoot:root,assertPrimary:()=>true});
+    return store;
+  }
+  t.after(()=>{active?.close();assert.equal(path.dirname(fs.realpathSync.native(root)),fs.realpathSync.native(os.tmpdir()));assert.match(path.basename(root),/^firefly-workspace-sqlite-/);fs.rmSync(root,{recursive:true});});
+  let store=start();
+  const witness=store.workspaceSessionIncarnation("unchanged",true);
+  const first=createWorkspaceRestartRuntime(io,store.workspaceRestartEpoch?.());
+  first.consume();first.prepareSeal([{id:"unchanged"}])();
+  active.close();store=start();
+  const next=createWorkspaceRestartRuntime(io,store.workspaceRestartEpoch?.());
+  assert.deepEqual(next.consume(),[{id:"unchanged"}]);
+  next.prepareSeal([{id:"unchanged"}])();
+  active.close();store=start(); // previous/unparticipating application rotates actual SQLite epoch.
+  assert.equal(store.workspaceSessionIncarnation("unchanged",false),witness);
+  active.close();store=start();
+  assert.equal(store.workspaceSessionIncarnation("unchanged",false),witness);
+  const later=createWorkspaceRestartRuntime(io,store.workspaceRestartEpoch?.());
+  assert.deepEqual(later.consume(),[]);
+  assert.equal(io.get("seal"),null);
+  assert.ok(store.workspaceRestartEpoch());
+  active.close();
+  assert.equal(store.workspaceRestartEpoch(),undefined);
+});
