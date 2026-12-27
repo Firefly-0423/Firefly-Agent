@@ -1,4 +1,4 @@
-import { httpFailure, markSent, wasSent } from "../../model/providers/wire-attempt";
+import { httpFailure, markSent, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
 import { dispatchPreparedModelCall, prepareModelCall } from "../../model/providers/prepared-model-call";
 import { requestProviderIdentity } from "../../model/providers/request-provider-identity";
 import { liveDesktopObservation } from "../../model/prompt/desktop-observation";
@@ -106,6 +106,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   };
   const recordFailure = (cause: unknown, activeSignal?: AbortSignal): void => {
     if (!wasSent(wireAttempt)) return;
+    if(!isAbortLike(cause,activeSignal))attachWireFailure(cause,wireAttempt);
     if (memoryRun && cause instanceof Error &&
       ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(cause.message)) return;
     recordLlmSpan({

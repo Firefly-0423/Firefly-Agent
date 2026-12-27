@@ -1,17 +1,27 @@
-/**
- * Class names, HTTP statuses and system error codes along an error's cause chain.
- * A provider error's `code` comes from the response body, so it is never logged; only
- * Node-style socket codes (ECONNRESET, UND_ERR_SOCKET) are.
- */
-export function causeCodes(error: unknown): string {
-  const parts: string[] = [];
-  for (let cause = error, depth = 0; cause && typeof cause === "object" && depth < 6; cause = (cause as { cause?: unknown }).cause, depth++) {
-    const { name, code, status } = cause as { name?: unknown; code?: unknown; status?: unknown };
-    const label = [
-      typeof name === "string" && /^[A-Z][A-Za-z]{0,40}$/.test(name) ? name : undefined,
-      typeof status === "number" ? status : typeof code === "string" && /^(E[A-Z0-9_]{2,30}|UND_ERR_[A-Z_]{2,40})$/.test(code) ? code : undefined,
-    ].filter(value => value !== undefined).join(":");
-    if (label) parts.push(label);
-  }
-  return parts.join(" <- ");
+import {isRunFailureCode} from "../../../shared/run-failure";
+import {verifiedWireHttpStatus} from "./wire-attempt";
+
+/** Finite known class/code vocabulary. No provider-controlled identifier or status text. */
+const names=new Set(["Error","TypeError","SyntaxError","RangeError","AbortError","TimeoutError","DOMException","AgentRuntimeError","AgentExecutionError",
+ "ContextError","TranscriptWriteError","TranscriptPersistenceError","APIError","APIConnectionError","APIConnectionTimeoutError","BadRequestError",
+ "AuthenticationError","PermissionDeniedError","NotFoundError","ConflictError","UnprocessableEntityError","RateLimitError","InternalServerError",
+ "GoogleGenerativeAIError"]);
+const systemCodes=new Set(["ECONNRESET","ECONNREFUSED","ECONNABORTED","ETIMEDOUT","ENETUNREACH","EHOSTUNREACH","EPIPE","ENOTFOUND","EAI_AGAIN",
+ "EACCES","EPERM","ENOENT","ENOTDIR","EISDIR","ESRCH","EEXIST","EBADF","EBUSY","ENOSPC","EMFILE","ENFILE","EADDRINUSE","EADDRNOTAVAIL",
+ "ERR_SOCKET_CLOSED","UND_ERR_CONNECT_TIMEOUT","UND_ERR_SOCKET","UND_ERR_HEADERS_TIMEOUT","UND_ERR_BODY_TIMEOUT","UND_ERR_ABORTED"]);
+export function causeCodes(error:unknown):string {
+ const parts:string[]=[];
+ const seen=new Set<object>();
+ for(let cause=error,depth=0;cause&&typeof cause==="object"&&depth<6&&!seen.has(cause);depth++){
+  seen.add(cause);
+  try{
+   const {name,code}=cause as {name?:unknown;code?:unknown};
+   const status=verifiedWireHttpStatus(cause);
+   const label=[typeof name==="string"&&names.has(name)?name:undefined,
+    status??(isRunFailureCode(code)||typeof code==="string"&&systemCodes.has(code)?code:undefined)].filter(v=>v!==undefined).join(":");
+   if(label)parts.push(label);
+   cause=(cause as {cause?:unknown}).cause;
+  }catch{break}
+ }
+ return parts.join(" <- ");
 }

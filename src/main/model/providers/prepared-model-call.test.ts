@@ -1,3 +1,4 @@
+import {verifiedWireHttpStatus,wireRequestCount} from "./wire-attempt";
 import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
 import * as telemetry from "../../base/telemetry/otel-tracer";
 import OpenAI from "openai";
@@ -430,7 +431,11 @@ describe("prepared dispatch boundary", () => {
     vi.stubGlobal("fetch", fetch);
     const observer = vi.fn();
     const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
-    await expect(dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 1000, onModelExecution: observer })).rejects.toMatchObject({ code: "E_MODEL_REQUEST_FAILED", cause: { status } });
+    const marker={};
+    const error=await dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:1000,onModelExecution:observer,wireAttempt:marker}).catch(error=>error);
+    expect(error).toMatchObject({code:"E_MODEL_REQUEST_FAILED",cause:{status}});
+    expect(verifiedWireHttpStatus(error)).toBe(status);
+    expect(wireRequestCount(marker)).toBe(requests);
     expect(spans).toHaveBeenCalledTimes(requests - 1);
     for (const [span] of spans.mock.calls) expect(span.errorType).toBe(`HTTP_${status}`);
     expect(JSON.stringify(spans.mock.calls)).not.toContain("synthetic failure");

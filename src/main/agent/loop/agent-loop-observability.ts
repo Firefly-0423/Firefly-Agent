@@ -8,7 +8,7 @@ export function emitContextUsage(run: AgentLoopRun, phase: "preRequest" | "termi
   const request = run.input;
   const persona = request.promptLayers?.stablePrefix ?? request.systemPrompt;
   const layers = request.usageParts ?? { personaContent: persona, toolLayerContent: "" };
-  const signals = contextUsageSignals(request.memoryRun);
+  const signals = contextUsageSignals(request.memoryRun,phase);
   request.onEvent?.({ type: "context_usage", snapshot: { ...buildContextUsageSnapshot({
     phase, ...(request.runId ? { runId: request.runId } : {}), round: run.rounds,
     contextWindowTokens: signals.policy?.hardWindowTokens ?? run.config.contextWindowTokens, personaContent: layers.personaContent,

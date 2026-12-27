@@ -3895,6 +3895,7 @@ it("H3 actual Work worldbook retires the original same-root binding during a rea
    });
    await expect(first.call(f.call())).rejects.toThrow();
    expect(f.sent).toHaveLength(1);expect(f.sent[0]).toContain("H3_BINDING_BOOK");
+   expect(first.getEvidenceUse?.()?.wireRequests).toBe(1);
    expect(original.directoryCurrent()).toBe(false);
   }finally{await first.close();admission.release()}
   const current=captureFixtureWorkspace(owner,id,"work")!;
@@ -3905,4 +3906,29 @@ it("H3 actual Work worldbook retires the original same-root binding during a rea
   try{await second.call(f.call());expect(f.sent).toHaveLength(2);expect(f.sent[1]).toContain("H3_BINDING_BOOK");expect(original.directoryCurrent()).toBe(false)}
   finally{await second.close();renewed.release()}
  }finally{owner.dispose();locate.mockRestore()}
+});
+
+it.each([0,1,2])("H3 context receipt counts %i actual SDK wires, not planned/denied work",async(wires)=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),book=path.join(f.root,"h3-metadata-book");
+ fs.mkdirSync(book);fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_PRIVATE_METADATA_CANARY <quoted>");
+ const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
+ const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
+ const {skillTokens}=await import("../../model/prompt/skill-budget");
+ try{
+  const id="session-a";await f.user(id,"quartz","h3-metadata-user");
+  const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"h3-metadata-run"));
+  try{
+   expect(run.getEvidenceUse?.()).toBeUndefined();
+   f.respond(async()=>wires===2&&f.sent.length===1?new Response("synthetic transient",{status:503,headers:{"Retry-After":"0"}}):Response.json({choices:[{message:{role:"assistant",content:"synthetic answer"},finish_reason:"stop"}]}));
+   if(wires===0){
+    const c=new AbortController();c.abort();await expect(run.call({...f.call(),signal:c.signal})).rejects.toThrow();
+    expect(f.sent).toHaveLength(0);expect(run.getEvidenceUse?.()).toBeUndefined();return;
+   }
+   await run.call(f.call());expect(f.sent).toHaveLength(wires);
+   const frames=f.sent.map(x=>JSON.parse(x).messages.find((m:any)=>typeof m.content==="string"&&m.content.includes("H3_PRIVATE_METADATA_CANARY")).content as string);
+   const evidence=run.getEvidenceUse?.();
+   expect(evidence).toEqual({wireRequests:wires,sources:[{source:"worldbook",utf8Bytes:frames.reduce((n,x)=>n+Buffer.byteLength(x),0),localTokens:frames.reduce((n,x)=>n+skillTokens(x),0),entries:wires,status:"complete"}]});
+   expect(JSON.stringify(evidence)).not.toContain("H3_PRIVATE_METADATA_CANARY");expect(JSON.stringify(evidence)).not.toContain(book);
+  }finally{await run.close();admission.release()}
+ }finally{locate.mockRestore()}
 });

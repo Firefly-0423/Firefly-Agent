@@ -1,4 +1,4 @@
-import { httpFailure, markSent, noteHttpStatus, wasSent } from "../../model/providers/wire-attempt";
+import { httpFailure, markSent, noteHttpStatus, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { recordUsage, recordRequest, recordModelCall } from "../../base/storage/token-usage-store";
@@ -143,7 +143,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
   });
   const publishUsage = (phase: "preRequest" | "terminal", reply?: string, usage?: { input: number; output: number; cachedInput?: number; cacheCreation?: number }): void => {
     const memoryUse = phase === "terminal" ? options.memoryRun?.getMemoryUse?.() : undefined;
-    const signals = contextUsageSignals(options.memoryRun);
+    const signals = contextUsageSignals(options.memoryRun,phase);
     const snapshot = buildContextUsageSnapshot({
       phase, contextWindowTokens: signals.policy?.hardWindowTokens ?? options.settings.contextWindowTokens, personaContent: layers.stablePrefix,
       // The request also carried what the memory run added (facts, retrieved history): only the provider's count sees it.
@@ -227,6 +227,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     detail?: { usage?: ChatResponse["usage"]; error?: unknown },
   ): void => {
     const ended = performance.now();
+    if(status==="error"&&detail?.error!==undefined&&wasSent(wireAttempt))attachWireFailure(detail.error,wireAttempt);
     recordLlmSpan({
       name: "gen_ai.chat",
       operationName: "chat",

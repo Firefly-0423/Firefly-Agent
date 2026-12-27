@@ -1,3 +1,4 @@
+import type {ProjectedEvidenceMetadata} from "./evidence/untrusted-memory";
 import { finiteNonNegative, isHarnessTier, type TurnMeterSnapshot } from "./harness-tier";
 
 export type ContextUsageCategoryKey = "systemPrompt" | "tools" | "skills"
@@ -5,6 +6,8 @@ export type ContextUsageCategoryKey = "systemPrompt" | "tools" | "skills"
 export type ContextUsagePhase = "preRequest" | "terminal";
 export type ContextUsageCategory = { tokens: number; key: ContextUsageCategoryKey };
 export type MemoryUseReceipt = Readonly<{ facts: number; historyMatches: number; historyCoverage?: "complete" | "partial"; historyExcerpted?: true }>;
+/** Cumulative actual physical chat sends; independent of provider token estimates. */
+export type EvidenceDeliveryReceipt=Readonly<{wireRequests:number;sources:readonly ProjectedEvidenceMetadata[]}>;
 export type ContextPolicyUsage = Readonly<{
   hardWindowTokens: number;
   hardUsableInputTokens: number;
@@ -29,6 +32,7 @@ export type ContextUsageSnapshot = {
   measured?: boolean;
   /** Success-only Main receipt; no source text or identifiers are stored in this message. */
   memoryUse?: MemoryUseReceipt;
+  evidenceDelivery?:EvidenceDeliveryReceipt;
   policy?: ContextPolicyUsage;
   diagnostics?: ContextCompactionDiagnostics;
   meter?: TurnMeterSnapshot;
@@ -55,6 +59,19 @@ export function isMemoryUseReceipt(value: unknown): value is MemoryUseReceipt {
 }
 function narrow<T extends object>(value: unknown, fields: readonly string[]): value is T {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(field => fields.includes(field));
+}
+const evidenceSources=new Set(["fact","history","attachment","worldbook","workspace","project-lesson"]);
+export function isEvidenceDeliveryReceipt(value:unknown):value is EvidenceDeliveryReceipt {
+  if(!narrow<EvidenceDeliveryReceipt>(value,["wireRequests","sources"])||!wholeCount(value.wireRequests)||value.wireRequests<1
+    ||!Array.isArray(value.sources)||value.sources.length>6)return false;
+  const seen=new Set<string>();
+  return value.sources.every(row=>{
+    if(!narrow<ProjectedEvidenceMetadata>(row,["source","utf8Bytes","entries","localTokens","status"])
+      ||!evidenceSources.has(row.source)||seen.has(row.source)||!wholeCount(row.utf8Bytes)||row.utf8Bytes===0
+      ||(row.entries!==undefined&&!wholeCount(row.entries))||(row.localTokens!==undefined&&!wholeCount(row.localTokens))
+      ||!["complete","partial","unknown"].includes(row.status))return false;
+    seen.add(row.source);return true;
+  });
 }
 function isPolicy(value: unknown): value is ContextPolicyUsage {
   if (!narrow<ContextPolicyUsage>(value, ["hardWindowTokens","hardUsableInputTokens","effectiveSoftWindow","softCompactTriggerTokens"])) return false;
@@ -88,6 +105,7 @@ export function isContextUsageSnapshot(value: unknown): value is ContextUsageSna
   if (usage.meter !== undefined && !isMeter(usage.meter)) return false;
   if (usage.diagnostics !== undefined && !isDiagnostics(usage.diagnostics)) return false;
   if (usage.memoryUse !== undefined && (usage.phase !== "terminal" || !isMemoryUseReceipt(usage.memoryUse))) return false;
+  if (usage.evidenceDelivery!==undefined&&(usage.phase!=="terminal"||!isEvidenceDeliveryReceipt(usage.evidenceDelivery)))return false;
   if (usage.measured !== undefined && typeof usage.measured !== "boolean") return false;
   return usage.categories.every((part) => part && typeof part === "object"
     && typeof part.key === "string" && knownCategories.has(part.key)

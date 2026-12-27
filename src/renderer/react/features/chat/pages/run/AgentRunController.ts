@@ -315,6 +315,8 @@ export class AgentRunController {
       const plainNotices = {
         E_MODEL_CONNECTION_LOST: "chatPage.errorNetworkInterrupted", E_MODEL_REQUEST_TIMEOUT: "chatPage.errorModelTimedOut",
         MEMORY_ATTACHMENT_NEEDS_WORK_MODE: "chatPage.errorAttachmentNeedsWorkMode",
+        MEMORY_ATTACHMENT_DENIED:"chatPage.errorAttachmentDenied",
+        MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE:"chatPage.errorAttachmentDocumentUnavailable",
         MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE: "chatPage.errorProviderContinuation",
         MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE: "chatPage.errorOllamaWindowTooLarge",
         MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED: "chatPage.errorOllamaWindowUnverified",
@@ -326,12 +328,15 @@ export class AgentRunController {
         E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED: "chatPage.errorDesktopActionObservationFailed",
         E_DESKTOP_BACKGROUND_ACTION_UNKNOWN: "chatPage.errorDesktopActionUnknown",
       } as Partial<Record<string, "chatPage.errorProviderContinuation" | "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut"
-        | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified"
+        | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorAttachmentDenied" | "chatPage.errorAttachmentDocumentUnavailable" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified"
         | "chatPage.errorDesktopBackgroundNotApproved" | "chatPage.errorDesktopNoWindowSelected" | "chatPage.errorDesktopWindowChanged"
         | "chatPage.errorDesktopWindowListUnavailable" | "chatPage.errorDesktopWindowReadUnavailable"
         | "chatPage.errorDesktopActionObservationFailed" | "chatPage.errorDesktopActionUnknown">>;
       const plain = plainNotices[publicFailure.code];
-      const notice = plain ? t(plain, { code: publicFailure.code }) : t(labels[publicFailure.source], { message: publicFailure.code });
+      const registered=this.ports.registries.activeRuns.current[this.request.sessionId];
+      const reference=registered?.assistantId===this.request.assistantId&&registered.runId&&/^[A-Za-z0-9_-]{1,128}$/.test(registered.runId)
+        ? "\n"+t("chatPage.errorRunSupport",{runId:registered.runId}):"";
+      const notice = (plain ? t(plain, { code: publicFailure.code }) : t(labels[publicFailure.source], { message: publicFailure.code }))+reference;
       this.moveCandidateToInterruptedProcess();
       this.progressEntries = [...this.progressEntries, createRoundProcessMessage(
         "process-" + this.nextProcessNumber++, notice, this.tools.length, this.roundKey, this.nextSeq(),

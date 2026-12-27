@@ -35,3 +35,7 @@ describe("attachment that needs Work mode", () => {
   expect(publicRunFailure(new Error("MEMORY_ATTACHMENT_NEEDS_WORK_MODE"))).toEqual({code:"MEMORY_ATTACHMENT_NEEDS_WORK_MODE",source:"context"});
  });
 });
+
+it.each(["MEMORY_ATTACHMENT_DENIED","MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE"])("keeps real attachment context code %s through the finite boundary",code=>{
+ expect(publicRunFailure(new Error(code))).toEqual({code,source:"context"});
+});

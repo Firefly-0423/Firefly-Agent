@@ -29,7 +29,7 @@ import { currentTaskModelBudget } from "../../model/context/task-model-budget";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { canBatchLocalResearch, runToolRound, type ToolRoundOutcome } from "./tool-round";
 import { TranscriptWriteError } from "./transcript-sink";
-import { publicRunFailure, type RunFailure, type RunFailureSource } from "../../../shared/run-failure";
+import { publicRunFailure, isRunFailureCode, type RunFailure, type RunFailureSource } from "../../../shared/run-failure";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { ContextError } from "../../model/context/context-contracts";
 import { buildStableSystemPrefix, stablePromptFingerprint, type PromptLayers } from "../../model/prompt/prompt-layers";
@@ -676,9 +676,9 @@ function recordFailure(run: AgentLoopRun, error: unknown, source: RunFailureSour
   run.failure = safe;
   // The local log also names the internal code and the error chain (class names and codes, never a message)
   // that the public code folds away, and the stage that failed.
-  // Many internal failures carry their code as the whole message (Error("MEMORY_...")); only such identifiers are logged.
+  // Only a fixed known failure vocabulary may be logged, never an arbitrary uppercase token.
   const { code: internal, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  const identifier = [internal, message].find((value): value is string => typeof value === "string" && /^[A-Z][A-Z0-9_]{2,80}$/.test(value));
+  const identifier = [internal, message].find(isRunFailureCode);
   const cause = identifier && identifier !== safe.code ? { cause: identifier } : {};
   const chain = causeCodes(error);
   console.error(`${logTag} run failed:`, { runId: run.input.runId, round: run.rounds, ...safe, ...cause, ...(chain ? { chain } : {}), ...(stage ? { stage } : {}) });

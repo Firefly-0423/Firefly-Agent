@@ -108,3 +108,10 @@ describe("SessionOverviewPanel", () => {
     expect((html.match(/aria-controls=/g) ?? []).length).toBe(5);
   });
 });
+
+it("shows the same actual sent evidence metadata without mixing it into the context graph",()=>{
+ const html=render({usage:{...usage,phase:"terminal",evidenceDelivery:{wireRequests:1,sources:[
+  {source:"project-lesson",utf8Bytes:237,entries:1,localTokens:99,status:"complete"}]}}});
+ expect(html).toContain('data-evidence-delivery="actual"');expect(html).toContain("237");expect(html).toContain("99");
+ expect(html).toContain("210k / 1M");
+});

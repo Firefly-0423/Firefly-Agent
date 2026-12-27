@@ -19,8 +19,11 @@ import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { captureStableSystemCacheProof, readStableSystemCacheProof, readTrustedPromptContext } from "../../model/prompt/prompt-layers";
 import { isExplicitStreamUnsupported } from "../../model/providers/stream-support";
 import type { TranscriptSink } from "../loop/transcript-sink";
-import { dispatchPreparedModelCall, prepareModelCall, type PreparedModelCall, type PreparedModelCallInput } from "../../model/providers/prepared-model-call";
+import { dispatchPreparedModelCall, prepareModelCall, preparedEvidenceMetadata, type PreparedModelCall, type PreparedModelCallInput } from "../../model/providers/prepared-model-call";
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
+import {wireRequestCount} from "../../model/providers/wire-attempt";
+import type {ProjectedEvidenceMetadata} from "../../../shared/evidence/untrusted-memory";
+import type {EvidenceDeliveryReceipt} from "../../../shared/context-usage";
 import type { SdkStreamRunInput } from "../../model/providers/sdk-stream/runtime";
 import type { ChatMessage, ChatRequest, ChatResponse, ChatVendorAdapter, VendorConfig } from "../../model/providers/types";
 import { isOllamaContextLimitCode } from "../../../shared/run-failure";
@@ -312,6 +315,21 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
     let recallTaint:InboundProbeResult|undefined;
     const probed=new WeakMap<PreparedModelCall,InboundProbeResult>();
     let memoryUse: import("../../../shared/context-usage").MemoryUseReceipt | undefined;
+    let evidenceUse:EvidenceDeliveryReceipt|undefined;
+    const collectDelivery=(prepared:PreparedModelCall,requests:number)=>{
+      // Private F0 and background sessions publish no public per-session receipt.
+      if(!requests||run.identity.entry!=="desktop"||run.identity.sessionMode!=="persistent")return;
+      const sources=new Map(evidenceUse?.sources.map(row=>[row.source,row]));
+      for(const row of preparedEvidenceMetadata(prepared)){
+        const prior=sources.get(row.source);
+        const status=prior?.status==="partial"||row.status==="partial"?"partial":prior?.status==="unknown"||row.status==="unknown"?"unknown":"complete";
+        const count=(key:"entries"|"localTokens")=>row[key]===undefined||prior&&prior[key]===undefined?undefined:(prior?.[key]??0)+row[key]!*requests;
+        const entries=count("entries"),localTokens=count("localTokens");
+        sources.set(row.source,Object.freeze({source:row.source,utf8Bytes:(prior?.utf8Bytes??0)+row.utf8Bytes*requests,status,
+          ...(entries===undefined?{}:{entries}),...(localTokens===undefined?{}:{localTokens})}));
+      }
+      evidenceUse=Object.freeze({wireRequests:(evidenceUse?.wireRequests??0)+requests,sources:Object.freeze([...sources.values()].sort((a,b)=>a.source<b.source?-1:a.source>b.source?1:0))});
+    };
     let explicitGoogleCacheAttempted = false;
     function call(input: SdkStreamRunInput & {validatePlanSend?:()=>void}): Promise<ChatResponse> {
       const validatePlanSend=input.validatePlanSend;
@@ -343,7 +361,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         if (input.adapter !== supplied.adapter || canonicalJson(copyResponseJson(input.config, true)) !== configJson || request.model !== config.model) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
         timeoutMs = input.timeoutMs; if (!Number.isFinite(timeoutMs) || timeoutMs < 0) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
         if (!Array.isArray(request.messages)) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
-        wireAttempt = input.wireAttempt;
+        wireAttempt = input.wireAttempt??Object.freeze({});
         inputSignal = input.signal; onDelta = input.onDelta; onDiagnostic = input.onDiagnostic;
         if (inputSignal?.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
       } catch (error) { return Promise.reject(error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error : new Error("MEMORY_CONTEXT_INPUT_INVALID")); }
@@ -359,6 +377,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           let observer: PreparedModelCallInput["onModelExecution"];
           try { observer = createModelExecutionObserver?.(); } catch { /* Observation cannot alter send authorization. */ }
           const startedAtMs = Date.now();
+          const marker=wireAttempt!,priorRequests=wireRequestCount(marker);
           return track(() => dispatchPreparedModelCall({
           prepared, config, timeoutMs, signal: callSignal, wireAttempt,
           onDelta: delta => { receivedDelta ||= delta.type !== "usage" && (!("delta" in delta) || delta.delta.length > 0);
@@ -388,6 +407,10 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             }
           }
           providerFailure = error; throw error;
+        }).finally(()=>{
+          // Count only the actual markSent boundary, after the transport settles,
+          // never a preparation, model-start callback or denied release.
+          try{collectDelivery(prepared,wireRequestCount(marker)-priorRequests)}catch{/* best effort metadata */}
         })); };
         try {
           if (temporary) {
@@ -537,7 +560,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       getCompactionDiagnostics: () => stopped ? undefined : ("getCompactionDiagnostics" in capture ? capture.getCompactionDiagnostics?.() : undefined),
       getTurnMeter: () => stopped ? undefined : meter?.snapshot(),
       getEvidenceTaint:()=>stopped?undefined:recallTaint,
-      getMemoryUse: () => stopped ? undefined : memoryUse, bindSink(sink: TranscriptSink) {
+      getMemoryUse: () => stopped ? undefined : memoryUse, getEvidenceUse:()=>stopped?undefined:evidenceUse, bindSink(sink: TranscriptSink) {
       assertCurrent();
       if (!sink || typeof sink !== "object") contextFail("MEMORY_CONTEXT_STREAM_SINK_DENIED");
       if (ownFacades.has(sink)) return sink;

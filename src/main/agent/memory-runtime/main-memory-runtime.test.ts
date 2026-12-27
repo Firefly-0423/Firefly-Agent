@@ -1189,7 +1189,7 @@ it("binds prepared evidence to the actual run, revalidates after counting, and n
   await run.call(f.input());expect(seen).toEqual(["session-a"]);expect(f.sent[0]).toContain("&lt;read-only&gt;");expect(f.counted).toContain(f.sent[0]);
   expect(JSON.parse(f.sent[0]).messages.filter((m:any)=>m.role==="system").every((m:any)=>!m.content.includes("read-only"))).toBe(true);
   expect(JSON.stringify(await f.store.read("session-a"))).not.toContain("read-only");expect(run.getEvidenceTaint?.()).toMatchObject({tainted:true,severity:"high",signals:["spoof:system_bracket"]});
-  const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);await copied.close();
+  const copied=await f.runtime.openRun(f.grant("session-b","copied"),{prepareRunEvidence:async()=>[replay!]});await expect(copied.call(f.input())).rejects.toThrow();expect(f.sent).toHaveLength(1);expect(copied.getEvidenceUse?.()).toBeUndefined();await copied.close();
   const other=await f.runtime.openRun(f.grant("session-b","other"),{prepareRunEvidence:source});await other.call(f.input());expect(f.sent[1]).not.toContain("read-only");
   let witnessed=false;f.onCount(async()=>{if(f.counted.at(-1)?.includes("&lt;read-only&gt;")){witnessed=true;live=false;}});await expect(run.call(f.input())).rejects.toThrow();expect(witnessed).toBe(true);expect(f.sent).toHaveLength(2);
 });

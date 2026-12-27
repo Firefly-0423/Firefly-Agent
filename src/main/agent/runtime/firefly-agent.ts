@@ -14,6 +14,8 @@ import type { RunCapabilities } from "./run-capabilities";
 import { runAgentLoopWithAdapter } from "./agent-loop-adapter";
 import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
 import { publicRunFailure } from "../../../shared/run-failure";
+import {causeCodes} from "../../model/providers/error-chain";
+import {verifiedWireHttpStatus} from "../../model/providers/wire-attempt";
 import type { SocialAtom } from "../../knowledge/social/types";
 import { ExecutionLedgerStore, type ExecutionLedger } from "../loop/execution-ledger";
 import { perf } from "../../base/logging/perf-trace";
@@ -320,7 +322,7 @@ export class FireflyAgent extends AbstractAgent {
             try { await current.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: null }); }
             catch (closureFailure) {
               stopStatus = "runtime_error";
-              console.error("[FireflyAgent]", "transcript interruption closure failed:", closureFailure);
+              console.error("[FireflyAgent]", "transcript interruption closure failed:", classifyRunError(closureFailure,undefined,run,conversation,phase,hasResults).diagnostics);
               finishEvent = { type: EventType.RUN_FINISHED, threadId: thread, runId: run,
                 result: { status: "runtime_error", reason: "transcript_interruption_closure_failed", externalEffectsMayContinue: true } };
               return;
@@ -369,8 +371,9 @@ export class FireflyAgent extends AbstractAgent {
 }
 
 export function classifyRunError(err: unknown, abortSource: AbortSource | undefined, runId: string, conversationId: string, phase: AbortPhase, hasToolResults: boolean): AbortDiagnostic {
+  const chain=causeCodes(err),status=verifiedWireHttpStatus(err);
   const facts: Record<string, unknown> = { runId, conversationId, abortSource, phase, hasToolResults,
-    errorName: err instanceof Error ? err.name : undefined, errorMessage: err instanceof Error ? err.message : String(err) };
+    errorCode:publicRunFailure(err).code,...(chain?{chain}:{}),...(status===undefined?{}:{httpStatus:status}) };
   if (err instanceof Error && err.message === "E_AGENT_GRAPH_TIMEOUT") {
     const message = phase === "soul" && hasToolResults ? "工具结果已获得，但最终回复生成超时，请重试。" : "请求处理超时，请重试。";
     return { source: "run_timeout", phase, userMessage: message, diagnostics: facts };
@@ -388,9 +391,7 @@ export function classifyRunError(err: unknown, abortSource: AbortSource | undefi
       E_MODEL_RESPONSE_PARSE_FAILED: "模型返回格式异常，请重试。", E_AGENT_NO_PROGRESS: "请求处理遇到问题，请重试。", E_AGENT_GRAPH_ITERATION_LIMIT: "请求处理步骤过多，请简化问题后重试。",
     };
     const message = safe[err.code] ?? "请求处理出错，请重试。";
-    const http = err.message.match(/HTTP\s+(\d{3})/);
-    if (http) facts.httpStatus = Number(http[1]);
-    facts.errorCode = err.code;
+    facts.errorCode = publicRunFailure(err).code;
     return { source: abortSource ?? "upstream_cleanup", phase, userMessage: message, diagnostics: facts };
   }
   if (!aborted) return { source: abortSource ?? "upstream_cleanup", phase, userMessage: "请求处理失败，请重试。", diagnostics: facts };

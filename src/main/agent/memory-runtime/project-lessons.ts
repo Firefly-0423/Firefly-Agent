@@ -238,10 +238,11 @@ export function createProjectLessons(o:Options){
    const witnesses=await currentSourceWitnesses(files,rows);
    if(!witnesses||!rows.length||!valid())return [];
    const text=section(rows),framed=formatUntrustedMemory("project-lesson",text);
-   if(!framed||skillTokens(framed)>2000)return [];
+   if(!framed)return [];const localTokens=skillTokens(framed);if(localTokens>2000)return [];
+   const entries=new Set(rows.filter(e=>isRepairLessonKind(e.lessonKind)).map(e=>e.lessonKind)).size;
    const remains=()=>valid()&&files.ruleStamp()===stamp&&[...witnesses].every(([f,v])=>files.sourceStamp(f)===v);
    const ref:EvidenceRefV1={v:1,source:"project-lesson",sourceId:s.project,revision:String(j.fileRevision),sourceGeneration:j.fileRevision,grantEpoch:j.epoch,scope:{kind:"project",accountKey:s.account,actorKey:s.actor,projectKey:s.project,sessionKey:null}};
-   const projector=createEvidenceProjector({audience:()=>remains()?{accountKey:s.account,actorKey:s.actor,projectKey:s.project,sessionKey:t.sessionId}:null,readCurrent:()=>remains()?{ref,text}:null,isCurrent:()=>remains()});
+   const projector=createEvidenceProjector({audience:()=>remains()?{accountKey:s.account,actorKey:s.actor,projectKey:s.project,sessionKey:t.sessionId}:null,readCurrent:()=>remains()?{ref,text,details:{entries,localTokens,status:"complete"}}:null,isCurrent:()=>remains()});
    const prepared=await projector.projectUntrustedMemory(ref,signal);
    // The shared projector can return the same empty sentinel for unrelated runs.
    // Give this newly minted result its own lease identity; defer all checks to send.

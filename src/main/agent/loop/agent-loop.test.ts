@@ -1004,3 +1004,13 @@ it("completes 100 fallback Work tool rounds with no fourth failed summary and no
     ["failed",1,false],["failed",2,false],["failed",3,true],
   ]);
 },60_000);
+
+it("never treats an arbitrary uppercase provider code or class name as safe harness diagnostics",async()=>{
+ const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+ try{
+  provider.stream.mockRejectedValueOnce(Object.assign(new Error("PRIVATE_BODY"),{code:"EPRIVATECANARY",name:"H3PrivateName",status:418}));
+  const result=await run({runId:"h3-real-failure"}).result;
+  expect(result.terminateReason).toBe("error");expect(result.finalAnswer).not.toContain("PRIVATE_BODY");
+  const printed=JSON.stringify(log.mock.calls);expect(printed).toContain("h3-real-failure");expect(printed).not.toMatch(/PRIVATE_BODY|EPRIVATECANARY|H3PrivateName|418/);
+ }finally{log.mockRestore()}
+});

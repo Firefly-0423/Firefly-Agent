@@ -55,6 +55,7 @@ export interface MainMemoryRun {
   getTurnMeter?(): import("../../../shared/harness-tier").TurnMeterSnapshot | undefined;
   getEvidenceTaint?():import("../governance/inbound-injection-probe").InboundProbeResult|undefined;
   getMemoryUse?(): import("../../../shared/context-usage").MemoryUseReceipt | undefined;
+  getEvidenceUse?():import("../../../shared/context-usage").EvidenceDeliveryReceipt|undefined;
   close(): Promise<void>;
 }
 export interface DelegationCapability { id: DelegationCapabilityId; description: string }

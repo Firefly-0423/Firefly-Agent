@@ -1,3 +1,4 @@
+import {markSent,noteHttpStatus,attachWireFailure} from "../../model/providers/wire-attempt";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { EventType } from "@ag-ui/core";
 import { FireflyAgent, classifyRunError, toAguiEvent, type FireflyRunOptions } from "./firefly-agent";
@@ -65,11 +66,13 @@ describe("Safe error classification", () => {
     for (const privateText of ["aborted", "AbortError", "operation"]) expect(cleanup.userMessage).not.toContain(privateText);
     expect(classify(aborted, "call_timeout").source).toEqual("call_timeout");
   });
-  it("uses a fixed unknown-error message and retains private details only in diagnostics", () => {
+  it("uses a fixed unknown-error message and never logs private details", () => {
     const classified = classify(Error('Calendar request HTTP 529 - {"message":"overloaded","request_id":"calendar-private"} Authorization: Bearer secret'), undefined, "decide", false);
     expect(classified.source).toEqual("upstream_cleanup"); expect(classified.userMessage).toEqual("请求处理失败，请重试。");
     for (const fragment of ["HTTP", "overloaded", "request_id", "Authorization", "Bearer"]) expect(classified.userMessage).not.toContain(fragment);
-    expect(classified.diagnostics.errorMessage).toContain("HTTP 529");
+    expect(classified.diagnostics.errorMessage).toBeUndefined();
+    expect(classified.diagnostics.httpStatus).toBeUndefined();
+    expect(JSON.stringify(classified.diagnostics)).not.toMatch(/overloaded|calendar-private|Authorization|Bearer|secret/);
   });
   it.each([
     ["E_AGENT_NO_PROGRESS", "请求处理遇到问题，请重试。"],
@@ -78,16 +81,23 @@ describe("Safe error classification", () => {
     const classified = classify(new AgentRuntimeError(code, "Calendar internal diagnostic"));
     expect(classified.userMessage).toEqual(userMessage); expect(classified.diagnostics.errorCode).toEqual(code);
   });
-  it("extracts status codes from structured failures, including through an execution cause", () => {
+  it("extracts HTTP status only from the actual transport receipt, including through an execution cause", () => {
+    const unproved=classify(new AgentRuntimeError("E_MODEL_REQUEST_FAILED","HTTP 529 synthetic raw text"));
+    expect(unproved.diagnostics.httpStatus).toBeUndefined();
+    const wireError=(status:number)=>{
+      const attempt={};markSent(attempt);noteHttpStatus(attempt,status);
+      const error=new AgentRuntimeError("E_MODEL_REQUEST_FAILED","H3_RAW_PROVIDER_BODY HTTP 418");
+      attachWireFailure(error,attempt);return error;
+    };
     for (const status of [529, 429]) {
-      const classified = classify(new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Calendar request HTTP " + status + " - overloaded"));
+      const classified = classify(wireError(status));
       expect(classified.userMessage).toEqual("模型服务暂时不可用，请稍后重试。");
       for (const fragment of [String(status), "HTTP", "overloaded"]) expect(classified.userMessage).not.toContain(fragment);
       expect(classified.diagnostics.httpStatus).toEqual(status); expect(classified.diagnostics.errorCode).toEqual("E_MODEL_REQUEST_FAILED");
     }
     const withoutStatus = classify(new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Calendar connection refused"));
     expect(withoutStatus.userMessage).toEqual("模型服务暂时不可用，请稍后重试。"); expect(withoutStatus.diagnostics.httpStatus).toBeUndefined(); expect(withoutStatus.diagnostics.errorCode).toEqual("E_MODEL_REQUEST_FAILED");
-    const wrapped = new AgentExecutionError("Calendar execution failed", { phase: "soul", successfulTools: [], createdArtifacts: [], taskCompletionConfirmed: false }, { cause: new AgentRuntimeError("E_MODEL_REQUEST_FAILED", "Calendar HTTP 500 - internal") });
+    const wrapped = new AgentExecutionError("Calendar execution failed", { phase: "soul", successfulTools: [], createdArtifacts: [], taskCompletionConfirmed: false }, { cause: wireError(500) });
     const classified = classify(wrapped, undefined, "soul", false);
     expect(classified.userMessage).toEqual("模型服务暂时不可用，请稍后重试。"); expect(classified.diagnostics.httpStatus).toEqual(500); expect(classified.diagnostics.errorCode).toEqual("E_MODEL_REQUEST_FAILED");
   });

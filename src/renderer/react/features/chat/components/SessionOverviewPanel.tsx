@@ -12,7 +12,7 @@ import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
 import type { WorkspaceChangedFile, WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { OUTPUT_FILE_ICONS } from "../workspace/output-file-icons";
 import { getCharacterPortraitByAssetFileName } from "../../../character-portraits";
-import { contextUsageCategoryMeta, formatTokenCount } from "./ContextUsageRing";
+import { contextUsageCategoryMeta, formatTokenCount, EvidenceDeliveryDetails } from "./ContextUsageRing";
 import {
   buildContextOverview,
   summarizeChanges,
@@ -135,7 +135,7 @@ function OverviewCard({ id, title, summary, defaultOpen = true, drag, onActivate
   );
 }
 
-function ContextCardBody({ overview }: { overview: OverviewContext }) {
+function ContextCardBody({ overview,evidenceDelivery }: { overview: OverviewContext;evidenceDelivery?:ContextUsageSnapshot["evidenceDelivery"] }) {
   const { t } = useTranslation();
   const meta = contextUsageCategoryMeta();
   const usedText = overview.usedPercent !== undefined
@@ -173,6 +173,7 @@ function ContextCardBody({ overview }: { overview: OverviewContext }) {
           </li>
         )}
       </ul>
+      <EvidenceDeliveryDetails receipt={evidenceDelivery}/>
     </>
   );
 }
@@ -314,7 +315,7 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
       id: "context",
       title: t("sessionOverview.context"),
       summary: context?.usedPercent !== undefined ? `${context.usedPercent}%` : undefined,
-      body: context ? <ContextCardBody overview={context} /> : <p className="ff-overview-card__empty">{t("sessionOverview.contextEmpty")}</p>,
+      body: context ? <ContextCardBody overview={context} evidenceDelivery={usage?.evidenceDelivery} /> : <p className="ff-overview-card__empty">{t("sessionOverview.contextEmpty")}</p>,
     },
     {
       id: "changes",

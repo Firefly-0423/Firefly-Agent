@@ -1019,3 +1019,13 @@ describe("A held trailing character in the candidate preview never blocks its cl
     await s.finish();
   });
 });
+
+test.each([
+ ["MEMORY_ATTACHMENT_DENIED","chatPage.errorAttachmentDenied"],
+ ["MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE","chatPage.errorAttachmentDocumentUnavailable"],
+])("attachment failure %s is direct and carries only the acknowledged run reference",async(code,key)=>{
+ const s=runScenario();await s.ready();await s.fail("H3_PRIVATE_ATTACHMENT_PATH",{code,errorSource:"context"});
+ const shown=JSON.stringify(s.disk.upsert.mock.calls.at(-1));
+ expect(shown).toContain(t(key,{code}));expect(shown).toContain(code);expect(shown).toContain("run-1");
+ expect(shown).not.toMatch(/H3_PRIVATE_ATTACHMENT_PATH|E_HARNESS_FAILURE/);
+});

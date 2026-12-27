@@ -46,8 +46,10 @@ export function worldbookRunEvidence(resolve:()=>string|null,query:string,mode:W
       if(fits)parts.push(candidate.at(-1)!);else omitted=true;
     }
     if(!entries.length)return null;
-    const text=render(parts,omitted);
-    return text?{ref,text}:null;
+    const text=render(parts,omitted),framed=formatUntrustedMemory("worldbook",text);
+    if(!framed)return null;
+    const localTokens=skillTokens(framed);
+    return localTokens<=limit?{ref,text,details:{entries:parts.length,localTokens,status:omitted?"partial":"complete"}}:null;
   }});
   const prepared=await projector.projectUntrustedMemory(ref,signal);
   // No selection must not register the shared empty projection as a run-owned handle.

@@ -1,5 +1,6 @@
 import { authorizeDetachedContinuations } from "./native-continuation";
-import { markSent, noteHttpStatus } from "./wire-attempt";
+import { markSent, noteHttpStatus, attachWireFailure } from "./wire-attempt";
+import {readProjectedEvidenceMetadata,type ProjectedEvidenceMetadata} from "../../../shared/evidence/untrusted-memory";
 import { recordLlmSpan } from "../../base/telemetry";
 import { createDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
@@ -97,9 +98,13 @@ interface PrivateCall {
   parseResponse: ChatVendorAdapter["parseResponse"];
   validateCurrent?: () => void;
   persistDiagnostics: boolean;
+  evidenceMetadata:readonly ProjectedEvidenceMetadata[];
   consumed: boolean;
 }
 const calls = new WeakMap<PreparedModelCall, PrivateCall>();
+export function preparedEvidenceMetadata(prepared:PreparedModelCall):readonly ProjectedEvidenceMetadata[] {
+  return calls.get(prepared)?.evidenceMetadata??[];
+}
 class RetrievalEvidenceRevoked extends Error {
   constructor(){super("RETRIEVAL_EVIDENCE_REVOKED");}
 }
@@ -260,7 +265,9 @@ export function prepareModelCall(
       }
     },
     // Request and response share this gate. A response may repeat transient telemetry.
-    persistDiagnostics: options.persistDiagnostics !== false && !options.dynamicTail && !witnesses.length, consumed: false,
+    persistDiagnostics: options.persistDiagnostics !== false && !options.dynamicTail && !witnesses.length,
+    evidenceMetadata:Object.freeze(witnesses.flatMap(row=>{const metadata=readProjectedEvidenceMetadata(row.message);return metadata?[metadata]:[]})),
+    consumed: false,
   };
   if (options.dynamicTail) detached.messages.push(createDynamicRequestTail(options.dynamicTail));
   let http: ReturnType<ChatVendorAdapter["buildRequest"]>;
@@ -558,6 +565,7 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
       throw new AgentRuntimeError("E_MODEL_REQUEST_TIMEOUT", `模型服务长时间没有任何响应（超过 ${seconds} 秒），已停止等待。可以稍后重试，或换一个模型。`, { cause: error });
     }
     if (boundaryError instanceof RetrievalEvidenceRevoked || isTaskModelBudgetError(boundaryError) || !dispatched && boundaryError !== undefined) throw boundaryError;
+    attachWireFailure(error,input.wireAttempt);
     throw error;
   } finally {
     wireLease?.settle();
