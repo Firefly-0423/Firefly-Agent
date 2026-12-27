@@ -81,22 +81,40 @@ describe("session IPC persistence", () => {
             await expect(Promise.resolve().then(() => invoke(IPC.CHATS_LIST, { mode }))).rejects.toThrow("CHAT_HISTORY_READ_FAILED");
         expect(fs.readFileSync(file, "utf8")).toEqual("{invalid-index");
     });
-    it("creates explicitly temporary Chat sessions outside the list and deletes them", async () => {
-        await register();
-        const ordinary = invoke(IPC.CHATS_CREATE, { mode: "chat" });
-        const temporary = invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: true });
-        expect(ordinary.temporary).toBeUndefined();
-        expect(temporary.temporary).toEqual(true);
-        expect(invoke(IPC.CHATS_LIST).map((item: any) => item.id)).toEqual([ordinary.id]);
-        expect(await invoke(IPC.CHATS_GET, temporary.id)).toMatchObject({ id: temporary.id, temporary: true });
-        expect(() => invoke(IPC.CHATS_CREATE, { mode: "work", temporary: true })).toThrow("TEMPORARY_CHAT_REQUIRES_CHAT_MODE");
-        expect(await invoke(IPC.CHATS_DELETE, temporary.id)).toEqual(true);
-        expect(await invoke(IPC.CHATS_GET, temporary.id)).toBeNull();
+    it.each([false, true])("rejects a retired public temporary request before session creation, even with the old support flag: %s", async oldSupportFlag => {
+        const memory = { appendUser: vi.fn(), mutate: vi.fn(), ownsSession: () => true, supportsTemporarySessions: oldSupportFlag };
+        const store = await register({ memory });
+        const before = invoke(IPC.CHATS_LIST);
+        const files = () => fs.existsSync(boundary.root) ? fs.readdirSync(boundary.root, { recursive: true }).map(String).sort() : [];
+        const originalFiles = files();
+        const create = vi.spyOn(store, "createSession");
+        const fetchFixture = vi.fn(async () => { throw new Error("unexpected model request"); });
+        vi.stubGlobal("fetch", fetchFixture);
+        try {
+            for (const mode of ["chat", "work", "code"]) {
+                for (const temporary of [true, "false", null, 0, {}, undefined]) {
+                    expect(() => invoke(IPC.CHATS_CREATE, { mode, temporary })).toThrow("TEMPORARY_CHAT_RETIRED");
+                }
+            }
+            expect(create).not.toHaveBeenCalled();
+            expect(invoke(IPC.CHATS_LIST)).toEqual(before);
+            expect(files()).toEqual(originalFiles);
+            expect(memory.appendUser).not.toHaveBeenCalled();
+            expect(memory.mutate).not.toHaveBeenCalled();
+            expect(fetchFixture).not.toHaveBeenCalled();
+        } finally { create.mockRestore(); vi.unstubAllGlobals(); }
     });
-    it("refuses temporary Chat when its memory owner cannot honor zero persistence", async () => {
-        await register({ memory: { appendUser: vi.fn(), mutate: vi.fn(), ownsSession: () => true } });
-        expect(() => invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: true })).toThrow("TEMPORARY_CHAT_UNAVAILABLE");
-        expect(invoke(IPC.CHATS_CREATE, { mode: "chat" })).toMatchObject({ mode: "chat" });
+    it("creates normal Chat, Work and Code, without a temporary marker; old explicit false stays ordinary", async () => {
+        await register();
+        for (const mode of ["chat", "work", "code"]) {
+            const session = invoke(IPC.CHATS_CREATE, { mode });
+            expect(session).toMatchObject({ mode });
+            expect(session.temporary).toBeUndefined();
+            expect(invoke(IPC.CHATS_LIST, { mode }).map((item: any) => item.id)).toContain(session.id);
+        }
+        const legacyFalse = invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: false });
+        expect(legacyFalse.temporary).toBeUndefined();
+        expect(await invoke(IPC.CHATS_GET, legacyFalse.id)).toMatchObject({ id: legacyFalse.id, mode: "chat" });
     });
     it("validates checkpoint payloads before upserting a model message", async () => {
         await register();
@@ -483,12 +501,14 @@ describe("private side session cannot enter the ordinary session IPC", () => {
         store.appendMessage(lease.sessionId, { id: "side-private-user", role: "user", content: "SIDE_PRIVATE_FIXTURE_ONLY", at: 12 });
         return { store, parent, lease, owner, sender, targets };
     }
-    it("denies a known private side ID in ordinary read API without affecting normal temporary Chat", async () => {
+    it("denies a known private side ID in ordinary read API without affecting normal Chat", async () => {
         const f = await privateSideFixture();
         try {
-            const ordinary = invoke(IPC.CHATS_CREATE, { mode: "chat", temporary: true });
+            const ordinary = invoke(IPC.CHATS_CREATE, { mode: "chat" });
             expect(await invoke(IPC.CHATS_GET, f.lease.sessionId)).toBeNull();
-            expect(await invoke(IPC.CHATS_GET, ordinary.id)).toMatchObject({ id: ordinary.id, temporary: true });
+            expect(await invoke(IPC.CHATS_GET, ordinary.id)).toMatchObject({ id: ordinary.id, mode: "chat" });
+            expect(invoke(IPC.CHATS_LIST).map((meta: any) => meta.id)).toContain(ordinary.id);
+            expect(f.store.getSession(f.lease.sessionId)?.temporary).toBe(true);
             expect(invoke(IPC.CHATS_LIST).map((meta: any) => meta.id)).not.toContain(f.lease.sessionId);
             expect(f.store.getSession(f.lease.sessionId)?.messages).toHaveLength(1);
         } finally { f.owner.dispose(); f.targets.dispose(); }

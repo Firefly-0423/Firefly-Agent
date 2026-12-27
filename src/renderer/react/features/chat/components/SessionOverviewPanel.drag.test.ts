@@ -60,8 +60,10 @@ it("says where a chat without a project runs, and disables an entry with nothing
   render({ environment: { mode: "chat" } });
   expect(card("environment").querySelector(".ff-overview-card__summary")?.textContent).toBe("本机 · 聊天");
   expect(head("environment").disabled).toBe(true);
-  render({ environment: { mode: "chat", temporary: true } });
-  expect(card("environment").querySelector(".ff-overview-card__summary")?.textContent).toBe("临时对话");
+  const ordinaryLabel = card("environment").querySelector(".ff-overview-card__summary")?.textContent;
+  const staleEnvironment = { mode: "chat" as const, temporary: true };
+  render({ environment: staleEnvironment });
+  expect(card("environment").querySelector(".ff-overview-card__summary")?.textContent).toBe(ordinaryLabel);
 });
 
 it("lists the files the session produced, newest first, and opens the chosen one", () => {
