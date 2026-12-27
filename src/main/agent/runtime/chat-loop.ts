@@ -1,4 +1,5 @@
 import {modelDiagnosticErrorType} from "../../model/providers/error-chain";
+import {ContextError} from "../../model/context/context-contracts";
 import { markSent, noteHttpStatus, wasSent, attachWireFailure, httpFailure } from "../../model/providers/wire-attempt";
 import { stripLeakedChatTimeContext } from "../../model/text/chat-time-context";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
@@ -241,7 +242,7 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<RunResult> 
     detail?: { usage?: ChatResponse["usage"]; error?: unknown },
   ): void => {
     const ended = performance.now();
-    if(status==="error"&&detail?.error!==undefined&&wasSent(wireAttempt))attachWireFailure(detail.error,wireAttempt);
+    if(status==="error"&&detail?.error!==undefined&&wasSent(wireAttempt)&&!(detail.error instanceof ContextError&&detail.error.code==="MEMORY_CONTEXT_SEND_UNKNOWN"))attachWireFailure(detail.error,wireAttempt);
     const cancelled = status === "cancelled" || (status === "error" && !httpFailure(wireAttempt) && isTelemetryAbort(detail?.error));
     recordLlmSpan({
       name: "gen_ai.chat",

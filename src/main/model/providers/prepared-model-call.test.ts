@@ -1,4 +1,4 @@
-import {verifiedWireHttpStatus,wireRequestCount} from "./wire-attempt";
+import {verifiedWireHttpStatus,wireRequestCount,httpFailure} from "./wire-attempt";
 import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
 import * as telemetry from "../../base/telemetry/otel-tracer";
 import OpenAI from "openai";
@@ -951,7 +951,13 @@ it.each([...transports,"google-genai"] as const)("never sends the prior permitte
  });
  vi.stubGlobal("fetch",fetch);
  const prepared=prepareModelCall(f.adapter,f.request,f.config,f.identity,{evidence:[permit]});
- await expect(dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:5_000})).rejects.toThrow("RETRIEVAL_EVIDENCE_REVOKED");
+ const marker={};
+ const failure=await dispatchPreparedModelCall({prepared,config:f.config,timeoutMs:5_000,wireAttempt:marker}).catch(error=>error);
+ expect(failure).toBeInstanceOf(Error);
+ expect(failure.message).toBe("RETRIEVAL_EVIDENCE_REVOKED");
+ expect(wireRequestCount(marker)).toBe(1);
+ expect(httpFailure(marker)).toBeUndefined();
+ expect(verifiedWireHttpStatus(failure)).toBeUndefined();
  expect(observed).toEqual([prepared.serializedBody]);
  expect(observed[0]).toContain("local quarterly evidence &lt;quoted&gt;");
  expect(JSON.stringify((prepared.request.body as Record<string,unknown>).systemInstruction??(prepared.request.body as Record<string,unknown>).system??""))

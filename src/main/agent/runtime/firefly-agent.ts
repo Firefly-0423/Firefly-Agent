@@ -16,6 +16,7 @@ import type { MainMemoryRun } from "../memory-runtime/main-memory-runtime";
 import { publicRunFailure } from "../../../shared/run-failure";
 import {causeCodes} from "../../model/providers/error-chain";
 import {verifiedWireHttpStatus} from "../../model/providers/wire-attempt";
+import {ContextError} from "../../model/context/context-contracts";
 import type { SocialAtom } from "../../knowledge/social/types";
 import { ExecutionLedgerStore, type ExecutionLedger } from "../loop/execution-ledger";
 import { perf } from "../../base/logging/perf-trace";
@@ -156,7 +157,12 @@ const ledgers = new ExecutionLedgerStore();
 function safeTerminalError(error: unknown, message: string): Error {
   const visited = new Set<unknown>();
   while (error instanceof AgentExecutionError && error.cause instanceof Error && !visited.has(error)) { visited.add(error); error = error.cause; }
-  return Object.assign(new Error(message), publicRunFailure(error));
+  const failure = publicRunFailure(error);
+  // Public diagnosis only: the internal unknown-send outcome still prevents
+  // replay. An HTTP status is evidence only when recorded by the real wire.
+  const exposed = error instanceof ContextError && failure.code === "MEMORY_CONTEXT_SEND_UNKNOWN" && verifiedWireHttpStatus(error) !== undefined
+    ? publicRunFailure({ code: "E_MODEL_HTTP_ERROR" }) : failure;
+  return Object.assign(new Error(message), exposed);
 }
 function createRunId(): string { return `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
 function terminalFromCompletionReason(completionReason: "no_tool" | "max_rounds" | "timeout" | "tool_error" | undefined): FireflyRunTerminalResult {

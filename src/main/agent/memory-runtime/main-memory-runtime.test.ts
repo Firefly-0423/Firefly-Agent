@@ -417,6 +417,19 @@ it("rejects a stale resolved binding revision even if the binding callback claim
   expect(f.captures()).toBe(0); expect(f.sent).toEqual([]);
 });
 
+it("retains the actual 401 diagnostic on the original unknown-send error without permitting a second request", async () => {
+  const { verifiedWireHttpStatus, wireRequestCount } = await import("../../model/providers/wire-attempt");
+  const f = await fixture(), run = await f.runtime.openRun(f.grant()), marker = {};
+  f.onFetch(async () => Response.json({ error: { message: "PRIVATE_SYNTHETIC_AUTH" } }, { status: 401 }));
+  const error = await run.call({ ...f.input(), wireAttempt: marker }).catch(error => error);
+  expect(error).toBeInstanceOf(Error);
+  expect(error.message).toBe("MEMORY_CONTEXT_SEND_UNKNOWN");
+  expect(verifiedWireHttpStatus(error)).toBe(401);
+  expect(wireRequestCount(marker)).toBe(1);
+  expect(f.sent).toHaveLength(1);
+  expect(JSON.stringify(error)).not.toContain("PRIVATE_SYNTHETIC_AUTH");
+});
+
 it("does not send after uncertain admission and drains its started final validation", async () => {
   const f = await fixture(), started = deferred(), release = deferred();
   const original = f.transport.contextCommand;
@@ -426,7 +439,12 @@ it("does not send after uncertain admission and drains its started final validat
     return original(command);
   };
   const run = await f.runtime.openRun(f.grant()), pending = run.call(f.input());
-  await expect(pending).rejects.toThrow(exactly("MEMORY_CONTEXT_SEND_UNKNOWN")); await started.promise;
+  const failure=await pending.catch(error=>error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(failure.message).toBe("MEMORY_CONTEXT_SEND_UNKNOWN");
+  const {verifiedWireHttpStatus}=await import("../../model/providers/wire-attempt");
+  expect(verifiedWireHttpStatus(failure)).toBeUndefined();
+  await started.promise;
   const closing = f.runtime.close(); expect(f.closes()).toBe(0);
   release.resolve();
   await closing; expect(f.closes()).toBe(1); expect(f.sent).toHaveLength(0);
@@ -910,7 +928,9 @@ it.each(["usage", "tool"])("classifies %s stream progress before an explicit cap
       } else { await progressed.promise; controller.error(Object.assign(Error("Streaming is not supported"), { status: 400 })); }
     } }), { headers: { "content-type": "text/event-stream" } });
   });
-  await expect(run.call({ ...input, onDelta: () => progressed.resolve() })).rejects.toThrow(kind === "usage" ? "MEMORY_CONTEXT_STREAM_UNSUPPORTED" : "MEMORY_CONTEXT_SEND_UNKNOWN");
+  const failure=await run.call({ ...input, onDelta: () => progressed.resolve() }).catch(error=>error);
+  expect(failure).toBeInstanceOf(Error);expect(failure.message).toBe(kind === "usage" ? "MEMORY_CONTEXT_STREAM_UNSUPPORTED" : "MEMORY_CONTEXT_SEND_UNKNOWN");
+  expect((await import("../../model/providers/wire-attempt")).verifiedWireHttpStatus(failure)).toBeUndefined();
   expect(f.sent).toHaveLength(1);
 });
 
@@ -1121,7 +1141,9 @@ it.each(["usage","text","tool"])("permits image capability recovery only before 
   if(first){first=false;const event=kind==="usage"?{choices:[],usage:{prompt_tokens:9,completion_tokens:0}}:kind==="text"?{choices:[{delta:{content:"partial text"},finish_reason:null}]}:{choices:[{delta:{tool_calls:[{index:0,id:"t1",type:"function",function:{name:"lookup",arguments:""}}]},finish_reason:null}]};controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));}
   else{await progressed.promise;controller.error(Object.assign(Error("image inputs are not supported"),{status:400}));}
  }}),{headers:{"content-type":"text/event-stream"}})});
- await expect(run.call({...input,onDelta:()=>progressed.resolve()})).rejects.toThrow(kind==="usage"?"MEMORY_CONTEXT_IMAGE_UNSUPPORTED":"MEMORY_CONTEXT_SEND_UNKNOWN");expect(f.sent).toHaveLength(1);
+ const failure=await run.call({...input,onDelta:()=>progressed.resolve()}).catch(error=>error);
+ expect(failure).toBeInstanceOf(Error);expect(failure.message).toBe(kind==="usage"?"MEMORY_CONTEXT_IMAGE_UNSUPPORTED":"MEMORY_CONTEXT_SEND_UNKNOWN");expect(f.sent).toHaveLength(1);
+ expect((await import("../../model/providers/wire-attempt")).verifiedWireHttpStatus(failure)).toBeUndefined();
 });
 
 it("uses a fresh trusted observer for every actual prepared request with no identity from call DTO", async () => {

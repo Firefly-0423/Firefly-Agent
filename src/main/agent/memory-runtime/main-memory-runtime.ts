@@ -21,7 +21,7 @@ import { isExplicitStreamUnsupported } from "../../model/providers/stream-suppor
 import type { TranscriptSink } from "../loop/transcript-sink";
 import { dispatchPreparedModelCall, prepareModelCall, preparedEvidenceMetadata, type PreparedModelCall, type PreparedModelCallInput } from "../../model/providers/prepared-model-call";
 import { copyResponseJson } from "../../model/providers/response-request-snapshot";
-import {wireRequestCount} from "../../model/providers/wire-attempt";
+import {wireRequestCount, verifiedWireHttpStatus, attachWireFailure, httpFailure} from "../../model/providers/wire-attempt";
 import type {ProjectedEvidenceMetadata} from "../../../shared/evidence/untrusted-memory";
 import type {EvidenceDeliveryReceipt} from "../../../shared/context-usage";
 import type { SdkStreamRunInput } from "../../model/providers/sdk-stream/runtime";
@@ -121,6 +121,9 @@ function frozen<T>(value: T): T {
 function safeFailure(error: unknown, fallback: string, signal?: AbortSignal): never {
   if (signal?.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
   if (error instanceof AgentRuntimeError && (error.code === "E_MODEL_REQUEST_TIMEOUT" || error.code === "E_MODEL_CONNECTION_LOST")) contextFail(error.code);
+  // Keep the exact unknown-send error, including only its private owner-issued
+  // diagnostic, without altering its execution code or cancellation handling.
+  if (error instanceof ContextError && error.code === "MEMORY_CONTEXT_SEND_UNKNOWN") throw error;
   if (error instanceof Error && /^(MEMORY_[A-Z0-9_]{1,100}|E_MODEL_REQUEST_TIMEOUT|E_MODEL_CONNECTION_LOST)$/.test(error.message)) contextFail(error.message);
   contextFail(fallback);
 }
@@ -373,7 +376,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
         responsePreparation = undefined; memoryUse = undefined;
         active = { request, signal: callSignal, desktop, artifacts, trustedPromptContext, cache: new Map(), calls: new Map() };
         const meterStarted = meter ? performance.now() : 0;
-        let providerFailure: unknown, boundaryFailure: unknown, receivedDelta = false;
+        let providerFailure: unknown, boundaryFailure: unknown, receivedDelta = false, providerTerminalHttp = false;
         const sendPrepared = (prepared: PreparedModelCall, guardSend?: PreparedModelCallInput["guardSend"]) => {
           const validate = active!.validateCurrent ?? assertCurrent;
           let observer: PreparedModelCallInput["onModelExecution"];
@@ -408,7 +411,11 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
               throw providerFailure;
             }
           }
-          providerFailure = error; throw error;
+          providerFailure = error;
+          const observed=verifiedWireHttpStatus(error);
+          providerTerminalHttp = !receivedDelta && !callSignal.aborted && wireRequestCount(marker)>priorRequests
+            && observed!==undefined && httpFailure(marker)===`HTTP_${observed}`;
+          throw error;
         }).finally(()=>{
           // Count only the actual markSent boundary, after the transport settles,
           // never a preparation, model-start callback or denied release.
@@ -530,7 +537,12 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
             if (providerFailure instanceof Error && ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED", "MEMORY_HISTORY_STALE"].includes(providerFailure.message)) contextFail(providerFailure.message);
             // Timeout identifies why the result is unknown; it never authorizes replay.
             if (providerFailure instanceof AgentRuntimeError && (providerFailure.code === "E_MODEL_REQUEST_TIMEOUT" || providerFailure.code === "E_MODEL_CONNECTION_LOST")) contextFail(providerFailure.code);
-            contextFail("MEMORY_CONTEXT_SEND_UNKNOWN");
+            const unknown=new ContextError("MEMORY_CONTEXT_SEND_UNKNOWN");
+            // Only the actual provider rejection in this call may explain its
+            // unknown send. A refused guard or unconfirmed claim stays unknown.
+            if(providerTerminalHttp&&boundaryFailure===undefined&&!callSignal.aborted&&!receivedDelta)
+              attachWireFailure(unknown,wireAttempt);
+            throw unknown;
           }
           assertCurrent(); validatePlanSend?.(); if (callSignal.aborted) contextFail("MEMORY_CONTEXT_CANCELLED");
           try { await track(() => Promise.resolve((capture as MainMemoryCapture).onResponse?.({ snapshot, signal: callSignal }))); }

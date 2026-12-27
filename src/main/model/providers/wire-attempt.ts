@@ -20,6 +20,13 @@ export function noteHttpStatus(attempt: object | undefined, status: number): str
   return code;
 }
 
+// A retry discards the previous temporary HTTP answer. Keep its physical
+// request debit, but do not attribute a later admission refusal to that answer.
+export function discardHttpFailureForRetry(attempt?: object): void {
+  const state=attempt&&sent.get(attempt);
+  if (state) delete state.failure;
+}
+
 export function httpFailure(attempt: object): string | undefined {
   return sent.get(attempt)?.failure;
 }

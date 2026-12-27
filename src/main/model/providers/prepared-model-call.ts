@@ -1,5 +1,5 @@
 import { authorizeDetachedContinuations } from "./native-continuation";
-import { markSent, noteHttpStatus, attachWireFailure } from "./wire-attempt";
+import { markSent, noteHttpStatus, attachWireFailure, discardHttpFailureForRetry } from "./wire-attempt";
 import {readProjectedEvidenceMetadata,type ProjectedEvidenceMetadata} from "../../../shared/evidence/untrusted-memory";
 import { recordLlmSpan } from "../../base/telemetry";
 import { createDynamicRequestTail } from "../prompt/dynamic-request-tail";
@@ -520,6 +520,9 @@ export async function dispatchPreparedModelCall(input: PreparedModelCallInput): 
             return attemptOnce(spares[attempt-1]);
           },attempt);
           if(!TEMPORARY_PROVIDER_STATUSES.has(answered.status)||attempt>=spares.length||outgoing.signal.aborted)return answered;
+          // The original retry policy has elected to discard this answer. A
+          // subsequent denied retry is not a terminal HTTP response.
+          discardHttpFailureForRetry(wireAttempt);
           const wait=providerRetryDelayMs(attempt,answered.headers.get("retry-after"));
           await answered.body?.cancel().catch(()=>undefined);
           await pause(wait,outgoing.signal);

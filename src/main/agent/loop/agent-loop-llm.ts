@@ -1,4 +1,5 @@
 import {modelDiagnosticErrorType} from "../../model/providers/error-chain";
+import {ContextError} from "../../model/context/context-contracts";
 import { markSent, wasSent, attachWireFailure } from "../../model/providers/wire-attempt";
 import { dispatchPreparedModelCall, prepareModelCall } from "../../model/providers/prepared-model-call";
 import { requestProviderIdentity } from "../../model/providers/request-provider-identity";
@@ -107,7 +108,7 @@ export async function callLLM(vendorConfig: VendorConfig, promptLayers: PromptLa
   };
   const recordFailure = (cause: unknown, activeSignal?: AbortSignal): void => {
     if (!wasSent(wireAttempt)) return;
-    if(!isAbortLike(cause,activeSignal))attachWireFailure(cause,wireAttempt);
+    if(!isAbortLike(cause,activeSignal)&&!(cause instanceof ContextError&&cause.code==="MEMORY_CONTEXT_SEND_UNKNOWN"))attachWireFailure(cause,wireAttempt);
     if (memoryRun && cause instanceof Error &&
       ["MEMORY_CONTEXT_STREAM_UNSUPPORTED", "MEMORY_CONTEXT_IMAGE_UNSUPPORTED"].includes(cause.message)) return;
     recordLlmSpan({
