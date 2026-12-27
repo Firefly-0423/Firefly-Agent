@@ -26,7 +26,7 @@ const props = (patch: Partial<ComponentProps<typeof ChatPageNavigation>> = {}): 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
 test.each([
-  { activePanel: "tool" as const, sessionListStatus: "loading" as const },
+  { activePanel: "skill" as const, sessionListStatus: "loading" as const },
   { activePanel: "plugin" as const, sessionListStatus: "error" as const },
 ])("retains sidebar modes and session $sessionListStatus with the $activePanel panel open", (patch) => {
   document.body.innerHTML = renderToStaticMarkup(createElement(ChatPageNavigation, props(patch)));

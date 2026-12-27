@@ -6,7 +6,6 @@ import { FeedbackProvider } from "../../../components/feedback/FeedbackProvider"
 import { PanelHeader } from "./PanelShell";
 import { PluginModePanel } from "./PluginModePanel";
 import { SkillModePanel } from "./SkillModePanel";
-import { ToolModePanel } from "./ToolModePanel";
 import { ModelModePanel } from "./ModelModePanel";
 import { ScheduledTaskPanel } from "./ScheduledTaskPanel";
 
@@ -80,7 +79,6 @@ describe("PanelHeader", () => {
     const panels: Array<{ name: string; element: React.ReactElement; expectActions: boolean }> = [
       { name: "PluginModePanel", element: React.createElement(PluginModePanel, { api: pluginApi as never }), expectActions: true },
       { name: "SkillModePanel", element: React.createElement(SkillModePanel), expectActions: false },
-      { name: "ToolModePanel", element: React.createElement(ToolModePanel), expectActions: false },
       { name: "ModelModePanel", element: React.createElement(ModelModePanel), expectActions: false },
       { name: "ScheduledTaskPanel", element: React.createElement(ScheduledTaskPanel), expectActions: false },
     ];

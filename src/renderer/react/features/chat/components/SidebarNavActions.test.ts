@@ -62,7 +62,7 @@ it("opens and toggles a panel from the action list", () => {
 it("lists every panel by name under ··· and opens the chosen one", async () => {
   const { onTogglePanel } = render();
   await openMore();
-  expect([...document.querySelectorAll(".ff-sidebar-nav__menu-open span")].map(node => node.textContent)).toEqual(["插件", "技能", "工具", "模型", "定时任务"]);
+  expect([...document.querySelectorAll(".ff-sidebar-nav__menu-open span")].map(node => node.textContent)).toEqual(["插件", "技能", "模型", "定时任务"]);
   await act(async () => menuItem("scheduled").click());
   expect(onTogglePanel).toHaveBeenCalledExactlyOnceWith("scheduled");
 });
@@ -84,11 +84,11 @@ it("lights ··· for an open panel that is not pinned", () => {
 it("pins and unpins panels and remembers the choice", async () => {
   render();
   await openMore();
-  expect(pinOf("tool").getAttribute("aria-pressed")).toBe("true");
+  expect(pinOf("skill").getAttribute("aria-pressed")).toBe("true");
   await act(async () => pinOf("model").click());
-  await act(async () => pinOf("tool").click());
-  expect(rail()).toEqual(["plugin", "skill", "model", "more"]);
-  expect(JSON.parse(localStorage.getItem("ff.activityRail.pinned")!)).toEqual(["plugin", "skill", "model"]);
+  await act(async () => pinOf("skill").click());
+  expect(rail()).toEqual(["plugin", "model", "more"]);
+  expect(JSON.parse(localStorage.getItem("ff.activityRail.pinned")!)).toEqual(["plugin", "model"]);
 });
 
 it("moves focus along the action rows with the arrow keys", () => {
@@ -109,4 +109,15 @@ it("opens settings from the bottom user row with avatar, name, and chevron", () 
   expect(userBtn.querySelector(".is-placeholder")?.textContent).toBe("U");
   expect(userBtn.querySelector(".ff-sidebar-user__name")?.textContent).toBe("本地用户");
   expect(userBtn.querySelector(".ff-sidebar-user__chevron")).not.toBeNull();
+});
+
+it("ignores only the retired Tools pin and never offers its page under More", async () => {
+  const original = JSON.stringify(["scheduled", "tool", "model"]);
+  localStorage.setItem("ff.activityRail.pinned", original);
+  render();
+  expect(rail()).toEqual(["model", "scheduled", "more"]);
+  expect(localStorage.getItem("ff.activityRail.pinned")).toBe(original);
+  await openMore();
+  expect(menuItem("tool")).toBeNull();
+  for (const id of ["plugin", "skill", "model", "scheduled"]) expect(menuItem(id)).not.toBeNull();
 });

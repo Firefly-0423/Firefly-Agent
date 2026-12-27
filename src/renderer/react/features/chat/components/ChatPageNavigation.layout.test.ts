@@ -364,9 +364,9 @@ describe("workspace navigation layout", () => {
     render();
     const more = button(t("ui.more"));
     await act(async () => more.click());
-    const tool = document.querySelector<HTMLButtonElement>('[data-rail-menu-item="tool"]')!;
-    act(() => tool.click());
-    expect(props.onTogglePanel).toHaveBeenCalledWith("tool");
+    const model = document.querySelector<HTMLButtonElement>('[data-rail-menu-item="model"]')!;
+    act(() => model.click());
+    expect(props.onTogglePanel).toHaveBeenCalledWith("model");
     await act(async () => more.click());
     act(() => document.querySelector(".ff-sidebar-nav__menu")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(document.activeElement).toBe(more);
