@@ -202,14 +202,15 @@ it.each([
   const f = await fixture(mode, mode === "temporary"), run = await f.runtime.openRun(f.grant());
   const sentinel = `diagnostic-${mode}-${terminal}`, controller = new AbortController();
   const dumpRoot = path.join(diagnosticIO.home, ".firefly", "prompt-dumps");
-  const before = new Set(fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String) : []);
+  const listDumps = () => fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String).filter(file => file.endsWith(".json")) : [];
+  const before = new Set(listDumps());
   f.setTemporaryText(sentinel);
   if (mode === "persistent") await f.store.append("session-a", { id: "diagnostic-user", at: 2000, kind: "user", turnId: "diagnostic-user", revision: 1, payload: { text: sentinel } });
   f.onFetch(async () => terminal === "failure"
     ? Response.json({ error: { message: sentinel } }, { status: 400 })
     : new Response([
       { choices: [{ delta: { content: sentinel }, finish_reason: null }] },
-      { choices: [{ delta: {}, finish_reason: "stop" }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 9, completion_tokens: 2 } },
     ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } }));
   const input = f.input(); input.request.stream = true;
   const result = run.call({ ...input, signal: controller.signal,
@@ -223,14 +224,34 @@ it.each([
     await expect(result).rejects.toThrow(exactly(expectedCode));
   }
   await Promise.all(diagnosticIO.pending);
-  const files = fs.existsSync(dumpRoot) ? fs.readdirSync(dumpRoot, { recursive: true }).map(String).filter(file => file.endsWith(".json")) : [];
-  const payloads = files.map(file => fs.readFileSync(path.join(dumpRoot, file), "utf8")).filter(text => text.includes(sentinel)).map(text => JSON.parse(text));
-  if (mode === "temporary") { expect(files.filter(file => !before.has(file))).toEqual([]); expect(payloads).toEqual([]); }
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).toContain(sentinel);
+  expect(f.counted).toContain(f.sent[0]);
+  const files = listDumps(), added = files.filter(file => !before.has(file));
+  const rawDumps = added.map(file => fs.readFileSync(path.join(dumpRoot, file), "utf8"));
+  for (const file of files) expect(fs.readFileSync(path.join(dumpRoot, file), "utf8")).not.toContain(sentinel);
+  if (mode === "temporary") expect(added).toEqual([]);
   else {
-    const request = payloads.find(payload => payload.phase === "request"); expect(request?.body).toBeDefined();
-    const response = files.map(file => JSON.parse(fs.readFileSync(path.join(dumpRoot, file), "utf8"))).find(payload => payload.phase === "response" && payload.traceId === request.traceId);
-    expect(response).toMatchObject({ ok: terminal === "success" });
-    if (terminal === "success") expect(response.text).toBe(sentinel);
+    expect(added).toHaveLength(2);
+    const payloads = rawDumps.map(text => JSON.parse(text));
+    expect(payloads.map(payload => payload.phase).sort()).toEqual(["request", "response"]);
+    const request = payloads.find(payload => payload.phase === "request");
+    const response = payloads.find(payload => payload.phase === "response");
+    const wire = JSON.parse(f.sent[0]);
+    expect(request.traceId).toMatch(/_openai_/);
+    expect(request).toEqual({
+      traceId: request.traceId, ts: expect.any(String), phase: "request", transport: "openai",
+      endpointClass: "remote", modelClass: "specified",
+      messageCount: wire.messages.length, toolCount: wire.tools.length,
+    });
+    expect(response).toEqual({
+      traceId: request.traceId, ts: expect.any(String), phase: "response", transport: "openai",
+      ok: terminal === "success", toolCallCount: 0,
+      ...(terminal === "success" ? { usage: { input: 9, output: 2 } } : {}),
+    });
+    for (const text of rawDumps) {
+      for (const secret of [f.config.apiKey, f.config.baseUrl, f.config.model, "fixed persona and document", "synthetic tool"]) expect(text).not.toContain(secret);
+    }
   }
 });
 
@@ -1002,7 +1023,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
   expect(JSON.stringify(await f.store.read("session-a"))).toBe(before);
   return new Response([{choices:[{delta:{content:"recovered caption answer"},finish_reason:null}]},{choices:[{delta:{},finish_reason:"stop"}]}].map(event=>`data: ${JSON.stringify(event)}\n\n`).join(""),{headers:{"content-type":"text/event-stream"}});
  });
- const result=await runChatLoop({settings:built.options.settings,adapter:f.binding.adapter,messages:built.options.messages,soulSystemBaseContent:built.options.soulSystemBaseContent,runtimeContext:built.options.soulRuntimeContext,timeoutMs:5000,memoryRun:run,imageCaptionFallback:built.options.imageCaptionFallback,
+ const result=await runChatLoop({settings:built.options.settings,adapter:f.binding.adapter,messages:built.options.messages,soulSystemBaseContent:built.options.soulSystemBaseContent,runtimeContext:built.options.soulRuntimeContext,runtimeEnvironmentContext:built.options.runtimeEnvironmentContext,timeoutMs:5000,memoryRun:run,imageCaptionFallback:built.options.imageCaptionFallback,
   transcriptSink:createTranscriptSink({store:f.store,conversationId:"session-a",runId:"run-a",assistantTurnId:"assistant-turn"}),recordUsage:()=>{}});
  expect(result.reply).toBe("recovered caption answer");expect(caption).toHaveBeenCalledTimes(1);expect(f.sent).toHaveLength(2);
  expect(f.sent[0]).toContain("data:image");expect(f.sent[1]).not.toContain("data:image");expect(f.sent[1]).toContain("fresh authorized caption");expect(f.sent.join("")).not.toContain("untrusted request");
@@ -1015,6 +1036,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
   expect(messages.filter((message:ChatMessage)=>message.role==="system")).toHaveLength(1);
   expect(JSON.stringify(messages.filter((message:ChatMessage)=>message.role==="system"))).not.toContain("dynamic fallback-anchor");
   expect(messages.at(-1)).toMatchObject({role:"user",content:expect.stringContaining("dynamic fallback-anchor")});
+  expect(JSON.stringify(messages).match(/dynamic fallback-anchor/g)).toHaveLength(1);
  }
  for(const body of f.sent)expect(f.counted).toContain(body);const claims=f.commands.filter((command:any)=>command.kind==="claim");expect(claims).toHaveLength(2);expect(claims[0]).not.toEqual(claims[1]);
  expect((await f.store.read("session-a")).entries.filter(entry=>entry.kind==="user")).toMatchObject([{turnId:"u1",revision:1,payload:{text:"canonical question 中文",attachments}}]);expect(await f.policy.recall(f.actor)).toEqual([]);
