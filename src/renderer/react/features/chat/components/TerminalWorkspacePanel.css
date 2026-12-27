@@ -35,7 +35,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ff-text-secondary);
-  font: 500 12px/1.3 var(--rb-font-mono, ui-monospace, monospace);
+  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-mono, ui-monospace, monospace);
 }
 .ff-terminal-workspace__toggle {
   display: inline-grid;
@@ -60,7 +60,7 @@
   flex-direction: column;
   min-height: 0;
   padding: 12px 14px;
-  font: 400 12.5px/1.65 var(--rb-font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+  font: 400 var(--ff-fs-ui)/1.65 var(--rb-font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
 }
 .ff-terminal-workspace__viewport {
   flex: 1 1 auto;
@@ -70,7 +70,7 @@
   overflow: hidden;
   background: var(--ff-bg-workspace);
   color: var(--ff-text);
-  font: 400 13px/1.2 var(--rb-font-mono, "Cascadia Mono", Consolas, monospace);
+  font: 400 var(--ff-fs-ui)/1.2 var(--rb-font-mono, "Cascadia Mono", Consolas, monospace);
 }
 .ff-terminal-workspace__emulator { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
 .ff-terminal-workspace__emulator .xterm { height: 100%; }
@@ -87,7 +87,7 @@
   padding: 4px 8px;
   background: transparent;
   color: var(--ff-text-secondary);
-  font: 500 12px/1.35 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-fs-caption)/1.35 var(--rb-font-sans, sans-serif);
   cursor: pointer;
 }
 .ff-terminal-workspace__action.is-start {
@@ -101,19 +101,19 @@
   flex: none;
   margin: 4px 0;
   color: var(--ff-text-muted);
-  font: 400 12px/1.4 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-fs-caption)/1.4 var(--rb-font-sans, sans-serif);
 }
 .ff-terminal-workspace__jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 6px; }
 .ff-terminal-workspace__jobs-head h3 { margin-bottom: 0; }
-.ff-terminal-workspace__jobs-head .ff-terminal-workspace__action { font-size: 11px; padding: 3px 5px; }
+.ff-terminal-workspace__jobs-head .ff-terminal-workspace__action { font-size: var(--ff-fs-caption); padding: 3px 5px; }
 .ff-terminal-workspace__job { display: flex; align-items: center; min-width: 0; gap: 4px; }
 .ff-terminal-workspace__job .ff-terminal-workspace__item { flex: 1 1 auto; }
-.ff-terminal-workspace__job .ff-terminal-workspace__action { font-size: 11px; padding: 3px 5px; }
+.ff-terminal-workspace__job .ff-terminal-workspace__action { font-size: var(--ff-fs-caption); padding: 3px 5px; }
 
 .ff-terminal-workspace__hint {
   margin: 0;
   color: var(--ff-text-muted);
-  font: 400 12px/1.55 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-fs-caption)/1.55 var(--rb-font-sans, sans-serif);
 }
 
 /* Right sidebar: Terminal sessions & Background tasks with smooth asymmetric collapse/expand transition. */
@@ -169,7 +169,7 @@
   margin: 0 0 6px;
   padding: 0 6px;
   color: var(--ff-text-muted);
-  font: 500 11.5px/1.3 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif);
 }
 .ff-terminal-workspace__list {
   display: flex;
@@ -191,7 +191,7 @@
   border-radius: 7px;
   background: transparent;
   color: var(--ff-text-secondary);
-  font: 400 12px/1.35 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-fs-caption)/1.35 var(--rb-font-sans, sans-serif);
   text-align: left;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -228,7 +228,7 @@ button.ff-terminal-workspace__item:hover:enabled { background: var(--ff-bg-hover
   margin: 0;
   padding: 2px 6px;
   color: var(--ff-text-muted);
-  font: 400 12px/1.5 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-fs-caption)/1.5 var(--rb-font-sans, sans-serif);
 }
 
 @media (prefers-reduced-motion: reduce) {

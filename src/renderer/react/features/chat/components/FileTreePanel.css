@@ -82,7 +82,7 @@
   border-radius: 7px;
   background: color-mix(in srgb, var(--ff-layer-side) 75%, var(--ff-bg-workspace));
   color: var(--ff-text);
-  font: 500 12.5px/1.25 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-fs-ui)/1.25 var(--rb-font-sans, sans-serif);
 }
 .ff-file-tree__repo > svg { flex: none; color: var(--ff-text-muted); }
 .ff-file-tree__repo > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -114,7 +114,7 @@
   border: 0;
   background: transparent;
   color: var(--ff-text);
-  font: 400 12.5px/1.3 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-fs-ui)/1.3 var(--rb-font-sans, sans-serif);
   outline: none;
 }
 .ff-file-tree__search input::placeholder { color: var(--ff-text-muted); }
@@ -151,7 +151,7 @@
   border: 0;
   background: transparent;
   color: var(--ff-text-muted);
-  font: 500 12px/1.3 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-fs-caption)/1.3 var(--rb-font-sans, sans-serif);
   text-align: left;
   cursor: pointer;
   transition: color 120ms ease;
@@ -160,7 +160,7 @@
 .ff-file-tree__group-count {
   margin-left: auto;
   color: var(--ff-text-muted);
-  font-size: 11px;
+  font-size: var(--ff-fs-caption);
   font-variant-numeric: tabular-nums;
 }
 
@@ -196,7 +196,7 @@
   font-weight: 500;
 }
 .ff-file-tree__changed-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ff-file-tree__changed-stats { display: inline-flex; flex: none; gap: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.ff-file-tree__changed-stats { display: inline-flex; flex: none; gap: 4px; font-size: var(--ff-fs-caption); font-variant-numeric: tabular-nums; }
 .ff-file-tree__changed-stats .is-add { color: var(--ff-add-fg, var(--ff-success)); }
 .ff-file-tree__changed-stats .is-del { color: var(--ff-del-fg, var(--ff-danger)); }
 
@@ -303,7 +303,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 400 12.5px/1.35 var(--rb-font-sans, sans-serif);
+  font: 400 var(--ff-fs-ui)/1.35 var(--rb-font-sans, sans-serif);
   color: var(--ff-text-muted);
 }
 .ff-file-preview__prefix { color: var(--ff-text-muted); }
@@ -325,7 +325,7 @@
   border-radius: 7px;
   background: color-mix(in srgb, var(--ff-layer-side) 65%, var(--ff-bg-workspace));
   color: var(--ff-text-secondary);
-  font: 500 12px/1 var(--rb-font-sans, sans-serif);
+  font: 500 var(--ff-fs-caption)/1 var(--rb-font-sans, sans-serif);
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }

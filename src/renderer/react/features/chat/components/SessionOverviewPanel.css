@@ -139,27 +139,27 @@
   margin-left: auto;
   overflow: hidden;
   color: var(--ff-text-muted, var(--ff-palette-828396));
-  font-size: 12px;
+  font-size: var(--ff-fs-caption);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: opacity 120ms ease;
 }
 
-.ff-overview-card__body { padding: 0 10px; font-size: 12px; }
+.ff-overview-card__body { padding: 0 10px; font-size: var(--ff-fs-caption); }
 .ff-overview-card__body > :last-child { margin-bottom: 10px; }
 .ff-overview-card__empty,
 .ff-overview-card__line,
 .ff-overview-card__note { margin: 0; color: var(--ff-text-muted, var(--ff-palette-828396)); line-height: 1.5; }
 .ff-overview-card__empty { opacity: 0.85; padding-left: 2px; }
 .ff-overview-card__line { margin-top: 6px; padding-left: 2px; font-variant-numeric: tabular-nums; }
-.ff-overview-card__note { margin-top: 8px; font-size: 12px; }
+.ff-overview-card__note { margin-top: 8px; font-size: var(--ff-fs-caption); }
 .ff-overview-card__warn { color: var(--ff-del-fg, var(--ff-palette-cf222e)); }
 
 /* Context: crisp headline, sleek segmented pill bar, then tidy category rows. */
 .ff-overview-context__totals { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .ff-overview-context__totals strong { font-size: var(--ff-fs-caption); font-weight: 600; color: var(--ff-text); font-variant-numeric: tabular-nums; }
-.ff-overview-context__totals span { color: var(--ff-text-muted, var(--ff-palette-828396)); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.ff-overview-context__totals span { color: var(--ff-text-muted, var(--ff-palette-828396)); font-size: var(--ff-fs-caption); font-variant-numeric: tabular-nums; }
 .ff-overview-context__bar {
   display: flex;
   gap: 1.5px;
@@ -179,7 +179,7 @@
 .ff-overview-context__rows li.is-free .ff-overview-context__name { color: var(--ff-text-muted); }
 .ff-overview-context__name { overflow: hidden; color: var(--ff-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .ff-overview-context__tokens,
-.ff-overview-context__share { color: var(--ff-text-muted, var(--ff-palette-828396)); font-size: 11.5px; font-variant-numeric: tabular-nums; text-align: right; }
+.ff-overview-context__share { color: var(--ff-text-muted, var(--ff-palette-828396)); font-size: var(--ff-fs-caption); font-variant-numeric: tabular-nums; text-align: right; }
 .ff-overview-context__tokens { color: var(--ff-text); opacity: 0.85; }
 
 /* Tasks, changes and outputs share one compact, crisp row list. */
@@ -206,7 +206,7 @@
 .ff-overview-list__row:focus-visible { outline: 2px solid var(--ff-accent, var(--ff-palette-6b9982)); outline-offset: -2px; }
 .ff-overview-list__name { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--ff-text); text-overflow: ellipsis; white-space: nowrap; }
 .ff-overview-outputs__icon { flex: none; color: var(--ff-text-muted, var(--ff-palette-828396)); }
-.ff-overview-list__meta { flex: 0 0 auto; color: var(--ff-text-muted, var(--ff-palette-828396)); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.ff-overview-list__meta { flex: 0 0 auto; color: var(--ff-text-muted, var(--ff-palette-828396)); font-size: var(--ff-fs-caption); font-variant-numeric: tabular-nums; }
 /* Firefly signature mint-aqua pulse on live delegated tasks. */
 .ff-overview-list__pulse {
   width: 7px;
@@ -269,9 +269,9 @@
   gap: 8px;
   margin-bottom: 6px;
 }
-.ff-overview-usage__head strong { font-size: 12px; font-weight: 600; color: var(--ff-text); }
-.ff-overview-usage__head span { color: var(--ff-text-secondary); font-size: 11.5px; font-weight: 500; }
+.ff-overview-usage__head strong { font-size: var(--ff-fs-caption); font-weight: 600; color: var(--ff-text); }
+.ff-overview-usage__head span { color: var(--ff-text-secondary); font-size: var(--ff-fs-caption); font-weight: 500; }
 .ff-overview-usage__rows { display: grid; gap: 4px; margin: 0; }
 .ff-overview-usage__rows > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; line-height: 1.45; }
-.ff-overview-usage__rows dt { color: var(--ff-text-muted); font-size: 11.5px; }
-.ff-overview-usage__rows dd { margin: 0; color: var(--ff-text); font-size: 11.5px; font-weight: 500; text-align: right; }
+.ff-overview-usage__rows dt { color: var(--ff-text-muted); font-size: var(--ff-fs-caption); }
+.ff-overview-usage__rows dd { margin: 0; color: var(--ff-text); font-size: var(--ff-fs-caption); font-weight: 500; text-align: right; }

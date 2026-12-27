@@ -150,7 +150,7 @@
   border-radius: 4px;
   background: color-mix(in srgb, var(--ff-text) 7%, transparent);
   color: var(--ff-text-muted);
-  font-size: 10px;
+  font-size: var(--ff-fs-caption);
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
