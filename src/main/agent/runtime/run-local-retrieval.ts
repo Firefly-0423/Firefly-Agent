@@ -1,4 +1,5 @@
 import path from "node:path";
+import {readMainAttachmentGrant,type MainAttachmentGrant} from "../../memory/context/main-attachment-projection";
 import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
 import { captureProtectedRootObservation, protectedFilePolicy } from "../tools/protected-file-targets";
@@ -23,11 +24,11 @@ export function workspaceBindingEpochReader(owner?:WorkspaceBindingEventOwner):(
 }
 interface Inputs {
  mode:ConversationMode; session:string; currentMode(): ConversationMode | undefined;
- workspace?: BoundWorkspace; liveWorkspace():BoundWorkspace|undefined; workspaceCurrent?:()=>boolean;
+ workspaceCurrent?:()=>boolean;
  workspaceAuthority?:WorkspaceRunAuthority;
  /** Only true for the original admitted ordinary desktop Work/Code input, not a recovered or selected-file source. */
  ordinaryWorkspace?:boolean;
- documents(): readonly PendingChatAttachment[];
+ attachmentGrant?:MainAttachmentGrant;
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
 }
@@ -36,7 +37,14 @@ const deny=():never=>{throw new ToolExecutionError("RETRIEVAL_SCOPE_UNAVAILABLE"
 /** Issued by desktop run preparation; model/renderer input cannot supply this object.
  * A mode override can only narrow this lease. The original binding and revoked clocks never rebind. */
 export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
- const mode=input.mode,root=input.workspace?.workspaceRoot,at=input.workspace?.boundAt;
+ const mode=input.mode,root=input.workspaceAuthority?.binding.workspaceRoot;
+ let selectionRetired=false;
+ const selections=():readonly PendingChatAttachment[]=>{
+  if(!input.attachmentGrant)return [];
+  if(selectionRetired)return deny();
+  try{const source=readMainAttachmentGrant(input.attachmentGrant);if(source.sessionId===input.session)return source.attachments;}catch{/* Retire only this run. */}
+  selectionRetired=true;return deny();
+ };
  const generations=new Map(governedIds.map(id=>[id,toolModeRevocation(mode,id,mode==="chat")] as const));
  const valid=(id:string):boolean=>{
   try{if(!isLocalRetrievalId(id)||input.currentMode()!==mode||!input.available(id))return false;
@@ -48,17 +56,14 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
   if(input.workspaceCurrent?.()===false||!root)return undefined;
   // Isolated owner already validated the original grant. Reuse this existing per-candidate root
   // stat, never read the live display projection or capture its current filesystem identity anew.
-  if(input.workspaceAuthority)return input.workspaceAuthority.observedDirectoryKey(fileKey(root))?root:undefined;
-  const now=input.liveWorkspace();return originalRootKey&&fileKey(root)===originalRootKey&&now?.workspaceRoot===root&&now.boundAt===at&&now.bindingId===input.workspace?.bindingId?root:undefined;
+  return input.workspaceAuthority?.observedDirectoryKey(fileKey(root))?root:undefined;
  };
- const ownedDocuments=()=>input.documents().filter(d=>d.kind==="document");
+ const ownedDocuments=()=>selections().filter(d=>d.kind==="document");
  // Never promote a run that started with any explicit attachment (including a
  // selection that becomes invalid and vanishes from listDocuments).
- let initiallyUnselected=false;
- try{const selected=input.documents();initiallyUnselected=Array.isArray(selected)&&selected.length===0;}catch{/* Unknown source stays strict. */}
+ const initiallyUnselected=!input.attachmentGrant;
  const protectedPath=protectedFilePolicy();
- const fileKey=(value:string)=>{try{const stat=input.workspaceAuthority?fs.lstatSync(value,{bigint:true}):fs.statSync(value,{bigint:true});if(input.workspaceAuthority&&(!stat.isDirectory()||stat.ino===0n))return undefined;return [stat.dev,stat.ino].join(":");}catch{return undefined}};
- const originalRootKey=root&&!input.workspaceAuthority?fileKey(root):undefined;
+ const fileKey=(value:string)=>{try{const stat=fs.lstatSync(value,{bigint:true});if(!stat.isDirectory()||stat.ino===0n)return undefined;return [stat.dev,stat.ino].join(":");}catch{return undefined}};
  const docKey=(d:PendingChatAttachment)=>JSON.stringify([d.filePath,d.name,d.readScope??null]);
  const docVersion=(d:PendingChatAttachment)=>{
   const a=retrievalFileVersion(d.filePath,protectedPath);
@@ -111,8 +116,8 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
   const original=input.workspaceAuthority;
   if((id!=="search_text"&&!(id==="search_code"&&mode==="code"))||(mode!=="work"&&mode!=="code")||!input.ordinaryWorkspace||!initiallyUnselected||!root||!original?.binding.bindingId)return undefined;
   try{
-    const selections=input.documents();
-    if(!Array.isArray(selections)||selections.length!==0||!valid(id)||!original.directoryCurrent())return undefined;
+    const selected=selections();
+    if(selected.length!==0||!valid(id)||!original.directoryCurrent())return undefined;
   }catch{return undefined;}
   const policyCurrent=captureProtectedRootObservation();
   let retired=false;
@@ -122,8 +127,8 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     // never adopts today's unrelated cell or falls back to an attachment.
     if(budget&&!budget.debit(2))return false;
     try{
-      const selections=input.documents();
-      if(!valid(id)||input.workspaceCurrent?.()===false||!Array.isArray(selections)||selections.length!==0||!original.directoryCurrent()){
+      const selected=selections();
+      if(!valid(id)||input.workspaceCurrent?.()===false||selected.length!==0||!original.directoryCurrent()){
         retired=true;return false;
       }
       return !budget||budget.debit(0);
@@ -151,7 +156,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    // not an independent permission decision or an assertion from a result.
    const stillOrdinary=()=>{
     if(retired)return false;
-    try{const selected=input.documents();return (retired=!(Array.isArray(selected)&&selected.length===0&&input.workspaceCurrent?.()!==false))===false;}
+    try{const selected=selections();return (retired=!(selected.length===0&&input.workspaceCurrent?.()!==false))===false;}
     catch{retired=true;return false;}
    };
    const ordinary=id==="read_file"&&kind==="workspace-file"&&stillOrdinary();

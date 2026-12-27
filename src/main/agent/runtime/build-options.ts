@@ -291,7 +291,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const observedWorkspaceEpoch=bindingId?deps.getWorkspaceBindingEpoch?.(bindingId):undefined;
   if(original!==undefined&&(!original||!original.directoryCurrent()))throw Error("WORKSPACE_AUTHORITY_REVOKED");
   const workspaceAuthority=original!==undefined?original:bindingId ? deps.captureWorkspaceBindingForRun?.(bindingId,input.mode ?? (chatting ? "chat" : "work")) : undefined;
-  const binding = workspaceAuthority!==undefined ? workspaceAuthority?.binding : bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined;
+  const binding = workspaceAuthority?.binding;
   const workspace = binding?.workspaceRoot;
   if (workspace) logger.info(LogTag.Runtime, "workspace binding loaded:", "conversationId=" + conversation.slice(0, 8) + "...", "workspace=" + basename(workspace));
   const socialEnabled = chatting && style.chatSocialContextEnabled === true && Boolean(deps.buildChatSocialContext);
@@ -376,8 +376,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const knowledge=knowledgeCurrent&&!knowledgeCurrent()?undefined:openKnowledgeWorkspace(mode,workspace);
   const knowledgeIds = new Set(["obsidian_list_files", "obsidian_search", "obsidian_read_file", "obsidian_read_section", "obsidian_edit", "obsidian_open_note"]);
   const localRetrieval = input.sessionId && deps.getCurrentSessionMode ? createRunLocalRetrieval({
-    mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation), workspace:binding,
-    liveWorkspace:()=>bindingId ? deps.getWorkspaceBinding?.(bindingId) : undefined,
+    mode, session:conversation, currentMode:()=>deps.getCurrentSessionMode!(conversation),
     ...(workspaceAuthority?{workspaceAuthority}:{}),
     // Initial W1 support: precisely the original trusted Main Work/Code admission,
     // no explicit selections or other entry/continuation sources.
@@ -386,7 +385,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       !input.transcriptRewind && !grant && !input.attachments?.length && !input.imageAttachments?.length && !input.workDocuments?.length
       ?{ordinaryWorkspace:true}:{}),
     ...(bindingId&&observedWorkspaceEpoch?{workspaceCurrent:()=>deps.getWorkspaceBindingEpoch?.(bindingId)===observedWorkspaceEpoch}:{}),
-    documents:()=>grant ? readMainAttachmentGrant(grant).attachments : [],
+    ...(grant?{attachmentGrant:grant}:{}),
     materialize:deps.materializeAttachmentDocument,
     available:id=>{ const live=deps.loadGeneralSettings();return (mode!=="chat"||live.chatToolsEnabled===true)
       &&live.toolModeOverrides?.[id]?.[mode]!==false&&(id!=="imported_docs"||live.toolModeOverrides?.[id]?.chat===true); }
