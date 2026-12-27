@@ -57,8 +57,6 @@
       "readFailed": "Could not read MCP servers. The list may be out of date. Retry or check your local MCP configuration.",
       "connected": "Connected · {{count}} tools",
       "disconnected": "Disconnected · {{count}} tools",
-      "builtin": "Built-in service. Manage it with the Browser automation (Playwright) toggle on the Tools page.",
-      "openTools": "Open Tools",
       "remove": "Delete",
       "removeNamed": "Delete {{name}}",
       "empty": "No MCP servers added. Use the ＋ button above to add one.",
@@ -602,6 +600,13 @@
         "fieldHint": "The call preference takes priority over the nickname; if both are empty, Firefly calls you Pioneer. The default city is used by location-based tools such as weather; the time zone is only used for time calculations and does not indicate your city."
       },
       "plugins": {
+        "heading": "Connections and network",
+        "mapConnections": "Weather and directions",
+        "sharedMapKey": "AMap key (weather and directions)",
+        "routeSource": "Directions provider",
+        "musicConnected": "Allow Firefly to connect to the running QQ Music client",
+        "disconnected": "Not connected",
+        "subheading": "Configure connected services, shared credentials, and local networking.",
         "tunCompat": {
           "title": "Local Proxy / TUN Fake-IP Compatibility",
           "desc": "Only for desktop local proxy or TUN Fake-IP (e.g. Clash Fake-IP) compatibility. Treats the local proxy as part of the desktop trust boundary and performs a public DoH secondary check before dialing; the command sandbox remains offline.",
@@ -610,6 +615,8 @@
       }
     },
     "nav": {
+      "plugins": "Connections and network",
+      "pluginsHint": "Configure connected services, shared credentials, and local networking",
       "usage": "Usage",
       "subagents": "Sub-agents",
       "apiAdvanced": "Runtime",

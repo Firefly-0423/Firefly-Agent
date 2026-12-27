@@ -46,41 +46,12 @@ it("keeps email fields independently debounced and reads the bound input at save
   ]);
 });
 
-it("keeps plugin toggles separate from committed shared credential edits", async () => {
-  const weather = input("plugin-weather-enabled");
-  const key = input("amap-key");
-  const travelKey = input("travel-amap-key");
-  const browser = input("plugin-playwright-mcp-enabled");
-  const saveGeneral = vi.fn(async () => ({}));
-  Object.assign(window, { settings: { getGeneral: async () => ({}), saveGeneral } });
-  await import("./plugins/panel");
-  weather.checked = true;
-  weather.dispatchEvent(new Event("change"));
-  key.value = " synthetic-weather-fixture ";
-  key.dispatchEvent(new Event("input"));
-  travelKey.value = " synthetic-travel-fixture ";
-  travelKey.dispatchEvent(new Event("input"));
-  browser.checked = true;
-  browser.dispatchEvent(new Event("change"));
-  await vi.advanceTimersByTimeAsync(800);
-  expect(saveGeneral.mock.calls).toEqual([
-    [{ weatherEnabled: true }],
-    [{ playwrightMcpEnabled: true }],
-  ]);
-  expect(key.value).toBe(" synthetic-weather-fixture ");
-  expect(travelKey.value).toBe(" synthetic-travel-fixture ");
-  key.dispatchEvent(new Event("change"));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(key.value).toBe("");
-  expect(travelKey.value).toBe(" synthetic-travel-fixture ");
-  travelKey.dispatchEvent(new Event("change"));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(saveGeneral.mock.calls).toEqual([
-    [{ weatherEnabled: true }],
-    [{ playwrightMcpEnabled: true }],
-    [{ amapKey: "synthetic-weather-fixture" }],
-    [{ amapKey: "synthetic-travel-fixture" }],
-  ]);
+it("keeps committed AMap credential edits separate from service permission", async () => {
+  const key=input("amap-key"); const saveGeneral=vi.fn(async()=>({}));
+  Object.assign(window,{settings:{getGeneral:async()=>({}),saveGeneral}}); await import("./plugins/panel");
+  key.value=" synthetic-weather-fixture "; key.dispatchEvent(new Event("input")); await vi.advanceTimersByTimeAsync(800);
+  expect(saveGeneral).not.toHaveBeenCalled(); key.dispatchEvent(new Event("change")); await vi.advanceTimersByTimeAsync(0);
+  expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({amapKey:"synthetic-weather-fixture"}); expect(key.value).toBe("");
 });
 
 it("saves the trimmed default city on change and blur through the shared guarded binding", async () => {

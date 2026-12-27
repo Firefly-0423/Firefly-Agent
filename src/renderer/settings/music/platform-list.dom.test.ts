@@ -9,16 +9,15 @@ function musicPage(): Document {
 }
 
 describe("音乐工具入口", () => {
-  it("是一张带开关的工具卡，和天气、邮件等卡片一致", () => {
-    const card = musicPage().getElementById("plugin-music-card");
-    expect(card?.classList.contains("plugin-card")).toBe(true);
-    expect(card?.querySelector('.plugin-switch input[type="checkbox"]#plugin-music-enabled')).not.toBeNull();
-    expect(card?.querySelector("h2")?.textContent?.trim()).toBe("音乐工具");
+  it("把音乐授权设置放在音乐详情，不在外接服务另设工具开关", () => {
+    const page = musicPage();
+    expect(page.querySelector("#music-panel #plugin-music-enabled")).not.toBeNull();
+    expect(page.querySelector("#plugins-panel #plugin-music-enabled")).toBeNull();
   });
 
   it("仍可从卡片进入 QQ Music 的状态与控制面板", () => {
     const page = musicPage();
-    expect(page.querySelector("#plugin-music-card #music-platform-qq")).not.toBeNull();
+    expect(page.querySelector("#plugins-panel #music-platform-qq")).not.toBeNull();
     expect(page.getElementById("music-panel")).not.toBeNull();
   });
 });

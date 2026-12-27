@@ -1,6 +1,6 @@
 import { bindCredentialClear, bindCredentialReplacement, showCredentialState } from "../shared/credential-field";
 import {
-  searchEnabledCheckbox, tunFakeIpCompatCheckbox, searchConfig,
+  tunFakeIpCompatCheckbox,
   searchEngineSelect, searchBochaKeyInput, searchTavilyKeyInput,
   searchMinimaxKeyInput, searchAnySearchKeyInput, searchBochaRow,
   searchTavilyRow, searchMinimaxRow, searchAnySearchRow,
@@ -14,15 +14,11 @@ const searchProviders = [
   { engine: "anySearch", row: searchAnySearchRow, input: searchAnySearchKeyInput, field: "searchAnySearchKey" },
 ] as const;
 let persistedEngine = "off";
-let rememberedProvider = "bocha";
 let selectionPending = false;
 let persistedTunFakeIpCompat = false;
 let tunCompatPending = false;
 
 export function syncSearchConfigVisibility(): void {
-  if (searchConfig !== null) {
-    searchConfig.style.display = searchEnabledCheckbox?.checked ? "block" : "none";
-  }
   syncSearchEngineRows();
 }
 
@@ -51,10 +47,8 @@ export async function loadSearchConfig(): Promise<void> {
     if (!stored) return;
     const restoredEngine = String(stored.searchEngine ?? "off");
     persistedEngine = restoredEngine;
-    if (restoredEngine !== "off") rememberedProvider = restoredEngine;
-    if (searchEngineSelect) searchEngineSelect.value = rememberedProvider;
+    if (searchEngineSelect) searchEngineSelect.value = persistedEngine;
     for (const { field, input } of searchProviders) if (input) showCredentialState(input, Boolean(stored[field]));
-    if (searchEnabledCheckbox) searchEnabledCheckbox.checked = restoredEngine !== "off";
     persistedTunFakeIpCompat = Boolean(stored.tunFakeIpCompatEnabled);
     if (tunFakeIpCompatCheckbox) tunFakeIpCompatCheckbox.checked = persistedTunFakeIpCompat;
     syncSearchConfigVisibility();
@@ -64,7 +58,6 @@ export async function loadSearchConfig(): Promise<void> {
 }
 
 function disableSearchSelection(disabled: boolean): void {
-  if (searchEnabledCheckbox) searchEnabledCheckbox.disabled = disabled;
   if (searchEngineSelect) searchEngineSelect.disabled = disabled;
 }
 
@@ -72,16 +65,13 @@ async function saveSearchEngineSelection(): Promise<void> {
   if (selectionPending) return;
   selectionPending = true;
   disableSearchSelection(true);
-  const provider = searchEngineSelect?.value || rememberedProvider;
-  const requestedEngine = searchEnabledCheckbox?.checked ? provider : "off";
+  const requestedEngine = searchEngineSelect?.value || "off";
   try {
     const saved = await saveSearchField("searchEngine", requestedEngine);
     if (saved) {
       persistedEngine = requestedEngine;
-      rememberedProvider = provider;
     } else {
-      if (searchEnabledCheckbox) searchEnabledCheckbox.checked = persistedEngine !== "off";
-      if (searchEngineSelect) searchEngineSelect.value = rememberedProvider;
+      if (searchEngineSelect) searchEngineSelect.value = persistedEngine;
     }
   } finally {
     selectionPending = false;
@@ -90,10 +80,6 @@ async function saveSearchEngineSelection(): Promise<void> {
   }
 }
 
-function changedSearchEnablement(): void {
-  syncSearchConfigVisibility();
-  void saveSearchEngineSelection();
-}
 function changedSearchProvider(): void {
   syncSearchEngineRows();
   void saveSearchEngineSelection();
@@ -116,7 +102,6 @@ async function saveTunFakeIpCompat(): Promise<void> {
   }
 }
 
-searchEnabledCheckbox?.addEventListener("change", changedSearchEnablement);
 searchEngineSelect?.addEventListener("change", changedSearchProvider);
 tunFakeIpCompatCheckbox?.addEventListener("change", () => { void saveTunFakeIpCompat(); });
 
