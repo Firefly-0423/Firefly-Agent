@@ -71,6 +71,14 @@ test("a missing file or altered bytes cannot authorize even with an existing sea
     assert.equal(io.get("seal"),null);
   }
 });
+test("malformed local state consumes the old seal even if somebody restores a good backup later", () => {
+  const io = new Isolated();normal(io,"one","project-A");const old=io.file;
+  io.file="{bad";
+  assert.equal(boot(io,"two").restored,null);
+  assert.equal(io.get("seal"),null);
+  io.file=old;
+  assert.equal(boot(io,"three").restored,null);
+});
 test("an unconfirmed consume never publishes a grant; later delete cannot restore one", () => {
   const io = new Isolated();
   normal(io,"one","project-A"); io.fault("remove","seal","later");
