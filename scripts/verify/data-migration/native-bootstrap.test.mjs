@@ -39,3 +39,11 @@ test("legacy writer lock lives in the real parent process and never replaces an 
  assert.equal(child.status,0,child.stderr.toString());
  assert.equal(fs.existsSync(lockfile),false);
 });
+
+test("native migration claim rejects a contender and is reclaimed by Windows after an abnormal Main exit",()=>{
+ const digest=randomBytes(32).toString("hex");
+ const childCode='const cp=require("node:child_process");const [helper,digest]=process.argv.slice(1);const args=["migration","claim",digest,String(process.pid)];const first=cp.spawnSync(helper,args,{windowsHide:true});if(first.status!==0)process.exit(1);const contender=cp.spawnSync(helper,args,{windowsHide:true});if(contender.status===0)process.exit(2);process.exit(17);';
+ const run=()=>spawnSync(process.execPath,["-e",childCode,helper,digest],{windowsHide:true,timeout:8000});
+ assert.equal(run().status,17);
+ assert.equal(run().status,17); // prior process exited without graceful cleanup.
+});

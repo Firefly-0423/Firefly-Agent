@@ -144,3 +144,17 @@ it.skipIf(process.platform !== "linux")("keeps original mixed credentials if the
   expect(fs.readFileSync(file, "utf8")).toBe(original);
   expect(fs.readdirSync(directory)).toEqual(["settings.json"]);
 });
+
+it("the migration-only validator retains valid ciphertext and clears a single unreadable old field; ordinary decoding remains strict",async()=>{
+ const {reviewMigratedCredentialDocument}=await import("./credential-storage");
+ const good={$safeStorage:1,ciphertext:Buffer.from("encrypted:known").toString("base64")};
+ const bad={$safeStorage:1,ciphertext:Buffer.from("invalid").toString("base64")};
+ const document={schemaVersion:2,modelProfiles:[{id:"valid",provider:"openai",apiKey:good},{id:"invalid",provider:"openai",apiKey:bad}]};
+ const result=reviewMigratedCredentialDocument("model-settings.json",document);
+ expect(result.invalid).toBe(1);
+ expect(result.value).toEqual({...document,modelProfiles:[document.modelProfiles[0],{...document.modelProfiles[1],apiKey:""}]});
+ expect(document.modelProfiles[1]?.apiKey).toEqual(bad);
+ expect(()=>decodeCredentials(document,MODEL_CREDENTIAL_FIELDS)).toThrow("CREDENTIAL_STORAGE_UNREADABLE");
+ state.available=false;
+ expect(()=>reviewMigratedCredentialDocument("model-settings.json",document)).toThrow("CREDENTIAL_STORAGE_UNAVAILABLE");
+});

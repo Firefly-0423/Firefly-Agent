@@ -80,8 +80,28 @@ async function verifyProfile(profile, protection) {
   const ref = seed ? vault.put("synthetic-profile", secret) : original.ref;
   assert.deepEqual(vault.get("synthetic-profile", ref), secret);
   const modelFile=path.join(storage.dataRoot,"model-settings.json");
-  if(seed)fs.writeFileSync(modelFile,JSON.stringify({modelProfiles:[{id:"synthetic",apiKey:vault.seal("fixture-api-"+marker)}]}));
-  assert.equal(vault.unseal(JSON.parse(fs.readFileSync(modelFile,"utf8")).modelProfiles[0].apiKey),"fixture-api-"+marker);
+  if(seed){
+    const good=vault.seal("fixture-api-"+marker),bad=vault.seal("fixture-bad-"+marker);
+    const tampered=Buffer.from(bad.ciphertext,"base64");tampered[tampered.length-1]^=1;bad.ciphertext=tampered.toString("base64");
+    const base={provider:"openai",model:"synthetic-model",baseUrl:"https://fixture.invalid/v1"};
+    fs.writeFileSync(modelFile,JSON.stringify({schemaVersion:2,provider:"openai",defaultModelProfileId:"synthetic",modelProfiles:[
+      {...base,id:"synthetic",displayName:"good",apiKey:good},{...base,id:"bad",displayName:"bad",apiKey:bad}
+    ]}));
+  }
+  if(stage==="target"||stage==="restart"){
+    checkpoint="actual-model-settings-loader";
+    const model=moduleAt("model/config/model-settings");
+    model.assertModelSettingsReadable();
+    const loaded=model.loadModelSettings();
+    const good=loaded.modelProfiles.find(row=>row.id==="synthetic"),bad=loaded.modelProfiles.find(row=>row.id==="bad");
+    assert.equal(good.apiKey,"fixture-api-"+marker);
+    if(stage==="target"){
+      assert.equal(bad.apiKey,"");
+      model.saveModelSettings({modelProfiles:loaded.modelProfiles.map(row=>row.id==="bad"?{...row,apiKey:"fixture-reentered-"+marker}:row)});
+    }else assert.equal(bad.apiKey,"fixture-reentered-"+marker);
+  }else{
+    assert.equal(vault.unseal(JSON.parse(fs.readFileSync(modelFile,"utf8")).modelProfiles[0].apiKey),"fixture-api-"+marker);
+  }
   checkpoint = "chat";
   const chats=moduleAt("features/sessions/chats-store");
   const {createWorkspaceBindingOwner,directoryKey}=moduleAt("features/sessions/workspace-binding-owner");

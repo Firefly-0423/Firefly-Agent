@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { migrateFireflyDataDirectory, type DataMigrationInput } from "./data-migration";
 import { copyMemoryKeyBytes } from "../../memory/core/key-provider";
 import { loadOrCreateMemoryKey } from "../../memory/core/protected-key";
@@ -49,6 +49,7 @@ function fixture(withLegacy = true) {
   const input: DataMigrationInput = {
     appData: root, appVersion: "1.3.0", platform: process.platform, protection,
     assertQuiescent: () => {},
+    claimMigration: () => {},
   };
   return { root, old, target, input, protection };
 }
@@ -80,17 +81,24 @@ describe("1.3 Firefly data-directory migration", () => {
     expect(fs.readFileSync(metadata, "utf8")).toBe(existing);
     expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
   });
-  it.runIf(process.platform === "win32")("does not recognize an existing target if its published backup changed", async () => {
-    const f = fixture();
-    const result = await migrateFireflyDataDirectory(f.input);
-    if (result.status !== "migrated") throw Error("Expected a successful migration");
-    const archive = fs.readFileSync(result.backup);
-    archive[archive.length - 1] ^= 1;
-    fs.writeFileSync(result.backup, archive);
-    await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
+  it.runIf(process.platform === "win32")("normal starts trust their published target; explicit recovery alone rejects a bad or absent backup", async () => {
+    const f=fixture();
+    const result=await migrateFireflyDataDirectory(f.input);
+    if(result.status!=="migrated")throw Error("expected migration");
+    const {verifiedMigrationBackup}=await import("./data-migration");
+    expect(verifiedMigrationBackup(f.input)).toBe(result.backup);
+    const archive=fs.readFileSync(result.backup);
+    archive[archive.length-1]^=1;fs.writeFileSync(result.backup,archive);
+    expect(await migrateFireflyDataDirectory(f.input)).toEqual({status:"current",target:f.target});
+    expect(()=>verifiedMigrationBackup(f.input)).toThrow("FIREFLY_MIGRATION_BACKUP_INVALID");
     expect(fs.readFileSync(result.backup)).toEqual(archive);
-    expect(fs.readFileSync(path.join(f.old, mapPath))).toEqual(memoryMarker);
+    fs.unlinkSync(result.backup);
+    expect(await migrateFireflyDataDirectory(f.input)).toEqual({status:"current",target:f.target});
+    expect(()=>verifiedMigrationBackup(f.input)).toThrow("FIREFLY_MIGRATION_BACKUP_UNAVAILABLE");
+    expect(fs.readFileSync(path.join(f.old,mapPath))).toEqual(memoryMarker);
+    expect(fs.readFileSync(path.join(f.target,mapPath))).toEqual(memoryMarker);
   });
+
   it.runIf(process.platform === "win32")("does not recognize an authentic receipt copied from a different profile slot", async () => {
     const own = fixture(false), other = fixture(false);
     if ((await migrateFireflyDataDirectory(own.input)).status !== "fresh") throw Error("Expected a fresh profile");
@@ -294,5 +302,70 @@ describe("1.3 compatible business data only", () => {
     expect(read("scheduled-tasks.json").tasks[0]).not.toHaveProperty("approvalFingerprint");
     expect(read("firefly-tasks/sessions/old.json")).toMatchObject({id:"old",status:"interrupted",uncertainEffects:[{id:"effect"}]});
     expect(read("firefly-tasks/sessions/old.json").uncertainEffects[0]).not.toHaveProperty("repeatAuthorization");
+  });
+});
+
+describe("recoverable migration after interruption",()=>{
+  it.runIf(process.platform==="win32")("a former wx marker cannot block a fresh actual migration claim and is never deleted",async ()=>{
+    const f=fixture();
+    const stale=path.join(f.root,".Firefly-1.3-migration.lock");
+    fs.writeFileSync(stale,"old interruption marker");
+    const claim=vi.fn();
+    await expect(migrateFireflyDataDirectory({...f.input,claimMigration:claim})).resolves.toMatchObject({status:"migrated"});
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(stale,"utf8")).toBe("old interruption marker");
+    expect(fs.readFileSync(path.join(f.old,mapPath))).toEqual(memoryMarker);
+  });
+  it.runIf(process.platform==="win32")("rejects a competing migration claim before touching either profile",async ()=>{
+    const f=fixture();
+    await expect(migrateFireflyDataDirectory({...f.input,claimMigration:()=>{throw Error("FIREFLY_MIGRATION_BUSY");}})).rejects.toThrow("FIREFLY_MIGRATION_BUSY");
+    expect(fs.existsSync(f.target)).toBe(false);
+    expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.2.0"]);
+  });
+});
+describe("one-time credential validation of the exact migrated configuration",()=>{
+  it.runIf(process.platform==="win32")("reviews only the signed migrated bytes, preserves the original and never reviews a changed document later",async ()=>{
+    const f=fixture();
+    const settings=path.join(f.old,"model-settings.json");
+    const good={$safeStorage:1,ciphertext:"Z29vZA=="},bad={$safeStorage:1,ciphertext:"YmFk"};
+    const model={schemaVersion:2,modelProfiles:[{id:"good",provider:"openai",apiKey:good},{id:"bad",provider:"openai",apiKey:bad}]};
+    const original=JSON.stringify(model);fs.writeFileSync(settings,original);
+    fs.writeFileSync(path.join(f.old,"Local State"),JSON.stringify({os_crypt:{encrypted_key:Buffer.from("DPAPIx").toString("base64")}}));
+    const result=await migrateFireflyDataDirectory({...f.input,verifyCredentialKey:()=>true});
+    if(result.status!=="migrated")throw Error("expected migration");
+    const backup=fs.readFileSync(result.backup);
+    const {finalizeMigratedCredentialReview}=await import("./data-migration");
+    const approved=vi.fn((file:string,value:unknown)=>{
+      if(file!=="model-settings.json")return {value,invalid:0};
+      expect(value).toEqual(model);
+      return {value:{...model,modelProfiles:[model.modelProfiles[0],{...model.modelProfiles[1],apiKey:""}]},invalid:1};
+    });
+    expect(finalizeMigratedCredentialReview({...f.input,review:approved}).cleared).toBe(1);
+    expect(JSON.parse(fs.readFileSync(path.join(f.target,"model-settings.json"),"utf8")).modelProfiles).toEqual([model.modelProfiles[0],{...model.modelProfiles[1],apiKey:""}]);
+    expect(fs.readFileSync(settings,"utf8")).toBe(original);
+    expect(fs.readFileSync(result.backup)).toEqual(backup);
+    const later=vi.fn();
+    expect(finalizeMigratedCredentialReview({...f.input,review:later})).toMatchObject({reviewed:0,cleared:0});
+    expect(later).not.toHaveBeenCalled();
+  });
+  it.runIf(process.platform==="win32")("never rewrites a user-edited or restored different configuration merely because a review was pending",async ()=>{
+    const f=fixture();
+    await migrateFireflyDataDirectory(f.input);
+    const file=path.join(f.target,"model-settings.json"),changed='{"schemaVersion":2,"modelProfiles":[{"id":"custom","provider":"openai","apiKey":{"$safeStorage":1,"ciphertext":"YmFk"}}]}';
+    fs.writeFileSync(file,changed);
+    const {finalizeMigratedCredentialReview}=await import("./data-migration");
+    const review=vi.fn((file:string,value:unknown)=>({value,invalid:0}));
+    expect(finalizeMigratedCredentialReview({...f.input,review}).skipped).toBe(1);
+    expect(review.mock.calls.some(([file])=>file==="model-settings.json")).toBe(false);
+    expect(fs.readFileSync(file,"utf8")).toBe(changed);
+  });
+  it.runIf(process.platform==="win32")("does not accept a forged migration credential-review digest",async ()=>{
+    const f=fixture();
+    await migrateFireflyDataDirectory(f.input);
+    const file=path.join(f.target,"schema_version.json");
+    const receipt=JSON.parse(fs.readFileSync(file,"utf8"));
+    receipt.pendingCredentials=[{file:"model-settings.json",sha256:"0".repeat(64)}];
+    fs.writeFileSync(file,JSON.stringify(receipt));
+    await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_DESTINATION_CONFLICT");
   });
 });

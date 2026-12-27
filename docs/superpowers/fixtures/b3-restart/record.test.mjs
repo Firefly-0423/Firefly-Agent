@@ -51,3 +51,15 @@ test("a real oversized snapshot is rejected before materializing its contents",t
 });
 
 
+
+test("failed snapshot replacement cleans only this attempt's exact temporary file",t=>{
+ const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),"firefly-workspace-bounded-")));
+ const leaf=path.join(root,"workspace-restart.json");fs.mkdirSync(leaf);fs.writeFileSync(path.join(leaf,"untouched"),"old");
+ const unrelated=path.join(root,"workspace-restart.json.unrelated.tmp");fs.writeFileSync(unrelated,"leave");
+ t.after(()=>{assert.equal(path.dirname(fs.realpathSync.native(root)),fs.realpathSync.native(os.tmpdir()));assert.match(path.basename(root),/^firefly-workspace-bounded-/);fs.rmSync(root,{recursive:true});});
+ const disk=createWorkspaceRestartSnapshot(root);
+ assert.throws(()=>disk.write(Buffer.from("{}")));
+ assert.deepEqual(fs.readdirSync(root).sort(),["workspace-restart.json","workspace-restart.json.unrelated.tmp"]);
+ assert.equal(fs.readFileSync(path.join(leaf,"untouched"),"utf8"),"old");
+ assert.equal(fs.readFileSync(unrelated,"utf8"),"leave");
+});
