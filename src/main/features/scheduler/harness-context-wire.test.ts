@@ -11,6 +11,8 @@ import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { initializeStorageContext } from "../../base/storage/storage-context";
 import { resolveRuntimeProfile } from "../../base/identity/runtime-profile";
 import { buildAgentRunOptions, type BuildOptionsDeps } from "../../agent/runtime/build-options";
+import { buildModePrompt } from "../../agent/runtime/mode-prompt-profile";
+import { buildToolSystemPrompt } from "../../agent/runtime/system-prompt-builder";
 import { createAgentRuntime, type AgentRuntimeDeps } from "../../agent/runtime/agent-runtime";
 import { FireflyAgent, type FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 import { createSchedulerRunner } from "./scheduler-runner";
@@ -18,7 +20,7 @@ import { buildEnvironmentContext } from "../../agent/runtime/environment";
 import { createWorkspaceBindingOwner, directoryKey } from "../sessions/workspace-binding-owner";
 import { runShellTool } from "../../agent/tools/builtin-tools/run-shell-tool";
 
-const edge = vi.hoisted(() => ({ profile: "", logicalEnvironment: "H1_ENVIRONMENT_SENTINEL", realEnvironment: false }));
+const edge = vi.hoisted(() => ({ profile: "", logicalEnvironment: "H1_ENVIRONMENT_SENTINEL", realEnvironment: false, realPrompt: false }));
 vi.mock("os", async original => ({ ...await original<typeof import("os")>(), userInfo: () => ({ username: "H2_WIRE_PRIVATE_USERNAME", homedir: "H2_WIRE_PRIVATE_PATH_home", shell: "H2_WIRE_PRIVATE_PATH_shell", uid: 1, gid: 1 }), release: () => "H2_WIRE_PRIVATE_RELEASE" }));
 vi.mock("../../agent/mcp/mcp-manager", async original => ({ ...await original<typeof import("../../agent/mcp/mcp-manager")>(), listMcpServers: () => [{ name: "H2_WIRE_PRIVATE_MCP", connected: true, toolCount: 42 }] }));
 vi.mock("electron", () => ({
@@ -32,14 +34,15 @@ vi.mock("../../agent/runtime/environment", async original => {
   const real = await original<typeof import("../../agent/runtime/environment")>();
   return { ...real, buildEnvironmentContext: (...args: Parameters<typeof real.buildEnvironmentContext>) => edge.realEnvironment ? real.buildEnvironmentContext(...args) : edge.logicalEnvironment };
 });
-vi.mock("../../base/prompts/prompt-loader", async original => ({
-  ...await original<typeof import("../../base/prompts/prompt-loader")>(),
-  loadPromptFile: (name: string) => name === "firefly_harness.md" ? "H1_WORK_HARNESS_ONLY"
+vi.mock("../../base/prompts/prompt-loader", async original => {
+  const actual = await original<typeof import("../../base/prompts/prompt-loader")>();
+  return { ...actual, loadPromptFile: (name: string) => edge.realPrompt ? actual.loadPromptFile(name)
+    : name === "firefly_harness.md" ? "H1_WORK_HARNESS_ONLY"
     : name === "tool_usage.md" ? "H1_WORK_TOOL_POLICY_ONLY"
     : name === "chat_system.md" ? "H1_PERSONA_CHAT"
     : name === "work_system.md" ? "H1_PERSONA_WORK"
-    : name === "code_system.md" ? "H1_PERSONA_CODE" : "",
-}));
+    : name === "code_system.md" ? "H1_PERSONA_CODE" : "" };
+});
 vi.mock("../../base/storage/token-usage-store", () => ({
   recordModelCall: vi.fn(), recordToolCall: vi.fn(), recordUsage: vi.fn(),
   recordRequest: vi.fn(), recordMessage: vi.fn(), recordPluginCall: vi.fn(),
@@ -87,7 +90,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   wire = []; rawBodies = []; blocked = []; sequence = 0; scripted = "three-tool-rounds";
-  edge.logicalEnvironment = "H1_ENVIRONMENT_SENTINEL"; edge.realEnvironment = false;
+  edge.logicalEnvironment = "H1_ENVIRONMENT_SENTINEL"; edge.realEnvironment = false; edge.realPrompt = false;
   toolArgs.mockClear(); toolRegistry.register(tool); toolRegistry.register(otherTool);
   const deny = (description: string): never => { blocked.push(description); throw Error("H1_EXTERNAL_NETWORK_FORBIDDEN"); };
   vi.spyOn(http, "request").mockImplementation((() => deny("http")) as never);
@@ -365,5 +368,68 @@ describe("H2 real producer and SDK host-environment projection", () => {
         expect(dynamic).not.toContain("- 当前时间：");
       }
     } finally { await runner.close(); }
+  }, 15_000);
+});
+
+// H2 real installation prompts, actual Main builder and actual synthetic SDK bodies.
+// H1's logical marker cases above are deliberately unchanged.
+function actualPersonaOptions(mode: "work" | "code" | "chat", withTools: boolean): BuildOptionsDeps {
+  const deps = h2Dependencies(mode, withTools);
+  deps.buildModePrompt = buildModePrompt;
+  deps.buildToolSystemPrompt = (selected, definitions) => buildToolSystemPrompt(selected, definitions as ToolDefinition[]);
+  return deps;
+}
+
+function measureActualPersonaWire(mode: string, withTools: boolean) {
+  expect(wire).toHaveLength(3);
+  const systems = wire.map(request => {
+    const messages = request.messages.filter(m => m.role === "system");
+    expect(messages).toHaveLength(1);
+    expect(typeof messages[0].content).toBe("string");
+    return messages[0].content!;
+  });
+  const toolWires = wire.map(request => request.tools ? JSON.stringify(request.tools) : "");
+  expect(new Set(systems).size).toBe(1);
+  expect(new Set(toolWires).size).toBe(1);
+  for (let index = 0; index < wire.length; index++) {
+    expect(occurrences(systems[index], "# 流萤 · 人格核心")).toBe(1);
+    expect(occurrences(systems[index], "编号 AR-26710")).toBe(1);
+    expect(rawBodies[index]).toContain(JSON.stringify(systems[index]));
+    if (withTools) expect(wire[index].tools?.some(t => t.function.name === toolId)).toBe(true);
+    else expect(wire[index].tools ?? []).toEqual([]);
+  }
+  console.info("H2_ACTUAL_WIRE_BYTES", JSON.stringify({ mode, withTools,
+    stableSystemUtf8: systems.map(s => Buffer.byteLength(s, "utf8")),
+    toolsUtf8: toolWires.map(s => Buffer.byteLength(s, "utf8")),
+    nonSystemMessagesUtf8: wire.map(request => Buffer.byteLength(JSON.stringify(request.messages.filter(m => m.role !== "system")), "utf8")),
+    totalWireUtf8: rawBodies.map(s => Buffer.byteLength(s, "utf8")),
+  }));
+}
+
+describe("H2 actual first-party persona and wire", () => {
+  it.each(["chat", "work", "code"] as const)("actual %s tools preserve one persona and byte-stable system through three SDK rounds", async mode => {
+    edge.realPrompt = true; edge.realEnvironment = true;
+    const deps = actualPersonaOptions(mode, true);
+    const workspace = mode === "chat" ? undefined : actualWorkspace(mode);
+    if (workspace) {
+      deps.captureWorkspaceBindingForRun = () => workspace.scope;
+      deps.getWorkspaceBinding = () => workspace.scope.binding;
+    }
+    try {
+      const built = await buildAgentRunOptions({ sessionId: "h2-real-persona-" + mode, executionMode: mode, mode, messages: initial }, deps);
+      expect(await run({ ...built.options, conversationMode: mode, runId: "h2-real-persona-run-" + mode, allowDelegation: false })).toContain("H1_SYNTHETIC_ANSWER_2");
+      measureActualPersonaWire(mode, true);
+    } finally { workspace?.owner.dispose(); }
+  }, 15_000);
+
+  it("actual plain Chat retains the same first-party prefix across three ordinary runs", async () => {
+    edge.realPrompt = true; edge.realEnvironment = true; scripted = "plain-reply";
+    const history: ChatMessage[] = [{ role: "user", content: "H2_REAL_PLAIN" }];
+    for (let index = 0; index < 3; index++) {
+      const built = await buildAgentRunOptions({ sessionId: "h2-real-plain", mode: "chat", executionMode: "chat", messages: history }, actualPersonaOptions("chat", false));
+      const reply = await run({ ...built.options, conversationMode: "chat", runId: "h2-real-plain-" + index });
+      history.push({ role: "assistant", content: reply }, { role: "user", content: "H2_REAL_NEXT_" + index });
+    }
+    measureActualPersonaWire("chat", false);
   }, 15_000);
 });

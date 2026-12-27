@@ -10,13 +10,14 @@ vi.mock("../channels/manager", () => ({ channelManager: {} }));
 vi.mock("../channels/proactive-delivery", () => ({ canStartProactiveChannelDelivery: vi.fn(), sendProactiveChannelMessage: vi.fn() }));
 vi.mock("../../agent/runtime", () => ({ buildAlwaysOnContext: mocks.legacy, buildMemoryInjection: mocks.legacy, buildWorldbookContext: mocks.worldbook }));
 vi.mock("../../knowledge/rag", () => ({ searchMemory: mocks.searchMemory }));
-vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: () => "persona" }));
+vi.mock("../../base/prompts/prompt-loader", () => ({ loadPromptFile: (name: string) => "[FIRST_PARTY:" + name + "]" }));
 vi.mock("../../model/config/model-settings", () => ({ loadModelSettings: () => ({ ...mocks.profile, modelProfiles: [mocks.profile], defaultModelProfileId: mocks.profile.id }), getDefaultModelProfile: () => mocks.profile, resolveModelSettingsProfile: () => mocks.profile }));
 vi.mock("../../base/storage/settings-store", () => ({ loadUserProfile: () => ({ timezone: "UTC" }) }));
 vi.mock("./proactive-state-store", () => ({ loadProactiveState: () => mocks.state, saveProactiveState: vi.fn() }));
 vi.mock("../../base/storage/token-usage-store", () => ({ recordUsage: vi.fn(), recordRequest: vi.fn() }));
 vi.mock("../../model/providers", () => ({ getAdapterForConfig: () => ({}) }));
 import { createProactiveLifecycle } from "./proactive-lifecycle";
+import { buildModePrompt } from "../../agent/runtime/mode-prompt-profile";
 beforeEach(() => { vi.clearAllMocks(); mocks.state = createDefaultProactiveState(); mocks.profile.provider = "fixture"; mocks.profile.apiKey = "synthetic"; });
 it.each([false, true])("uses only its own trusted canonical S and uses only owned worldbook evidence without global imported doc or legacy reads (local=%s)", async local => {
   if (local) { mocks.profile.provider = "自定义端点（本地）"; mocks.profile.apiKey = ""; }
@@ -38,6 +39,9 @@ it.each([false, true])("uses only its own trusted canonical S and uses only owne
   expect(mocks.searchMemory).not.toHaveBeenCalled();
   expect(call.mock.calls[0][0].request.messages[0].content).not.toContain("worldbook stays");
   expect(call.mock.calls[0][0].request.messages[0].content).not.toContain("imported stays");
+  const system = call.mock.calls[0][0].request.messages[0].content as string;
+  expect(system.split(buildModePrompt("chat")).length - 1).toBe(1);
+  expect(system).toContain("[proactive_system]");
   expect(call.mock.calls[0][0].request.maxTokens).toBe(600);
   await lifecycle.close(); expect(close).toHaveBeenCalled();
 });

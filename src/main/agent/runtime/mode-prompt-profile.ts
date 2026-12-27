@@ -4,9 +4,9 @@ import { loadPromptFile } from "../../base/prompts/prompt-loader";
 export type PromptLoader = (filename: string) => string;
 
 const MODE_FILES: Record<ConversationMode, readonly string[]> = {
-  chat: ["chat_system.md", "chat_identity.md", "soul.md", "canon_quotes.md"],
-  work: ["work_system.md", "work_identity.md", "soul.md", "work_remark.md", "canon_quotes_lite.md", "workflow-support/work-hygiene.md"],
-  code: ["code_system.md", "code_identity.md", "soul.md", "code_remark.md", "canon_quotes_lite.md"],
+  chat: ["soul.md", "chat_system.md", "chat_identity.md", "canon_quotes_lite.md"],
+  work: ["soul.md", "work_system.md", "work_identity.md", "workflow-support/work-hygiene.md"],
+  code: ["soul.md", "code_system.md", "code_identity.md"],
 };
 
 export function buildModePrompt(mode: ConversationMode, load: PromptLoader = loadPromptFile): string {

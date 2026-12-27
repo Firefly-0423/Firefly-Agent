@@ -14,7 +14,7 @@ import { setChannelsConversationLifecycle } from "../channels/init";
 import { channelManager } from "../channels/manager";
 import { sendProactiveChannelMessage, canStartProactiveChannelDelivery, type ProactiveMobileChannel } from "../channels/proactive-delivery";
 import { resolveChatContextTimezone } from "../../model/text/chat-time-context";
-import { loadPromptFile } from "../../base/prompts/prompt-loader";
+import { buildModePrompt } from "../../agent/runtime/mode-prompt-profile";
 import type { GeneralSettings } from "../../platform/settings/general-settings";
 import { loadModelSettings, getDefaultModelProfile, resolveModelSettingsProfile } from "../../model/config/model-settings";
 import { resolveRunContextWindow } from "../../model/config/ollama-show";
@@ -70,19 +70,9 @@ export function createProactiveLifecycle(options: ProactiveLifecycleOptions): Pr
     isCurrent: (source) => !closing && liveSources.has(source),
   });
 
-  /** 人格提示由三段拼成：聊天系统、Soul（去掉 Live2D 章节）、语录。 */
+  /** 与普通和侧边 Chat 使用同一人格入口；主动触发协议仍由原 prompt owner 负责。 */
   function assemblePersona(): string {
-    const pieces: string[] = [];
-    const system = loadPromptFile("chat_system.md");
-    if (system) pieces.push(system);
-    const soulDoc = loadPromptFile("soul.md");
-    if (soulDoc) {
-      // 主动轮不带工具说明，所以截掉 Soul 中 Live2D 与联网相关的尾部章节。
-      pieces.push(soulDoc.split("\n## Live2D 与聊天文字的分工")[0].trim());
-    }
-    const quotes = loadPromptFile("canon_quotes.md");
-    if (quotes) pieces.push(quotes);
-    return pieces.join("\n\n---\n\n");
+    return buildModePrompt("chat");
   }
 
   function currentSnapshot(): ProactiveRuntimeSnapshot {
