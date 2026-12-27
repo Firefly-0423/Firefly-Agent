@@ -3,12 +3,12 @@ import { resolveRunCapabilities } from "./run-capabilities";
 
 describe("Capabilities admitted to a conversation", () => {
   type Mode = "chat" | "work" | "code";
-  function request(mode: Mode, overrides: Record<string, Partial<Record<Mode, boolean>>> = {}, chatToolsEnabled = false) {
+  function request(mode: Mode, overrides: Record<string, Partial<Record<Mode, boolean>>> = {}, chatToolsEnabled = false, activeSearchBackend: "off" | "minimax" | "bocha" = "off") {
     const inventory = [
       { id: "read_file" }, { id: "git_commit", modes: ["code"] }, { id: "web_search" }, { id: "weather" },
       { id: "persona_read", modes: ["chat"], chatBuiltin: true }, { id: "persona_write", modes: ["chat"], chatBuiltin: true },
     ];
-    return resolveRunCapabilities({ mode, chatToolsEnabled, activeSearchBackend: "off", toolModeOverrides: overrides,
+    return resolveRunCapabilities({ mode, chatToolsEnabled, activeSearchBackend, toolModeOverrides: overrides,
       toolRegistry: { getEnabledToolsForMode: (target) => inventory.filter((entry) => overrides[entry.id]?.[target] ?? (!entry.modes || entry.modes.includes(target))) as any },
       skillRegistry: { getEnabledForMode: (target) => (target === "work" ? [{ id: "calendar" }, { id: "documents" }] : [{ id: "review" }]) as any },
     });
@@ -18,6 +18,15 @@ describe("Capabilities admitted to a conversation", () => {
     const capabilities = request("chat", {}, enhancement);
     expect(Array.from(capabilities.toolIds)).toEqual(["persona_read", "persona_write"]);
     expect(capabilities.skills).toStrictEqual([]);
+  });
+
+  it("changing a provider's public tool ID never overrides a prior refusal or opts Chat in", () => {
+    const oldDeny = { "minimax-web-search-web_search": { work:false } };
+    expect(request("work", oldDeny, false, "minimax").toolIds.has("web_search")).toBe(false);
+    expect(request("work", oldDeny, false, "bocha").toolIds.has("web_search")).toBe(true);
+    expect(request("code", {}, false, "minimax").toolIds.has("web_search")).toBe(true);
+    expect(request("chat", {}, true, "minimax").toolIds.has("web_search")).toBe(false);
+    expect(request("code", { web_search:{code:false} }, false, "minimax").toolIds.has("web_search")).toBe(false);
   });
 
   it("places builtins before opt-ins, deduplicates them, and allows explicit disabling", () => {

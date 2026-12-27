@@ -5,6 +5,7 @@ import {
   createPinnedNoRedirectFetch,
   type PinnedEgressDependencies,
 } from "../../../platform/security/public-egress-fetch";
+import { miniMaxCodingPlanTools } from "./minimax-coding-plan-tools";
 import { TtlResultCache } from "./ttl-result-cache";
 
 type SearchReaders = { engine: (() => string) | null; bocha: (() => string) | null; tavily: (() => string) | null; any: (() => string) | null };
@@ -99,20 +100,19 @@ async function executeWebSearch(args: Record<string, unknown>, ctx?: ToolContext
   if (backend === "off") throw new Error("E_SEARCH_NOT_ENABLED");
   const phrase = String(args.query ?? "").trim();
   if (!phrase) throw new Error("E_SEARCH_QUERY_EMPTY");
+  if (backend === "minimax") return miniMaxCodingPlanTools.search(phrase, ctx);
+  const credential = (backend === "bocha" ? readSetting(readers.bocha) : backend === "tavily" ? readSetting(readers.tavily) : "") ?? "";
+  if ((backend === "bocha" || backend === "tavily") && !credential) throw new Error("E_SEARCH_KEY_MISSING");
   const identity = backend + "|" + phrase.replace(/\s+/g, " ");
   const saved = cachedSearches.get(identity);
   if (saved) return JSON.stringify({ ...saved.value, cached: true, cachedAt: new Date(saved.at).toISOString() });
   let response: WebSearchOutput;
   switch (backend) {
     case "bocha": {
-      const credential = readSetting(readers.bocha) ?? "";
-      if (!credential) throw new Error("E_SEARCH_KEY_MISSING");
       response = await bochaSearch(phrase, credential, ctx?.signal);
       break;
     }
     case "tavily": {
-      const credential = readSetting(readers.tavily) ?? "";
-      if (!credential) throw new Error("E_SEARCH_KEY_MISSING");
       response = await tavilySearch(phrase, credential, ctx?.signal);
       break;
     }

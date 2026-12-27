@@ -6,7 +6,8 @@ export interface KeyValidationResult {
 }
 
 export const BUILTIN_SEARCH_TOOL_ID = "web_search";
-export const MINIMAX_SEARCH_TOOL_PREFIX = "minimax-web-search-";
+export const LEGACY_MINIMAX_SEARCH_ID = "minimax-web-search-web_search";
+const MINIMAX_IMAGE_ID = "minimax-web-search-understand_image";
 export type SearchBackend = "off" | "bocha" | "tavily" | "minimax" | "anySearch";
 
 export function validateSearchApiKey(rawKey: string, label: string): KeyValidationResult {
@@ -24,13 +25,14 @@ export function validateSearchApiKey(rawKey: string, label: string): KeyValidati
   return { valid: false, normalized: "", error: reason, diagnostics: details };
 }
 
-export function shouldExposeSearchTool(toolId: string, activeBackend: SearchBackend): boolean {
+export function shouldExposeSearchTool(toolId: string, activeBackend: SearchBackend, legacyMiniMaxDenied = false): boolean {
   if (toolId === BUILTIN_SEARCH_TOOL_ID) {
-    return ["bocha", "tavily", "anySearch"].includes(activeBackend);
+    return ["bocha", "tavily", "anySearch"].includes(activeBackend) || (activeBackend === "minimax" && !legacyMiniMaxDenied);
   }
-  return toolId.startsWith(MINIMAX_SEARCH_TOOL_PREFIX) ? activeBackend === "minimax" : true;
+  if (toolId === LEGACY_MINIMAX_SEARCH_ID) return false;
+  return toolId !== MINIMAX_IMAGE_ID || activeBackend === "minimax";
 }
 
-export function filterToolsBySearchBackend<T extends { id: string }>(tools: T[], activeBackend: SearchBackend): T[] {
-  return tools.filter(({ id }) => shouldExposeSearchTool(id, activeBackend));
+export function filterToolsBySearchBackend<T extends { id: string }>(tools: T[], activeBackend: SearchBackend, legacyMiniMaxDenied = false): T[] {
+  return tools.filter(({ id }) => shouldExposeSearchTool(id, activeBackend, legacyMiniMaxDenied));
 }

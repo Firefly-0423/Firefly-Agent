@@ -124,3 +124,29 @@ it("projects a cached result without modifying cache contents, attribution or re
   expect((await search("local fixture")).results).toEqual(first.results);
   expect(network).toHaveBeenCalledOnce();
 });
+
+it.each(["bocha", "tavily"])("does not use the network or a stale cached result without the selected %s credential", async provider => {
+  const network = vi.fn(async () => response([row]));
+  vi.stubGlobal("fetch", network);
+  setSearchConfig(() => provider, () => "", () => "", () => "");
+  await expect(search("keyless")).rejects.toThrow("E_SEARCH_KEY_MISSING");
+  expect(network).not.toHaveBeenCalled();
+});
+
+it("dispatches canonical web_search to MiniMax, rather than treating it as an unknown engine", async () => {
+  const { configureMiniMaxCodingPlan } = await import("./minimax-coding-plan-tools");
+  const network = vi.fn(async () => response([]));
+  vi.stubGlobal("fetch", network);
+  configureMiniMaxCodingPlan(() => true, () => "");
+  setSearchConfig(() => "minimax", () => "", () => "", () => "");
+  try { await expect(search("keyless")).rejects.toThrow("MINIMAX_CREDENTIAL_REQUIRED"); expect(network).not.toHaveBeenCalled(); }
+  finally { configureMiniMaxCodingPlan(() => false, () => ""); }
+});
+
+it("uses documented anonymous AnySearch only when explicitly selected and does not fall back after credential rejection", async () => {
+  const network = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({data:{results:[]}})).mockResolvedValueOnce(new Response(null,{status:401}));
+  vi.stubGlobal("fetch",network); setSearchConfig(()=>"anySearch",()=>"",()=>"",()=>"");
+  await search("anonymous"); expect(new Headers(network.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
+  setSearchConfig(()=>"anySearch",()=>"",()=>"",()=>"synthetic-invalid");
+  await expect(search("denied")).rejects.toThrow("401");expect(network).toHaveBeenCalledTimes(2);
+});

@@ -39,7 +39,7 @@ async function withPendingApproval(test: (fixture: {
       setTimeout(() => deadline.abort(new DOMException("Fixture deadline", "TimeoutError")), delay);
       return deadline.signal;
     });
-    const [, vision] = createMiniMaxCodingPlanTools({ readKey: () => "public-synthetic-only", fetch });
+    const { vision } = createMiniMaxCodingPlanTools({ readKey: () => "public-synthetic-only", fetch });
     const result = Promise.resolve(vision.execute({ prompt: "Describe", image_source: "fixture.png" }, {
       userQuery: "Describe the image", resolvedWorkspaceRoot: root, signal: run.signal, runId: "test-run",
     }));
@@ -54,11 +54,11 @@ async function withPendingApproval(test: (fixture: {
   }
 }
 describe("MiniMax host tools", () => {
-  it("keeps the former public tool IDs and calls the fixed search API in Main", async () => {
+  it("retains the vision ID and returns public search rows from the fixed MiniMax API", async () => {
     const fetch = vi.fn(async () => Response.json({ base_resp: { status_code: 0 }, organic: [{ title: "Synthetic result" }] }));
-    const [search, vision] = createMiniMaxCodingPlanTools({ readKey: () => "public-synthetic-only", fetch });
-    expect([search.id, vision.id]).toEqual(["minimax-web-search-web_search", "minimax-web-search-understand_image"]);
-    expect(JSON.parse(String(await search.execute({ query: "fixture" })))).toMatchObject({ organic: [{ title: "Synthetic result" }] });
+    const { search, vision } = createMiniMaxCodingPlanTools({ readKey: () => "public-synthetic-only", fetch });
+    expect(vision.id).toBe("minimax-web-search-understand_image");
+    expect(JSON.parse(String(await search("fixture")))).toMatchObject({ success:true, results: [{ title: "Synthetic result" }] });
     const [url, init] = fetch.mock.calls[0] as unknown as [string | URL, RequestInit];
     expect(typeof url === "string" ? url : url.href).toBe("https://api.minimaxi.com/v1/coding_plan/search");
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer public-synthetic-only");
@@ -90,7 +90,7 @@ describe("MiniMax host tools", () => {
     const fixture = Buffer.from([137,80,78,71,13,10,26,10,1,2,3]);
     const fetch = vi.fn(async () => Response.json({ base_resp: { status_code: 0 }, content: "Synthetic vision result" }));
     const fetchImage = vi.fn(async () => fixture);
-    const [, vision] = createMiniMaxCodingPlanTools({ readKey: () => "public-synthetic-only", fetch, fetchImage });
+    const { vision } = createMiniMaxCodingPlanTools({ readKey: () => "public-synthetic-only", fetch, fetchImage });
     await expect(vision.execute({prompt:"Describe",image_source:"demo.png"})).rejects.toThrow("MINIMAX_IMAGE_WORKSPACE_REQUIRED");
     expect(fetch).not.toHaveBeenCalled();
     await expect(vision.execute({prompt:"Describe",image_source:"https://example.invalid/demo.png"})).resolves.toBe("Synthetic vision result");

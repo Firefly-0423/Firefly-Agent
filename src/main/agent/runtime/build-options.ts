@@ -36,7 +36,7 @@ import type {
 } from "../../knowledge/social/types";
 import type { ConversationMode } from "../../../shared/chat-types";
 import type { SkillRouteInfo } from "./firefly-agent";
-import { filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
+import { LEGACY_MINIMAX_SEARCH_ID, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
 import type { RunCapabilities } from "./run-capabilities";
 import { buildStickerEmbeddingQuery } from "../../knowledge/stickers/sticker-query";
 import { stickerMoodGuard } from "../../knowledge/stickers/sticker-mood";
@@ -369,8 +369,9 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   const general = deps.loadGeneralSettings();
   const backend = ((general as Record<string, unknown>).searchEngine as string ?? "off") as SearchBackend;
   const opted = chatting && style.chatToolsEnabled === true ? (planTools as readonly ToolDefinition[]).filter((definition) => !definition.pluginMeta && style.toolModeOverrides?.[definition.id]?.chat === true) : [];
-  const searchFiltered = chatting ? filterToolsBySearchBackend(opted as unknown as Array<{ id: string }>, backend)
-    : filterToolsBySearchBackend(planTools as unknown as Array<{ id: string }>, backend);
+  const legacyMiniMaxDenied = style.toolModeOverrides?.[LEGACY_MINIMAX_SEARCH_ID]?.[mode] === false;
+  const searchFiltered = chatting ? filterToolsBySearchBackend(opted as unknown as Array<{ id: string }>, backend, legacyMiniMaxDenied)
+    : filterToolsBySearchBackend(planTools as unknown as Array<{ id: string }>, backend, legacyMiniMaxDenied);
   const fallback: RunCapabilities = { mode, tools: searchFiltered as unknown as ToolDefinition[], toolIds: new Set(searchFiltered.map((definition) => definition.id)),
     skills: skills as never[], skillIds: new Set((skills as Array<{ id?: unknown }>).map((entry) => String(entry.id ?? "")).filter(Boolean)) };
   const currentScopedExternalTools=deps.resolveRunCapabilities?()=>{
@@ -405,7 +406,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       &&live.toolModeOverrides?.[id]?.[mode]!==false&&(id!=="imported_docs"||live.toolModeOverrides?.[id]?.chat===true); }
   }):undefined;
   const tools = capabilities.tools.filter(d=>!isLocalRetrievalId(d.id)||!localRetrieval||localRetrieval.current(d.id)).filter((definition) => (!planning || isToolAllowedInPlan(definition)) && (!knowledgeIds.has(definition.id) || knowledge !== undefined));
-  const searches = searchFiltered.filter((definition) => definition.id === "web_search" || definition.id.startsWith("minimax-web-search-")).map((definition) => definition.id);
+  const searches = searchFiltered.filter((definition) => definition.id === "web_search").map((definition) => definition.id);
   logger.info(LogTag.Runtime, `搜索后端=${backend} 暴露搜索工具=[${searches.join(", ") || "无"}]`);
   const persona = deps.buildModePrompt?.(mode) ?? deps.buildSoulSystemBasePrompt(mode);
   const soulBase = knowledge && await canUpdateLearningProgress(knowledge,knowledgeCurrent) && (!knowledgeCurrent||knowledgeCurrent()) ? [persona, loadPromptFile("knowledge_workflow.md")].filter(Boolean).join("\n\n") : persona;

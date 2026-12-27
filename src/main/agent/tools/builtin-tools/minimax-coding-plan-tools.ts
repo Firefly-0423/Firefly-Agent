@@ -82,7 +82,7 @@ async function getImage(source: string, deps: MiniMaxDeps, context?: ToolContext
   return `data:${imageMime(bytes)};base64,${bytes.toString("base64")}`;
 }
 
-export function createMiniMaxCodingPlanTools(deps: MiniMaxDeps): readonly [ToolDefinition,ToolDefinition] {
+export function createMiniMaxCodingPlanTools(deps: MiniMaxDeps) {
   const request = async (kind: "search" | "vlm", body: unknown, signal?: AbortSignal) => {
     const credential = validateSearchApiKey(deps.readKey(), "MiniMax API Key");
     if (!credential.valid) throw Error("MINIMAX_CREDENTIAL_REQUIRED");
@@ -97,17 +97,16 @@ export function createMiniMaxCodingPlanTools(deps: MiniMaxDeps): readonly [ToolD
     if (payload.base_resp?.status_code !== 0) throw Error("MINIMAX_API_REQUEST_FAILED");
     return { payload, redact: (text: string) => text.split(credential.normalized).join("[REDACTED]") };
   };
-  return [
-    { id:"minimax-web-search-web_search", name:"MiniMax 联网搜索", description:"通过已配置的 MiniMax Coding Plan 查询公开网页；可能消耗提供商额度。",
-      enabled:true, risk:"network", effectKind:"read", verificationPolicy:"none",
-      inputSchema:{type:"object",properties:{query:{type:"string",description:"搜索关键词"}},required:["query"]},
-      execute:async (args,context) => {
-        const query = typeof args.query === "string" ? args.query.trim() : "";
-        if (!query || query.length > 1000) throw Error("MINIMAX_QUERY_INVALID");
-        const {payload,redact}=await request("search",{q:query},context?.signal);
-        return redact(JSON.stringify({organic:Array.isArray(payload.organic)?payload.organic:[],related_searches:Array.isArray(payload.related_searches)?payload.related_searches:[]}));
-      }},
-    { id:"minimax-web-search-understand_image", name:"MiniMax 图片理解",
+  const search = async (query: string, context?: ToolContext): Promise<string> => {
+    if (!query.trim() || query.length > 1000) throw Error("MINIMAX_QUERY_INVALID");
+    const {payload,redact} = await request("search", {q:query}, context?.signal);
+    const results = (Array.isArray(payload.organic) ? payload.organic : []).map(row => ({
+      title: String(row?.title ?? ""), url: String(row?.link ?? row?.url ?? ""), snippet: String(row?.snippet ?? ""),
+    }));
+    return redact(JSON.stringify({success:true, query, resultCount:results.length, results,
+      related_searches:Array.isArray(payload.related_searches) ? payload.related_searches : []}));
+  };
+  const vision: ToolDefinition = { id:"minimax-web-search-understand_image", name:"MiniMax 图片理解",
       description:"用已配置的 MiniMax Coding Plan 分析公网图片或用户批准的工作区 JPEG/PNG/WebP 图片（最多 5 MB）。",
       enabled:true, risk:"input-control", effectKind:"unknown", verificationPolicy:"none", needsContext:true,
       fileTargets: (args, ctx) => {
@@ -126,7 +125,7 @@ export function createMiniMaxCodingPlanTools(deps: MiniMaxDeps): readonly [ToolD
         const {payload,redact}=await request("vlm",{prompt,image_url:image},context?.signal);
         if (typeof payload.content !== "string" || !payload.content) throw Error("MINIMAX_IMAGE_RESPONSE_INVALID");
         return redact(payload.content);
-      }}
-  ];
+      }};
+  return { search, vision };
 }
 export const miniMaxCodingPlanTools = createMiniMaxCodingPlanTools({readKey:()=>current.active()?current.readKey():""});
