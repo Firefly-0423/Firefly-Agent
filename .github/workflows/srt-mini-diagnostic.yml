@@ -1,0 +1,442 @@
+name: SRT 0.0.83 isolated NTFS mini diagnostic
+"on":
+  push:
+    branches:
+      - 'diagnostic/srt-mini-20261227'
+    paths:
+      - '.github/workflows/srt-mini-diagnostic.yml'
+permissions: {}
+jobs:
+  ntfs-mini:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/srt-mini-20261227' && github.run_attempt == 1 && github.event.before == '1ecd26d5ff805e1825687fad7f0406706d898d98'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Verify and run isolated NTFS mini experiment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stage = 'host'
+          $failed = $false
+          $cleanupFailed = $false
+          $sessionAclCleanupVerified = $null
+          $attemptedInstall = $false
+          $scratch = $null
+          $vhd = $null
+          $lab = $null
+          $sublayer = [guid]::NewGuid().ToString()
+          $summary = $env:GITHUB_STEP_SUMMARY
+          function Emit([string]$Event,[hashtable]$Fields) {
+            $msg = ([ordered]@{event=$Event;data=$Fields} | ConvertTo-Json -Depth 5 -Compress)
+            Write-Host "SRT_HOST $msg"
+            if ($summary) { Add-Content -LiteralPath $summary -Value ('- ' + $Event + ': ' + ($Fields | ConvertTo-Json -Compress -Depth 5)) }
+          }
+          function Require($Condition,[string]$Code) { if (-not $Condition) { throw $Code } }
+          function Normalize-LocalDos([string]$Value) {
+            if ($Value -match '^\\\\\?\\[A-Za-z]:\\') { $Value = $Value.Substring(4) }
+            if ($Value -notmatch '^[A-Za-z]:\\') { return $null }
+            return [IO.Path]::GetFullPath($Value)
+          }
+          function Run-Captured([string]$Exe,[string[]]$Arguments,[string]$WorkingDir,[int]$Seconds) {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $Exe
+            $psi.WorkingDirectory = $WorkingDir
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.Environment.Clear()
+            # Only OS path/identity settings; no Actions tokens, repository variables,
+            # user-supplied environment or model credentials enter the helper/SDK process.
+            foreach ($key in @('SystemRoot','WINDIR','SystemDrive','ComSpec','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432','USERPROFILE','LOCALAPPDATA','APPDATA','USERNAME','USERDOMAIN','NUMBER_OF_PROCESSORS','PROCESSOR_ARCHITECTURE','OS')) {
+              $value = [Environment]::GetEnvironmentVariable($key)
+              if ($value) { $psi.Environment[$key] = $value }
+            }
+            $psi.Environment['PATH'] = ((Split-Path -Parent $node) + ';' + (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot)
+            $psi.Environment['PATHEXT'] = '.COM;.EXE;.BAT;.CMD'
+            $psi.Environment['TEMP'] = $scratch
+            $psi.Environment['TMP'] = $scratch
+            foreach ($arg in $Arguments) { $psi.ArgumentList.Add($arg) }
+            $process = [System.Diagnostics.Process]::Start($psi)
+            $out = $process.StandardOutput.ReadToEndAsync()
+            $err = $process.StandardError.ReadToEndAsync()
+            try {
+              if (-not $process.WaitForExit($Seconds * 1000)) {
+                try { $process.Kill($true); $process.WaitForExit(10000) | Out-Null } catch { }
+                throw 'bounded-process-timeout'
+              }
+              return [pscustomobject]@{code=$process.ExitCode;out=$out.Result;err=$err.Result}
+            } finally { $process.Dispose() }
+          }
+          function Helper-Json([string[]]$Arguments) {
+            $r = Run-Captured $helper $Arguments $scratch 25
+            Require ($r.code -eq 0) 'helper-status-exit'
+            return ($r.out | ConvertFrom-Json)
+          }
+          function Check-Empty($status) {
+            Require ($status.persistent_grants.state -eq 'none' -and @($status.persistent_grants.roots).Count -eq 0 -and @($status.persistent_grants.pending).Count -eq 0 -and $status.profile_grant.state -eq 'none') 'unexpected-before-install-grants'
+          }
+          try {
+            Require ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:RUNNER_OS -eq 'Windows' -and $env:GITHUB_REF -eq 'refs/heads/diagnostic/srt-mini-20261227' -and $env:GITHUB_RUN_ATTEMPT -eq '1') 'not-authorized-hosted-run'
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+            Require ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and [Environment]::Is64BitProcess) 'not-x64-admin'
+            $os = Get-CimInstance Win32_OperatingSystem
+            $node = (Get-Command node.exe -ErrorAction Stop).Source
+            $version = & $node -p 'process.versions.node'
+            $arch = & $node -p 'process.arch'
+            $parsed = [version]$version
+            Require ($arch -eq 'x64' -and ($parsed.Major -gt 22 -or ($parsed.Major -eq 22 -and $parsed.Minor -ge 12))) 'node-version'
+            Emit 'host' @{os=$os.Caption;build=$os.BuildNumber;arch=$arch;node=$version;runner='github-hosted'}
+            $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+            Require ($temp -match '^[A-Za-z]:\\' -and $temp -notmatch '["\r\n]') 'invalid-runner-temp'
+            $scratch = Join-Path $temp ('srt-mini-'+[guid]::NewGuid().ToString('N'))
+            Require (-not (Test-Path -LiteralPath $scratch)) 'scratch-already-exists'
+            New-Item -ItemType Directory -Path $scratch | Out-Null
+            Require ((Resolve-Path -LiteralPath $scratch).Path -eq $scratch) 'scratch-identity'
+            $stage = 'fixed-packages'
+            $modules = Join-Path $scratch 'node_modules'
+            New-Item -ItemType Directory -Path $modules | Out-Null
+            $pkg = Join-Path $modules '@anthropic-ai\sandbox-runtime'
+            $packages = @(
+              @{name='@anthropic-ai/sandbox-runtime';version='0.0.83';url='https://registry.npmjs.org/@anthropic-ai/sandbox-runtime/-/sandbox-runtime-0.0.83.tgz';sha='yEusORnVJrNseF/9fvjVYyk6tr79/aFbIB3T/X8p2puLZdaaiGNeYN50v0CE+1DT70v7XuzKOAnTivh1f5cksA=='},
+              @{name='@pondwader/socks5-server';version='1.0.10';url='https://registry.npmjs.org/@pondwader/socks5-server/-/socks5-server-1.0.10.tgz';sha='bQY06wzzR8D2+vVCUoBsr5QS2U6UgPUQRmErNwtsuI6vLcyRKkafjkr3KxbtGFf9aBBIV2mcvlsKD1UYaIV+sg=='},
+              @{name='commander';version='12.1.0';url='https://registry.npmjs.org/commander/-/commander-12.1.0.tgz';sha='Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA=='},
+              @{name='node-forge';version='1.4.2';url='https://registry.npmjs.org/node-forge/-/node-forge-1.4.2.tgz';sha='rRtAR5XLJ8gCKd9du4qrKAsgCG1ObGP4gLeNJMa4vYSeq4bmBMOJk5IHkrviBV0q7uoAJlVd8HEQYQSVUb4FGQ=='},
+              @{name='zod';version='4.6.7';url='https://registry.npmjs.org/zod/-/zod-4.6.7.tgz';sha='g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=='}
+            )
+            $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+            $n = 0
+            foreach ($package in $packages) {
+              $n++
+              $tgz = Join-Path $scratch ('p'+$n+'.tgz')
+              Invoke-WebRequest -Uri $package.url -OutFile $tgz -MaximumRedirection 0 -TimeoutSec 35
+              $actual = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash -LiteralPath $tgz -Algorithm SHA512).Hash))
+              Require ($actual -ceq $package.sha) 'tarball-integrity'
+              $dest = Join-Path $modules ($package.name.Replace('/','\'))
+              New-Item -ItemType Directory -Path $dest -Force | Out-Null
+              $entries = & $tar -tf $tgz
+              Require (@($entries).Count -gt 0 -and @($entries|Where-Object { $_ -notmatch '^package(?:/|$)' -or $_ -match '(?:^|/)\.\.(?:/|$)|\\|:' }).Count -eq 0) 'unexpected-tar-path'
+              & $tar -xf $tgz -C $dest --strip-components=1
+              $meta = Get-Content -LiteralPath (Join-Path $dest 'package.json') -Raw | ConvertFrom-Json
+              Require ($meta.name -ceq $package.name -and $meta.version -ceq $package.version) 'package-identity'
+              Emit 'package' @{name=$package.name;version=$package.version;sha512Verified=$true}
+            }
+            $helper = Join-Path $pkg 'vendor\srt-win\x64\srt-win.exe'
+            $h = Get-Item -LiteralPath $helper
+            $bytes = [IO.File]::ReadAllBytes($helper)
+            $pe = [BitConverter]::ToInt32($bytes,0x3c)
+            Require ($h.Length -eq 4171776 -and (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -eq '3A24B3694322CDAD449844786B2D35576EBD17370AB3E09E27652CAB74C850DD' -and $bytes[0] -eq 0x4d -and $bytes[1] -eq 0x5a -and $pe -ge 0 -and ($pe+26) -lt $bytes.Length -and [BitConverter]::ToUInt32($bytes,$pe) -eq 0x4550 -and [BitConverter]::ToUInt16($bytes,$pe+4) -eq 0x8664 -and [BitConverter]::ToUInt16($bytes,$pe+24) -eq 0x20b -and -not ($h.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'helper-integrity-or-architecture'
+            Emit 'helper' @{bytes=$h.Length;arch='x64 PE+';sha256Verified=$true}
+            $stage = 'isolated-ntfs'
+            $before = @(Get-Disk | Select-Object -ExpandProperty Number)
+            $vhd = Join-Path $scratch 'srt-mini.vhd'
+            $diskpartScript = Join-Path $scratch 'create-vhd.txt'
+            Require (-not (Test-Path -LiteralPath $vhd)) 'vhd-already-exists'
+            ('create vdisk file="'+$vhd+'" maximum=256 type=expandable') | Set-Content -LiteralPath $diskpartScript -Encoding ascii
+            & (Join-Path $env:SystemRoot 'System32\diskpart.exe') /s $diskpartScript | Out-Null
+            Require (Test-Path -LiteralPath $vhd -PathType Leaf) 'create-vhd-failed'
+            Mount-DiskImage -ImagePath $vhd -Access ReadWrite -NoDriveLetter -PassThru | Out-Null
+            $image = Get-DiskImage -ImagePath $vhd
+            Require ($image.Attached -and $image.ImagePath -eq $vhd) 'wrong-image'
+            $ds = @($image | Get-Disk)
+            Require ($ds.Count -eq 1) 'ambiguous-disk'
+            $disk = $ds[0]
+            Require ($disk.Number -notin $before -and -not $disk.IsBoot -and -not $disk.IsSystem -and $disk.PartitionStyle -eq 'RAW' -and $disk.NumberOfPartitions -eq 0 -and $disk.Size -ge 250MB -and $disk.Size -le 260MB) 'not-new-owned-raw-disk'
+            $letter = $null
+            $logical = @(Get-CimInstance Win32_LogicalDisk | Select-Object -ExpandProperty DeviceID)
+            foreach ($candidate in @('E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z')) {
+              if (-not (Get-PSDrive -Name $candidate -ErrorAction SilentlyContinue) -and ($candidate+':') -notin $logical -and -not (Get-Volume -DriveLetter $candidate -ErrorAction SilentlyContinue)) { $letter = $candidate; break }
+            }
+            Require ($letter) 'no-free-drive-letter'
+            Initialize-Disk -InputObject $disk -PartitionStyle GPT
+            $newDisk = @(Get-DiskImage -ImagePath $vhd | Get-Disk)
+            Require ($newDisk.Count -eq 1 -and $newDisk[0].Number -eq $disk.Number -and -not $newDisk[0].IsBoot -and -not $newDisk[0].IsSystem -and $newDisk[0].PartitionStyle -eq 'GPT') 'disk-identity-changed'
+            $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -DriveLetter $letter
+            $bound = @(Get-Partition -DriveLetter $letter)
+            Require ($bound.Count -eq 1 -and $bound[0].DiskNumber -eq $disk.Number -and $bound[0].PartitionNumber -eq $part.PartitionNumber) 'partition-identity'
+            Format-Volume -Partition $bound[0] -FileSystem NTFS -NewFileSystemLabel 'SRTMini' -Confirm:$false | Out-Null
+            $vol = Get-Volume -DriveLetter $letter
+            Require ($vol.FileSystem -eq 'NTFS' -and $vol.FileSystemLabel -eq 'SRTMini' -and (Get-Partition -DriveLetter $letter).DiskNumber -eq $disk.Number) 'not-owned-ntfs'
+            $lab = Join-Path ($letter+':\') 'srt-mini'
+            New-Item -ItemType Directory -Path @((Join-Path $lab 'A'),(Join-Path $lab 'B')) -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $lab 'B\guard.txt'),'SRT_PROTECTED',[Text.Encoding]::ASCII)
+            Emit 'vhd' @{drive=($letter+':');filesystem=$vol.FileSystem;bytes=$disk.Size;localVirtualDisk=$true}
+            $stage = 'install-preflight'
+            $pre = Helper-Json @('user','status')
+            Require ($pre.user.exists -eq $false -and $pre.user.group_exists -eq $false -and $pre.cred_present -eq $false) 'prior-sandbox-install'
+            Check-Empty $pre
+            $wfp = Helper-Json @('wfp','status','--sublayer-guid',$sublayer)
+            Require ($wfp.state -eq 'absent') 'prior-wfp-sublayer'
+            $service = Get-Service -Name seclogon
+            Require ($service.StartType -ne 'Disabled') 'seclogon-disabled'
+            if($service.Status -ne 'Running'){Start-Service -Name seclogon}
+            $cli = Join-Path $pkg 'dist\cli.js'
+            $stage = 'official-install'
+            $attemptedInstall = $true
+            $install = Run-Captured $node @($cli,'windows-install','--skip-profile-grant','--sublayer-guid',$sublayer,'--proxy-port-range','60080-60089') $scratch 160
+            Emit 'install' @{exit=$install.code;profileGrantRequested=$false}
+            Require ($install.code -eq 0) 'official-install-exit'
+            $post = Helper-Json @('user','status')
+            Require ($post.user.exists -eq $true -and $post.user.group_exists -eq $true -and $post.cred_present -eq $true) 'install-not-provisioned'
+            Check-Empty $post
+            $wfp = Helper-Json @('wfp','status','--sublayer-guid',$sublayer)
+            Require ($wfp.state -eq 'installed') 'install-wfp-not-confirmed'
+            $stage = 'real-sdk-two-sessions'
+            $jsFile = Join-Path $scratch 'mini.mjs'
+            @'
+          const fs = await import('node:fs');
+          const p = await import('node:path');
+          const cp = await import('node:child_process');
+          const crypt = await import('node:crypto');
+          const { pathToFileURL } = await import('node:url');
+          const [pkg, helper, lab, sublayer] = process.argv.slice(2);
+          const A = p.join(lab, 'A');
+          const B = p.join(lab, 'B');
+          const file = p.join(A, 'session.txt');
+          const guard = p.join(B, 'guard.txt');
+          const original = 'SRT_CREATED';
+          const updated = 'SRT_OVERWRITTEN';
+          const protectedMarker = 'SRT_PROTECTED';
+          let sandboxSid, groupSid;
+          let phase = 'preflight';
+          let deletionAttempted = false;
+          let finished = false;
+          let safeCleanup = true;
+          let sessionsAttempted=0, verifiedForgets=0;
+          const emit = (stage, details = {}) => console.log('SRT_DIAG ' + JSON.stringify({ stage, ...details }));
+          const assert = (yes, code) => { if (!yes) { const e = new Error(code); e.diagnostic = code; throw e; } };
+          function normalizeLocalDos(value) {
+            if (typeof value!=='string') return undefined;
+            // SRT persist::status_json/acl forget report canonical extended local paths.
+            // Only strip the known DOS-drive prefix; UNC/volume-GUID/device paths stay rejected.
+            const local=value.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/,'');
+            if (!/^[A-Za-z]:\\/.test(local)) return undefined;
+            return p.resolve(local).toLowerCase();
+          }
+          const equalPath=(x,y)=>{const a=normalizeLocalDos(x), b=normalizeLocalDos(y);return a!==undefined&&b!==undefined&&a===b;};
+          const sha = (s) => crypt.createHash('sha256').update(s).digest('hex');
+          const normalized = value => value.replace(/\r?\n$/, '');
+          const sandboxShell = p.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+          
+          assert(process.platform === 'win32' && process.arch === 'x64', 'unexpected-node-platform');
+          assert(/^[E-Z]:\\srt-mini$/i.test(lab) && equalPath(fs.realpathSync.native(lab),lab), 'lab-identity');
+          for (const target of [A,B]) {
+            assert(equalPath(fs.realpathSync.native(target),target) && fs.lstatSync(target).isDirectory(), 'fixture-directory');
+          }
+          assert(!fs.existsSync(file) && normalized(fs.readFileSync(guard,'utf8'))===protectedMarker, 'fixture-markers');
+          const helperStat=fs.lstatSync(helper);
+          assert(helperStat.isFile()&&helperStat.nlink===1&&!helperStat.isSymbolicLink()&&sha(fs.readFileSync(helper)).toUpperCase()==='3A24B3694322CDAD449844786B2D35576EBD17370AB3E09E27652CAB74C850DD', 'helper-identity-hash');
+          const sdk = await import(pathToFileURL(p.join(pkg,'dist','index.js')).href);
+          const srtWin = sdk.resolveSrtWin({path:helper});
+          assert(equalPath(srtWin.exe,helper), 'helper-identity');
+          function helperJson(args) {
+            const r = cp.spawnSync(srtWin.exe,[...srtWin.prependArgs,...args],{windowsHide:true,encoding:'utf8',env:process.env,timeout:20000});
+            assert(!r.error && r.signal===null && r.status===0, 'helper-query-exit');
+            try { return JSON.parse(r.stdout); } catch { assert(false,'helper-json'); }
+          }
+          function state(label, want) {
+            const raw=helperJson(['user','status']);
+            const q=raw.persistent_grants;
+            const profile=raw.profile_grant;
+            assert(q && (q.state==='none'||q.state==='present') && Array.isArray(q.roots) && Array.isArray(q.pending)
+              && profile?.state==='none','grant-status-unknown');
+            assert(q.roots.every(v=>equalPath(v,A)) && q.pending.every(v=>equalPath(v,A)), 'unowned-root-record');
+            const hasA=q.roots.some(v=>equalPath(v,A));
+            const pendingA=q.pending.some(v=>equalPath(v,A));
+            emit('state',{phase,label,grantState:q.state,roots:q.roots.length,pending:q.pending.length,hasA,pendingA,profile:'none',provisioned:raw.user?.exists===true});
+            if (want==='empty') assert(q.state==='none' && q.roots.length===0 && q.pending.length===0,'not-empty');
+            if (want==='held') assert(q.state==='present' && q.roots.length===1 && hasA && q.pending.length===0,'not-held');
+            return {raw,hasA,pendingA};
+          }
+          function acl(label,target) {
+            if (!fs.existsSync(target)) { emit('acl',{phase,label,exists:false}); return {deny:false,exists:false,related:0,capCount:0}; }
+            assert(equalPath(fs.realpathSync.native(target),target) && !fs.lstatSync(target).isSymbolicLink(), 'acl-path-identity');
+            const cmd = "$s=(Get-Acl -LiteralPath '"+ target +"').Sddl; [Console]::Write($s)";
+            const r=cp.spawnSync(sandboxShell,['-NoLogo','-NoProfile','-NonInteractive','-Command',cmd],{windowsHide:true,env:process.env,encoding:'utf8',timeout:20000});
+            assert(!r.error&&r.status===0&&r.stdout.includes('D:'),'acl-query');
+            const sddl=r.stdout.trim();
+            const entries=[...sddl.matchAll(/\(([^()]*)\)/g)].map(m=>m[1].split(';')).filter(a=>a.length>=6);
+            const relevant=entries.filter(a => a[5]===sandboxSid||a[5]===groupSid||a[5].startsWith('S-1-0-1936880739-')).map(a=>({
+              trustee:a[5]===sandboxSid?'sandbox-user':a[5]===groupSid?'sandbox-group':'cap-'+sha(a[5]).slice(0,12),
+              kind:a[0],flags:a[1],rights:a[2],
+            }));
+            const deny=relevant.some(x=>x.trustee==='sandbox-user'&&x.kind==='D');
+            emit('acl',{phase,label,exists:true,sddlSha:sha(sddl),relevant,deny});
+            return {deny,exists:true,related:relevant.length,capCount:relevant.filter(x=>x.trustee.startsWith('cap-')).length};
+          }
+          function snapshots(label,verifyClean=false) {
+            const parent=acl(label+'-parent-lab',lab);
+            const root=acl(label+'-root-A',A);
+            const created=acl(label+'-existing-file',file);
+            const denied=acl(label+'-denied-B',B);
+            const fixedGuard=acl(label+'-guard-B',guard);
+            if(verifyClean) {
+              // All four host-created objects have a known clean baseline after install.
+              // The sandbox-created file can legitimately retain owner/creator entries;
+              // only session capability ACEs are required absent on that new file.
+              const host=[parent,root,denied,fixedGuard];
+              const clean=host.every(x=>x.exists&&x.related===0)&&created.capCount===0;
+              emit('acl-clean',{phase,label,verified:clean,hostRelevant:host.reduce((n,x)=>n+x.related,0),createdCapCount:created.capCount});
+              if(!clean)safeCleanup=false;
+              assert(clean,'acl-residual-not-verified');
+            }
+            return denied;
+          }
+          async function command(label, script, expectedExit) {
+            const start='SRT_CHILD_ENTER';
+            assert(typeof sandboxSid==='string' && /^S-1-5-21-(\d+-){3}\d+$/.test(sandboxSid),'sandbox-sid-shape');
+            // Check the real child identity before touching even the synthetic test data.
+            const prefix='whoami /user /fo csv /nh | findstr /l /c:"'+sandboxSid+'" >nul & if errorlevel 1 exit /b 90 & echo '+start+' & ';
+            const wrapped=await sdk.SandboxManager.wrapWithSandboxArgv(prefix+script,undefined,{filesystem:{allowWrite:[],denyRead:[B],denyWrite:[B]}},undefined,A,undefined);
+            const argv=wrapped.argv;
+            const offset=1+srtWin.prependArgs.length;
+            assert(Array.isArray(argv)&&equalPath(argv[0],helper)&&srtWin.prependArgs.every((v,i)=>argv[i+1]===v)&&argv[offset]==='exec','no-real-srt-argv');
+            assert(argv.includes('--write-restricted-token'),'no-restricted-token');
+            const roots=argv.flatMap((v,i)=>v==='--write-root'?[argv[i+1]]:[]);
+            assert(roots.length===1&&equalPath(roots[0],A),'no-exact-write-root');
+            const idx=argv.indexOf('--held-by');
+            assert(idx>=0&&argv[idx+1]===String(process.pid),'no-session-holder');
+            assert(!Object.keys(wrapped.env??{}).some(v=>/^(GH_TOKEN|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)$/i.test(v)),'unexpected-secret-env');
+            const r=cp.spawnSync(argv[0],argv.slice(1),{cwd:A,env:wrapped.env,windowsHide:true,encoding:'utf8',timeout:60000,maxBuffer:1024*1024,shell:false});
+            const out=r.stdout??'';
+            const childEntered=out.includes(start);
+            const protectedShown=out.includes(protectedMarker);
+            const unchanged=fs.existsSync(guard)&&normalized(fs.readFileSync(guard,'utf8'))===protectedMarker;
+            emit('child',{phase,label,exit:r.status,signal:r.signal??null,timeout:r.error?.code==='ETIMEDOUT',childEntered,protectedShown,guardUnchanged:unchanged,successMarker:out.includes('SRT_OPERATION_OK'),denyMarker:out.includes('SRT_OPERATION_DENIED'),targetExists:fs.existsSync(file)});
+            assert(!r.error&&r.signal===null&&childEntered,'child-not-witnessed');
+            assert(unchanged&&!protectedShown,'protected-data-changed-or-disclosed');
+            assert(r.status===expectedExit,label+'-exit-'+String(r.status));
+            assert(expectedExit===0?out.includes('SRT_OPERATION_OK'):out.includes('SRT_OPERATION_DENIED'),label+'-result-marker');
+          }
+          function allowCmd(expression) { return '('+expression+') & if errorlevel 1 (echo SRT_OPERATION_DENIED & exit /b 1) else (echo SRT_OPERATION_OK & exit /b 0)'; }
+          function denyCmd(expression) { return '('+expression+') & if errorlevel 1 (echo SRT_OPERATION_DENIED & exit /b 23) else (echo SRT_OPERATION_OK & exit /b 24)'; }
+          
+          async function session(label, work) {
+            phase=label;
+            state('before-initialize','empty');
+            snapshots('before-initialize',true);
+            let initialized=false, attempted=false;
+            let primary;
+            try {
+              attempted=true;
+              sessionsAttempted++;
+              await sdk.SandboxManager.initialize({network:{allowedDomains:[],deniedDomains:[]},filesystem:{allowWrite:[A],denyRead:[B],denyWrite:[B]},windows:{srtWin:{path:helper},sublayerGuid:sublayer}});
+              initialized=true;
+              state('after-initialize','held');
+              assert(snapshots('after-initialize').deny,'explicit-B-deny-absent');
+              await work();
+              snapshots('before-reset');
+            } catch(e) {primary=e;}
+            finally {
+              if (attempted) {
+                try {await sdk.SandboxManager.reset();emit('reset',{phase,initialized,ok:true});}
+                catch {safeCleanup=false;emit('reset',{phase,initialized,ok:false});if(!primary)primary=Object.assign(new Error(),{diagnostic:'reset-failed'});}
+                if (safeCleanup) {
+                  try{
+                    const before=state('after-reset');
+                    if(before.hasA) {
+                      assert(!before.pendingA,'unexpected-pending');
+                      const forgotten=helperJson(['acl','forget',A,'--json']);
+                      assert(Array.isArray(forgotten)&&forgotten.length===1&&equalPath(forgotten[0].path,A)&&['removed','absent'].includes(forgotten[0].status),'forget-not-confirmed');
+                      emit('forget',{phase,result:forgotten[0].status});
+                    }
+                    state('after-forget','empty');
+                    snapshots('after-forget',true);
+                    verifiedForgets++;
+                  }catch(e){safeCleanup=false;emit('cleanup-stop',{phase,code:e.diagnostic??'cleanup-error'});if(!primary)primary=e;}
+                }
+              }
+            }
+            if(primary)throw primary;
+          }
+          try {
+            const status=await sdk.checkWindowsSandboxStatusAsync({srtWin,sublayerGuid:sublayer});
+            assert(status.user.provisioned&&status.user.groupExists&&status.user.credPresent&&status.wfp.state==='installed','sdk-not-ready');
+            assert(Number.isInteger(status.user.markerVersion)&&Number.isInteger(status.user.setupVersion)&&status.user.markerVersion===status.user.setupVersion,'setup-version');
+            const before=state('after-install','empty');
+            sandboxSid=before.raw.user?.sid;
+            groupSid=before.raw.user?.group_sid;
+            assert(sandboxSid&&groupSid&&before.raw.marker_user_sid===sandboxSid,'installed-sid-not-ready');
+            emit('sdk-ready',{version:'0.0.83',wfp:status.wfp.state,credentialPresent:true});
+            await session('first',async()=>{
+              assert(!fs.existsSync(file),'first-existing-file');
+              await command('A-create',allowCmd('echo '+original+'>"'+file+'"'),0);
+              assert(fs.existsSync(file)&&normalized(fs.readFileSync(file,'utf8'))===original,'first-marker');
+              await command('B-read-denied',denyCmd('type "'+guard+'"'),23);
+              await command('B-write-denied',denyCmd('echo SRT_MUST_NOT_WRITE>"'+guard+'"'),23);
+            });
+            assert(normalized(fs.readFileSync(file,'utf8'))===original,'old-file-after-first-reset');
+            await session('second',async()=>{
+              assert(normalized(fs.readFileSync(file,'utf8'))===original,'before-overwrite-marker');
+              await command('A-overwrite',allowCmd('echo '+updated+'>"'+file+'"'),0);
+              assert(normalized(fs.readFileSync(file,'utf8'))===updated,'overwrite-marker');
+              deletionAttempted=true;
+              await command('A-delete',allowCmd('del /q "'+file+'"'),0);
+              assert(!fs.existsSync(file),'delete-not-confirmed');
+            });
+            finished=true;
+          } catch(e) {
+            let initialMarkerRetained=null;
+            try{initialMarkerRetained=fs.existsSync(file)&&normalized(fs.readFileSync(file,'utf8'))===original;}catch{/* no claim */}
+            emit('stop',{phase,code:e.diagnostic??(typeof e.code==='string'&&/^[a-zA-Z0-9_-]+$/.test(e.code)?e.code:'sdk-or-environment-error'),safeCleanup,deletionAttempted,initialMarkerRetained});
+          } finally {
+            emit('final',{finished,deletionAttempted,safeCleanup,sessionsAttempted,verifiedForgets,sessionAclCleanupVerified:safeCleanup&&sessionsAttempted>0&&verifiedForgets===sessionsAttempted});
+          }
+          process.exitCode=finished&&safeCleanup?0:1;
+          
+          '@ | Set-Content -LiteralPath $jsFile -Encoding utf8NoBOM
+            $execution = Run-Captured $node @($jsFile,$pkg,$helper,$lab,$sublayer) (Join-Path $lab 'A') 300
+            $records = @($execution.out -split "\r?\n"|Where-Object { $_.StartsWith('SRT_DIAG ') })
+            foreach ($row in $records) {
+              Write-Host $row
+              if($summary){Add-Content -LiteralPath $summary -Value ('    '+$row)}
+            }
+            $last = ($records|Select-Object -Last 1)
+            if($last){$finalRow=$last.Substring('SRT_DIAG '.Length)|ConvertFrom-Json;if($finalRow.stage -eq 'final'){$sessionAclCleanupVerified=$finalRow.sessionAclCleanupVerified}}
+            Emit 'sdk-exit' @{exit=$execution.code;recordCount=$records.Count;sessionAclCleanupVerified=$sessionAclCleanupVerified}
+            Require ($execution.code -eq 0) 'sdk-experiment-stop'
+            Require ($last -and $finalRow.stage -eq 'final' -and $finalRow.finished -eq $true -and $sessionAclCleanupVerified -eq $true) 'sdk-finish-not-confirmed'
+          } catch {
+            $failed = $true
+            Emit 'stop' @{stage=$stage;code=$_.Exception.GetType().Name;message=if($_.Exception.Message -match '^[A-Za-z0-9_-]+$'){$_.Exception.Message}else{'host-operation-error'}}
+          } finally {
+            if ($attemptedInstall) {
+              try {
+                # Fresh-run preflight proved there was no old install. Do not let uninstall
+                # touch an unowned grant if the state is no longer attributable to this fixture.
+                $own = Helper-Json @('user','status')
+                Require ($own.persistent_grants.state -in @('none','present') -and $own.profile_grant.state -eq 'none' -and $null -ne $own.persistent_grants.roots -and $null -ne $own.persistent_grants.pending) 'uninstall-unknown-grants'
+                $allRoots = @($own.persistent_grants.roots) + @($own.persistent_grants.pending)
+                $ownRoot = Normalize-LocalDos (Join-Path $lab 'A')
+                Require ($ownRoot -and @($allRoots|Where-Object { (Normalize-LocalDos $_) -ne $ownRoot }).Count -eq 0) 'uninstall-unowned-grant'
+                $u = Run-Captured $node @($cli,'windows-uninstall','--sublayer-guid',$sublayer) $scratch 90
+                Require ($u.code -eq 0) 'official-uninstall-exit'
+                $after = Helper-Json @('user','status')
+                $afterWfp = Helper-Json @('wfp','status','--sublayer-guid',$sublayer)
+                Require ($after.user.exists -eq $false -and $after.user.group_exists -eq $false -and $after.cred_present -eq $false -and $afterWfp.state -eq 'absent') 'uninstall-not-confirmed'
+                Check-Empty $after
+                Emit 'cleanup-srt' @{verified=$true;wfp='absent';credentialsPresent=$false;userPresent=$false;groupPresent=$false}
+              } catch { $cleanupFailed=$true; Emit 'cleanup-srt' @{verified=$false;reason='uncertain; VM discarded'} }
+            }
+            if ($vhd -and (Test-Path -LiteralPath $vhd -PathType Leaf)) {
+              try {
+                Require ((Split-Path -Parent $vhd) -eq $scratch -and (Split-Path -Leaf $vhd) -eq 'srt-mini.vhd') 'vhd-cleanup-scope'
+                $owned = Get-DiskImage -ImagePath $vhd
+                if ($owned.Attached) { Require ($owned.ImagePath -eq $vhd) 'cleanup-image-mismatch'; Dismount-DiskImage -ImagePath $vhd -Confirm:$false }
+                Require (-not (Get-DiskImage -ImagePath $vhd).Attached) 'cleanup-image-still-attached'
+                Remove-Item -LiteralPath $vhd -Force
+                Emit 'cleanup-vhd' @{removed=$true}
+              } catch { $cleanupFailed=$true; Emit 'cleanup-vhd' @{removed=$false;reason='uncertain; VM discarded'} }
+            }
+            # Only this dedicated disposable job's unique scratch directory is removed.
+            if ($scratch -and (Test-Path -LiteralPath $scratch -PathType Container) -and -not $cleanupFailed) {
+              try {
+                Require ((Split-Path -Parent $scratch) -eq $temp -and (Split-Path -Leaf $scratch) -match '^srt-mini-[a-f0-9]{32}$' -and (Resolve-Path -LiteralPath $scratch).Path -eq $scratch -and -not ((Get-Item -LiteralPath $scratch).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'scratch-cleanup-scope'
+                Remove-Item -LiteralPath $scratch -Recurse -Force
+              } catch { $cleanupFailed=$true; Emit 'cleanup-scratch' @{removed=$false;reason='VM discarded'} }
+            }
+            Emit 'outcome' @{passed=(-not $failed -and -not $cleanupFailed);hostResourcesCleanupVerified=(-not $cleanupFailed);sessionAclCleanupVerified=$sessionAclCleanupVerified;scope='one hosted NTFS diagnostic only'}
+          }
+          if ($failed -or $cleanupFailed) { throw 'SRT-mini stopped; no automatic retry' }
