@@ -94,10 +94,17 @@ export function createWorkspaceRestartSnapshot(root:string):Snapshot {
     checkRoot();
     const temporary=leaf+"."+randomUUID()+".tmp";
     const fd=fs.openSync(temporary,"wx",0o600);
+    const identity=(stat:fs.BigIntStats)=>stat.isFile()&&stat.nlink===1n&&stat.ino!==0n?[stat.dev,stat.ino].join(":"):undefined;
+    let owned:string|undefined;
     try{
-      fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);
-    }finally{fs.closeSync(fd);}
-    checkRoot();
-    fs.renameSync(temporary,leaf);
+      try{owned=identity(fs.fstatSync(fd,{bigint:true}));if(!owned)throw Error("WORKSPACE_RESTART_FILE");fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}
+      finally{fs.closeSync(fd);}
+      checkRoot();
+      if(identity(fs.lstatSync(temporary,{bigint:true}))!==owned)throw Error("WORKSPACE_RESTART_FILE");
+      fs.renameSync(temporary,leaf);
+    }finally{
+      // Don't sweep by pattern or follow a changed root; only the just-created file ID.
+      try{checkRoot();if(owned&&identity(fs.lstatSync(temporary,{bigint:true}))===owned)fs.unlinkSync(temporary);}catch{/* leave an unproved path untouched */}
+    }
   }};
 }
