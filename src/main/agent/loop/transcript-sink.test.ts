@@ -11,7 +11,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
+import { ConversationTranscriptStore, isDurableToolResultReceipt } from "../../conversation/transcript/conversation-transcript-store";
+import {ephemeralConversations} from "../../base/storage/ephemeral-conversations";
 import { classifySAssistantSettlement } from "../../conversation/transcript/conversation-transcript-settlement";
 import { SRunSettlementGate } from "../../conversation/transcript/run-settlement";
 import { createTranscriptSink, requireTranscriptSinkBinding, wrapTranscriptSink } from "./transcript-sink";
@@ -613,4 +614,37 @@ it("closes an unpaired gateway without host evidence as unknown, not as verified
  await sink.closeInterruption({reason:"user_cancel",runSession:{...makeRunSession([]),runId,conversationId}});
  const result=(await store.read(conversationId)).entries.find(e=>e.kind==="tool_result");
  expect(result?.kind==="tool_result"&&result.payload.outcome).toBe("unknown");
+});
+
+it("returns a private time receipt only for a fresh actual SQLite tool row, never replay, JSONL or ephemeral",async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"h3-sqlite-tool-time-"));roots.push(root);
+ const store=new ConversationTranscriptStore(root);
+ const owner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:root});
+ const append=async(sink:ReturnType<typeof createTranscriptSink>)=>{
+   const assistantEntryId=await sink.appendAssistant({roundId:"r1",message:{role:"assistant",content:"",toolCalls:[{id:"verify",name:"run_verification",arguments:"{}"}]}});
+   const input={assistantEntryId,roundId:"r1",outcome:"success" as const,message:{role:"tool" as const,toolCallId:"verify",name:"run_verification",content:"synthetic result"}};
+   return {receipt:await sink.appendToolResult(input),input};
+ };
+ try{
+   const sink=wrapTranscriptSink(createTranscriptSink({store,conversationId:"public",runId:"actual-tool-run"}),{});
+   const {receipt,input}=await append(sink);
+   const actual=(await store.read("public")).entries.find(e=>e.kind==="tool_result")!;
+   expect(receipt).toMatchObject({runId:"actual-tool-run",callId:"verify",at:actual.at});
+   expect(isDurableToolResultReceipt(receipt)).toBe(true);
+   expect(isDurableToolResultReceipt({runId:"actual-tool-run",callId:"verify",at:actual.at})).toBe(false);
+   expect(await sink.appendToolResult(input)).toBeUndefined();
+   ephemeralConversations.mark("ephemeral-review-fixture");
+   try{
+     const {receipt}=await append(createTranscriptSink({store,conversationId:"ephemeral-review-fixture",runId:"ephemeral-run"}));
+     expect(receipt).toBeUndefined();
+   }finally{ephemeralConversations.release("ephemeral-review-fixture")}
+ }finally{owner.close()}
+ const legacy=makeStore();
+ expect((await append(createTranscriptSink({store:legacy,conversationId:"legacy",runId:"legacy-run"}))).receipt).toBeUndefined();
+ const reopened=new ConversationTranscriptStore(root),reowner=reopened.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:root});
+ try{
+   const old=createTranscriptSink({store:reopened,conversationId:"public",runId:"actual-tool-run"});
+   expect((await append(old)).receipt).toBeUndefined();
+   expect((await reopened.read("public")).entries.filter(e=>e.kind==="tool_result")).toHaveLength(1);
+ }finally{reowner.close()}
 });

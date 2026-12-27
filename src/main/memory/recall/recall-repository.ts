@@ -156,6 +156,12 @@ export class RecallRepository {
     const next=parseProjectJournal(b.journal,actor,scope,b.project);if(next.revision!==current.revision+1||next.epoch<current.epoch||next.fileRevision<current.fileRevision||
      (next.writeEpoch??0)<(current.writeEpoch??0)||next.pendingWriter&&current.pendingWriter?.receiptId===next.pendingWriter.receiptId&&
      canonicalJson(next.pendingWriter)!==canonicalJson(current.pendingWriter))throw Error("MEMORY_PROJECT_STALE");
+    // A retained receipt keeps its actual committed time (including an unknown
+    // legacy date). A later grant, recall or retry cannot re-date that receipt.
+    for(const e of next.entries){
+     const prior=current.entries.find(old=>old.row.receiptId===e.row.receiptId);
+     if(prior&&prior.verifiedAt!==e.verifiedAt)throw Error("MEMORY_PROJECT_STALE");
+    }
     this.db.prepare("INSERT INTO dream_state VALUES(?,?,?) ON CONFLICT(scope_key,id) DO UPDATE SET payload=excluded.payload").run(scope,id,this.codec.seal("dream-project",scope,id,next));return next;
    }
    const now=this.now(),stored=this.policy(scope,actor,now),policy=stored.policy;

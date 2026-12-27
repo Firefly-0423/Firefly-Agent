@@ -4,7 +4,8 @@ import {createEvidenceProjector,formatUntrustedMemory,type PreparedEvidenceV1,ty
 import {createVerificationResolver} from "../../../shared/evidence/verification-receipt";
 import type {ProjectJournal,JournalEntry,ProjectEpochRequest,ProjectEpochSnapshot} from "../../memory/recall/project-journal";
 import {inspectRepairRoot,makeScopedRepairFiles} from "../tools/project-repair-files";
-import {repairGuidance,isRepairLessonKind} from "../../memory/recall/project-lesson-kinds";
+import {repairGuidance,isRepairLessonKind,type RepairLessonKind} from "../../memory/recall/project-lesson-kinds";
+import type {ProjectLessonReviewSummary} from "../../../shared/open-in-app-types";
 import type {RepairHost,RepairCandidate} from "../tools/project-repair-capture";
 import type {ToolContext} from "../../tooling/registry/tool-context";
 import type {ProjectRepairRegistration} from "../tools/project-repair-observer";
@@ -12,7 +13,7 @@ const sha=(s:string)=>createHash("sha256").update(s).digest("hex");
 export interface LessonSession {sessionId:string;project:string;root:string;profileId:string;destination:string|null;bindingId:string;account:string;actor:string}
 type Target={accountKey:string;actorKey:string;sessionId:string;projectKey:string|null;runId:string;modelProfileId:string;grantEpoch:number;
  evidenceEpoch?:{kind:"new"|"resume";originRunId:string};assertCurrent():void};
-type Options={session:(id:string)=>LessonSession|null;read:(project:string)=>Promise<ProjectJournal>;epoch:(project:string,request:ProjectEpochRequest)=>Promise<ProjectEpochSnapshot|null>;cas:(project:string,previous:number,j:ProjectJournal,check?:()=>void)=>Promise<ProjectJournal>;hint:()=>void;ownsSink:(sink:object,id:string,run:string)=>boolean};
+type Options={clock?:()=>number;session:(id:string)=>LessonSession|null;read:(project:string)=>Promise<ProjectJournal>;epoch:(project:string,request:ProjectEpochRequest)=>Promise<ProjectEpochSnapshot|null>;cas:(project:string,previous:number,j:ProjectJournal,check?:()=>void)=>Promise<ProjectJournal>;hint:()=>void;ownsSink:(sink:object,id:string,run:string)=>boolean};
 const section=(rows:JournalEntry[])=> {
  const grouped=new Map<keyof typeof repairGuidance,Set<string>>();
  for(const e of rows)if(isRepairLessonKind(e.lessonKind)){
@@ -22,6 +23,52 @@ const section=(rows:JournalEntry[])=> {
 };
 const content=(rows:JournalEntry[])=>"# Firefly 项目经验\n\n"+section(rows)+"\n";
 const same=(a:LessonSession|null,b:LessonSession)=>!!a&&a.project===b.project&&a.account===b.account&&a.actor===b.actor&&a.profileId===b.profileId&&a.destination===b.destination&&a.bindingId===b.bindingId&&a.root===b.root;
+type VerificationType=JournalEntry["row"]["binding"]["verificationType"];
+type AgeReview={kind:RepairLessonKind;status:"retained"|"archive_candidate"|"unknown";lastVerifiedAt?:number};
+type PromotionReview={kind:RepairLessonKind;verificationType:VerificationType;independentPairs:number;guidance:string};
+type LessonReview={summary:ProjectLessonReviewSummary;archive:AgeReview[];promotions:PromotionReview[]};
+const ARCHIVE_AFTER_MS=60*24*60*60*1000;
+const knownDate=(at:number|undefined,now:number):at is number=>typeof at==="number"&&Number.isSafeInteger(at)&&at>=0&&Number.isSafeInteger(now)&&at<=now;
+/** Called only for a current finalized journal, never the model projection or a write.
+ * Rows remain immutable: a replay, recall or old undated row cannot manufacture recent evidence. */
+export function describeProjectLessonReview(rows:readonly JournalEntry[],now:number):LessonReview {
+ const ages=new Map<RepairLessonKind,{unknown:boolean;latest?:number}>();
+ const groups=new Map<string,{kind:RepairLessonKind;type:VerificationType;receipts:Set<string>;calls:Set<string>;steps:Set<string>;runs:Set<string>}>();
+ for(const entry of rows){
+  const kind=entry.lessonKind,b=entry.row.binding;if(!isRepairLessonKind(kind))continue;
+  const groupKey=kind+":"+b.verificationType;
+  let g=groups.get(groupKey);
+  if(!g){g={kind,type:b.verificationType,receipts:new Set(),calls:new Set(),steps:new Set(),runs:new Set()};groups.set(groupKey,g)}
+  // The runner step is a recipe name (e.g. run_verification_typecheck),
+  // not a process ID. Only that run's actual committed tool invocation is unique.
+  const call=JSON.stringify([b.runId,b.callId]),step=JSON.stringify([b.runId,b.callId,entry.row.runnerStepId]);
+  if(g.receipts.has(entry.row.receiptId)||g.calls.has(call)||g.steps.has(step))continue;
+  g.receipts.add(entry.row.receiptId);g.calls.add(call);g.steps.add(step);
+  const age=ages.get(kind)??{unknown:false};ages.set(kind,age);
+  if(!knownDate(entry.verifiedAt,now)){age.unknown=true;continue}
+  age.latest=Math.max(age.latest??entry.verifiedAt,entry.verifiedAt);
+  g.runs.add(b.runId);
+ }
+ const archive:AgeReview[]=[...ages].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([kind,age])=>({
+  kind,status:age.unknown||age.latest===undefined?"unknown":now-age.latest>=ARCHIVE_AFTER_MS?"archive_candidate":"retained",
+  ...(age.latest===undefined?{}:{lastVerifiedAt:age.latest})
+ }));
+ const ordered=[...groups].sort(([a],[b])=>a<b?-1:a>b?1:0);
+ const promotions:PromotionReview[]=ordered.filter(([,g])=>g.runs.size>=3).map(([,g])=>({
+  kind:g.kind,verificationType:g.type,independentPairs:g.runs.size,guidance:repairGuidance[g.kind]
+ }));
+ return {summary:{verifiedPairs:ordered.reduce((n,[,g])=>n+g.runs.size,0),archiveCandidates:archive.filter(x=>x.status==="archive_candidate").length,
+  unknownAgeKinds:archive.filter(x=>x.status==="unknown").length,promotionCandidates:promotions.length},archive,promotions};
+}
+async function currentSourceWitnesses(files:ReturnType<typeof makeScopedRepairFiles>,rows:readonly JournalEntry[]){
+ const witnesses=new Map<string,string>();
+ for(const e of rows){
+  const st=files.sourceStamp(e.file);
+  if(!st||await files.sourceVersion(e.file)!==e.row.binding.repairFingerprint||files.sourceStamp(e.file)!==st)return null;
+  witnesses.set(e.file,st);
+ }
+ return witnesses;
+}
 /** One installed desktop/account owner; all journal access uses its existing actor writer. */
 export function createProjectLessons(o:Options){
  let closed=false;const active=new Map<string,ProjectJournal>(),changing=new Set<string>(),queued=new Map<string,LessonSession>(),runs=new Map<string,{key:string;seal:Promise<ProjectEpochSnapshot|null>}>();
@@ -48,7 +95,35 @@ export function createProjectLessons(o:Options){
   return {write:bound&&j.write,read:bound&&s.destination!==null&&j.readProfile===s.destination,revision:j.revision,
    needsReview:bound&&(marker!==expected||!!j.pendingDigest&&!pendingWriterCurrent(j,s,root.key))};
  }
- async function getGrant(id:string,check:()=>void){check();const s=get(id);if(!s)throw Error("MEMORY_PROJECT_DENIED");const j=await load(s.project);check();if(!same(get(id),s))throw Error("MEMORY_PROJECT_DENIED");if(j.write&&j.pendingDigest)queue(s);return grantDTO(j,s)}
+ /** An explicit human permission-panel read/preview reuses the same native
+  * source and final rule witnesses. No additional scan runs on model egress. */
+ async function currentReview(s:LessonSession,j:ProjectJournal,check:()=>void,now:number):Promise<LessonReview|null>{
+  const root=inspectRepairRoot(s.root);
+  if(!root||!j.fileDigest||!j.fileStamp||j.pendingDigest||j.pendingStamp||j.pendingWriter||!j.entries.length)return null;
+  const valid=()=>{try{check();return live(s,j.epoch,root.key,false)&&active.get(s.project)?.revision===j.revision}catch{return false}};
+  if(!valid())return null;
+  const files=makeScopedRepairFiles(root,valid,s.sessionId),witness=await files.rulesWitness();
+  if(!witness||witness.digest!==j.fileDigest||witness.stamp!==j.fileStamp)return null;
+  const witnesses=await currentSourceWitnesses(files,j.entries);
+  if(!witnesses||!valid()||files.ruleStamp()!==witness.stamp||[...witnesses].some(([file,stamp])=>files.sourceStamp(file)!==stamp))return null;
+  return describeProjectLessonReview(j.entries,now);
+ }
+ async function getGrant(id:string,check:()=>void){
+  check();const s=get(id);if(!s)throw Error("MEMORY_PROJECT_DENIED");
+  const j=await load(s.project);check();if(!same(get(id),s))throw Error("MEMORY_PROJECT_DENIED");
+  if(j.write&&j.pendingDigest)queue(s);
+  const dto=grantDTO(j,s);
+  const review=dto.read?await currentReview(s,j,check,(o.clock??Date.now)()):null;
+  check();if(!same(get(id),s)||active.get(s.project)?.revision!==j.revision)throw Error("MEMORY_PROJECT_STALE");
+  return {...dto,...(review?{review:review.summary}:{})};
+ }
+ // Main-only explicit read; no visible/renderer route and never writes guidance.
+ async function previewReview(id:string,check:()=>void){
+  check();const s=get(id);if(!s)return null;
+  const j=await load(s.project);
+  const review=await currentReview(s,j,check,(o.clock??Date.now)());
+  check();return review?{archive:review.archive,promotions:review.promotions}:null;
+ }
  async function setGrant(id:string,op:"write"|"read",on:boolean,revision:number,check:()=>void){
   check();const s=get(id);if(!s||changing.has(s.project))throw Error("MEMORY_PROJECT_DENIED");changing.add(s.project);
   try{const j=await load(s.project);check();const root=inspectRepairRoot(s.root);if(!root||!same(get(id),s)||j.revision!==revision||(op==="read"&&on&&s.destination===null))throw Error("MEMORY_PROJECT_STALE");
@@ -85,7 +160,8 @@ export function createProjectLessons(o:Options){
    const valid=()=>!signal.aborted&&live(s,epoch,rootKey,true);
    try{
     const row=await load(s.project),root=inspectRepairRoot(s.root);
-    if(!valid()||row.epoch!==epoch||!root||root.key!==rootKey||row.entries.some(x=>x.row.receiptId===id))return hasQueued();
+    if(!valid()||row.epoch!==epoch||!root||root.key!==rootKey||row.entries.some(x=>x.row.receiptId===id||
+     x.row.binding.runId===e.row.binding.runId&&x.row.binding.callId===e.row.binding.callId))return hasQueued();
     const files=makeScopedRepairFiles(root,valid,s.sessionId);
     if(files.sourceStamp(e.file)!==e.sourceStamp||await files.sourceVersion(e.file)!==e.row.binding.repairFingerprint||
      files.sourceStamp(e.file)!==e.sourceStamp||!valid())return hasQueued();
@@ -157,11 +233,10 @@ export function createProjectLessons(o:Options){
    const files=makeScopedRepairFiles(root,valid,t.sessionId),witness=await files.rulesWitness();
    if(!witness||witness.digest!==j.fileDigest||witness.stamp!==j.fileStamp)return [];
    const stamp=witness.stamp;
-   const ids=new Set(snapshot.receiptIds),rows=j.entries.filter(e=>ids.has(e.row.receiptId)),witnesses=new Map<string,string>();
+   const ids=new Set(snapshot.receiptIds),rows=j.entries.filter(e=>ids.has(e.row.receiptId));
    if(rows.length!==ids.size)return [];
-   for(const e of rows){
-    const st=files.sourceStamp(e.file);if(!st||await files.sourceVersion(e.file)!==e.row.binding.repairFingerprint||files.sourceStamp(e.file)!==st)return [];witnesses.set(e.file,st);
-   }if(!rows.length||!valid())return [];
+   const witnesses=await currentSourceWitnesses(files,rows);
+   if(!witnesses||!rows.length||!valid())return [];
    const text=section(rows),framed=formatUntrustedMemory("project-lesson",text);
    if(!framed||skillTokens(framed)>2000)return [];
    const remains=()=>valid()&&files.ruleStamp()===stamp&&[...witnesses].every(([f,v])=>files.sourceStamp(f)===v);
@@ -174,5 +249,5 @@ export function createProjectLessons(o:Options){
   }catch{return []}
  }
  function hasQueued(){return staged.size>0||queued.size>0}
- return {getGrant,setGrant,resolveHost,drainOne,prepare,hasQueued,endRun(id:string){runs.delete(id)},close(){closed=true;queued.clear();staged.clear();active.clear();runs.clear()}};
+ return {getGrant,setGrant,previewReview,resolveHost,drainOne,prepare,hasQueued,endRun(id:string){runs.delete(id)},close(){closed=true;queued.clear();staged.clear();active.clear();runs.clear()}};
 }

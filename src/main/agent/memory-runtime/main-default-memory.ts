@@ -1318,7 +1318,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   }
   const projectGrantOffers=new Map<string,{id:string;page:object;foreground:AbortSignal;scope:string;revision:number;expires:number;used?:boolean;revoked?:boolean}>();
   const offerTTL=30_000;
-  const projectLessons=createProjectLessons({
+  const projectLessons=createProjectLessons({clock,
     session:lessonSession,
     async read(project){const core=await resources(false);return core.recall.projectRead(core.settingsActor,project)},
     async epoch(project,request){const core=await resources(false);return core.recall.projectEpoch(core.settingsActor,project,request)},

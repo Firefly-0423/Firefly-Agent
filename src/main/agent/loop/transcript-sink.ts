@@ -16,7 +16,7 @@ import type {TranscriptEntry} from "../../conversation/transcript/conversation-t
 
 import type {HistoricalReadProof} from "./observe-retrieval";
 import { bindStoredRetrievalMessage, retireStoredRetrievalMessages } from "./scoped-retrieval-evidence";
-import { TranscriptPersistenceError, type TranscriptAppendGuard } from "../../conversation/transcript/conversation-transcript-store";
+import { TranscriptPersistenceError, type TranscriptAppendGuard, type DurableToolResultReceipt } from "../../conversation/transcript/conversation-transcript-store";
 import {
   copySAssistantBinding, copySAssistantMessage, copySAssistantSettlementPayload,
   type SAssistantBinding, type SAssistantSettlementBinding,
@@ -63,7 +63,7 @@ export type TranscriptSink = {
   /** 写入一条规范 assistant 消息，返回它的 entryId；工具结果就挂在这个 ID 下面。 */
   appendAssistant(input: { message: ChatMessage; roundId?: string; guard?: TranscriptAppendGuard }): Promise<string>;
   /** 写入一条规范的工具结果，挂在所属的 assistant 条目之下。 */
-  appendToolResult(input: ToolResultAppendInput): Promise<void>;
+  appendToolResult(input: ToolResultAppendInput): Promise<DurableToolResultReceipt|void>;
   /** 取消时的收尾：为 started / planned 工具补上合成结果，并写入 interruption 边界。 */
   closeInterruption(input: {
     runSession: AgentRunSession | null;
@@ -367,8 +367,10 @@ export function createTranscriptSink(input: { store: ConversationTranscriptStore
       const channel=codeChannels.get(binding),mark=sealedToolMark(binding,{assistantEntryId,message,codeCommand});
       if(mark)channel?.pending.delete(mark.id);
       const payload=canonicalToolResultPayload({assistantEntryId,message,outcome,fullRef,fileRead},toolCallId,mark);
-      const row=await store.append(conversationId, { kind: "tool_result", id: `${runId}:tool:${toolCallId}`, at: Date.now(), runId, ...(roundId ? { roundId } : {}), payload }, guard);
+      let durable:DurableToolResultReceipt|undefined;
+      const row=await store.append(conversationId, { kind: "tool_result", id: `${runId}:tool:${toolCallId}`, at: Date.now(), runId, ...(roundId ? { roundId } : {}), payload }, guard,receipt=>{durable=receipt});
       if(mark && channel && channel===codeChannels.get(binding))channel.returned.set(mark.id,row);
+      return durable;
     },
 
     async closeInterruption({ reason, runSession, createGuard, assertCurrent }) {

@@ -87,6 +87,11 @@ const rootKey = (dir: string) => process.platform === "win32" ? path.resolve(dir
 const activeOwners = new Set<string>();
 const legacyOperations = new Map<string, number>();
 
+const durableToolResult=Symbol("durable SQLite tool result");
+export type DurableToolResultReceipt=Readonly<{runId:string;callId:string;at:number;[durableToolResult]:true}>;
+export function isDurableToolResultReceipt(value:unknown):value is DurableToolResultReceipt {
+  return !!value&&typeof value==="object"&&(value as Partial<DurableToolResultReceipt>)[durableToolResult]===true;
+}
 export class ConversationTranscriptStore {
   private readonly now: () => number;
   private readonly root: string;
@@ -147,7 +152,8 @@ export class ConversationTranscriptStore {
   readNewCodeCommandCommit(session:string,row:TranscriptEntry,expected:CodeCommandMark) {
     return this.codeWitnesses.get(session,row,expected);
   }
-  append(conversationId: string, input: TranscriptAppendInput, guard?: TranscriptAppendGuard): Promise<TranscriptEntry> {
+  append(conversationId: string, input: TranscriptAppendInput, guard?: TranscriptAppendGuard,
+    observeDurableToolResult?: (receipt:DurableToolResultReceipt)=>void): Promise<TranscriptEntry> {
     // 入队前先做协议校验，非法草稿快速失败且不占队列
     assertValidTranscriptDraft(input);
     const sWrite = input.kind === "assistant_settlement" || input.kind === "assistant" && Object.hasOwn(input, "sSettlement");
@@ -224,6 +230,12 @@ export class ConversationTranscriptStore {
         if(guard&&held.pending.size)throw Error("TRANSCRIPT_HELD_READ_PENDING");
         if (this.sqlite && !memory) {
           this.sqlite.append(conversationId, entry, state.entries, consume);
+          // Only a new committed canonical SQLite row can attest this time. An
+          // idempotent existing row, legacy JSONL or ephemeral append never does.
+          if(observeDurableToolResult&&entry.kind==="tool_result"&&entry.runId&&entry.payload.toolCallId&&Number.isSafeInteger(entry.at)&&entry.at>=0){
+            try{observeDurableToolResult(Object.freeze({runId:entry.runId,callId:entry.payload.toolCallId,at:entry.at,[durableToolResult]:true as const}))}
+            catch{/* Diagnostic receipt must not affect the committed write. */}
+          }
           if(this.codeWitnesses.watches(conversationId) && (entry.kind==="assistant" || entry.kind==="turn_rewind" || entry.kind==="tool_result" && entry.payload.codeCommand)) {
             const owner=this.sqlite;
             try {this.codeWitnesses.record(conversationId,entry,state.entries,()=>{

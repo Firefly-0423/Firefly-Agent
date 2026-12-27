@@ -7,7 +7,7 @@ export type RepairRunIdentity = Omit<VerificationBindingV1, "callId"|"verificati
 export interface RepairFileObservation { identity: string; stamp: string }
 export interface RepairCandidate {
   row: CommittedVerificationV1; file: string; failureCallId: string; repairCallId: string;
-  lessonKind: RepairLessonKind; sourceStamp: string;
+  lessonKind: RepairLessonKind; sourceStamp: string; verifiedAt?:number;
 }
 export interface RepairHost {
   binding: RepairRunIdentity;
@@ -20,7 +20,7 @@ export interface RepairHost {
 }
 interface Step {stepId:string;type:Kind;cwd:string;exitCode:number|null;passed:boolean;skipped:boolean;timedOut:boolean}
 export type RepairEditTool = "write_file" | "str_replace";
-type Pending = {tool:RepairEditTool|"run_verification";apply:()=>boolean};
+type Pending = {tool:RepairEditTool|"run_verification";apply:(verifiedAt?:number)=>boolean};
 export function createRepairCapture(owner: RepairHost) {
   let seq=0;
   let edit:{id:string;tool:RepairEditTool;claimed:boolean}|undefined;
@@ -68,14 +68,14 @@ export function createRepairCapture(owner: RepairHost) {
         }
         if(!step.passed||step.exitCode!==0||!incident||incident.recipe!==recipe||!repair||start!==repair.sourceStamp||
           failed!==incident||fix!==repair||owner.sample(repair.file)?.stamp!==start)return;
-        stage(id,{tool:"run_verification",apply:()=>{
+        stage(id,{tool:"run_verification",apply:verifiedAt=>{
           if(!owner.isCurrent()||failed!==incident||fix!==repair||owner.sample(repair.file)?.stamp!==repair.sourceStamp)return false;
           const {workspaceRootKey}=owner.binding;
           const row:CommittedVerificationV1={v:1,receiptId:randomUUID(),binding:{...owner.binding,callId:id,verificationType:kind,
             repairFingerprint:repair.version},toolId:"run_verification",runnerStepId:step.stepId,committed:true,paired:true,
             startRootKey:workspaceRootKey,endRootKey:workspaceRootKey,startFingerprint:repair.version,endFingerprint:repair.version,
             passed:true,exitCode:0,timedOut:false,skipped:false,cancelled:false};
-          owner.enqueue({row,file:repair.file,failureCallId:incident.id,repairCallId:repair.id,lessonKind:repair.lessonKind,sourceStamp:repair.sourceStamp});
+          owner.enqueue({row,file:repair.file,failureCallId:incident.id,repairCallId:repair.id,lessonKind:repair.lessonKind,sourceStamp:repair.sourceStamp,...(verifiedAt===undefined?{}:{verifiedAt})});
           invalidateEpisode();return true;
         }});
       };
@@ -90,8 +90,8 @@ export function createRepairCapture(owner: RepairHost) {
         return false;
       }});
     },
-    committed(id:string,tool:string){
-      const p=pending.get(id);pending.delete(id);return p?.tool===tool&&owner.isCurrent()?p.apply():false;
+    committed(id:string,tool:string,verifiedAt?:number){
+      const p=pending.get(id);pending.delete(id);return p?.tool===tool&&owner.isCurrent()?p.apply(verifiedAt):false;
     },
     discard(id:string){pending.delete(id)},
   };
