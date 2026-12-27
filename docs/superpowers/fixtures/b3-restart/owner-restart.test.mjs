@@ -87,3 +87,22 @@ test("duplicate or invalid records cannot partially restore a signed batch",t=>{
   assert.equal(f.state.saved?.length,1);f.state.saved.push({...f.state.saved[0]});
   const next=f.start();next.open();assert.equal(next.owner.peek("one"),undefined);
 });
+test("an explicit selection with unavailable independent session identity is usable only this run",t=>{
+  const f=fixture(t),a=f.start({admitSession(){return undefined;}});a.open();f.bind(a,"one","work");
+  assert.equal(a.owner.peek("one")?.workspaceRoot,f.root);
+  a.quit();const next=f.start();next.open();assert.equal(next.owner.peek("one"),undefined);
+});
+test("an oversized batch does not seal a truncated grant list",t=>{
+  const f=fixture(t),a=f.start();a.open();
+  for(let i=0;i<129;i++)f.bind(a,"item-"+i,"work");
+  const seal=a.freeze();
+  assert.throws(()=>seal(),/RECORD_OUT_OF_BOUNDS/);
+  assert.equal(f.state.seals,0);assert.equal(a.owner.isLive(),false);
+});
+test("an Owner without the recovery adapter still cannot infer a grant on restart",t=>{
+  const f=fixture(t);
+  const a={owner:createWorkspaceBindingOwner()};a.owner.attach({},()=>{});
+  f.bind(a,"one","code");a.owner.dispose();
+  const next=createWorkspaceBindingOwner();next.attach({},()=>{});
+  assert.equal(next.peek("one"),undefined);assert.equal(next.scope("one"),undefined);
+});
