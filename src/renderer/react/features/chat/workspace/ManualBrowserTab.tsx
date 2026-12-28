@@ -1,12 +1,13 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { Bot, ChevronDown, CircleAlert, Globe, Hand, Info, ShieldAlert, ShieldCheck } from "lucide-react";
 import { type BrowserPermissionScope, type BrowserOwnedPageDto, type BrowserOwnedPermissionDto, type ManualBrowserApi, type BrowserReply, type ManualBrowserCommand } from "../../../../../shared/manual-browser";
-import { manualBrowserTarget, parseLocalAuthority, resolveAddressInput } from "../../../../../shared/local-network-target";
+import { MANUAL_SEARCH_ENGINES, type ManualSearchEngine, manualBrowserTarget, parseLocalAuthority, resolveAddressInput } from "../../../../../shared/local-network-target";
 import { useTranslation } from "../../../i18n";
 import { Button } from "../../../components/ui/Button";
 import { RUN_AVATAR_URLS } from "../../../run-avatar";
 import { BrowserWorkspacePanel, type BrowserWorkspaceLabels } from "./BrowserWorkspacePanel";
 import { BrowserNewTab, rememberVisitedSite } from "./BrowserNewTab";
+import { readManualSearchEngine, rememberManualSearchEngine } from "./manual-search-preference";
 import { useBrowserChrome } from "./useBrowserChrome";
 import { createBrowserPageState, type BrowserPageState } from "./browser-page-state";
 
@@ -40,6 +41,8 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const ownerKey = workspaceId && tabId ? workspaceId : ownerSessionId;
   const { t } = useTranslation();
   const [address, setAddress] = useState("");
+  const [pendingSearch, setPendingSearch] = useState<string | null>(null);
+  const [searchSaveFailed, setSearchSaveFailed] = useState(false);
   const [agentSites, setAgentSites] = useState(""), [agentResources, setAgentResources] = useState("");
   const [commandPending, setCommandPending] = useState(false), [closing, setClosing] = useState(false);
   const [stateFailure, setStateFailure] = useState(false), [stateBusy, setStateBusy] = useState(false);
@@ -71,7 +74,8 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     enabled: active && permission?.status === "granted" && permission.scope.mode === "manual" && permission.scope.web === true,
     pageLoaded: !!page.url && !page.closed, navigate: url => { setAddress(url); navigate(url); },
     reload: () => { const id = scopeRef.current?.page?.browserId; if (id) void command({ kind: "history", browserId: id, action: "reload" }); } });
-  const overlayOpen = chrome.overlayOpen || takeoverConfirmOpen;
+  const overlayOpen = chrome.overlayOpen || takeoverConfirmOpen || pendingSearch !== null;
+  useEffect(() => { if (!active) setPendingSearch(null); }, [active]);
   useEffect(() => {
     const workspace = window.manualBrowserWorkspace;
     const api: ViewApi | undefined = workspaceId && tabId ? workspace && {
@@ -109,7 +113,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
         if (!dto.closed && !dto.loading && dto.url && !scope.permissionBusy && !scope.preserveAddress && !scope.addressDirty && !scope.commandPending) setAddress(dto.url);
       },
     };
-    scopeRef.current = scope; setAvailable(false); setChecked(false); setAddress(""); setAgentSites(""); setAgentResources(""); setFailure(null); setAgentBlockedReason(null); setPermission(null); setPermissionBusy(false); setSelectedResources({ browserId: "", requestId: 0, hosts: [] }); setScopeReloaded(false);
+    setPendingSearch(null); scopeRef.current = scope; setAvailable(false); setChecked(false); setAddress(""); setAgentSites(""); setAgentResources(""); setFailure(null); setAgentBlockedReason(null); setPermission(null); setPermissionBusy(false); setSelectedResources({ browserId: "", requestId: 0, hosts: [] }); setScopeReloaded(false);
     setPausedByUser(false); setAgentControlled(false); setTakeoverConfirmOpen(false); setConfirmSnapshot(null);
     setPage(emptyPage(ownerSessionId, workspaceId, tabId));
     setCommandPending(false); setAgentTogglePending(false); setClosing(false); setStateFailure(false); setStateBusy(false);
@@ -288,9 +292,16 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     } catch { if (isCurrent()) await recoverPermission(scope, isCurrent, "permission_denied"); }
     finally { if (isCurrent()) { scope.permissionBusy = false; setPermissionBusy(false); } }
   }
-  function navigate(typed: string) {
-    const url = resolveAddressInput(typed);
+  function navigate(typed: string, engine?: ManualSearchEngine) {
     const scope = scopeRef.current;
+    if (!active || !scope || scope.closed || scope.disposed) return;
+    const url = resolveAddressInput(typed, engine ?? readManualSearchEngine());
+    if (url === null) {
+      setSearchSaveFailed(false);
+      setPendingSearch(typed);
+      return;
+    }
+    setPendingSearch(null);
     if (scope?.permission?.scope.mode === "manual") {
       const target = manualBrowserTarget(url);
       if (!target) { rejectAddress(scope); return; }
@@ -443,11 +454,13 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   }
   useImperativeHandle(ref, () => ({ close }));
   function editAddress(value: string) {
+    setPendingSearch(null);
     const scope = scopeRef.current;
     if (scope) { scope.addressDirty = true; scope.addressRevision++; }
     setAddress(value);
   }
   function resetAddress() {
+    setPendingSearch(null);
     const scope = scopeRef.current;
     if (scope) { scope.addressDirty = false; scope.addressRevision++; setAddress(scope.page?.url ?? ""); }
   }
@@ -698,6 +711,19 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       viewportRef={viewport} onAddressChange={editAddress} onAddressReset={resetAddress} onNavigate={navigate}
       toolbarEnd={<>{takeoverTrigger}{chrome.toolbarEnd}</>}
       belowToolbar={<>
+        {active && pendingSearch !== null && <div className="ff-browser-card" role="dialog" aria-label={t("browserWorkspace.searchChoice.title")} data-search-engine-picker
+          onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPendingSearch(null); } }}>
+          <p>{t("browserWorkspace.searchChoice.title")}</p>
+          <div className="ff-browser-card__actions">
+            {(Object.keys(MANUAL_SEARCH_ENGINES) as ManualSearchEngine[]).map(engine =>
+              <Button size="sm" key={engine} data-search-engine={engine} onClick={() => {
+                if (!rememberManualSearchEngine(engine)) { setSearchSaveFailed(true); return; }
+                navigate(pendingSearch, engine);
+              }}>{MANUAL_SEARCH_ENGINES[engine].label}</Button>)}
+            <Button size="sm" data-search-engine-cancel onClick={() => setPendingSearch(null)}>{t("browserWorkspace.searchChoice.cancel")}</Button>
+          </div>
+          {searchSaveFailed && <p role="alert">{t("browserWorkspace.searchChoice.saveFailed")}</p>}
+        </div>}
         {workspaceTakeoverBar}
         {chrome.belowToolbar}
         {!!workspaceId && agentControlled && !page.closed && !pausedByUser && agentBlockedReason === "observe_required" && (

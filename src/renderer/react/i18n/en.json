@@ -39,6 +39,13 @@
     "restart": "Restart & update"
   },
   "browserWorkspace": {
+    "searchChoice": {
+      "title": "Choose a search engine for this and future searches.",
+      "setting": "Address bar search engine",
+      "unset": "Ask on first search",
+      "cancel": "Cancel",
+      "saveFailed": "Could not save your search engine. No search was sent."
+    },
     "actions": {
       "click": "Click",
       "navigate": "Navigate",

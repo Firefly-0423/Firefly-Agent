@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { isManualSearchEngine, MANUAL_SEARCH_ENGINES, type ManualSearchEngine } from "../../../../../shared/local-network-target";
+import { readManualSearchEngine, rememberManualSearchEngine } from "./manual-search-preference";
 import { X } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import type { BrowserClearKind, BrowserCookieDomainDto, BrowserToolSettings } from "../../../../../shared/browser-tools";
@@ -24,6 +26,8 @@ export interface BrowserSettingsPanelProps {
 /** The browser's settings page. It covers the page area, so it is a page of its own rather than a floating menu. */
 export function BrowserSettingsPanel({ section, settings, cookies, status, busy, onAskWhere, onChooseFolder, onResetFolder, onClearSite, onClear, onClose }: BrowserSettingsPanelProps) {
   const { t } = useTranslation();
+  const [engine, setEngine] = useState(readManualSearchEngine);
+  const [saveFailed, setSaveFailed] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const [kinds, setKinds] = useState<Record<BrowserClearKind, boolean>>({ cookies: true, cache: true, storage: false });
   useEffect(() => {
@@ -57,6 +61,20 @@ export function BrowserSettingsPanel({ section, settings, cookies, status, busy,
         <p className="ff-browser-settings__hint">{t("browserWorkspace.tools.downloadsHint")}</p>
       </section>
 
+      <label className="ff-browser-settings__row">
+        <span>{t("browserWorkspace.searchChoice.setting")}</span>
+        <select data-search-engine-setting value={engine ?? ""} onChange={event => {
+          const id = event.currentTarget.value;
+          if (!isManualSearchEngine(id)) return;
+          const saved = rememberManualSearchEngine(id);
+          setSaveFailed(!saved);
+          if (saved) setEngine(id);
+        }}>
+          <option value="" disabled>{t("browserWorkspace.searchChoice.unset")}</option>
+          {(Object.keys(MANUAL_SEARCH_ENGINES) as ManualSearchEngine[]).map(id => <option key={id} value={id}>{MANUAL_SEARCH_ENGINES[id].label}</option>)}
+        </select>
+      </label>
+      {saveFailed && <p role="alert">{t("browserWorkspace.searchChoice.saveFailed")}</p>}
       <section data-settings-section="cookies" aria-labelledby="ff-browser-settings-cookies">
         <h3 id="ff-browser-settings-cookies">{t("browserWorkspace.tools.sectionCookies")}</h3>
         <p className="ff-browser-settings__hint">{t("browserWorkspace.tools.cookiesHint")}</p>

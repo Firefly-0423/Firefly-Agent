@@ -39,6 +39,13 @@
     "restart": "重启并更新"
   },
   "browserWorkspace": {
+    "searchChoice": {
+      "title": "选择地址栏搜索引擎。这次和以后的搜索都会使用它。",
+      "setting": "地址栏搜索引擎",
+      "unset": "首次搜索时询问",
+      "cancel": "取消",
+      "saveFailed": "未能保存搜索引擎，没有发送搜索。"
+    },
     "actions": {
       "click": "点击",
       "navigate": "导航",

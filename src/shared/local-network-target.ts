@@ -61,21 +61,34 @@ export function normalizeTypedAddress(input: string): string {
   return parseLocalBrowserUrl(`http://${text}`) ? `http://${text}` : text;
 }
 
-export const DEFAULT_SEARCH_URL = "https://www.bing.com/search?q=";
+// An address-bar preference, independent of agent web-search providers.
+export const MANUAL_SEARCH_ENGINES = {
+  google: { label: "Google", url: "https://www.google.com/search", param: "q" },
+  bing: { label: "Bing", url: "https://www.bing.com/search", param: "q" },
+  duckduckgo: { label: "DuckDuckGo", url: "https://duckduckgo.com/", param: "q" },
+  baidu: { label: "百度", url: "https://www.baidu.com/s", param: "wd" },
+} as const;
+export type ManualSearchEngine = keyof typeof MANUAL_SEARCH_ENGINES;
+export function isManualSearchEngine(id: unknown): id is ManualSearchEngine {
+  return typeof id === "string" && Object.hasOwn(MANUAL_SEARCH_ENGINES, id);
+}
 const BARE_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]\S*)?$/i;
 const BARE_IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?:[/?#]\S*)?$/;
 
 /** What the address bar does with typed text: a private authority, a bare public host, an explicit URL, or a search.
  * Explicit schemes are returned untouched so unsupported ones (file:, javascript:, http: to a public host) stay refused. */
-export function resolveAddressInput(input: string, searchUrl: string = DEFAULT_SEARCH_URL): string {
+export function resolveAddressInput(input: string, engine?: ManualSearchEngine | null): string | null {
   const text = input.trim();
   if (!text) return text;
   const typed = normalizeTypedAddress(text);
   if (typed !== text) return typed;
   if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(text)) return text;
-  if (/\s/.test(text)) return `${searchUrl}${encodeURIComponent(text)}`;
   if (BARE_HOST.test(text) || BARE_IPV4.test(text)) return `https://${text}`;
-  return `${searchUrl}${encodeURIComponent(text)}`;
+  if (!isManualSearchEngine(engine)) return null;
+  const { url, param } = MANUAL_SEARCH_ENGINES[engine];
+  const result = new URL(url);
+  result.searchParams.set(param, text);
+  return result.href;
 }
 
 /** Address-bar classification used by the renderer to build a proposal. Presentation only. */

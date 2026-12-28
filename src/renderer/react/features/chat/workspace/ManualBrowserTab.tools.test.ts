@@ -26,6 +26,7 @@ function install(scope: unknown, withTools = true) {
     ...(withTools ? {
       tool: vi.fn(async (request: BrowserToolRequest) => {
         toolCalls.push(request);
+        if (request.tool === "cookies") return { ok: true, value: { domains: [] } };
         if (request.tool === "download") return { ok: true, value: { downloads: [] } };
         if (request.tool === "settings") return { ok: true, value: { settings: { askWhereToSave: false, downloadFolderName: null } } };
         if (request.tool === "snapshot") return { ok: true, value: { image: "data:image/jpeg;base64,AA==" } };
@@ -121,4 +122,25 @@ it("abandons a pending search when its tab goes inactive", async () => {
   await render(false); await render(true);
   expect(q("[data-search-engine-picker]")).toBeNull();
   expect(pageCommands()).toEqual([]);
+});
+
+it("changes engine in the existing browser settings without an agent provider or a search request", async () => {
+  localStorage.setItem(enginePreference, "google");
+  try {
+    install(WEB); await render(); await click(q("[data-browser-more-button]"));
+    const item = [...host.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes("browserWorkspace.tools.settings"));
+    expect(item).toBeDefined(); await click(item!);
+    const select = host.querySelector<HTMLSelectElement>("[data-search-engine-setting]")!;
+    expect(select.value).toBe("google");
+    await act(async () => { select.value = "bing"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(localStorage.getItem(enginePreference)).toBe("bing"); expect(pageCommands()).toEqual([]);
+    await click(q("[data-settings-close]")); await submitAddress("explicit choice");
+    expect(pageCommands()).toEqual([{ kind: "navigate", browserId: "b", url: "https://www.bing.com/search?q=explicit+choice" }]);
+  } finally { localStorage.removeItem(enginePreference); }
+});
+it("does not submit if storing the selected provider failed", async () => {
+  localStorage.removeItem(enginePreference); install(WEB); await render(); await submitAddress("not yet");
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage unavailable"); });
+  await click(q('[data-search-engine="google"]'));
+  expect(q("[data-search-engine-picker] [role=alert]")).not.toBeNull(); expect(pageCommands()).toEqual([]);
 });
