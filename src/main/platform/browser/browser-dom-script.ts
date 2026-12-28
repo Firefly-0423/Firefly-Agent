@@ -4,14 +4,19 @@ import { ACCOUNT_ACTION_LABEL_SOURCE, ACCOUNT_PATH_SOURCE, SENSITIVE_FIELD_SOURC
  * default navigation, including site cancellation and Main's existing guards.
  */
 const ordinaryLink = String.raw`
+  // HTML target: an explicit attribute wins, even when it is empty.
+  // https://html.spec.whatwg.org/multipage/semantics.html#the-base-element
+  const anchorTarget = a => (a.getAttribute('target') ?? a.ownerDocument.querySelector('base[target]')?.getAttribute('target') ?? '').toLowerCase();
   const blankAnchor = a => a instanceof HTMLAnchorElement && a.isConnected && a.hasAttribute('href')
-    && a.getAttribute('target')?.toLowerCase() === '_blank' && !a.hasAttribute('download');
+    && anchorTarget(a) === '_blank' && !a.hasAttribute('download');
   const useCurrentTab = a => {
     if (!blankAnchor(a)) return;
     const target = a.getAttribute('target');
     a.setAttribute('target', '_self');
     setTimeout(() => {
-      if (a.isConnected && a.getAttribute('target') === '_self') a.setAttribute('target', target);
+      if (a.getAttribute('target') !== '_self') return;
+      if (target === null) a.removeAttribute('target');
+      else a.setAttribute('target', target);
     }, 0);
   };
 `;
@@ -30,8 +35,8 @@ export function browserOrdinaryLinkScript(): string {
       if (!blankAnchor(anchor)) return;
       try {
         const url = new URL(anchor.href);
-        if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')
-          || url.hostname === 'localhost' || url.hostname.includes(':') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(url.hostname)) return;
+        if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return;
+        // Public/private host policy belongs to Main's existing native navigation guard.
       } catch { return; }
       useCurrentTab(anchor);
     }, true);
@@ -83,7 +88,7 @@ const operation = String.raw`(input => {
   const clickable = el => {
     if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[download]') || accountAction.test(el.getAttribute('aria-label') || el.innerText || el.textContent || '')) return false;
     const a = el.closest('a[href]');
-    if (a) return safeUrl(a.href) && !a.download && (!a.target || a.target === '_self' || blankAnchor(a));
+    if (a) return safeUrl(a.href) && !a.download && (!anchorTarget(a) || anchorTarget(a) === '_self' || blankAnchor(a));
     if (el.tagName === 'BUTTON' && el.type === 'submit' && el.form) return searchSubmit(el);
     if (el.tagName === 'INPUT') return false;
     return ['BUTTON','SUMMARY'].includes(el.tagName) || el.getAttribute('role') === 'button';

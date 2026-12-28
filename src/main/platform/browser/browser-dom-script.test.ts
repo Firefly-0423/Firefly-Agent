@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { browserDomScript, browserOrdinaryLinkScript } from "./browser-dom-script";
+import { validatePublicBrowserUrl } from "./browser-service";
 function page() {
   const dom = new JSDOM('<title>Public fixture</title><main><h1>Example</h1><a href="/next">Next page</a><button type="button" id="count">Count</button><input type="search" aria-label="Search"><input type="password" value="secret"><input name="token" value="secret"><a href="/login">Sign in</a></main>', { url: "https://example.com/", runScripts: "dangerously", pretendToBeVisual: true });
   let clicks = 0; dom.window.document.querySelector('#count')!.addEventListener('click', () => clicks++);
@@ -174,5 +175,82 @@ it("the isolated manual hook does not retarget programmatically clicked anchors"
   link.click();
   expect(targets).toEqual(["_blank"]);
   expect(link.target).toBe("_blank");
+  f.dom.window.close();
+});
+
+it("uses the first base target only when an anchor has no explicit target and restores the absent attribute", async () => {
+  const f = page(), doc = f.dom.window.document;
+  doc.head.insertAdjacentHTML("beforeend", '<base target="_blank"><base target="ignored">');
+  doc.body.insertAdjacentHTML("beforeend",
+    '<a id="base" href="/result">Inherited</a>'
+    + '<a id="self" href="/result" target="_self">Explicit self</a>'
+    + '<a id="empty" href="/result" target="">Explicit empty</a>'
+    + '<a id="named" href="/result" target="frame">Named frame</a>');
+  const seen: Array<string | null> = [];
+  for (const id of ["base", "self", "empty"]) {
+    const a = doc.getElementById(id)!;
+    a.addEventListener("click", event => { seen.push(a.getAttribute("target")); event.preventDefault(); });
+  }
+  const url = "https://example.com/";
+  const snap = f.run({ kind: "observe", snapshotId: "base-one", url });
+  for (const name of ["Inherited", "Explicit self", "Explicit empty"]) {
+    const ref = snap.elements.find((e: any) => e.name === name)?.ref;
+    expect(ref).toBeDefined();
+    expect(f.run({ kind: "click", snapshotId: "base-one", url, ref })).toEqual({ ok: true });
+  }
+  expect(snap.elements.some((e: any) => e.name === "Named frame")).toBe(false);
+  expect(seen).toEqual(["_self", "_self", ""]);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(doc.getElementById("base")!.hasAttribute("target")).toBe(false);
+  expect(doc.getElementById("self")!.getAttribute("target")).toBe("_self");
+  expect(doc.getElementById("empty")!.getAttribute("target")).toBe("");
+  // An inherited named frame remains something other than an ordinary new-tab link.
+  doc.querySelector("base[target]")!.setAttribute("target", "frame");
+  const next = f.run({ kind: "observe", snapshotId: "base-two", url });
+  expect(next.elements.some((e: any) => e.name === "Inherited")).toBe(false);
+  f.dom.window.close();
+});
+
+it("restores a temporarily retargeted node even when detached, without overwriting a different page-specified target", async () => {
+  const f = page(), doc = f.dom.window.document;
+  doc.body.insertAdjacentHTML("beforeend", '<a id="reuse" href="/result" target="_blank">Reuse</a><a id="change" href="/result" target="_blank">Change</a>');
+  const reuse = doc.getElementById("reuse")!, change = doc.getElementById("change")!;
+  reuse.addEventListener("click", event => { event.preventDefault(); reuse.remove(); });
+  change.addEventListener("click", event => { event.preventDefault(); change.setAttribute("target", "page-frame"); });
+  const url = "https://example.com/";
+  const snap = f.run({ kind: "observe", snapshotId: "reuse-one", url });
+  for (const name of ["Reuse", "Change"]) {
+    const ref = snap.elements.find((e: any) => e.name === name)?.ref;
+    expect(f.run({ kind: "click", snapshotId: "reuse-one", url, ref })).toEqual({ ok: true });
+  }
+  await new Promise(resolve => setTimeout(resolve, 5));
+  doc.body.appendChild(reuse);
+  expect(reuse.getAttribute("target")).toBe("_blank");
+  expect(change.getAttribute("target")).toBe("page-frame");
+  f.dom.window.close();
+});
+
+it("does not preempt Main's existing public IPv4 or IPv6 URL policy when retargeting a manual link", async () => {
+  const f = page(), doc = f.dom.window.document;
+  doc.body.insertAdjacentHTML("beforeend",
+    '<a id="v4" href="https://8.8.8.8/" target="_blank">Public IPv4</a>'
+    + '<a id="v6" href="https://[2606:4700:4700::1111]/" target="_blank">Public IPv6</a>');
+  const events = vi.spyOn(f.dom.window, "addEventListener");
+  f.dom.window.eval(browserOrdinaryLinkScript());
+  const listener = events.mock.calls.find(call => call[0] === "click")?.[1];
+  expect(typeof listener).toBe("function");
+  for (const id of ["v4", "v6"]) {
+    const a = doc.getElementById(id) as HTMLAnchorElement;
+    expect(validatePublicBrowserUrl(a.href)).toBe(a.href);
+    // Unit-level direct listener invocation only. Real Chromium trusted input
+    // and Main's subsequent navigation decision are covered by native QA.
+    (listener as EventListener)({ isTrusted: true, defaultPrevented: false, button: 0, composedPath: () => [a] } as unknown as Event);
+    expect(a.getAttribute("target")).toBe("_self");
+  }
+  expect(validatePublicBrowserUrl("https://127.0.0.1/")).toBeNull();
+  expect(validatePublicBrowserUrl("https://[::1]/")).toBeNull();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  for (const id of ["v4", "v6"]) expect(doc.getElementById(id)!.getAttribute("target")).toBe("_blank");
+  events.mockRestore();
   f.dom.window.close();
 });
