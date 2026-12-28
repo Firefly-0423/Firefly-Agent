@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+import { isBlockedPublicHostname, isPublicNetworkAddress, normalizeHost } from "../../../platform/security/public-egress-policy";
 import { defineOwnedRead } from "../../../tooling/registry/owned-read-format";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
@@ -94,8 +96,20 @@ async function anySearchSearch(query: string, key: string, signal?: AbortSignal)
     if (key) authorization.Authorization = `Bearer ${key}`;
     return { endpoint: "https://api.anysearch.com/v1/search", headers: authorization, body: JSON.stringify({ query, max_results: 8 }) };
   }, signal, payload => {
-    const rows = payload.data.results ?? [];
-    return searchOutput(query, rows.map(item => ({ title: item.title, url: item.url, snippet: truncateSnippet(item.content || item.snippet || "") })));
+    const rows = payload?.data?.results;
+    if (!Array.isArray(rows)) throw new Error("E_SEARCH_INVALID_RESPONSE");
+    const results = rows.slice(0, 8).flatMap(item => {
+      if (!item || typeof item.title !== "string" || !item.title.trim() || typeof item.url !== "string") return [];
+      let url: URL;
+      try { url = new URL(item.url); } catch { return []; }
+      const host = normalizeHost(url.hostname);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+          isBlockedPublicHostname(host) || (isIP(host) && !isPublicNetworkAddress(host))) return [];
+      const text = typeof item.content === "string" && item.content ? item.content : item.snippet;
+      return [{ title: item.title.trim(), url: url.href, snippet: truncateSnippet(typeof text === "string" ? text : "") }];
+    });
+    if (rows.length && !results.length) throw new Error("E_SEARCH_INVALID_RESPONSE");
+    return searchOutput(query, results);
   });
 }
 async function executeWebSearch(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
