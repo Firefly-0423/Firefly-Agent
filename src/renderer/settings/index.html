@@ -3314,31 +3314,6 @@
           </div>
 
           <div class="plugin-list">
-            <article id="map-services-card" class="plugin-card">
-              <div class="plugin-card__body">
-                <h2 data-i18n="panel.plugins.mapConnections">天气与路线服务</h2>
-                <div class="tts-field">
-                  <label for="weather-source" data-i18n="panel.plugins.weather.source">天气源</label>
-                  <select id="weather-source">
-                    <option value="off" data-i18n="panel.plugins.disconnected">未连接</option>
-                    <option value="open-meteo">Open-Meteo</option>
-                    <option value="amap" data-i18n="panel.plugins.weather.sourceAmap">高德天气（需 Key）</option>
-                  </select>
-                </div>
-                <div class="tts-field">
-                  <label for="travel-provider" data-i18n="panel.plugins.routeSource">路线供应商</label>
-                  <select id="travel-provider">
-                    <option value="off" data-i18n="panel.plugins.disconnected">未连接</option>
-                    <option value="amap" data-i18n="panel.plugins.travel.title">高德出行</option>
-                  </select>
-                </div>
-                <div class="tts-field">
-                  <label for="amap-key" data-i18n="panel.plugins.sharedMapKey">高德 Key（天气和路线共用）</label>
-                  <input id="amap-key" autocomplete="off" type="password" placeholder="lbs.amap.com Web 服务 Key" />
-                </div>
-              </div>
-            </article>
-
             <article
                 id="plugin-search-card" class="plugin-card">
               <div class="plugin-card__icon"><svg
@@ -3359,80 +3334,32 @@
                       d="M38.1422 37.8579C34.5229 34.2386 29.5229 32 24 32C18.4772 32 13.4772 34.2386 9.85791 37.8579"
                       stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" /></svg></div>
               <div class="plugin-card__body">
-                <h2><span
-                      data-i18n="panel.plugins.search.title">联网搜索</span></h2>
-                <p><span
-                      data-i18n="panel.plugins.search.desc">让流萤能搜索互联网获取实时信息。选择一个搜索源并填入对应 Key。</span></p>
-                <div
-                    id="plugin-search-config">
+                <h2 data-i18n="panel.plugins.search.title">公开网页查询</h2>
+                <p data-i18n="panel.plugins.search.desc">使用公开搜索与网页读取，不需要搜索 Key。</p>
+                <div id="plugin-search-config">
                   <div class="tts-field">
-                    <label
-                        for="search-engine"><span
-                          data-i18n="panel.plugins.search.engineLabel">搜索源</span></label>
-                    <select
-                        id="search-engine">
-                      <option value="off" data-i18n="panel.plugins.disconnected">未连接</option>
-                      <option
-                          value="bocha"><span
-                            data-i18n="panel.plugins.search.engineBocha">博查 Bocha（国内，AI 友好）</span></option>
-                      <option
-                          value="tavily"><span
-                            data-i18n="panel.plugins.search.engineTavily">Tavily（海外，AI 友好）</span></option>
-                      <option
-                          value="minimax"><span
-                            data-i18n="panel.plugins.search.engineMiniMax">MiniMax</span></option>
-                      <option
-                          value="anySearch"><span
-                            data-i18n="panel.plugins.search.engineAnySearch">AnySearch</span></option>
+                    <label for="public-web-query" data-i18n="panel.plugins.search.engineLabel">网页查询</label>
+                    <select id="public-web-query" disabled>
+                      <option value="off" data-i18n="panel.plugins.search.disabled">禁用</option>
+                      <option value="public" data-i18n="panel.plugins.search.public">公开网页查询</option>
                     </select>
                   </div>
-                  <div
-                      id="search-bocha-row" class="tts-field"
-                      style="display:none">
-                    <label
-                        for="search-bocha-key"><span
-                          data-i18n="panel.plugins.search.bochaKey">博查 Key</span></label>
-                    <input
-                        id="search-bocha-key"
-                        autocomplete="off" placeholder="open.bochaai.com 注册获取" type="password"
-                        data-i18n-placeholder="panel.plugins.search.bochaKeyPlaceholder" />
-                  </div>
-                  <div
-                      id="search-tavily-row" class="tts-field"
-                      style="display:none">
-                    <label
-                        for="search-tavily-key"><span
-                          data-i18n="panel.plugins.search.tavilyKey">Tavily Key</span></label>
-                    <input
-                        id="search-tavily-key"
-                        autocomplete="off" placeholder="tavily.com 注册获取" type="password"
-                        data-i18n-placeholder="panel.plugins.search.tavilyKeyPlaceholder" />
-                  </div>
-                  <div
-                      id="search-minimax-row" class="tts-field"
-                      style="display:none">
-                    <label
-                        for="search-minimax-key"><span
-                          data-i18n="panel.plugins.search.minimaxKey">MiniMax Key</span></label>
-                    <input
-                        id="search-minimax-key"
-                        autocomplete="off" placeholder="MiniMax 平台 API Key" type="password"
-                        data-i18n-placeholder="panel.plugins.search.minimaxKeyPlaceholder" />
-                  </div>
-                  <div
-                      id="search-anysearch-row" class="tts-field"
-                      style="display:none">
-                    <label
-                        for="search-anysearch-key"><span
-                          data-i18n="panel.plugins.search.anySearchKey">AnySearch Key（可选）</span></label>
-                    <input
-                        id="search-anysearch-key"
-                        autocomplete="off" placeholder="anysearch.com 注册获取" type="password"
-                        data-i18n-placeholder="panel.plugins.search.anySearchKeyPlaceholder" />
-                  </div>
-                  <p
-                      id="search-engine-hint" class="user-field-hint"><span
-                        data-i18n="panel.plugins.search.hint">选择供应商并配置所需凭据；选择未连接即可停用。</span></p>
+                  <p id="search-engine-hint" class="user-field-hint" data-i18n="panel.plugins.search.hint">仅在当前 Chat、Work、Code 会话使用公开网页；已有的拒绝设置仍有效。搜索服务会收到关键词。</p>
+                </div>
+              </div>
+            </article>
+
+            <article id="minimax-vision-card" class="plugin-card">
+              <div class="plugin-card__body">
+                <h2 data-i18n="panel.plugins.search.visionTitle">MiniMax 图像理解</h2>
+                <p data-i18n="panel.plugins.search.visionDesc">独立于公开网页查询；保留原有工具权限。</p>
+                <div class="tts-field">
+                  <label for="minimax-vision-enabled" data-i18n="panel.plugins.search.visionEnabled">启用图像理解</label>
+                  <input id="minimax-vision-enabled" type="checkbox" disabled />
+                </div>
+                <div id="search-minimax-row" class="tts-field" style="display:none">
+                  <label for="search-minimax-key" data-i18n="panel.plugins.search.minimaxKey">MiniMax Key</label>
+                  <input id="search-minimax-key" autocomplete="off" placeholder="MiniMax API Key" type="password" />
                 </div>
               </div>
             </article>

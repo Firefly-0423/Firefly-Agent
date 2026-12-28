@@ -124,6 +124,7 @@ export type GeneralSettings = ChatAppearanceSettings & {
   weatherSource: "open-meteo" | "amap"; weatherEnabled: boolean;
   amapKey: string; travelEnabled: boolean; musicEnabled: boolean;
   tunFakeIpCompatEnabled: boolean;
+  publicWebQueryEnabled: boolean;
   searchEngine: "off" | "bocha" | "tavily" | "minimax" | "anySearch";
   searchBochaKey: string; searchTavilyKey: string;
   searchMinimaxKey: string; searchAnySearchKey: string;

@@ -613,6 +613,18 @@
         "musicConnected": "Allow Firefly to connect to the running QQ Music client",
         "disconnected": "Not connected",
         "subheading": "Configure connected services, shared credentials, and local networking.",
+        "search": {
+          "title": "Public web lookup",
+          "desc": "Search and read public webpages without a search API key.",
+          "engineLabel": "Web lookup",
+          "disabled": "Disabled",
+          "public": "Public web lookup",
+          "hint": "Only in the current Chat, Work or Code session. Existing refusals still apply. The search service receives the query terms.",
+          "visionTitle": "MiniMax image understanding",
+          "visionDesc": "Independent of public web lookup; existing tool permissions apply.",
+          "visionEnabled": "Enable image understanding",
+          "minimaxKey": "MiniMax Key"
+        },
         "tunCompat": {
           "title": "Local Proxy / TUN Fake-IP Compatibility",
           "desc": "Only for desktop local proxy or TUN Fake-IP (e.g. Clash Fake-IP) compatibility. Treats the local proxy as part of the desktop trust boundary and performs a public DoH secondary check before dialing; the command sandbox remains offline.",
