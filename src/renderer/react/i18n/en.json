@@ -704,6 +704,7 @@
     "loading": "Reading directory…",
     "noWorkspaceHint": "Bind a local folder to browse and preview workspace files here.",
     "previewLinesHint": "Large file, showing first {{count}} lines",
+    "previewConflict": "The file has changed. Refresh to preview it again.",
     "previewLoading": "Reading file…",
     "refresh": "Refresh files",
     "pageRange": "Read-only · Page {{page}} of {{pages}} · Bytes {{start}}–{{end}} of {{size}}",

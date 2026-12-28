@@ -704,6 +704,7 @@
     "loading": "正在读取目录…",
     "noWorkspaceHint": "绑定本地文件夹后，可在此浏览与预览工作区文件。",
     "previewLinesHint": "文件较大，仅显示前 {{count}} 行",
+    "previewConflict": "文件已更改，请刷新后重新预览。",
     "previewLoading": "正在读取文件…",
     "refresh": "刷新文件列表",
     "pageRange": "只读 · 第 {{page}} / {{pages}} 页 · 字节 {{start}}–{{end}}，共 {{size}} 字节",

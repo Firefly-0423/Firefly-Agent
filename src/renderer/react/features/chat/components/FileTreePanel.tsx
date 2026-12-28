@@ -601,7 +601,7 @@ export function FilePreviewContent({
           <strong className="ff-file-preview__name">{crumb.name}</strong>
         </span>
         <div className="ff-file-preview__controls">
-          {diffChange && !editing && !page && (
+          {diffChange && !editing && (
             <button
               type="button"
               className={`ff-file-preview__pill${showDiff ? " is-active" : ""}`}
@@ -634,7 +634,7 @@ export function FilePreviewContent({
               </button>
             </span>
           )}
-          {state.phase === "ok" && !editing && (
+          {state.phase === "ok" && !editing && (!page || !showDiff || !diffChange) && (
             <button
               type="button"
               className="ff-file-refresh"
@@ -660,7 +660,11 @@ export function FilePreviewContent({
       </div>
       <WorkspaceTextEditor editorKey={editorKey} sessionId={sessionId} relPath={relPath}
         snapshot={state.phase === "ok" && !page ? state : undefined} errorText={code => t(ERROR_KEYS[code])} />
-      {editing ? null : state.phase === "ok" && page ? (
+      {editing ? null : showDiff && diffChange && state.phase !== "loading" ? (
+        <div className="ff-file-preview__diff">
+          <WorkspaceChangeDiff change={diffChange.change} runId={diffChange.runId} workspaceRoot={workspaceRoot} />
+        </div>
+      ) : state.phase === "ok" && page ? (
         <>
           <div className="ff-file-editor__toolbar">
             <span role="status">{t("fileTree.pageRange", {
@@ -678,13 +682,9 @@ export function FilePreviewContent({
           </div>
           <pre key={page.index} className="ff-file-preview__code">{state.content}</pre>
         </>
-      ) : showDiff && diffChange && state.phase !== "loading" ? (
-        <div className="ff-file-preview__diff">
-          <WorkspaceChangeDiff change={diffChange.change} runId={diffChange.runId} workspaceRoot={workspaceRoot} />
-        </div>
       ) : state.phase !== "ok" ? (
         <div className="ff-file-preview__state" role="status">
-          {state.phase === "loading" ? t("fileTree.previewLoading") : t(ERROR_KEYS[state.code])}
+          {state.phase === "loading" ? t("fileTree.previewLoading") : t(state.code === "CONFLICT" ? "fileTree.previewConflict" : ERROR_KEYS[state.code])}
         </div>
       ) : isMarkdown && mdView === "preview" ? (
         <div className="ff-file-preview__markdown">
