@@ -120,13 +120,18 @@ export async function readFile(root: string, relPath: string, access?: AccessChe
   if (page?.version !== undefined) return { ok:false, code:"CONFLICT" };
   let buf: Buffer;
   try {
-    const fd = await fs.promises.open(found.targetReal, "r");
-    try {
-      // A concurrent file growth must not turn an ordinary preview into a full large read.
-      if ((await fd.stat()).size !== stat.size) return { ok:false, code:"CONFLICT" };
-      buf = await readRange(fd, 0, stat.size + 1);
-      if (buf.length !== stat.size) return { ok:false, code:"CONFLICT" };
-    } finally { await fd.close(); }
+    if (!page) {
+      // Keep the existing complete-read contract for callers not requesting pages.
+      buf = await fs.promises.readFile(found.targetReal);
+    } else {
+      const fd = await fs.promises.open(found.targetReal, "r");
+      try {
+        // A concurrent growth must not turn the paged preview into a full large read.
+        if ((await fd.stat()).size !== stat.size) return { ok:false, code:"CONFLICT" };
+        buf = await readRange(fd, 0, stat.size + 1);
+        if (buf.length !== stat.size) return { ok:false, code:"CONFLICT" };
+      } finally { await fd.close(); }
+    }
   } catch (err) {
     return { ok: false, code: "READ_FAILED", error: err instanceof Error ? err.message : String(err) };
   }
