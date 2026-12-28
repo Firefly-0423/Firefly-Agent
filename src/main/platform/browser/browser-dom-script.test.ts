@@ -254,3 +254,34 @@ it("does not preempt Main's existing public IPv4 or IPv6 URL policy when retarge
   events.mockRestore();
   f.dom.window.close();
 });
+
+it.each(["own anchor", "other source", "script event", "cancelled navigation", "aborted navigation", "multiple navigations"] as const)(
+  "reports a navigation fact only for the exact anchor's actual native event: %s",
+  variant => {
+    const f = page(), doc = f.dom.window.document;
+    doc.body.insertAdjacentHTML("beforeend", '<a id="link" href="/result" target="_blank">Result link</a>');
+    const link = doc.getElementById("link") as HTMLAnchorElement;
+    let callback: ((event: unknown) => void) | undefined;
+    // jsdom has no Navigation API. Simulate the Chromium event only at this
+    // unit boundary; the real guest probe independently exercises the API.
+    Object.defineProperty(f.dom.window, "navigation", { configurable: true, value: {
+      addEventListener: (_name: string, fn: (event: unknown) => void) => { callback = fn; },
+      removeEventListener: () => { callback = undefined; },
+    }});
+    const url = "https://example.com/", target = url + "result";
+    link.addEventListener("click", event => {
+      event.preventDefault(); // no jsdom external navigation
+      const nativeEvent = { isTrusted: variant !== "script event", sourceElement: variant === "other source" ? null : link,
+        destination: { url: target }, defaultPrevented: variant === "cancelled navigation", signal: { aborted: variant === "aborted navigation" },
+        downloadRequest: null, formData: null, navigationType: "push" };
+      callback?.(nativeEvent);
+      if (variant === "multiple navigations") callback?.(nativeEvent);
+    });
+    const snap = f.run({ kind: "observe", snapshotId: "nav", url });
+    const ref = snap.elements.find((e: any) => e.name === "Result link")?.ref;
+    const acted = f.run({ kind: "click", snapshotId: "nav", url, ref });
+    expect(acted).toEqual(variant === "own anchor" ? { ok: true, navigation: { url: target } } : { ok: true });
+    expect(callback).toBeUndefined();
+    f.dom.window.close();
+  }
+);

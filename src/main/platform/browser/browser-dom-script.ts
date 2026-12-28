@@ -113,7 +113,27 @@ const operation = String.raw`(input => {
   if (!state || state.document !== document || state.snapshotId !== input.snapshotId) return denied();
   const el = state.refs.get(input.ref);
   if (!el || !visible(el)) return denied();
-  if (input.kind === 'click' && clickable(el)) { useCurrentTab(el.closest('a[href]')); el.click(); return {ok:true}; }
+  if (input.kind === 'click' && clickable(el)) {
+    const anchor = el.closest('a[href]');
+    useCurrentTab(anchor);
+    // Navigation API identifies the actual link source, unlike a URL or
+    // matching renderer window-open event. Listen only during this click.
+    // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-sourceelement
+    const nav = window.navigation;
+    if (!(anchor instanceof HTMLAnchorElement) || !nav) { el.click(); return {ok:true}; }
+    const href = anchor.href;
+    let event, count = 0;
+    const record = value => { if (++count === 1) event = value; };
+    nav.addEventListener('navigate', record);
+    try { el.click(); } finally { nav.removeEventListener('navigate', record); }
+    if (count === 1 && event.isTrusted && event.sourceElement === anchor &&
+      !event.defaultPrevented && !event.signal.aborted && event.downloadRequest === null &&
+      event.formData === null && ['push','replace'].includes(event.navigationType) &&
+      event.destination.url === href && safeUrl(href)) {
+      return {ok:true,navigation:{url:href}};
+    }
+    return {ok:true};
+  }
   if (input.kind === 'type' && textInput(el) && typeof input.text === 'string' && input.text.length <= 4000) {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,input.text);

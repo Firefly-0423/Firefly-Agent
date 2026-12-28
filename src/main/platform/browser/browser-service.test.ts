@@ -1872,3 +1872,92 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     }
   });
 });
+
+async function authorizedLinkActionFixture() {
+  const f = fixture(false, async () => true, true, true), service = f.service;
+  const source = "https://example.com/", target = "https://example.com/result";
+  expect(await service.dispatchPermission(f.sender, { kind: "request", scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } })).toMatchObject({ ok: true });
+  const opened = await service.dispatch(f.sender, { kind: "open", url: source });
+  expect(opened).toMatchObject({ ok: true });
+  await showPage(f);
+  expect(await service.dispatch(f.sender, { kind: "enable-agent" })).toMatchObject({ ok: true, value: { agentControlled: true } });
+  const runAbort = new AbortController(), leaseAbort = new AbortController();
+  const run = { conversationId: "actual-work-fixture", runId: "click-run", signal: runAbort.signal, isCurrent: () => !runAbort.signal.aborted };
+  const lease = Object.freeze({ kind: "run" as const, leaseId: "click-lease", conversationId: run.conversationId, runId: run.runId, profile: f.profile, host: f.host, signal: leaseAbort.signal, isCurrent: () => !leaseAbort.signal.aborted });
+  expect(service.attachRunLease(f.owner(), lease)).toBe(true);
+  const guest = f.guests[0], callbacks = f.callbacks[0];
+  guest.observe = async () => ({ snapshotId: "link-snapshot", url: source, title: "Fixture", text: "Ordinary link", elements: [{ ref: "1", tag: "a", role: "link", name: "Ordinary link", href: target }] });
+  expect(await service.executeAgent(lease, { operation: "observe" }, run)).toMatchObject({ ok: true, value: { snapshotId: "link-snapshot" } });
+  const before = await service.dispatch(f.sender, { kind: "get" });
+  if (!before.ok || !before.value) throw Error("missing page");
+  const initialRequestId = before.value.requestId;
+  return { ...f, run, lease, runAbort, leaseAbort, guest, native: callbacks, source, target, initialRequestId,
+    click: () => service.executeAgent(lease, { operation: "click", snapshotId: "link-snapshot", ref: "1" }, run) };
+}
+
+it("returns positive receipt when the exact ordinary link starts its own navigation before the act promise settles", async () => {
+  const f = await authorizedLinkActionFixture(), marker = {};
+  try {
+    f.guest.act = async () => {
+      expect(f.native.allowsNavigation(f.target)).toBe(true);
+      // Native Chromium order was independently observed: started -> act result -> changed.
+      f.native.started(f.target, false, marker);
+      const during = await f.service.dispatch(f.sender, { kind: "get" });
+      expect(during).toMatchObject({ ok: true, value: { requestId: f.initialRequestId + 1, pendingUrl: f.target, loading: true } });
+      return { ok: true, navigation: { start: marker, url: f.target } };
+    };
+    expect(await f.click()).toMatchObject({ ok: true, value: { requestId: f.initialRequestId + 1, pendingUrl: f.target, loading: true } });
+    // The old snapshot is consumed, not made valid by the positive receipt.
+    expect(await f.click()).toMatchObject({ ok: false });
+    f.guest.snapshot = () => ({ url: f.target, canGoBack: true, canGoForward: false });
+    f.native.changed();
+    expect(await f.service.dispatch(f.sender, { kind: "get" })).toMatchObject({ ok: true, value: { url: f.target, loading: false, canGoBack: true } });
+  } finally { await f.service.dispose(); }
+});
+
+it.each(["no receipt", "different start", "second start", "native failure", "manual takeover", "run abort", "lease revoked", "blur", "grant disabled"] as const)(
+  "does not turn %s into a successful link click",
+  async variant => {
+    const f = await authorizedLinkActionFixture(), marker = {};
+    try {
+      f.guest.act = async () => {
+        f.native.started(f.target, false, marker);
+        if (variant === "second start") f.native.started(f.target, false, {});
+        if (variant === "native failure") f.native.failed(-111, f.target);
+        if (variant === "manual takeover") f.native.manualInput?.();
+        if (variant === "run abort") f.runAbort.abort();
+        if (variant === "lease revoked") f.leaseAbort.abort();
+        if (variant === "blur") { f.host.isFocused = () => false; (f.host as unknown as EventEmitter).emit("blur"); }
+        if (variant === "grant disabled") await f.service.dispatch(f.sender, { kind: "disable-agent" });
+        if (variant === "no receipt") return true;
+        return { ok: true, navigation: { start: variant === "different start" ? {} : marker, url: f.target } };
+      };
+      expect(await f.click()).toMatchObject({ ok: false });
+    } finally { await f.service.dispose(); }
+  }
+);
+
+it("reports a valid link start across an allowed native redirect without granting new authority", async () => {
+  const f = await authorizedLinkActionFixture(), marker = {}, redirected = "https://example.com/final";
+  try {
+    f.guest.act = async () => {
+      expect(f.native.allowsNavigation(f.target)).toBe(true);
+      f.native.started(f.target, false, marker);
+      expect(f.native.allowsNavigation(redirected)).toBe(true);
+      f.native.started(redirected, true);
+      return { ok: true, navigation: { start: marker, url: f.target } };
+    };
+    expect(await f.click()).toMatchObject({ ok: true, value: { requestId: f.initialRequestId + 1, pendingUrl: redirected, loading: true } });
+  } finally { await f.service.dispose(); }
+});
+
+it("does not report a blocked link click as success even when no native start changes requestId", async () => {
+  const f = await authorizedLinkActionFixture();
+  try {
+    f.guest.act = async () => {
+      expect(f.native.allowsNavigation("http://example.com/")).toBe(false);
+      return true;
+    };
+    expect(await f.click()).toMatchObject({ ok: false });
+  } finally { await f.service.dispose(); }
+});

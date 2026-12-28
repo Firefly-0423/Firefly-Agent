@@ -187,3 +187,27 @@ it("keeps popup denial when a document's manual hook cannot complete", async () 
     expect(execute).toHaveBeenCalledTimes(1);
   } finally { guest.destroy(); }
 });
+
+it("joins a trusted ordinary-link DOM navigation fact with exactly one native start identity", async () => {
+  const f = nativeFixture(), guest = createElectronBrowserGuest(f.session as any);
+  const source = "https://example.com/", target = "https://example.com/result";
+  const starts: Array<{ url: string; marker: unknown }> = [];
+  guest.installCallbacks({ allowsNavigation: () => true, started: ((url: string, redirect: boolean, marker: unknown) => { if (!redirect) starts.push({ url, marker }); }) as any, changed() {}, failed() {}, destroyed() {} });
+  await guest.loadURL(source);
+  const native = (url: string) => f.contents.emit("did-start-navigation", {}, url, false, true);
+  (f.contents as any).executeJavaScriptInIsolatedWorld = async () => {
+    native(target);
+    return { ok: true, navigation: { url: target } };
+  };
+  try {
+    const receipt = await guest.act!({ kind: "click", url: source, snapshotId: "one", ref: "1" });
+    expect(starts).toHaveLength(1);
+    expect(starts[0].marker).toBeDefined();
+    expect(receipt).toMatchObject({ ok: true, navigation: { url: target } });
+    expect((receipt as any).navigation.start).toBe(starts[0].marker);
+    (f.contents as any).executeJavaScriptInIsolatedWorld = async () => { native(target); native(target); return { ok: true, navigation: { url: target } }; };
+    expect(await guest.act!({ kind: "click", url: source, snapshotId: "two", ref: "1" })).toBe(true);
+    (f.contents as any).executeJavaScriptInIsolatedWorld = async () => { native(target); return { ok: true }; };
+    expect(await guest.act!({ kind: "click", url: source, snapshotId: "three", ref: "1" })).toBe(true);
+  } finally { guest.destroy(); }
+});

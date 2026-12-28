@@ -36,14 +36,16 @@ export interface BrowserRunLease {
   revoke?(): void;
 }
 export interface BrowserInvokeEvent { sender: BrowserHostPort["webContents"]; senderFrame: object | null }
+/** Main-only receipt of a particular native start caused by an observed link. */
+export type BrowserGuestActionReceipt = { readonly ok: true; readonly navigation: { readonly start: object; readonly url: string } };
 export interface BrowserGuestPort<S extends object> extends BrowserViewPort<S> {
   loadURL(url: string): Promise<void>; history(action: "back" | "forward" | "reload"): Promise<void>;
-  observe?(hosts?: readonly string[]): Promise<BrowserObservation>; act?(input: BrowserDomInput): Promise<boolean>;
+  observe?(hosts?: readonly string[]): Promise<BrowserObservation>; act?(input: BrowserDomInput): Promise<boolean | BrowserGuestActionReceipt>;
   /** Window-browser tools (find, zoom, print...). Offered only for an ordinary-browsing tab; see `useTab`. */
   tools?: BrowserGuestTools;
   snapshot(): { url: string; canGoBack: boolean; canGoForward: boolean };
   stop(): void; attach(host: BrowserHostPort): void; detach(): void; setBounds(bounds: BrowserBounds): void;
-  installCallbacks(callbacks: { allowsNavigation(url: string): boolean; started(url: string, redirect?: boolean): void; changed(): void; failed(code?: number, url?: string): void; destroyed(): void; manualInput?(): void }): void;
+  installCallbacks(callbacks: { allowsNavigation(url: string): boolean; started(url: string, redirect?: boolean, start?: object): void; changed(): void; failed(code?: number, url?: string): void; destroyed(): void; manualInput?(): void }): void;
 }
 export interface BrowserServiceOptions<S extends object> extends Omit<BrowserNetworkDependencies<S>, "createView" | "onDownload"> {
   profile: object; gateOpen?: boolean;
@@ -97,7 +99,8 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
   type Host = { host: BrowserHostPort; resolveOwner(event: BrowserInvokeEvent): TrustedBrowserOwner | null; current?: Owner; transitioning: boolean; lastGeneration: number; detach(): void; overlay: boolean; visible: boolean; minimized: boolean; focused: boolean };
   type PendingPermission = { id: string; scope: BrowserPermissionScope; cancel: AbortController; promise: Promise<BrowserReply<BrowserPermissionDto>> };
   type Owner = { agentBusy?: boolean; agentControlled?: boolean; agentAbort?: AbortController; agentPending?: { cancel: AbortController; promise: Promise<BrowserReply<BrowserPageDto | null>> }; grant?: BrowserPermissionScope; pending?: PendingPermission; denied?: boolean; value: TrustedBrowserOwner; host: Host; event: BrowserInvokeEvent; retired: boolean; cells: Set<Cell>; lease?: BrowserRunLease; leaseOnAbort?: () => void; validGenerations: Set<number> };
-  type Cell = { connectionFailure?: BrowserConnectionError | "load_failed"; attached: boolean; lastBounds?: BrowserBounds; presentationRevision: number; explicitTakeover?: boolean; observation?: { value: BrowserObservation; requestId: number; runId: string; foreground: boolean }; owner: Owner; context: BrowserDomainContext; abort: AbortController; page: BrowserPageDto; preparing?: Promise<BrowserNetworkReply<BrowserNetworkBinding<S>>>; binding?: BrowserNetworkBinding<S>; guest?: BrowserGuestPort<S>; navigation?: AbortController; manualRequestId?: number; closing: boolean; failed: boolean; cleanup?: Promise<BrowserReply<null>>; onAbort(): void };
+  type LinkClick = { start?: { identity: object; url: string; requestId: number }; invalid?: boolean };
+  type Cell = { linkClick?: LinkClick; connectionFailure?: BrowserConnectionError | "load_failed"; attached: boolean; lastBounds?: BrowserBounds; presentationRevision: number; explicitTakeover?: boolean; observation?: { value: BrowserObservation; requestId: number; runId: string; foreground: boolean }; owner: Owner; context: BrowserDomainContext; abort: AbortController; page: BrowserPageDto; preparing?: Promise<BrowserNetworkReply<BrowserNetworkBinding<S>>>; binding?: BrowserNetworkBinding<S>; guest?: BrowserGuestPort<S>; navigation?: AbortController; manualRequestId?: number; closing: boolean; failed: boolean; cleanup?: Promise<BrowserReply<null>>; onAbort(): void };
   const hosts = new Map<BrowserHostPort, Host>(), owners = new WeakMap<TrustedBrowserOwner, Owner>(), retired = new WeakSet<TrustedBrowserOwner>();
   const leasedSlots = new Map<string, Owner>();
   const cells = new Map<string, Cell>(), guests = new WeakMap<S, BrowserGuestPort<S>>(), byContents = new WeakMap<object, Cell>();
@@ -382,6 +385,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
   }
   function blockedNavigation(cell: Cell, input: string): void {
     if (!usable(cell) || !cell.owner.grant) return;
+    if (cell.linkClick) cell.linkClick.invalid = true;
     // Switching between public and private networks is possible only from the address bar,
     // never by a link, redirect or script inside a page. Cross-class attempts only set blockedRequest.
     const url = localGrant(cell.owner) || parseLocalBrowserUrl(input) ? null : validatePublicBrowserUrl(input);
@@ -691,7 +695,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       registered.add(cell.guest.contents); byContents.set(cell.guest.contents, cell);
       cell.guest.installCallbacks({ allowsNavigation: target => { const allowed = usable(cell) && allowedUrl(owner, target, owner.agentBusy === true) !== null; if (!allowed) blockedNavigation(cell, target); return allowed; },
         manualInput: () => pauseForHuman(cell),
-        started: (target, redirect) => {
+        started: (target, redirect, start) => {
           if (!usable(cell) || !allowedUrl(owner, target)) return;
           if (cell.manualRequestId !== undefined || redirect) {
             if (cell.page.loading && cell.page.pendingUrl !== target) {
@@ -699,10 +703,15 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
             }
             return;
           }
+          if (cell.linkClick) {
+            if (!start || cell.linkClick.start) cell.linkClick.invalid = true;
+            else cell.linkClick.start = { identity: start, url: target, requestId: cell.page.requestId + 1 };
+          }
           { cell.connectionFailure = undefined; cell.page = { ...cell.page, requestId: cell.page.requestId + 1, loading: true, pendingUrl: target, error: null,
           ...(owner.grant?.mode === "manual" ? { blockedResourceHosts: [], blockedNavigationUrl: undefined, blockedRequest: false } : {}) }; publish(cell); } },
         changed: () => snapshot(cell), failed: (code, url) => { cell.observation = undefined; if (usable(cell) && cell.manualRequestId === undefined) {
           if (url !== undefined && url !== cell.page.pendingUrl) return;
+          if (cell.linkClick) cell.linkClick.invalid = true;
           const error = code === -111 ? cell.connectionFailure ?? "load_failed" : "load_failed";
           cell.connectionFailure = undefined; cell.page = { ...cell.page, loading: false, pendingUrl: null, error }; publish(cell);
         } },
@@ -973,6 +982,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       return route.selectedTier === "L2_BROWSER_CDP";
     };
     let closeCommitted = false;
+    let linkClick: LinkClick | undefined;
     const cancel = () => {
       // Once close revoked its own grant, a late abort must not touch a grant the user re-approved meanwhile.
       if (closeCommitted) return;
@@ -1066,13 +1076,26 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
           invalidateObservation(cell);
           return fail(lease !== null ? "observe_required" : "permission_denied");
         }
-        if (!observed.value.elements.some(element => element.ref === command.ref) || !cell.guest.act
+        const selected = observed.value.elements.find(element => element.ref === command.ref);
+        if (!selected || !cell.guest.act
           || (command.operation === "type" && (typeof command.text !== "string" || command.text.length > 4000))) return fail("permission_denied");
         cell.observation = undefined;
         if (!stillCurrent() || !samePresentation() || cell.page.requestId !== requestId) return fail("cancelled");
         if (!selectBrowserRoute()) return fail("permission_denied");
+        if (command.operation === "click" && selected.tag === "a" && selected.href !== undefined) {
+          linkClick = {}; cell.linkClick = linkClick;
+        }
         const acted = await cell.guest.act({ kind: command.operation as "click" | "type", snapshotId: observed.value.snapshotId, ref: command.ref!, text: command.text, url: observed.value.url, hosts: domHosts });
-        if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId) {
+        // All original authority/presentation checks still apply. Only a single
+        // exact native start witnessed by this link's own click accounts for
+        // the requestId change; no unrelated navigation earns this receipt.
+        const started = linkClick?.start;
+        const ownNavigation = typeof acted === "object" && acted.ok === true && cell.linkClick === linkClick
+          && !linkClick?.invalid && started !== undefined && started.identity === acted.navigation.start
+          && started.url === acted.navigation.url && started.requestId === requestId + 1
+          && started.requestId === cell.page.requestId && !cell.page.error && allowedUrl(owner!, started.url, true) !== null;
+        if (!stillCurrent() || !usable(cell) || !samePresentation() || linkClick?.invalid
+          || (cell.page.requestId !== requestId && !ownNavigation) || (typeof acted === "object" && !ownNavigation)) {
           invalidateObservation(cell);
           return fail("cancelled");
         }
@@ -1087,7 +1110,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
       // Closing intentionally consumes its grant.
       return command.operation === "close" || owner!.grant === grant ? result : fail("cancelled");
     } catch { return fail(run.signal.aborted ? "cancelled" : "load_failed"); }
-    finally { owner!.agentBusy = false; run.signal.removeEventListener("abort", cancel); if (onAbort) { run.signal.removeEventListener("abort", onAbort); authority.signal.removeEventListener("abort", onAbort); cellSignal?.removeEventListener("abort", onAbort); agentAbortSignal?.removeEventListener("abort", onAbort); } }
+    finally { if (linkClick && cell?.linkClick === linkClick) cell.linkClick = undefined; owner!.agentBusy = false; run.signal.removeEventListener("abort", cancel); if (onAbort) { run.signal.removeEventListener("abort", onAbort); authority.signal.removeEventListener("abort", onAbort); cellSignal?.removeEventListener("abort", onAbort); agentAbortSignal?.removeEventListener("abort", onAbort); } }
   }
   function registerHost(host: BrowserHostPort, resolveOwner: Host["resolveOwner"]): () => void {
     if (stopping || hosts.has(host) || host.isDestroyed()) throw new Error("browser host unavailable");
