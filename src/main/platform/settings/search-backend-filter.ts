@@ -29,34 +29,29 @@ export function validateSearchApiKey(rawKey: string, label: string): KeyValidati
 }
 
 export interface SearchModeSettings {
-  chatToolsEnabled?: boolean;
+  publicWebQueryEnabled?: boolean;
   toolModeOverrides?: ToolModeOverrides;
 }
 
-export function searchAllowedForMode(backend: string, mode: ConversationMode | undefined, settings: SearchModeSettings): boolean {
-  if ((mode !== "chat" && mode !== "work" && mode !== "code") || !["bocha", "tavily", "anySearch", "minimax"].includes(backend)) return false;
-  const generic = settings.toolModeOverrides?.[BUILTIN_SEARCH_TOOL_ID]?.[mode];
-  const mini = settings.toolModeOverrides?.[LEGACY_MINIMAX_SEARCH_ID]?.[mode];
-  // The old Chat opt-ins belonged to different providers, not to interchangeable tool names.
-  const choice = backend === "minimax" ? mini ?? (mode === "chat" ? undefined : generic) : generic;
-  return mode === "chat" ? settings.chatToolsEnabled === true && choice === true : choice !== false;
+export function isPublicQueryTool(id: string): boolean {
+  return id === BUILTIN_SEARCH_TOOL_ID || id === "fetch_url";
 }
 
-export function effectiveSearchOverrides(backend: SearchBackend, mode: ConversationMode, settings: SearchModeSettings): ToolModeOverrides | undefined {
-  if (backend !== "minimax") return settings.toolModeOverrides;
-  return { ...settings.toolModeOverrides, [BUILTIN_SEARCH_TOOL_ID]: {
-    ...settings.toolModeOverrides?.[BUILTIN_SEARCH_TOOL_ID], [mode]: searchAllowedForMode(backend, mode, settings),
-  } };
+export function publicQueryAllowed(toolId: string, mode: ConversationMode | undefined, settings: SearchModeSettings, foreground: boolean): boolean {
+  if (!isPublicQueryTool(toolId) || !foreground || settings.publicWebQueryEnabled !== true ||
+      (mode !== "chat" && mode !== "work" && mode !== "code")) return false;
+  if (settings.toolModeOverrides?.[toolId]?.[mode] === false) return false;
+  if (toolId === BUILTIN_SEARCH_TOOL_ID && settings.toolModeOverrides?.[LEGACY_MINIMAX_SEARCH_ID]?.[mode] === false) return false;
+  return true;
 }
 
-export function shouldExposeSearchTool(toolId: string, activeBackend: SearchBackend): boolean {
-  if (toolId === BUILTIN_SEARCH_TOOL_ID) {
-    return ["bocha", "tavily", "anySearch", "minimax"].includes(activeBackend);
-  }
-  if (toolId === LEGACY_MINIMAX_SEARCH_ID) return false;
-  return toolId !== MINIMAX_IMAGE_ID || activeBackend === "minimax";
-}
-
-export function filterToolsBySearchBackend<T extends { id: string }>(tools: T[], activeBackend: SearchBackend): T[] {
-  return tools.filter(({ id }) => shouldExposeSearchTool(id, activeBackend));
+export function filterToolsBySearchBackend<T extends { id: string }>(
+  tools: T[], activeBackend: SearchBackend, mode?: ConversationMode,
+  settings: SearchModeSettings = {}, foreground = false,
+): T[] {
+  return tools.filter(({ id }) => {
+    if (id === LEGACY_MINIMAX_SEARCH_ID || id === "weather" || id === "plan_trip") return false;
+    if (isPublicQueryTool(id)) return publicQueryAllowed(id, mode, settings, foreground);
+    return id !== MINIMAX_IMAGE_ID || activeBackend === "minimax";
+  });
 }

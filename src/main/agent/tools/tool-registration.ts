@@ -13,7 +13,6 @@ import { registerSearchCodeTool, registerSearchTextTool } from "./search-code-to
 import { registerApplyPatchTool } from "./apply-patch-tools";
 import { registerAstGrepTools } from "./ast-grep-tools";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
-import { registerTravelTools } from "./travel-tools";
 import type { GitService } from "../../platform/git/git-service";
 import { registerCodeGitTools } from "./git-tools";
 import type { LspManager } from "../../platform/lsp/manager";
@@ -23,8 +22,6 @@ import "./legacy-memory-tools";
 import { MUSIC_TOOL_IDS } from "./music-tools";
 
 export function syncBuiltInToolToggles(preferences: GeneralSettings): void {
-  toolRegistry.setEnabled("weather", preferences.weatherEnabled);
-  toolRegistry.setEnabled("plan_trip", preferences.travelEnabled);
   MUSIC_TOOL_IDS.forEach(toolId => toolRegistry.setEnabled(toolId, preferences.musicEnabled));
 }
 
@@ -50,6 +47,6 @@ export function registerAllTools(services: {
       apiKey: modelSettings.apiKey, explicitTransport: modelSettings.explicitTransport,
     };
   });
-  for (const install of [registerLifeTools, registerTravelTools, registerEmailTools]) install();
+  for (const install of [registerLifeTools, registerEmailTools]) install();
   syncBuiltInToolToggles(loadGeneralSettings());
 }

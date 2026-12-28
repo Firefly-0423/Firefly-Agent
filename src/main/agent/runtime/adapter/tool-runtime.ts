@@ -478,6 +478,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const toolContext: ToolContext = {
     userQuery: march7Requested ? desktopGoal : extractLastUserQuery(options.messages), conversationId, runId, caller: "firefly", contextRefs: contextRefRegistry,
     signal: march7Requested ? desktopSignal : signal, mode: options.conversationMode,
+    foregroundPublicQuery: options.foregroundPublicQuery === true && !strictPolicy && !march7Requested && !pilot,
     ...(!march7Requested ? {
       resolvedWorkspaceRoot: strictPolicy ? strictPolicy.rootPath : options.resolvedWorkspaceRoot,
       workspaceAuthority:options.workspaceAuthority,

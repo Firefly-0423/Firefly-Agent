@@ -84,12 +84,12 @@ beforeEach(() => {
 });
 
 describe("syncBuiltInToolToggles", () => {
-  it("maps the three user-facing toggles onto their tool ids", () => {
+  it("only maps the surviving music toggle", () => {
     syncBuiltInToolToggles(generalSettings);
 
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledTimes(4);
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith("weather", true);
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith("plan_trip", false);
+    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledTimes(2);
+    expect(mocks.toolRegistry.setEnabled).not.toHaveBeenCalledWith("weather", expect.anything());
+    expect(mocks.toolRegistry.setEnabled).not.toHaveBeenCalledWith("plan_trip", expect.anything());
     for (const id of mocks.MUSIC_TOOL_IDS) {
       expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith(id, true);
     }
@@ -99,7 +99,7 @@ describe("syncBuiltInToolToggles", () => {
     syncBuiltInToolToggles({ weatherEnabled: false, travelEnabled: false, musicEnabled: false });
 
     for (const [id, enabled] of mocks.toolRegistry.setEnabled.mock.calls) {
-      expect(["weather", "plan_trip", ...mocks.MUSIC_TOOL_IDS]).toContain(id);
+      expect(mocks.MUSIC_TOOL_IDS).toContain(id);
       expect(enabled).toBe(false);
     }
   });
@@ -135,10 +135,10 @@ describe("registerAllTools", () => {
     });
     expect(mocks.registerDocumentTools).toHaveBeenCalledTimes(1);
     expect(mocks.registerLifeTools).toHaveBeenCalledTimes(1);
-    expect(mocks.registerTravelTools).toHaveBeenCalledTimes(1);
+    expect(mocks.registerTravelTools).not.toHaveBeenCalled();
     expect(mocks.registerEmailTools).toHaveBeenCalledTimes(1);
     expect(mocks.loadGeneralSettings).toHaveBeenCalledTimes(1);
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith("weather", true);
+    expect(mocks.toolRegistry.setEnabled).not.toHaveBeenCalledWith("weather", expect.anything());
   });
 
   it("passes the personal memory mode through and defaults to legacy", () => {

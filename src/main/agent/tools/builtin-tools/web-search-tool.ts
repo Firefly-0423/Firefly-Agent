@@ -7,29 +7,14 @@ import {
   createPinnedNoRedirectFetch,
   type PinnedEgressDependencies,
 } from "../../../platform/security/public-egress-fetch";
-import { searchAllowedForMode, type SearchModeSettings } from "../../../platform/settings/search-backend-filter";
-import { miniMaxCodingPlanTools } from "./minimax-coding-plan-tools";
+import { assertPublicQueryAllowed } from "./public-query-config";
 import { TtlResultCache } from "./ttl-result-cache";
 
-type SearchReaders = { engine: (() => string) | null; bocha: (() => string) | null; tavily: (() => string) | null; any: (() => string) | null };
-const readers: SearchReaders = { engine: null, bocha: null, tavily: null, any: null };
-let readModeSettings: (() => SearchModeSettings) | undefined;
 let egressDeps: PinnedEgressDependencies | undefined;
 export function setWebSearchEgressDeps(deps?: PinnedEgressDependencies): void {
   egressDeps = deps;
 }
-export function resetWebSearchEgressDeps(): void {
-  egressDeps = undefined;
-}
-function readSetting<T>(reader: (() => T) | null): T | undefined { return reader?.(); }
-export function setSearchConfig(engineGetter: () => string, bochaKeyGetter: () => string, tavilyKeyGetter: () => string, anySearchKeyGetter: () => string, modeSettings: () => SearchModeSettings): void {
-  readModeSettings = modeSettings;
-  readers.engine = engineGetter;
-  readers.bocha = bochaKeyGetter;
-  readers.tavily = tavilyKeyGetter;
-  readers.any = anySearchKeyGetter;
-}
-interface BochaResult { name: string; url: string; snippet: string; summary?: string; siteName?: string }
+export function resetWebSearchEgressDeps(): void { egressDeps = undefined; }
 interface WebSearchResult { title: string; url: string; snippet: string; source?: string }
 interface WebSearchOutput { success: true; query: string; resultCount: number; results: WebSearchResult[] }
 const cachedSearches = new TtlResultCache<WebSearchOutput>(30 * 60_000);
@@ -69,32 +54,9 @@ async function performSearch<T>(
     throw new Error(`搜索失败：${detail}`);
   } finally { clearTimeout(deadline); }
 }
-async function bochaSearch(query: string, key: string, signal?: AbortSignal): Promise<WebSearchOutput> {
-  return performSearch<{ webPages?: { value?: BochaResult[] }; data?: { webPages?: { value?: BochaResult[] } } }>(() => ({
-    endpoint: "https://api.bochaai.com/v1/web-search",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ query, count: 8, summary: true }),
-  }), signal, payload => {
-    const rows = payload.data?.webPages?.value ?? payload.webPages?.value ?? [];
-    return searchOutput(query, rows.map(item => ({ title: item.name, url: item.url,
-      snippet: truncateSnippet(item.summary || item.snippet || ""), ...(item.siteName ? { source: item.siteName } : {}) })));
-  });
-}
-async function tavilySearch(query: string, key: string, signal?: AbortSignal): Promise<WebSearchOutput> {
-  return performSearch<{ answer?: string; results?: Array<{ title: string; url: string; content: string }> }>(() => ({
-    endpoint: "https://api.tavily.com/search", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_key: key, query, max_results: 8, include_answer: true }),
-  }), signal, payload => {
-    const rows = payload.results ?? [];
-    return searchOutput(query, rows.map(item => ({ title: item.title, url: item.url,
-      snippet: truncateSnippet(payload.answer && item.content ? `${payload.answer}\n${item.content}` : item.content || "") })));
-  });
-}
-async function anySearchSearch(query: string, key: string, signal?: AbortSignal): Promise<WebSearchOutput> {
+async function anySearchSearch(query: string, signal?: AbortSignal): Promise<WebSearchOutput> {
   return performSearch<{ data: { results?: Array<{ title: string; url: string; content: string; snippet: string }> } }>(() => {
-    const authorization: Record<string, string> = { "Content-Type": "application/json" };
-    if (key) authorization.Authorization = `Bearer ${key}`;
-    return { endpoint: "https://api.anysearch.com/v1/search", headers: authorization, body: JSON.stringify({ query, max_results: 8 }) };
+    return { endpoint: "https://api.anysearch.com/v1/search", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query, max_results: 8 }) };
   }, signal, payload => {
     const rows = payload?.data?.results;
     if (!Array.isArray(rows)) throw new Error("E_SEARCH_INVALID_RESPONSE");
@@ -113,30 +75,14 @@ async function anySearchSearch(query: string, key: string, signal?: AbortSignal)
   });
 }
 async function executeWebSearch(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
-  const backend = readSetting(readers.engine) ?? "off";
-  if (backend === "off") throw new Error("E_SEARCH_NOT_ENABLED");
-  if (!readModeSettings || !searchAllowedForMode(backend, ctx?.mode, readModeSettings())) throw new Error("E_SEARCH_NOT_PERMITTED");
+  assertPublicQueryAllowed("web_search", ctx);
   const phrase = String(args.query ?? "").trim();
   if (!phrase) throw new Error("E_SEARCH_QUERY_EMPTY");
-  if (backend === "minimax") return miniMaxCodingPlanTools.search(phrase, ctx);
-  const credential = (backend === "bocha" ? readSetting(readers.bocha) : backend === "tavily" ? readSetting(readers.tavily) : "") ?? "";
-  if ((backend === "bocha" || backend === "tavily") && !credential) throw new Error("E_SEARCH_KEY_MISSING");
-  const identity = backend + "|" + phrase.replace(/\s+/g, " ");
+  const identity = phrase.replace(/\s+/g, " ");
   const saved = cachedSearches.get(identity);
   if (saved) return JSON.stringify({ ...saved.value, cached: true, cachedAt: new Date(saved.at).toISOString() });
-  let response: WebSearchOutput;
-  switch (backend) {
-    case "bocha": {
-      response = await bochaSearch(phrase, credential, ctx?.signal);
-      break;
-    }
-    case "tavily": {
-      response = await tavilySearch(phrase, credential, ctx?.signal);
-      break;
-    }
-    case "anySearch": response = await anySearchSearch(phrase, readSetting(readers.any) ?? "", ctx?.signal); break;
-    default: throw new Error(`E_SEARCH_ENGINE_NOT_SUPPORTED:${backend}`);
-  }
+  const response = await anySearchSearch(phrase, ctx?.signal);
+  assertPublicQueryAllowed("web_search", ctx);
   cachedSearches.set(identity, response);
   return JSON.stringify(response);
 }

@@ -2,7 +2,7 @@ import { desktopToolId } from "./desktop-control-owner";
 import { registeredDesktopControl } from "./desktop-control-tool";
 import type { ConversationMode } from "../../../shared/chat-types";
 import type { ToolDefinition, ToolModeOverrides } from "../../tooling/registry/tool-registry";
-import { effectiveSearchOverrides, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
+import { isPublicQueryTool, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
 
 export interface RunCapabilities {
   toolIds: ReadonlySet<string>;
@@ -14,6 +14,8 @@ export interface ResolveRunCapabilitiesInput {
   chatToolsEnabled?: boolean;
   toolModeOverrides?: ToolModeOverrides;
   activeSearchBackend: SearchBackend;
+  publicWebQueryEnabled?: boolean;
+  foregroundPublicQuery?: boolean;
   mode: ConversationMode;
 }
 
@@ -21,11 +23,11 @@ export function resolveRunCapabilities(input: ResolveRunCapabilitiesInput): RunC
   if (input.mode !== "chat" && input.mode !== "work" && input.mode !== "code") {
     throw new Error("INVALID_CONVERSATION_MODE");
   }
-  const effectiveOverrides = effectiveSearchOverrides(input.activeSearchBackend, input.mode, input);
+  const effectiveOverrides = input.toolModeOverrides;
   let enabled: ToolDefinition[];
   if (input.mode === "chat") {
     enabled = input.toolRegistry.getEnabledToolsForMode("chat", effectiveOverrides)
-      .filter((entry) => entry.chatBuiltin === true && !entry.pluginMeta
+      .filter((entry) => (entry.chatBuiltin === true || isPublicQueryTool(entry.id)) && !entry.pluginMeta
         && (entry.id !== desktopToolId || registeredDesktopControl(entry)?.owner.selectedMode() === "foreground"));
     if (input.chatToolsEnabled) {
       const opted = input.toolRegistry.getEnabledToolsForMode("chat", effectiveOverrides)
@@ -35,10 +37,10 @@ export function resolveRunCapabilities(input: ResolveRunCapabilitiesInput): RunC
         if (!enabled.some((present) => present.id === entry.id)) enabled.push(entry);
       }
     }
-    const filtered = filterToolsBySearchBackend(enabled, input.activeSearchBackend);
+    const filtered = filterToolsBySearchBackend(enabled, input.activeSearchBackend, input.mode, input, input.foregroundPublicQuery === true);
     return { mode: input.mode, tools: filtered, toolIds: new Set(filtered.map((entry) => entry.id)) };
   }
   enabled = input.toolRegistry.getEnabledToolsForMode(input.mode, effectiveOverrides);
-  const filtered = filterToolsBySearchBackend(enabled, input.activeSearchBackend);
+  const filtered = filterToolsBySearchBackend(enabled, input.activeSearchBackend, input.mode, input, input.foregroundPublicQuery === true);
   return { mode: input.mode, tools: filtered, toolIds: new Set(filtered.map((entry) => entry.id)) };
 }

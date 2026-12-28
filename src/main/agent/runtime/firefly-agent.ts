@@ -44,6 +44,7 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  foregroundPublicQuery?: true;
   /** Main-only private F0 admission. A structured clone cannot represent the original lease. */
   privateSide?: SideChatLease;
   // Main-only ordinary side options. Never serializable, and only applied at the shared round boundary.

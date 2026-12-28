@@ -1624,3 +1624,20 @@ it("drops native private reasoning packets before renderer broadcast and Main ch
   expect(wire.terminalWrites.mock.calls[0][1]).toMatchObject({content:"Visible native answer",runActivity:{reasoningMs:expect.any(Number)}});
   expect(JSON.stringify(wire.terminalWrites.mock.calls)).not.toContain("PRIVATE_NATIVE_");
 });
+
+describe("ordinary desktop public-query authority", () => {
+  it.each(["chat", "work", "code"])("passes a host-issued admission on a real %s turn", async mode => {
+    session("conversation", mode, [user("input"), {...answer("output", ""), answersUserMessageId: "input"}]);
+    const f=await bridge();
+    await f.run("conversation", { userTurnId:"input", assistantTurnId:"output" });
+    expect(f.build.mock.calls[0][1]).toMatchObject({foregroundPublicQuery:true});
+    await f.idle();
+  });
+  it("does not trust a renderer assertion without a canonical turn", async () => {
+    session("conversation","chat");
+    const f=await bridge();
+    await f.run("conversation",{foregroundPublicQuery:true});
+    expect(f.build.mock.calls[0][1]?.foregroundPublicQuery).toBeUndefined();
+    await f.idle();
+  });
+});

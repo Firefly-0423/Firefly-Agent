@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { validateSearchApiKey as validate, filterToolsBySearchBackend as filter, shouldExposeSearchTool as visible, type SearchBackend } from "./search-backend-filter";
+import { validateSearchApiKey as validate, filterToolsBySearchBackend as filter, publicQueryAllowed, type SearchBackend } from "./search-backend-filter";
 
 describe("Search credential validation", () => {
   it("accepts printable ASCII, normalizes surrounding spaces, and reports only metadata", () => {
@@ -40,34 +40,18 @@ describe("Search credential validation", () => {
   });
 });
 
-describe("Mutually exclusive search exposure", () => {
-  const inventory = ["calendar_read", "web_search", "minimax-web-search-web_search", "agenda_export"].map((id) => ({ id }));
-  it.each<[SearchBackend, string[]]>([
-    ["off", ["calendar_read", "agenda_export"]],
-    ["tavily", ["calendar_read", "web_search", "agenda_export"]],
-    ["bocha", ["calendar_read", "web_search", "agenda_export"]],
-    ["minimax", ["calendar_read", "web_search", "agenda_export"]],
-  ])("keeps the complete ordered inventory for backend %s", (backend, expected) => {
-    expect(filter(inventory, backend).map(({ id }) => id)).toStrictEqual(expected);
-    expect(visible("web_search", backend)).toEqual(backend !== "off");
-    expect(visible("minimax-web-search-web_search", backend)).toEqual(false);
-    expect(visible("calendar_read", backend)).toEqual(true);
+describe("Unified public query exposure", () => {
+  const inventory = ["calendar_read", "web_search", "fetch_url", "weather", "plan_trip", "minimax-web-search-web_search", "minimax-web-search-understand_image", "agenda_export"].map(id => ({id}));
+  it.each(["off", "bocha", "tavily", "minimax", "anySearch"] as const)("ignores old search routing %s but preserves MiniMax vision", backend => {
+    const actual = filter(inventory,backend,"work",{publicWebQueryEnabled:true},true).map(tool=>tool.id);
+    const expected = ["calendar_read","web_search","fetch_url",...(backend==="minimax"?["minimax-web-search-understand_image"]:[]),"agenda_export"];
+    expect(actual).toEqual(expected);
   });
-
-  it("removes obsolete MCP search registrations and handles an empty inventory", () => {
-    expect(filter(inventory.slice(1, 3), "bocha").map(({ id }) => id)).toEqual(["web_search"]);
-    expect(filter([], "bocha")).toStrictEqual([]);
-    expect(visible("weather", "off")).toEqual(true);
-    expect(visible("music_search", "minimax")).toEqual(true);
-    expect(visible("file_create", "bocha")).toEqual(true);
+  it("honors disabled and non-foreground settings without suppressing unrelated tools", () => {
+    const expected = ["calendar_read","agenda_export"];
+    expect(filter(inventory,"off","chat",{publicWebQueryEnabled:false},true).map(t=>t.id)).toEqual(expected);
+    expect(filter(inventory,"off","chat",{publicWebQueryEnabled:true},false).map(t=>t.id)).toEqual(expected);
+    expect(filter([],"off","chat",{publicWebQueryEnabled:true},true)).toEqual([]);
+    expect(publicQueryAllowed("web_search","work",{publicWebQueryEnabled:true,toolModeOverrides:{"minimax-web-search-web_search":{work:false}}},true)).toBe(false);
   });
 });
-
-it.each(["off", "bocha", "tavily", "minimax", "anySearch"] as const)(
-  "uses one public search ID for %s without hiding the selected MiniMax vision capability", (backend) => {
-    const inventory = ["web_search", "minimax-web-search-web_search", "minimax-web-search-understand_image"];
-    const exposed = filter(inventory.map(id => ({ id })), backend).map(tool => tool.id);
-    expect(exposed.filter(id => id !== "minimax-web-search-understand_image")).toEqual(backend === "off" ? [] : ["web_search"]);
-    expect(exposed.includes("minimax-web-search-understand_image")).toBe(backend === "minimax");
-  },
-);

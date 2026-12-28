@@ -32,7 +32,7 @@ import type {
   SocialExtractionInput,
 } from "../../knowledge/social/types";
 import type { ConversationMode } from "../../../shared/chat-types";
-import { effectiveSearchOverrides, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
+import { isPublicQueryTool, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
 import type { RunCapabilities } from "./run-capabilities";
 import { buildStickerEmbeddingQuery } from "../../knowledge/stickers/sticker-query";
 import { stickerMoodGuard } from "../../knowledge/stickers/sticker-mood";
@@ -46,6 +46,7 @@ import type { UncertainEffect } from "../loop/types";
 import { logger, LogTag } from "../../base/logging/logger";
 
 export type BuildOptionsDeps = {
+  foregroundPublicQuery?: true;
   codeWritePilot?: true;
   buildPluginPromptContext?: (input: { source: "conversation" | "plugin-agent"; mode: ConversationMode; userText: string; conversationId?: string; channel?: string; }) => Promise<string>;
   collectTurnPluginContext?: (input: { source: "user" | "schedule" | "plugin" | "channel"; mode: ConversationMode; sessionId: string; signal?: AbortSignal }) => Promise<string>;
@@ -60,7 +61,7 @@ export type BuildOptionsDeps = {
   buildModelContext?: ( conversationId: string, retainTokens: number, ) => Promise<MaterializedTranscript>;
   normalizeChatMessages: (raw: ReadonlyArray<unknown>) => ChatMessage[];
   toolRegistry: { getEnabled(): ReadonlyArray<unknown>; getEnabledToolsForMode(mode: ConversationMode, overrides?: ToolModeOverrides): ReadonlyArray<unknown>; };
-  resolveRunCapabilities?: (input: { mode: ConversationMode; activeSearchBackend: SearchBackend; toolModeOverrides?: ToolModeOverrides; chatToolsEnabled?: boolean; }) => RunCapabilities;
+  resolveRunCapabilities?: (input: { mode: ConversationMode; activeSearchBackend: SearchBackend; toolModeOverrides?: ToolModeOverrides; chatToolsEnabled?: boolean; publicWebQueryEnabled?: boolean; foregroundPublicQuery?: boolean; }) => RunCapabilities;
   buildSoulSystemBasePrompt: (promptName: string) => string;
   buildToolSystemPrompt: (mode: ConversationMode, enabledTools: ReadonlyArray<unknown>) => string;
   buildModePrompt?: (mode: ConversationMode) => string;
@@ -117,6 +118,7 @@ export type ModelSettingsLite = {
 };
 
 export type StyleSettingsLite = {
+  publicWebQueryEnabled?: boolean;
   chatToolsEnabled?: boolean;
   toolModeOverrides?: ToolModeOverrides;
   chatSocialContextEnabled?: unknown;
@@ -316,7 +318,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
   catch (failure) { console.warn("[plugins] 构建插件提示词上下文失败，已跳过", failure); }
   const general = deps.loadGeneralSettings();
   const backend = ((general as Record<string, unknown>).searchEngine as string ?? "off") as SearchBackend;
-  const effectiveOverrides = effectiveSearchOverrides(backend, mode, style);
+  const foregroundPublicQuery = deps.foregroundPublicQuery === true && contextSourceKind === "user" && !deps.codeWritePilot;
+  const effectiveOverrides = style.toolModeOverrides;
   const modeTools = deps.toolRegistry.getEnabledToolsForMode(mode, effectiveOverrides);
   const planning = (mode === "code" || mode === "chat") && isPlanReadOnly(conversation);
   const planTools = planning ? (modeTools as readonly ToolDefinition[]).filter(isToolAllowedInPlan) : modeTools;
@@ -332,17 +335,17 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       planContext = ["## Plan Mode\n\n" + instruction, ...references].join("\n\n");
     }
   }
-  const opted = chatting && style.chatToolsEnabled === true ? (planTools as readonly ToolDefinition[]).filter((definition) => !definition.pluginMeta && effectiveOverrides?.[definition.id]?.chat === true) : [];
-  const searchFiltered = chatting ? filterToolsBySearchBackend(opted as unknown as Array<{ id: string }>, backend)
-    : filterToolsBySearchBackend(planTools as unknown as Array<{ id: string }>, backend);
+  const opted = chatting ? (planTools as readonly ToolDefinition[]).filter((definition) => !definition.pluginMeta && (isPublicQueryTool(definition.id) || (style.chatToolsEnabled === true && effectiveOverrides?.[definition.id]?.chat === true))) : [];
+  const searchFiltered = chatting ? filterToolsBySearchBackend(opted as unknown as Array<{ id: string }>, backend, mode, general, foregroundPublicQuery)
+    : filterToolsBySearchBackend(planTools as unknown as Array<{ id: string }>, backend, mode, general, foregroundPublicQuery);
   const fallback: RunCapabilities = { mode, tools: searchFiltered as unknown as ToolDefinition[], toolIds: new Set(searchFiltered.map((definition) => definition.id)) };
   const currentScopedExternalTools=deps.resolveRunCapabilities?()=>{
     const active=deps.loadGeneralSettings();
     const fresh=deps.resolveRunCapabilities!({mode,activeSearchBackend:((active as Record<string,unknown>).searchEngine??"off") as SearchBackend,
-      toolModeOverrides:active.toolModeOverrides,chatToolsEnabled:active.chatToolsEnabled===true});
+      toolModeOverrides:active.toolModeOverrides,chatToolsEnabled:active.chatToolsEnabled===true, publicWebQueryEnabled:active.publicWebQueryEnabled, foregroundPublicQuery});
     return fresh.tools.filter(d=>(!isPlanReadOnly(conversation)||isToolAllowedInPlan(d))&&(!knowledgeIds.has(d.id)||knowledge!==undefined));
   }:undefined;
-  const capabilities = deps.resolveRunCapabilities?.({ mode, activeSearchBackend: backend, toolModeOverrides: style.toolModeOverrides, chatToolsEnabled: style.chatToolsEnabled === true }) ?? fallback;
+  const capabilities = deps.resolveRunCapabilities?.({ mode, activeSearchBackend: backend, toolModeOverrides: style.toolModeOverrides, chatToolsEnabled: style.chatToolsEnabled === true, publicWebQueryEnabled:general.publicWebQueryEnabled, foregroundPublicQuery }) ?? fallback;
   const knowledgeCurrent=workspaceAuthority===undefined?undefined:()=>Boolean(workspaceAuthority?.directoryCurrent());
   const knowledge=knowledgeCurrent&&!knowledgeCurrent()?undefined:openKnowledgeWorkspace(mode,workspace);
   const knowledgeIds = new Set(["obsidian_list_files", "obsidian_search", "obsidian_read_file", "obsidian_read_section", "obsidian_edit", "obsidian_open_note"]);
@@ -448,6 +451,7 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
       ...(recovery && canonical && input.sessionId ? { recoveryContext: recovery,
         canonicalRecovery: { conversationId: input.sessionId, effects: canonical.uncertainEffects } } : {}), ...(captionFallback ? { imageCaptionFallback: captionFallback } : {}),
       ...(localRetrieval?{localRetrieval}:{}),
+      ...(foregroundPublicQuery ? { foregroundPublicQuery: true as const } : {}),
       ...(currentScopedExternalTools?{currentScopedExternalTools}:{}),
       ...(!chatting&&!planning&&currentScopedExternalTools?{refreshScopedExternalTools:currentScopedExternalTools}:{}),
       tools: [...tools], capabilities: { ...capabilities, tools, toolIds: new Set(tools.map((definition) => definition.id)) },

@@ -33,6 +33,7 @@ export interface AguiRunInput {
 }
 
 export interface MainBuildOptionsContext {
+  foregroundPublicQuery?: true;
   /** Authentic Main-only temporary side lease, not a renderer field. */
   sideChat?: import("../../platform/interaction/side-chat-owner").SideChatLease;
   attachmentGrant?: MainAttachmentGrant;

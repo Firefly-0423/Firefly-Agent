@@ -709,9 +709,11 @@ export function registerAgUiIpc(
       const attachmentContext: MainBuildOptionsContext | undefined = !side && memory?.prepareAttachmentGrant && request.userTurnId
         ? { attachmentGrant: await memory.prepareAttachmentGrant(invocation, conversationId, { userTurnId: request.userTurnId, ...(memoryAuthorization ? { authorization: memoryAuthorization } : {}) }) }
         : undefined;
+      const foregroundQueryContext = !side && !pilotToken && request.userTurnId && request.assistantTurnId && !request.channel && !request.promptSource && !request.resumeFromRunId && !request.takeoverFromRunId
+        ? { ...attachmentContext, foregroundPublicQuery: true as const } : attachmentContext;
       const mainContext = side ? { sideChat: side.lease } : originScope!==undefined
-        ? { ...attachmentContext, ...(pilotToken?{codeWritePilot:true as const}:{}), workspaceAuthority:originScope }
-        : pilotToken ? { ...attachmentContext, codeWritePilot: true as const } : attachmentContext;
+        ? { ...foregroundQueryContext, ...(pilotToken?{codeWritePilot:true as const}:{}), workspaceAuthority:originScope }
+        : pilotToken ? { ...attachmentContext, codeWritePilot: true as const } : foregroundQueryContext;
       if (!side && memory?.prepareAttachmentGrant) {
         if (readScopes.length && !attachmentContext?.attachmentGrant) throw Error("MEMORY_ATTACHMENT_DENIED");
         if (attachmentContext?.attachmentGrant) {
