@@ -223,6 +223,41 @@ describe("file preview refresh", () => {
     expect(host.querySelector("article")?.textContent).toBe("");
   });
 
+  it("shows every line in a bounded plain-text page, copies only that page and jumps to the tail", async () => {
+    const version = "a".repeat(64), size = 2*1024*1024+9;
+    const first = "x\n".repeat(6000) + "PAGE-ONE-END";
+    const page = (index: number, text: string) => ({
+      ok: true as const, size, content:text, page:{index,count:9,start:index*262144,end:Math.min((index+1)*262144,size),version}
+    });
+    read.mockResolvedValueOnce(page(0,first)).mockResolvedValueOnce(page(8,"TAIL ONLY"));
+    const copy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:copy}});
+    await renderPreview();
+    expect(host.querySelector("pre")?.textContent).toBe(first);
+    expect(host.querySelector("article")).toBeNull();
+    expect(highlight.codeToTokens).not.toHaveBeenCalled();
+    expect(button("fileTree.pagePrevious").disabled).toBe(true);
+    await act(async () => button("fileTree.pageLast").click());
+    expect(read).toHaveBeenLastCalledWith("session-1","notes.md",{index:8,version});
+    expect(button("fileTree.pageNext").disabled).toBe(true);
+    expect(host.querySelector("pre")?.textContent).toBe("TAIL ONLY");
+    await act(async () => button("fileTree.copyPage").click());
+    expect(copy).toHaveBeenCalledWith("TAIL ONLY");
+  });
+
+  it("ignores a late page from an old workspace and starts its replacement at the beginning", async () => {
+    const late = deferred<WorkspaceReadResult>();
+    const page = {ok:true as const,content:"first",size:2_000_000,page:{index:0,count:8,start:0,end:262144,version:"b".repeat(64)}};
+    read.mockResolvedValueOnce(page).mockReturnValueOnce(late.promise).mockResolvedValueOnce(content("replacement"));
+    await renderPreview({workspaceRoot:"A"});
+    await act(async()=>button("fileTree.pageNext").click());
+    await renderPreview({workspaceRoot:"B"});
+    expect(read).toHaveBeenLastCalledWith("session-1","notes.md",{index:0});
+    await act(async()=>late.resolve({...page,content:"stale page"}));
+    expect(host.textContent).toContain("replacement");
+    expect(host.textContent).not.toContain("stale page");
+  });
+
   it("discards a read from the previous session", async () => {
     const stale = deferred<WorkspaceReadResult>();
     read.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(content("current session"));
