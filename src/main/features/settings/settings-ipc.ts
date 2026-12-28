@@ -350,6 +350,10 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (!isGeneralWriter(event)) {
       throw new Error("GENERAL_SETTINGS_FORBIDDEN");
     }
+    if ("publicWebQueryEnabled" in settings) {
+      if (!isSettingsSender(event)) throw new Error("GENERAL_SETTINGS_FORBIDDEN");
+      if (typeof settings.publicWebQueryEnabled !== "boolean") throw new Error("GENERAL_SETTINGS_INVALID");
+    }
     if ("tunFakeIpCompatEnabled" in settings) {
       if (!isSettingsSender(event)) throw new Error("GENERAL_SETTINGS_FORBIDDEN");
       if (typeof settings.tunFakeIpCompatEnabled !== "boolean") throw new Error("GENERAL_SETTINGS_INVALID");

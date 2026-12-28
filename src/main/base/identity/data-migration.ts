@@ -522,6 +522,7 @@ export function migrateFireflyDataDirectorySync(input: DataMigrationInput): Data
       if (present(source)) fail("SOURCE_CHANGED");
       fs.mkdirSync(staged, { mode: 0o700 });
     }
+    if (!entries) fs.writeFileSync(path.join(staged, "app-settings.json"), JSON.stringify({ publicWebQueryEnabled: true }), { flag: "wx", mode: 0o600 });
     persistSchema(staged, target, { application: "Firefly", schema_version: schemaVersion, source: backup ? FIREFLY_DATA_DIRECTORY : null,
       backup: backup ? path.basename(backup) : null, backupSha256,pendingCredentials }, input.protection);
     if (present(target)) fail("DESTINATION_CONFLICT");

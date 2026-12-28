@@ -60,6 +60,8 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   plugins: Record<string, boolean>;
   proactiveChatMode: ProactiveChatMode;
   proactiveDeliveryTarget: ProactiveDeliveryTarget;
+  /** Unified anonymous public webpage query, independently of legacy providers. */
+  publicWebQueryEnabled: boolean;
   searchAnySearchKey: string;
   searchBochaKey: string;
   searchEngine: "off" | "bocha" | "tavily" | "minimax" | "anySearch";
