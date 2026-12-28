@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
-import { browserDomScript } from "./browser-dom-script";
+import { browserDomScript, browserOrdinaryLinkScript } from "./browser-dom-script";
 function page() {
   const dom = new JSDOM('<title>Public fixture</title><main><h1>Example</h1><a href="/next">Next page</a><button type="button" id="count">Count</button><input type="search" aria-label="Search"><input type="password" value="secret"><input name="token" value="secret"><a href="/login">Sign in</a></main>', { url: "https://example.com/", runScripts: "dangerously", pretendToBeVisual: true });
   let clicks = 0; dom.window.document.querySelector('#count')!.addEventListener('click', () => clicks++);
@@ -128,4 +128,51 @@ it("refuses observe/click/type on account paths and blocks local IP links when h
   expect(names).not.toContain("Loopback");
   expect(names).not.toContain("Local");
   publicDom.window.close();
+});
+
+it("observes an ordinary _blank anchor and uses its own same-tab default action on the existing snapshot", async () => {
+  const f = page();
+  f.dom.window.document.body.insertAdjacentHTML("beforeend",
+    '<a id="blank" href="/result" target="_blank"><span>Result</span></a>'
+    + '<a href="/result" target="other-frame">Other target</a>'
+    + '<a href="/login" target="_blank">Sign in</a>'
+    + '<a href="/result" target="_blank" download>Download result</a>'
+    + '<a href="https://other.example/" target="_blank">Outside host</a>'
+    + '<a href="javascript:void(0)" target="_blank">Script URL</a>'
+    + '<form method="get" target="_blank"><button>New-window form</button></form>');
+  const anchor = f.dom.window.document.getElementById("blank") as HTMLAnchorElement;
+  const targets: string[] = [];
+  anchor.addEventListener("click", event => { targets.push(anchor.target); event.preventDefault(); });
+  const url = "https://example.com/", hosts = ["example.com"];
+  const snapshot = f.run({ kind: "observe", snapshotId: "results", url, hosts });
+  const result = snapshot.elements.find((e: any) => e.name === "Result");
+  expect(result).toMatchObject({ tag: "a", href: "https://example.com/result" });
+  for (const denied of ["Other target", "Sign in", "Download result", "Outside host", "Script URL", "New-window form"]) {
+    expect(snapshot.elements.some((e: any) => e.name === denied)).toBe(false);
+  }
+  expect(f.run({ kind: "click", snapshotId: "wrong", url, hosts, ref: result.ref })).toEqual({ ok: false });
+  expect(f.run({ kind: "click", snapshotId: "results", url, hosts, ref: "missing" })).toEqual({ ok: false });
+  expect(targets).toEqual([]);
+  expect(f.run({ kind: "click", snapshotId: "results", url, hosts, ref: result.ref })).toEqual({ ok: true });
+  expect(targets).toEqual(["_self"]);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(anchor.target).toBe("_blank");
+  anchor.href = "https://other.example/";
+  expect(f.run({ kind: "click", snapshotId: "results", url, hosts, ref: result.ref })).toEqual({ ok: false });
+  expect(targets).toEqual(["_self"]);
+  f.dom.window.close();
+});
+
+it("the isolated manual hook does not retarget programmatically clicked anchors", async () => {
+  const f = page();
+  f.dom.window.document.body.insertAdjacentHTML("beforeend", '<a href="/result" target="_blank" id="blank">Result</a>');
+  const link = f.dom.window.document.getElementById("blank") as HTMLAnchorElement;
+  const targets: string[] = [];
+  link.addEventListener("click", event => { targets.push(link.target); event.preventDefault(); });
+  f.dom.window.eval(browserOrdinaryLinkScript());
+  f.dom.window.eval(browserOrdinaryLinkScript());
+  link.click();
+  expect(targets).toEqual(["_blank"]);
+  expect(link.target).toBe("_blank");
+  f.dom.window.close();
 });

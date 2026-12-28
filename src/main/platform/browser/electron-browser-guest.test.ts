@@ -146,3 +146,44 @@ describe("real Electron WebContentsView adapter boundary", () => {
     execute.mockImplementationOnce(async () => { await guest.loadURL("https://example.com/next"); return result; });
     await expect(guest.observe(["example.com"])).rejects.toThrow(); guest.destroy();
   });
+
+it("installs a fixed ordinary-link hook in the existing isolated world for each new document, not in-page navigation or closed views", async () => {
+  const f = nativeFixture(), guest = createElectronBrowserGuest(f.session as any);
+  const execute = vi.fn(async (_world: number, _scripts: { code: string }[], _gesture: boolean) => true);
+  (f.contents as any).executeJavaScriptInIsolatedWorld = execute;
+  guest.installCallbacks({ allowsNavigation: () => true, started() {}, changed() {}, failed() {}, destroyed() {} });
+  const flush = async () => { for (let i=0;i<8;i++) await Promise.resolve(); };
+  try {
+    await guest.loadURL("https://example.com/");
+    f.contents.emit("dom-ready"); await flush();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0][0]).toBe(999);
+    expect(execute.mock.calls[0][2]).toBe(false);
+    expect(execute.mock.calls[0][1][0].code).toContain("isTrusted");
+    expect(f.popup()).toEqual({ action: "deny" });
+    f.contents.emit("did-navigate-in-page", {}, "https://example.com/#part", true); await flush();
+    expect(execute).toHaveBeenCalledTimes(1);
+    await guest.loadURL("https://example.com/next");
+    f.contents.emit("dom-ready"); await flush();
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[1][1][0].code).toEqual(execute.mock.calls[0][1][0].code);
+    guest.destroy(); f.contents.emit("dom-ready"); await flush();
+    expect(execute).toHaveBeenCalledTimes(2);
+  } finally { guest.destroy(); }
+});
+
+it("keeps popup denial when a document's manual hook cannot complete", async () => {
+  const f = nativeFixture(), guest = createElectronBrowserGuest(f.session as any);
+  const execute = vi.fn(async () => { throw new Error("renderer unavailable"); });
+  (f.contents as any).executeJavaScriptInIsolatedWorld = execute;
+  try {
+    await guest.loadURL("https://example.com/");
+    f.contents.emit("dom-ready");
+    for (let i=0;i<8;i++) await Promise.resolve();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(f.popup()).toEqual({ action: "deny" });
+    f.contents.isCrashed = () => true;
+    f.contents.emit("render-process-gone"); f.contents.emit("dom-ready");
+    expect(execute).toHaveBeenCalledTimes(1);
+  } finally { guest.destroy(); }
+});

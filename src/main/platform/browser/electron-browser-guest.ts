@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { browserDomScript } from "./browser-dom-script";
+import { browserDomScript, browserOrdinaryLinkScript } from "./browser-dom-script";
 import type { BrowserDomInput, BrowserObservation } from "../../../shared/manual-browser";
 import { WebContentsView, type Session } from "electron";
 import type { BrowserGuestPort, BrowserHostPort } from "./browser-service";
@@ -34,6 +34,14 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   }
   const offRouting = registerBrowserGuestRouting(contents, url => !destroying && !contents.isDestroyed() && callbacks.allowsNavigation(url));
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Bind to each new top document in the same isolated world as observe/act.
+  // Electron: https://www.electronjs.org/docs/latest/api/web-contents#event-dom-ready
+  contents.on("dom-ready", () => {
+    if (destroying || contents.isDestroyed() || contents.isCrashed()) return;
+    void rendererWork(() => contents.executeJavaScriptInIsolatedWorld(999, [{ code: browserOrdinaryLinkScript() }], false)).catch(() => {
+      // A cancelled or unavailable document retains the default popup denial.
+    });
+  });
   contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp"); // Control, not a claim of complete cross-protocol egress proof.
   contents.on("before-mouse-event", (_event, input) => { if (input.type === "mouseDown") callbacks.manualInput?.(); });
   contents.on("before-input-event", (_event, input) => { if (input.type === "keyDown") callbacks.manualInput?.(); });

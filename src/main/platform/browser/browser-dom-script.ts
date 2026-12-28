@@ -1,9 +1,48 @@
 import type { BrowserDomInput } from "../../../shared/manual-browser";
 import { ACCOUNT_ACTION_LABEL_SOURCE, ACCOUNT_PATH_SOURCE, SENSITIVE_FIELD_SOURCE } from "../../../shared/browser-account-policy";
+/** Only ordinary anchor links are retargeted. Let Chromium perform the
+ * default navigation, including site cancellation and Main's existing guards.
+ */
+const ordinaryLink = String.raw`
+  const blankAnchor = a => a instanceof HTMLAnchorElement && a.isConnected && a.hasAttribute('href')
+    && a.getAttribute('target')?.toLowerCase() === '_blank' && !a.hasAttribute('download');
+  const useCurrentTab = a => {
+    if (!blankAnchor(a)) return;
+    const target = a.getAttribute('target');
+    a.setAttribute('target', '_self');
+    setTimeout(() => {
+      if (a.isConnected && a.getAttribute('target') === '_self') a.setAttribute('target', target);
+    }, 0);
+  };
+`;
+/** The manual path handles real Chromium clicks only, not script popups or
+ * synthetic DOM clicks. All window creation remains denied in Main.
+ */
+export function browserOrdinaryLinkScript(): string {
+  return String.raw`(() => {
+    ${ordinaryLink}
+    if (location.protocol !== 'https:' || globalThis.__fireflyOrdinaryLinkDocument === document) return;
+    globalThis.__fireflyOrdinaryLinkDocument = document;
+    window.addEventListener('click', event => {
+      if (!event.isTrusted || event.defaultPrevented || event.button !== 0
+        || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+      if (!blankAnchor(anchor)) return;
+      try {
+        const url = new URL(anchor.href);
+        if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')
+          || url.hostname === 'localhost' || url.hostname.includes(':') || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(url.hostname)) return;
+      } catch { return; }
+      useCurrentTab(anchor);
+    }, true);
+  })()`;
+}
+
 /** Fixed source in an isolated world. Only JSON data crosses this boundary;
  * callers cannot supply JavaScript, selectors, evaluation expressions or a CDP command.
  */
 const operation = String.raw`(input => {
+  ${ordinaryLink}
   const denied = () => ({ok:false});
   if (location.href !== input.url || location.protocol !== 'https:') return denied();
   const sensitive = new RegExp(${JSON.stringify(SENSITIVE_FIELD_SOURCE)}, 'i');
@@ -44,7 +83,7 @@ const operation = String.raw`(input => {
   const clickable = el => {
     if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[download]') || accountAction.test(el.getAttribute('aria-label') || el.innerText || el.textContent || '')) return false;
     const a = el.closest('a[href]');
-    if (a) return safeUrl(a.href) && !a.download && (!a.target || a.target === '_self');
+    if (a) return safeUrl(a.href) && !a.download && (!a.target || a.target === '_self' || blankAnchor(a));
     if (el.tagName === 'BUTTON' && el.type === 'submit' && el.form) return searchSubmit(el);
     if (el.tagName === 'INPUT') return false;
     return ['BUTTON','SUMMARY'].includes(el.tagName) || el.getAttribute('role') === 'button';
@@ -69,7 +108,7 @@ const operation = String.raw`(input => {
   if (!state || state.document !== document || state.snapshotId !== input.snapshotId) return denied();
   const el = state.refs.get(input.ref);
   if (!el || !visible(el)) return denied();
-  if (input.kind === 'click' && clickable(el)) { el.click(); return {ok:true}; }
+  if (input.kind === 'click' && clickable(el)) { useCurrentTab(el.closest('a[href]')); el.click(); return {ok:true}; }
   if (input.kind === 'type' && textInput(el) && typeof input.text === 'string' && input.text.length <= 4000) {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,input.text);
