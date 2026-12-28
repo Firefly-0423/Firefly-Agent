@@ -183,15 +183,15 @@ describe("settings IPC", () => {
     expect(deps.saveGeneralSettings).not.toHaveBeenCalled();
   });
 
-  it("validates tunFakeIpCompatEnabled as boolean from settings window only", async () => {
-    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL, { tunFakeIpCompatEnabled: "yes" })).rejects.toThrow(new Error("GENERAL_SETTINGS_INVALID"));
+  it.each(["tunFakeIpCompatEnabled", "publicWebQueryEnabled"] as const)("validates %s as boolean from settings window only", async (key) => {
+    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL, { [key]: "yes" })).rejects.toThrow(new Error("GENERAL_SETTINGS_INVALID"));
     const chat = host("react");
-    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL, { tunFakeIpCompatEnabled: true }, { sender: chat.webContents, senderFrame: chat.webContents.mainFrame })).rejects.toThrow(new Error("GENERAL_SETTINGS_FORBIDDEN"));
+    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL, { [key]: true }, { sender: chat.webContents, senderFrame: chat.webContents.mainFrame })).rejects.toThrow(new Error("GENERAL_SETTINGS_FORBIDDEN"));
     expect(deps.saveGeneralSettings).not.toHaveBeenCalled();
 
-    const saved = await invoke(IPC.SETTINGS_SAVE_GENERAL, { tunFakeIpCompatEnabled: true });
-    expect(saved).toMatchObject({ tunFakeIpCompatEnabled: true });
-    expect(deps.saveGeneralSettings).toHaveBeenCalledWith({ tunFakeIpCompatEnabled: true });
+    const saved = await invoke(IPC.SETTINGS_SAVE_GENERAL, { [key]: true });
+    expect(saved).toMatchObject({ [key]: true });
+    expect(deps.saveGeneralSettings).toHaveBeenCalledWith({ [key]: true });
   });
 
   it("runs only the lifecycle actions selected by saved general settings", async () => {

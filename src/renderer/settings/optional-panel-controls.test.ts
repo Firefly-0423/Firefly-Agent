@@ -46,12 +46,12 @@ it("keeps email fields independently debounced and reads the bound input at save
   ]);
 });
 
-it("keeps committed AMap credential edits separate from service permission", async () => {
-  const key=input("amap-key"); const saveGeneral=vi.fn(async()=>({}));
-  Object.assign(window,{settings:{getGeneral:async()=>({}),saveGeneral}}); await import("./plugins/panel");
-  key.value=" synthetic-weather-fixture "; key.dispatchEvent(new Event("input")); await vi.advanceTimersByTimeAsync(800);
-  expect(saveGeneral).not.toHaveBeenCalled(); key.dispatchEvent(new Event("change")); await vi.advanceTimersByTimeAsync(0);
-  expect(saveGeneral).toHaveBeenCalledExactlyOnceWith({amapKey:"synthetic-weather-fixture"}); expect(key.value).toBe("");
+it("does not accidentally write a retired AMap credential if an old control is present", async()=>{
+  const key=input("amap-key");const saveGeneral=vi.fn(async()=>({}));
+  Object.assign(window,{settings:{getGeneral:async()=>({}),saveGeneral}});await import("./plugins/panel");
+  key.value="synthetic-weather-fixture";key.dispatchEvent(new Event("input"));key.dispatchEvent(new Event("change"));
+  await vi.advanceTimersByTimeAsync(800);
+  expect(saveGeneral).not.toHaveBeenCalled();
 });
 
 it("saves the trimmed default city on change and blur through the shared guarded binding", async () => {

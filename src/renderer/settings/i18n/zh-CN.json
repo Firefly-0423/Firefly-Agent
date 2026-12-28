@@ -731,18 +731,16 @@
         },
         "subheading": "配置联网服务、共享凭据和本地网络。",
         "search": {
-          "title": "联网搜索",
-          "tavilyKey": "Tavily Key",
-          "minimaxKey": "MiniMax Key",
-          "hint": "选择供应商并配置所需凭据；选择未连接即可停用。",
-          "engineTavily": "Tavily（海外，AI 友好）",
-          "engineMiniMax": "MiniMax",
-          "engineLabel": "搜索源",
-          "engineBocha": "博查 Bocha（国内，AI 友好）",
-          "engineAnySearch": "AnySearch",
-          "desc": "让流萤能搜索互联网获取实时信息。选择一个搜索源并填入对应 Key。",
-          "bochaKey": "博查 Key",
-          "anySearchKey": "AnySearch Key（可选）"
+          "title": "公开网页查询",
+          "desc": "使用公开搜索与网页读取，不需要搜索 Key。",
+          "engineLabel": "网页查询",
+          "disabled": "禁用",
+          "public": "公开网页查询",
+          "hint": "仅在当前 Chat、Work、Code 会话使用公开网页；已有的拒绝设置仍有效。搜索服务会收到关键词。",
+          "visionTitle": "MiniMax 图像理解",
+          "visionDesc": "独立于公开网页查询；保留原有工具权限。",
+          "visionEnabled": "启用图像理解",
+          "minimaxKey": "MiniMax Key"
         },
         "tunCompat": {
           "title": "本地代理 / TUN Fake-IP 兼容",
