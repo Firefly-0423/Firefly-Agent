@@ -72,3 +72,53 @@ it("a surface closes and the page comes back when the tab is hidden", async () =
   await render(false);
   expect(q('[role="menu"]')).toBeNull();
 });
+
+const enginePreference = "firefly.manual-browser.search-engine.v1";
+async function submitAddress(value: string) {
+  const field = host.querySelector<HTMLInputElement>("form input")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { field.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+}
+const pageCommands = () => vi.mocked(window.manualBrowserWorkspace!.execute).mock.calls
+  .map(([c]) => c).filter(c => c.kind === "navigate" || c.kind === "open");
+it("makes no outbound request before a choice, including cancellation or a stale preference", async () => {
+  localStorage.setItem(enginePreference, "https://untrusted.invalid/?q=");
+  try {
+    install(WEB); await render(); await submitAddress("sensitive terms");
+    expect(pageCommands()).toEqual([]);
+    expect(window.manualBrowserWorkspace!.requestPermission).not.toHaveBeenCalled();
+    expect(q("[data-search-engine-picker]")).not.toBeNull();
+    expect(lastLayout()).toBeNull();
+    await click(q("[data-search-engine-cancel]"));
+    expect(q("[data-search-engine-picker]")).toBeNull();
+    expect(pageCommands()).toEqual([]);
+    await submitAddress("docs.example.org/path?q=two");
+    expect(pageCommands()).toEqual([{ kind: "navigate", browserId: "b", url: "https://docs.example.org/path?q=two" }]);
+  } finally { localStorage.removeItem(enginePreference); }
+});
+it("navigates this page in this tab after choosing, stores only an engine ID and reuses it on remount", async () => {
+  localStorage.removeItem(enginePreference);
+  try {
+    install(WEB); await render(); const words = "流萤 +&/#?🍚";
+    await submitAddress(words);
+    expect(q("[data-search-engine-picker]")).not.toBeNull();
+    await click(q('[data-search-engine="duckduckgo"]'));
+    const expected = new URL("https://duckduckgo.com/"); expected.searchParams.set("q", words);
+    expect(window.manualBrowserWorkspace!.execute).toHaveBeenCalledWith({ kind: "navigate", browserId: "b", url: expected.href }, "t");
+    expect(localStorage.getItem(enginePreference)).toBe("duckduckgo");
+    await act(async () => root.unmount()); root = createRoot(host); install(WEB); await render();
+    await submitAddress("another term");
+    expect(q("[data-search-engine-picker]")).toBeNull();
+    expect(pageCommands()).toEqual([{ kind: "navigate", browserId: "b", url: "https://duckduckgo.com/?q=another+term" }]);
+  } finally { localStorage.removeItem(enginePreference); }
+});
+it("abandons a pending search when its tab goes inactive", async () => {
+  localStorage.removeItem(enginePreference); install(WEB); await render(); await submitAddress("private draft");
+  expect(q("[data-search-engine-picker]")).not.toBeNull();
+  await render(false); await render(true);
+  expect(q("[data-search-engine-picker]")).toBeNull();
+  expect(pageCommands()).toEqual([]);
+});

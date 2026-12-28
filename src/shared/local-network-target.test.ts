@@ -56,7 +56,6 @@ describe("private-network browser targets", () => {
   });
 
   it("turns address-bar text into a private authority, a bare public host, an explicit URL or a search", () => {
-    const search = (q: string) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`;
     expect(resolveAddressInput("localhost:5173")).toBe("http://localhost:5173");
     expect(resolveAddressInput("example.com")).toBe("https://example.com");
     expect(resolveAddressInput(" docs.example.org/a/b?c=d#e ")).toBe("https://docs.example.org/a/b?c=d#e");
@@ -68,13 +67,19 @@ describe("private-network browser targets", () => {
       expect(resolveAddressInput(refused)).toBe(refused);
       expect(manualBrowserTarget(refused)).toBeNull();
     }
-    expect(resolveAddressInput("hello world")).toBe(search("hello world"));
-    expect(resolveAddressInput("天气 北京")).toBe(search("天气 北京"));
-    expect(resolveAddressInput("hello")).toBe(search("hello"));
-    expect(resolveAddressInput("a&b=c d")).toBe(search("a&b=c d"));
-    expect(resolveAddressInput("foo@bar.com")).toBe(search("foo@bar.com"));
+    for (const words of ["hello world", "?? ??", "hello", "a&b=c d", "foo@bar.com", "流萤 +&/#?🍚"]) {
+      expect(resolveAddressInput(words)).toBeNull();
+      for (const [engine, host, key] of [
+        ["google", "www.google.com", "q"], ["bing", "www.bing.com", "q"],
+        ["duckduckgo", "duckduckgo.com", "q"], ["baidu", "www.baidu.com", "wd"],
+      ] as const) {
+        const url = new URL(resolveAddressInput(words, engine)!);
+        expect(url.protocol).toBe("https:");
+        expect(url.hostname).toBe(host);
+        expect([...url.searchParams]).toEqual([[key, words]]);
+      }
+    }
     expect(resolveAddressInput("")).toBe("");
-    expect(manualBrowserTarget(resolveAddressInput("hello world"))).toMatchObject({ network: "public", key: "www.bing.com" });
   });
 
   it("adds http:// only to scheme-less private-network input", () => {
