@@ -406,3 +406,19 @@ it.each([true,false])("binds typed recovery evidence independently of prompt his
  expect(options.canonicalRecovery).toEqual({conversationId:"calendar-session",effects:[effect]});
  expect(deps.buildModelContext).toHaveBeenCalledWith("calendar-session",Infinity);
 });
+
+describe("public query through options assembly", () => {
+  it.each(["chat","work","code"] as const)("builds the same generic tools into a foreground %s run",async mode=>{
+    const deps=dependencies();
+    deps.foregroundPublicQuery=true;
+    deps.loadGeneralSettings=()=>({publicWebQueryEnabled:true});
+    deps.toolRegistry.getEnabled=()=>["web_search","fetch_url","weather","plan_trip"].map(id=>({id,enabled:true}));
+    const result=await build({mode,executionMode:mode==="chat"?"chat":"work"},deps);
+    expect(result.options.foregroundPublicQuery).toBe(true);
+    expect(result.options.tools?.map(tool=>tool.id)).toEqual(["web_search","fetch_url"]);
+    deps.foregroundPublicQuery=undefined;
+    const background=await build({mode,executionMode:mode==="chat"?"chat":"work"},deps);
+    expect(background.options.foregroundPublicQuery).toBeUndefined();
+    expect(background.options.tools).toEqual([]);
+  });
+});

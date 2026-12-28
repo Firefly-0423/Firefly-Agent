@@ -3,7 +3,6 @@ import { resolveRunCapabilities } from "../../runtime/run-capabilities";
 import { ToolRegistry } from "../../../tooling/registry/tool-registry";
 import {
   webSearchTool,
-  setSearchConfig,
   clearWebSearchCache,
   setWebSearchEgressDeps,
   resetWebSearchEgressDeps,
@@ -13,13 +12,15 @@ import {
   setTunFakeIpCompatGetter,
 } from "../../../platform/security/egress-tun-compat";
 
-const response = (rows: unknown[] = []) => new Response(JSON.stringify({ webPages: { value: rows } }));
+import { setPublicQueryConfig } from "./public-query-config";
+
+const response = (rows: Array<{name:string;url:string;snippet:string}> = []) => Response.json({ data: { results: rows.map(row => ({title:row.name,url:row.url,snippet:row.snippet})) } });
 const row = { name: "Observatory schedule", url: "https://sky.example/schedule", snippet: "Night observations" };
-const workContext = { mode: "work" as const, userQuery: "fixture" };
+const workContext = { foregroundPublicQuery: true, mode: "work" as const, userQuery: "fixture" };
 const search = async (query: string) => JSON.parse(await webSearchTool.execute({ query }, workContext));
 beforeEach(() => {
   clearWebSearchCache();
-  setSearchConfig(() => "bocha", () => "fixture-bocha-73", () => "fixture-tavily-73", () => "", () => ({}));
+  setPublicQueryConfig(() => ({ publicWebQueryEnabled: true }));
   setWebSearchEgressDeps({ resolve: async () => [{ address: "93.184.216.34", family: 4 }] });
 });
 afterEach(() => {
@@ -128,49 +129,37 @@ it("projects a cached result without modifying cache contents, attribution or re
   expect(network).toHaveBeenCalledOnce();
 });
 
-it.each(["bocha", "tavily"])("does not use the network or a stale cached result without the selected %s credential", async provider => {
+it.each(["bocha","tavily","minimax","anySearch","off"])("does not route to the old %s provider or reuse its credential", async (legacyEngine) => {
+  const network = vi.fn<typeof fetch>().mockResolvedValue(Response.json({data:{results:[]}}));
+  vi.stubGlobal("fetch", network);
+  setPublicQueryConfig(() => ({ publicWebQueryEnabled: true, searchEngine: legacyEngine,
+    searchBochaKey: "fixture-bocha", searchTavilyKey: "fixture-tavily", searchMinimaxKey: "fixture-mini", searchAnySearchKey: "fixture-any" }));
+  await search("public sky");
+  expect(network).toHaveBeenCalledOnce();
+  const [url, request] = network.mock.calls[0];
+  expect(String(url)).toEqual("https://api.anysearch.com/v1/search");
+  expect(new Headers(request?.headers).has("Authorization")).toBe(false);
+  expect(new Headers(request?.headers).has("Cookie")).toBe(false);
+  expect(request?.body).not.toContain("fixture-");
+});
+
+it("rejects stale capabilities and cache reads when the user disables the setting", async () => {
   const network = vi.fn(async () => response([row]));
   vi.stubGlobal("fetch", network);
-  setSearchConfig(() => provider, () => "", () => "", () => "", () => ({}));
-  await expect(search("keyless")).rejects.toThrow("E_SEARCH_KEY_MISSING");
-  expect(network).not.toHaveBeenCalled();
-});
-
-it("dispatches canonical web_search to MiniMax, rather than treating it as an unknown engine", async () => {
-  const { configureMiniMaxCodingPlan } = await import("./minimax-coding-plan-tools");
-  const network = vi.fn(async () => response([]));
-  vi.stubGlobal("fetch", network);
-  configureMiniMaxCodingPlan(() => true, () => "");
-  setSearchConfig(() => "minimax", () => "", () => "", () => "", () => ({}));
-  try { await expect(search("keyless")).rejects.toThrow("MINIMAX_CREDENTIAL_REQUIRED"); expect(network).not.toHaveBeenCalled(); }
-  finally { configureMiniMaxCodingPlan(() => false, () => ""); }
-});
-
-it("uses documented anonymous AnySearch only when explicitly selected and does not fall back after credential rejection", async () => {
-  const network = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({data:{results:[]}})).mockResolvedValueOnce(new Response(null,{status:401}));
-  vi.stubGlobal("fetch",network); setSearchConfig(()=>"anySearch",()=>"",()=>"",()=>"",()=>({}));
-  await search("anonymous"); expect(new Headers(network.mock.calls[0]?.[1]?.headers).has("Authorization")).toBe(false);
-  setSearchConfig(()=>"anySearch",()=>"",()=>"",()=>"synthetic-invalid",()=>({}));
-  await expect(search("denied")).rejects.toThrow("401");expect(network).toHaveBeenCalledTimes(2);
-});
-
-it("retains provider-specific Chat consent across a live switch and before a cache hit", async () => {
-  const network = vi.fn(async () => response([row]));
-  vi.stubGlobal("fetch", network);
-  let engine = "bocha", permitted = true;
-  const settings = () => ({ chatToolsEnabled: true, toolModeOverrides: { web_search: { chat: permitted } } });
-  setSearchConfig(() => engine, () => "fixture-bocha", () => "", () => "", settings);
+  let enabled = true, permitted = true;
+  const settings = () => ({ publicWebQueryEnabled: enabled, toolModeOverrides: { web_search: { chat: permitted } } });
+  setPublicQueryConfig(settings);
   const registry = new ToolRegistry();
   registry.register(webSearchTool);
-  const issued = resolveRunCapabilities({ mode: "chat", activeSearchBackend: "bocha", ...settings(), toolRegistry: registry,
+  const issued = resolveRunCapabilities({ mode: "chat", activeSearchBackend: "off", foregroundPublicQuery: true, ...settings(), toolRegistry: registry,
     skillRegistry: { getEnabledForMode: () => [] } }).tools.find(t => t.id === "web_search");
   expect(issued).toBeDefined();
-  const invoke = () => issued!.execute({ query: "live provider fixture" }, { mode: "chat", userQuery: "fixture" });
+  const invoke = () => issued!.execute({ query: "live provider fixture" }, { mode: "chat", userQuery: "fixture", foregroundPublicQuery: true });
   await invoke();
-  expect(network).toHaveBeenCalledTimes(1);
-  engine = "minimax";
-  await expect(invoke()).rejects.toThrow("E_SEARCH_NOT_PERMITTED");
-  engine = "bocha"; permitted = false;
-  await expect(invoke()).rejects.toThrow("E_SEARCH_NOT_PERMITTED");
-  expect(network).toHaveBeenCalledTimes(1);
+  enabled = false;
+  await expect(invoke()).rejects.toThrow("E_PUBLIC_QUERY_NOT_PERMITTED");
+  enabled = true; permitted = false;
+  await expect(invoke()).rejects.toThrow("E_PUBLIC_QUERY_NOT_PERMITTED");
+  await expect(webSearchTool.execute({query:"background fixture"},{mode:"work",userQuery:"fixture"})).rejects.toThrow("E_PUBLIC_QUERY_NOT_PERMITTED");
+  expect(network).toHaveBeenCalledOnce();
 });

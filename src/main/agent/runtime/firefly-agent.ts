@@ -46,6 +46,7 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  foregroundPublicQuery?: true;
   /** Main-only private F0 admission. A structured clone cannot represent the original lease. */
   privateSide?: SideChatLease;
   prepareRunEvidence?:import("../memory-runtime/run-evidence-source").PrepareRunEvidence;

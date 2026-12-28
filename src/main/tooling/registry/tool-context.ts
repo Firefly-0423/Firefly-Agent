@@ -149,6 +149,8 @@ export interface ToolContext {
   toolCallId?: string;
   caller?: "firefly" | { partnerId: string; partnerName: string };
   mode?: ConversationMode;
+  /** Main-owned ordinary foreground query admission. Never model supplied. */
+  foregroundPublicQuery?: boolean;
   resolvedWorkspaceRoot?: string;
   workspaceAuthority?: WorkspaceRunAuthority|null;
   contextRefs?: ContextRefRegistry;

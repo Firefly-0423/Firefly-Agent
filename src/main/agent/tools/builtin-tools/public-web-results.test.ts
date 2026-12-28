@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearWebSearchCache, resetWebSearchEgressDeps, setSearchConfig, setWebSearchEgressDeps, webSearchTool } from "./web-search-tool";
+import { clearWebSearchCache, resetWebSearchEgressDeps, setWebSearchEgressDeps, webSearchTool } from "./web-search-tool";
 
-const context = { mode: "work" as const, userQuery: "public observatory schedule" };
+import { setPublicQueryConfig } from "./public-query-config";
+
+const context = { foregroundPublicQuery: true, mode: "work" as const, userQuery: "public observatory schedule" };
 const run = () => webSearchTool.execute({ query: context.userQuery }, context);
 const send = vi.fn<typeof fetch>();
 beforeEach(() => {
   clearWebSearchCache();
   send.mockReset();
-  setSearchConfig(() => "anySearch", () => "", () => "", () => "", () => ({}));
+  setPublicQueryConfig(() => ({ publicWebQueryEnabled: true }));
   setWebSearchEgressDeps({ resolve: async () => [{ address: "93.184.216.34", family: 4 }], send });
 });
 afterEach(resetWebSearchEgressDeps);

@@ -1,4 +1,5 @@
 import TurndownService from "turndown";
+import { assertPublicQueryAllowed } from "./public-query-config";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import { TtlResultCache } from "./ttl-result-cache";
@@ -108,6 +109,7 @@ async function fetchGithubRepoSummary(identity: Repository, address: string, con
 }
 
 async function executeFetchUrl(input: Record<string, unknown>, context?: ToolContext): Promise<string> {
+  assertPublicQueryAllowed("fetch_url", context);
   const address = String(input.url || "").trim();
   if (!/^https?:\/\//i.test(address)) return "[错误] url 必须以 http:// 或 https:// 开头";
   const markdown = input.format === "markdown" || input.format === undefined;
@@ -123,6 +125,7 @@ async function executeFetchUrl(input: Record<string, unknown>, context?: ToolCon
     if (repository) {
       logger.info(LogTag.BuiltinTools, "fetch_url: GitHub 仓库主页，走官方 API:", urlForLog(address));
       const summary = await fetchGithubRepoSummary(repository, address, context);
+      assertPublicQueryAllowed("fetch_url", context);
       if (summary !== null) { fetchCache.set(identity, summary); return summary; }
       logger.info(LogTag.BuiltinTools, "fetch_url: GitHub API 不可用，回退普通抓取:", urlForLog(address));
     }
@@ -142,6 +145,7 @@ async function executeFetchUrl(input: Record<string, unknown>, context?: ToolCon
       if (markdown && /text\/html|application\/xhtml/i.test(mime)) content = stripHtml(content);
       const heading = "URL: " + address + "\nContent-Type: " + mime + (clipped ? "\n[已截断到 " + FETCH_MAX_BYTES + " 字节]" : "") + "\n\n";
       const output = heading + content;
+      assertPublicQueryAllowed("fetch_url", context);
       fetchCache.set(identity, output);
       return output;
     });

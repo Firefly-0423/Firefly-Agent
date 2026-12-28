@@ -194,8 +194,8 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       buildModePrompt,
       buildToolSystemPrompt: ((mode, definitions) => buildToolSystemPrompt(mode, definitions as ToolDefinition[])) as BuildOptionsDeps["buildToolSystemPrompt"],
       buildSoulSystemBasePrompt,
-      resolveRunCapabilities: ({ mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled }) => resolveRunCapabilities({
-        mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled, toolRegistry: registry, skillRegistry: rawDeps.skillRegistry,
+      resolveRunCapabilities: ({ mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled, publicWebQueryEnabled, foregroundPublicQuery }) => resolveRunCapabilities({
+        mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled, publicWebQueryEnabled, foregroundPublicQuery, toolRegistry: registry, skillRegistry: rawDeps.skillRegistry,
       }),
       toolRegistry: {
         getEnabled: () => registry.getEnabledTools() as unknown[],
@@ -299,6 +299,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       }
     }
     const dependencies = optionDependencies();
+    if (mainContext?.foregroundPublicQuery) dependencies.foregroundPublicQuery = true;
     if(mainContext?.workspaceAuthority!==undefined)dependencies.originalWorkspaceAuthority=mainContext.workspaceAuthority;
     if (mainContext?.codeWritePilot) {
       dependencies.codeWritePilot = true;
