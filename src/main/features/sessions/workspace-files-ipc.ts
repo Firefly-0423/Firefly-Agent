@@ -10,6 +10,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { binaryHead, readPreviewPage, readRange, validPageRequest } from "./workspace-preview-page";
 import { BrowserWindow, dialog, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { inspectWorkspaceText, saveWorkspaceText } from "./workspace-file-editor";
 import { IPC } from "../../../shared/ipc-channels";
@@ -22,11 +23,6 @@ import * as chatsStore from "./chats-store";
 const LIST_MAX_ENTRIES = 1000;
 /** 预览读取的体积上限，按 1 MiB 计 */
 const READ_MAX_BYTES = 1024 * 1024;
-/** 嗅探二进制时只看文件开头的这段字节 */
-const BINARY_HEAD_BYTES = 4096;
-/** 开头区域中 NUL 字节占比超过该比例就认定为二进制 */
-const BINARY_NULL_RATIO = 0.05;
-
 /** target 是否在 root 之内；Windows 下比较时忽略大小写 */
 function isWithinRoot(root: string, target: string): boolean {
   const fold = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
@@ -96,7 +92,8 @@ export async function listDirectory(root: string, relPath: string, access?: Acce
 }
 
 /** 读取工作区内的一个文件：先检查体积，再做二进制嗅探（导出给安全测试直接调用） */
-export async function readFile(root: string, relPath: string, access?: AccessCheck): Promise<WorkspaceReadResult> {
+export async function readFile(root: string, relPath: string, access?: AccessCheck, page?: unknown, bindingRevision = ""): Promise<WorkspaceReadResult> {
+  if (page !== undefined && !validPageRequest(page)) return { ok:false, code:"INVALID_REQUEST" };
   const found = await tryResolve(root, relPath);
   if ("code" in found) return found;
 
@@ -108,23 +105,32 @@ export async function readFile(root: string, relPath: string, access?: AccessChe
     return { ok: false, code: "NOT_FOUND" };
   }
   if (stat.isDirectory()) return { ok: false, code: "IS_DIRECTORY" };
-  if (stat.size > READ_MAX_BYTES) return { ok: false, code: "TOO_LARGE" };
-
+  if (!stat.isFile()) return { ok:false, code:"UNSUPPORTED_TEXT" };
   const beforeRead = access?.(); if (beforeRead) return { ok:false,code:beforeRead };
+  if (stat.size > READ_MAX_BYTES) {
+    if (!page) return { ok:false, code:"TOO_LARGE" };
+    try {
+      return await readPreviewPage(found.targetReal, stat.size, page, JSON.stringify([bindingRevision,found.rootReal,relPath]),
+        async () => (await resolveWithinRoot(root, relPath)).targetReal, access);
+    } catch (error) {
+      const code = (error as {code?:string}).code;
+      return { ok:false, code:code === "OUT_OF_ROOT" || code === "NOT_FOUND" ? code : "READ_FAILED" };
+    }
+  }
+  if (page?.version !== undefined) return { ok:false, code:"CONFLICT" };
   let buf: Buffer;
   try {
-    buf = await fs.promises.readFile(found.targetReal);
+    const fd = await fs.promises.open(found.targetReal, "r");
+    try {
+      // A concurrent file growth must not turn an ordinary preview into a full large read.
+      if ((await fd.stat()).size !== stat.size) return { ok:false, code:"CONFLICT" };
+      buf = await readRange(fd, 0, stat.size + 1);
+      if (buf.length !== stat.size) return { ok:false, code:"CONFLICT" };
+    } finally { await fd.close(); }
   } catch (err) {
     return { ok: false, code: "READ_FAILED", error: err instanceof Error ? err.message : String(err) };
   }
-
-  // 嗅探：只扫描开头一段，NUL 占比超过阈值即拒绝预览
-  const sample = buf.subarray(0, Math.min(buf.length, BINARY_HEAD_BYTES));
-  let zeros = 0;
-  for (const byte of sample) if (byte === 0) zeros++;
-  if (sample.length > 0 && zeros / sample.length > BINARY_NULL_RATIO) {
-    return { ok: false, code: "BINARY" };
-  }
+  if (binaryHead(buf)) return {ok:false,code:"BINARY"};
 
   const beforeInspect = access?.(); if (beforeInspect) return { ok:false,code:beforeInspect };
   // Preview remains available for unsupported encodings/links; only a strict complete
@@ -190,7 +196,7 @@ export function registerWorkspaceFilesIpc(ipcOption?: IpcScope, options?: {
   };
 
   async function workspacePreview<T extends WorkspaceListResult | WorkspaceReadResult>(
-    event:IpcMainInvokeEvent, payload:{sessionId?:string;relPath?:string}, operation:(root:string,rel:string,access?:AccessCheck)=>Promise<T>, guard:boolean,
+    event:IpcMainInvokeEvent, payload:{sessionId?:string;relPath?:string;page?:unknown}, operation:(root:string,rel:string,access?:AccessCheck,bindingRevision?:string)=>Promise<T>, guard:boolean,
   ):Promise<T | {ok:false;code:"FORBIDDEN"|"NO_WORKSPACE"|"WORKSPACE_CHANGED"}>{
     if(!fromChatWindow(event))return {ok:false,code:"FORBIDDEN"};
     if(!payload?.sessionId)return {ok:false,code:"NO_WORKSPACE"};
@@ -199,16 +205,21 @@ export function registerWorkspaceFilesIpc(ipcOption?: IpcScope, options?: {
     if(!binding)return {ok:false,code:"NO_WORKSPACE"};
     if(guard)guardUnsavedWindow(event);
     // The default desktop has not selected the isolated owner. Keep its existing access path.
-    if(captured===undefined)return operation(binding.workspaceRoot,payload.relPath??"");
-    if(!captured)return {ok:false,code:"NO_WORKSPACE"};
+    if(captured===undefined && payload.page===undefined)return operation(binding.workspaceRoot,payload.relPath??"");
+    if(captured===null)return {ok:false,code:"NO_WORKSPACE"};
     const owner=event.sender,frame=event.senderFrame;
     let live=true;const invalidate=()=>{live=false;};
     const navigation=(details:{isMainFrame:boolean})=>{if(details.isMainFrame)invalidate();};
     owner.on("did-start-navigation",navigation);owner.on("render-process-gone",invalidate);owner.on("destroyed",invalidate);
+    const bindingCurrent = () => {
+      if (captured) return captured.directoryCurrent();
+      const latest = chatsStore.getWorkspaceBinding(payload.sessionId!);
+      return latest?.workspaceRoot === binding.workspaceRoot && latest.boundAt === binding.boundAt && latest.bindingId === binding.bindingId;
+    };
     const access:AccessCheck=()=>!live||event.senderFrame!==frame||!fromChatWindow(event)?"FORBIDDEN"
-      :captured.directoryCurrent()?undefined:"WORKSPACE_CHANGED";
+      :bindingCurrent()?undefined:"WORKSPACE_CHANGED";
     try{
-      const result=await operation(binding.workspaceRoot,payload.relPath??"",access);
+      const result=await operation(binding.workspaceRoot,payload.relPath??"",access,JSON.stringify([payload.sessionId,binding.boundAt,binding.bindingId]));
       const denied=access();return denied?{ok:false,code:denied}:result;
     }finally{
       owner.removeListener("did-start-navigation",navigation);owner.removeListener("render-process-gone",invalidate);owner.removeListener("destroyed",invalidate);
@@ -216,8 +227,8 @@ export function registerWorkspaceFilesIpc(ipcOption?: IpcScope, options?: {
   }
   ipc.handle(IPC.WORKSPACE_FILES_LIST, (event:IpcMainInvokeEvent,payload:{sessionId?:string;relPath?:string}) =>
     workspacePreview(event,payload,listDirectory,false));
-  ipc.handle(IPC.WORKSPACE_FILES_READ, (event:IpcMainInvokeEvent,payload:{sessionId?:string;relPath?:string}) =>
-    workspacePreview(event,payload,readFile,true));
+  ipc.handle(IPC.WORKSPACE_FILES_READ, (event:IpcMainInvokeEvent,payload:{sessionId?:string;relPath?:string;page?:unknown}) =>
+    workspacePreview(event,payload,(root,rel,access,scope)=>readFile(root,rel,access,payload.page,scope),true));
 
   ipc.handle(IPC.WORKSPACE_FILES_SAVE, async (event: IpcMainInvokeEvent, payload: unknown) => {
     const owner = options?.getChatContents();

@@ -35,9 +35,14 @@ export type WorkspaceListResult =
   | Failure<{ error?: string }>
   | { ok: true; entries: WorkspaceFileEntry[]; truncated?: boolean };
 
+/** Opt into bounded read-only preview. Subsequent pages pin the first response's revision. */
+export type WorkspacePreviewPageRequest = { index: number; version?: string };
+/** Byte range [start, end). This revision is neither an edit token nor an access grant. */
+export type WorkspacePreviewPage = { index: number; count: number; start: number; end: number; version: string };
+
 export type WorkspaceReadResult =
   | Failure<{ error?: string }>
-  | { ok: true; content: string; size: number; editVersion?: string; readOnlyReason?: WorkspaceFileErrorCode };
+  | { ok: true; content: string; size: number; page?: WorkspacePreviewPage; editVersion?: string; readOnlyReason?: WorkspaceFileErrorCode };
 
 /** editVersion 由 Main 依据规范化文件标识与完整 UTF-8 字节生成 */
 export type WorkspaceSaveRequest = { editVersion: string; content: string; relPath: string; sessionId: string };

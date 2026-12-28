@@ -8,7 +8,7 @@ import type { ComputerUseBannerApi } from "../shared/computer-use-banner-types";
 import type { ReviewRestoreOutcome, ReviewSnapshot } from "../shared/review-types";
 import type { StickerManagerApi } from "../shared/sticker-types";
 import type { PluginManagementApi } from "../shared/plugin-management";
-import type { WorkspaceSaveResult, WorkspaceReadResult, WorkspaceListResult } from "../shared/workspace-files-types";
+import type { WorkspaceSaveResult, WorkspacePreviewPageRequest, WorkspaceReadResult, WorkspaceListResult } from "../shared/workspace-files-types";
 import type { OpenInAppOpenResult, OpenInAppListResult } from "../shared/open-in-app-types";
 
 interface ReviewApi {
@@ -18,7 +18,7 @@ interface ReviewApi {
 interface WorkspaceFilesApi {
   projectLessonGrant?: (sessionId: string, change?: import("../shared/open-in-app-types").ProjectLessonChange) => Promise<import("../shared/open-in-app-types").ProjectLessonGrant | null>;
   save: (sessionId: string, relPath: string, content: string, editVersion: string) => Promise<WorkspaceSaveResult>;
-  read: (sessionId: string, relPath: string) => Promise<WorkspaceReadResult>;
+  read: (sessionId: string, relPath: string, page?: WorkspacePreviewPageRequest) => Promise<WorkspaceReadResult>;
   list: (sessionId: string, relPath: string) => Promise<WorkspaceListResult>;
 }
 interface OpenInAppApi {
