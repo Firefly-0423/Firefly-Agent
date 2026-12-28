@@ -271,6 +271,7 @@ describe("1.3 Firefly data-directory migration", () => {
     const f = fixture(false);
     expect(await migrateFireflyDataDirectory(f.input)).toEqual({ status: "fresh", target: f.target });
     expect(fs.readdirSync(f.root)).toEqual(["Firefly-1.3"]);
+    expect(JSON.parse(fs.readFileSync(path.join(f.target, "app-settings.json"), "utf8"))).toEqual({ publicWebQueryEnabled: true });
     expect(JSON.parse(fs.readFileSync(path.join(f.target, "schema_version.json"), "utf8"))).toMatchObject({ schema_version: 1, source: null });
   });
   it.runIf(process.platform === "win32")("preserves an otherwise unknown same-name directory created before publication", async () => {
