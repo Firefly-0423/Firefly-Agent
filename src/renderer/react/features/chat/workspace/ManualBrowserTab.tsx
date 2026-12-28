@@ -1,12 +1,13 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { Bot, ChevronDown, CircleAlert, Globe, Hand, Info, ShieldAlert, ShieldCheck } from "lucide-react";
 import { type BrowserPermissionScope, type BrowserOwnedPageDto, type BrowserOwnedPermissionDto, type ManualBrowserApi, type BrowserReply, type ManualBrowserCommand } from "../../../../../shared/manual-browser";
-import { MANUAL_SEARCH_ENGINES, type ManualSearchEngine, manualBrowserTarget, parseLocalAuthority, resolveAddressInput } from "../../../../../shared/local-network-target";
+import { MANUAL_SEARCH_ENGINES, type ManualSearchEngine, type ManualSearchChoice, manualBrowserTarget, parseLocalAuthority, resolveAddressInput } from "../../../../../shared/local-network-target";
 import { useTranslation } from "../../../i18n";
 import { Button } from "../../../components/ui/Button";
 import { RUN_AVATAR_URLS } from "../../../run-avatar";
 import { BrowserWorkspacePanel, type BrowserWorkspaceLabels } from "./BrowserWorkspacePanel";
 import { BrowserNewTab, rememberVisitedSite } from "./BrowserNewTab";
+import { ManualSearchTemplateField } from "./ManualSearchTemplateField";
 import { readManualSearchEngine, rememberManualSearchEngine } from "./manual-search-preference";
 import { useBrowserChrome } from "./useBrowserChrome";
 import { createBrowserPageState, type BrowserPageState } from "./browser-page-state";
@@ -42,7 +43,6 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const { t } = useTranslation();
   const [address, setAddress] = useState("");
   const [pendingSearch, setPendingSearch] = useState<string | null>(null);
-  const [searchSaveFailed, setSearchSaveFailed] = useState(false);
   const [agentSites, setAgentSites] = useState(""), [agentResources, setAgentResources] = useState("");
   const [commandPending, setCommandPending] = useState(false), [closing, setClosing] = useState(false);
   const [stateFailure, setStateFailure] = useState(false), [stateBusy, setStateBusy] = useState(false);
@@ -292,12 +292,11 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
     } catch { if (isCurrent()) await recoverPermission(scope, isCurrent, "permission_denied"); }
     finally { if (isCurrent()) { scope.permissionBusy = false; setPermissionBusy(false); } }
   }
-  function navigate(typed: string, engine?: ManualSearchEngine) {
+  function navigate(typed: string, engine?: ManualSearchChoice) {
     const scope = scopeRef.current;
     if (!active || !scope || scope.closed || scope.disposed) return;
     const url = resolveAddressInput(typed, engine ?? readManualSearchEngine());
     if (url === null) {
-      setSearchSaveFailed(false);
       setPendingSearch(typed);
       return;
     }
@@ -711,19 +710,11 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       viewportRef={viewport} onAddressChange={editAddress} onAddressReset={resetAddress} onNavigate={navigate}
       toolbarEnd={<>{takeoverTrigger}{chrome.toolbarEnd}</>}
       belowToolbar={<>
-        {active && pendingSearch !== null && <div className="ff-browser-card" role="dialog" aria-label={t("browserWorkspace.searchChoice.title")} data-search-engine-picker
-          onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPendingSearch(null); } }}>
-          <p>{t("browserWorkspace.searchChoice.title")}</p>
-          <div className="ff-browser-card__actions">
-            {(Object.keys(MANUAL_SEARCH_ENGINES) as ManualSearchEngine[]).map(engine =>
-              <Button size="sm" key={engine} data-search-engine={engine} onClick={() => {
-                if (!rememberManualSearchEngine(engine)) { setSearchSaveFailed(true); return; }
-                navigate(pendingSearch, engine);
-              }}>{MANUAL_SEARCH_ENGINES[engine].label}</Button>)}
-            <Button size="sm" data-search-engine-cancel onClick={() => setPendingSearch(null)}>{t("browserWorkspace.searchChoice.cancel")}</Button>
-          </div>
-          {searchSaveFailed && <p role="alert">{t("browserWorkspace.searchChoice.saveFailed")}</p>}
-        </div>}
+        {active && pendingSearch !== null && <ManualSearchChoicePicker onCancel={() => setPendingSearch(null)} onChoose={choice => {
+          if (!rememberManualSearchEngine(choice)) return false;
+          navigate(pendingSearch, choice);
+          return true;
+        }} />}
         {workspaceTakeoverBar}
         {chrome.belowToolbar}
         {!!workspaceId && agentControlled && !page.closed && !pausedByUser && agentBlockedReason === "observe_required" && (
@@ -743,6 +734,24 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       overlay={chrome.overlay ?? takeoverConfirmOverlay} snapshot={chrome.snapshot ?? confirmSnapshot}
       commandPending={commandPending}
       onCommand={action => { const id = scopeRef.current?.page?.browserId; if (id) void command(action === "stop" ? { kind: "stop", browserId: id } : { kind: "history", browserId: id, action }); }} />}
+  </div>;
+}
+
+function ManualSearchChoicePicker({ onChoose, onCancel }: { onChoose(choice: ManualSearchChoice): boolean; onCancel(): void }) {
+  const { t } = useTranslation();
+  const [custom, setCustom] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  return <div className="ff-browser-card" role="dialog" aria-label={t("browserWorkspace.searchChoice.title")} data-search-engine-picker
+    onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onCancel(); } }}>
+    <p>{t("browserWorkspace.searchChoice.title")}</p>
+    <div className="ff-browser-card__actions">
+      {(Object.keys(MANUAL_SEARCH_ENGINES) as ManualSearchEngine[]).map(engine =>
+        <Button size="sm" key={engine} data-search-engine={engine} onClick={() => setSaveFailed(!onChoose(engine))}>{MANUAL_SEARCH_ENGINES[engine].label}</Button>)}
+      <Button size="sm" data-search-engine="custom" onClick={() => { setCustom(true); setSaveFailed(false); }}>{t("browserWorkspace.searchChoice.custom")}</Button>
+      <Button size="sm" data-search-engine-cancel onClick={onCancel}>{t("browserWorkspace.searchChoice.cancel")}</Button>
+    </div>
+    {custom && <ManualSearchTemplateField onSave={template => onChoose({ engine: "custom", template })} />}
+    {saveFailed && <p role="alert">{t("browserWorkspace.searchChoice.saveFailed")}</p>}
   </div>;
 }
 

@@ -40,6 +40,11 @@
   },
   "browserWorkspace": {
     "searchChoice": {
+      "custom": "Custom",
+      "template": "Search URL",
+      "templateHint": "Use %s once in a query value for the search terms.",
+      "invalidTemplate": "Enter a valid HTTPS (or allowed local HTTP) URL with %s in a query value.",
+      "save": "Save",
       "title": "Choose a search engine for this and future searches.",
       "setting": "Address bar search engine",
       "unset": "Ask on first search",

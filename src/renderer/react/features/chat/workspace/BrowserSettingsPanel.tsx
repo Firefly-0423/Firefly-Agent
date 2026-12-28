@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isManualSearchEngine, MANUAL_SEARCH_ENGINES, type ManualSearchEngine } from "../../../../../shared/local-network-target";
+import { ManualSearchTemplateField } from "./ManualSearchTemplateField";
 import { readManualSearchEngine, rememberManualSearchEngine } from "./manual-search-preference";
 import { X } from "lucide-react";
 import { useTranslation } from "../../../i18n";
@@ -26,7 +27,8 @@ export interface BrowserSettingsPanelProps {
 /** The browser's settings page. It covers the page area, so it is a page of its own rather than a floating menu. */
 export function BrowserSettingsPanel({ section, settings, cookies, status, busy, onAskWhere, onChooseFolder, onResetFolder, onClearSite, onClear, onClose }: BrowserSettingsPanelProps) {
   const { t } = useTranslation();
-  const [engine, setEngine] = useState(readManualSearchEngine);
+  const [choice, setChoice] = useState(readManualSearchEngine);
+  const [custom, setCustom] = useState(choice !== null && typeof choice === "object");
   const [saveFailed, setSaveFailed] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const [kinds, setKinds] = useState<Record<BrowserClearKind, boolean>>({ cookies: true, cache: true, storage: false });
@@ -63,17 +65,25 @@ export function BrowserSettingsPanel({ section, settings, cookies, status, busy,
 
       <label className="ff-browser-settings__row">
         <span>{t("browserWorkspace.searchChoice.setting")}</span>
-        <select data-search-engine-setting value={engine ?? ""} onChange={event => {
+        <select data-search-engine-setting value={custom ? "custom" : typeof choice === "string" ? choice : ""} onChange={event => {
           const id = event.currentTarget.value;
+          if (id === "custom") { setCustom(true); setSaveFailed(false); return; }
           if (!isManualSearchEngine(id)) return;
           const saved = rememberManualSearchEngine(id);
           setSaveFailed(!saved);
-          if (saved) setEngine(id);
+          if (saved) { setChoice(id); setCustom(false); }
         }}>
           <option value="" disabled>{t("browserWorkspace.searchChoice.unset")}</option>
           {(Object.keys(MANUAL_SEARCH_ENGINES) as ManualSearchEngine[]).map(id => <option key={id} value={id}>{MANUAL_SEARCH_ENGINES[id].label}</option>)}
+          <option value="custom">{t("browserWorkspace.searchChoice.custom")}</option>
         </select>
       </label>
+      {custom && <ManualSearchTemplateField initialTemplate={typeof choice === "object" && choice !== null ? choice.template : undefined} onSave={template => {
+        const provider = { engine: "custom", template } as const;
+        if (!rememberManualSearchEngine(provider)) return false;
+        setChoice(provider);
+        return true;
+      }} />}
       {saveFailed && <p role="alert">{t("browserWorkspace.searchChoice.saveFailed")}</p>}
       <section data-settings-section="cookies" aria-labelledby="ff-browser-settings-cookies">
         <h3 id="ff-browser-settings-cookies">{t("browserWorkspace.tools.sectionCookies")}</h3>

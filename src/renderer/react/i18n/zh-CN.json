@@ -40,6 +40,11 @@
   },
   "browserWorkspace": {
     "searchChoice": {
+      "custom": "自定义",
+      "template": "搜索网址",
+      "templateHint": "在查询参数值中用一次 %s 代替搜索词。",
+      "invalidTemplate": "请输入有效的 HTTPS（或允许的本地 HTTP）网址，并在查询参数值中使用 %s。",
+      "save": "保存",
       "title": "选择地址栏搜索引擎。这次和以后的搜索都会使用它。",
       "setting": "地址栏搜索引擎",
       "unset": "首次搜索时询问",

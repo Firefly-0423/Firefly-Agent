@@ -188,3 +188,19 @@ it("changes the saved custom template in browser settings without navigating", a
     expect(pageCommands()).toEqual([{kind:"navigate",browserId:"b",url:"https://search.example/?q=test&lang=zh"}]);
   } finally { localStorage.removeItem(enginePreference); }
 });
+
+it.each(["baidu", JSON.stringify({engine:"custom",template:"http://public.example/?q=%s"}), JSON.stringify({engine:"custom",template:"https://user:pw@public.example/?q=%s"})])("treats unusable stored choice as first use (%s)", async stale => {
+  localStorage.setItem(enginePreference, stale);
+  try {
+    install(WEB); await render(); await submitAddress("new query");
+    expect(q("[data-search-engine-picker]")).not.toBeNull(); expect(pageCommands()).toEqual([]);
+    expect(window.manualBrowserWorkspace!.requestPermission).not.toHaveBeenCalled();
+  } finally { localStorage.removeItem(enginePreference); }
+});
+it("does not deliver a valid custom query if saving the preference fails", async () => {
+  localStorage.removeItem(enginePreference); install(WEB); await render(); await submitAddress("not yet");
+  await click(q('[data-search-engine="custom"]')); await fillTemplate("https://search.example/?q=%s");
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage unavailable"); });
+  await click(q("[data-search-engine-custom-save]"));
+  expect(q("[data-search-engine-picker] [role=alert]")).not.toBeNull(); expect(pageCommands()).toEqual([]);
+});
