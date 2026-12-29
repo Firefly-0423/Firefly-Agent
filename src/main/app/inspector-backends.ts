@@ -10,6 +10,7 @@ import { getStorageContext, installedStorageContext } from "../base/storage/stor
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { subscribeDirectBackgroundJobCreated } from "../agent/tools/builtin-tools/shell-job-origin";
 import { findActiveConversationForRun, type SideAguiIngress } from "../features/chat/agui-bridge";
+import { inspectLiveChildTask, configureLiveChildTask } from "../features/chat/child-task-inspector";
 import { registerSideChatIpc } from "../features/chat/side-chat-ipc";
 import * as chatsStore from "../features/sessions/chats-store";
 import { registerUserTerminalIpc } from "../features/sessions/user-terminal-ipc";
@@ -130,11 +131,16 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
       },
       readParent: id => options.isReady() ? parent.read(id) : null,
       acquireModelLease: acquireSavedModelProfileLease,
+      inspectTask: inspectLiveChildTask, configureTask: configureLiveChildTask,
+      parentFileAccessLevel: getCurrentLevel,
+      readParentWorkspace: (id,mode) => chatsStore.captureWorkspaceBindingForRun(id,mode)?.binding.bindingId,
+      onParentWorkspaceChanged: chatsStore.onWorkspaceBindingChanged,
       onParentAuthorityChanged(listener) {
         const offSelection = chatsStore.onSessionModelSelectionChanged(listener);
         try {
           const offModel = onModelConnectionChanged(listener);
-          return () => { offSelection(); offModel(); };
+          const offLevel = onPermissionGenerationChange(listener);
+          return () => { offSelection(); offModel(); offLevel(); };
         } catch (error) { offSelection(); throw error; }
       },
       clearObservedParent: parent.clear,

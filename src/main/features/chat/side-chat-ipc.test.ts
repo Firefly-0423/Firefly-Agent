@@ -48,6 +48,15 @@ async function fixture() {
     getDocumentSignal: (_invocation: unknown, key: string) => key === "page-key" ? doc.signal : undefined,
     readParent: (id: string) => id === primary.id ? { id, mode: "code", modelProfileId: "saved-model", scope, selectionRevision: 0 } : null,
     acquireModelLease: () => ({ signal: model.signal, release() {} }), onParentAuthorityChanged: () => () => {},
+    parentFileAccessLevel: () => "per-action", readParentWorkspace: () => "selected-workspace",
+    inspectTask: vi.fn((lease, target) => {
+      if (lease.parentSessionId !== primary.id || target.taskId !== "task-live" || target.childRunId !== "run-live") throw Error("TASK_UNAVAILABLE");
+      return { taskId: target.taskId, childRunId: target.childRunId } as never;
+    }),
+    configureTask: vi.fn((lease, target, patch) => {
+      if (lease.parentSessionId !== primary.id || target.taskId !== "task-live" || target.childRunId !== "run-live") throw Error("TASK_UNAVAILABLE");
+      return { taskId: target.taskId, childRunId: target.childRunId, controls: patch } as never;
+    }),
     ingress, deleteTemporaryTranscript: (id: string) => transcript.deleteConversation(id),
   }, routes);
   const invoke = (channel: string, payload: unknown, event = caller, pageKey = "page-key") =>
@@ -68,17 +77,49 @@ async function fixture() {
     holdAck: () => { holdAck = true; }, failAdmission: () => { failAdmission = true; } };
 }
 describe("Main-owned side chat IPC", () => {
-  it("exposes all five literal handlers to the existing IPC contract scanner", async () => {
+  it("exposes all eight literal handlers to the existing IPC contract scanner", async () => {
     const { findIpcChannelUses } = await import("../../app/ipc-contract-scanner.test-support");
     const file = "src/main/features/chat/side-chat-ipc.ts";
     const uses = findIpcChannelUses(file, fs.readFileSync(new URL("./side-chat-ipc.ts", import.meta.url), "utf8"));
     expect(uses.filter(use => use.kind === "handle").map(use => use.channel).sort()).toEqual([
-      "SIDE_CHAT_CANCEL", "SIDE_CHAT_CLOSE", "SIDE_CHAT_OPEN", "SIDE_CHAT_SEND", "SIDE_CHAT_STATUS",
+      "SIDE_CHAT_CANCEL", "SIDE_CHAT_CLOSE", "SIDE_CHAT_CONFIGURE", "SIDE_CHAT_OPEN", "SIDE_CHAT_SEND", "SIDE_CHAT_STATUS", "SIDE_TASK_CONFIGURE", "SIDE_TASK_STATUS",
     ]);
     // Normal run frames and the metadata-only retirement use the same frozen outbound channel.
     expect(uses.filter(use => use.kind === "outbound").map(use => use.channel)).toEqual(["SIDE_CHAT_EVENT", "SIDE_CHAT_EVENT"]);
   });
 
+  it("keeps the original active run while applying the chosen profile and level to the next private turn", async () => {
+    const f = await fixture();
+    try {
+      const opened = await f.open(), key = f.keyOf(opened);
+      expect(opened.controls).toMatchObject({workspaceBound:true, fileAccessLevel:"per-action", modelProfileId:"saved-model"});
+      await f.invoke(IPC.SIDE_CHAT_SEND,{...key,intentId:opened.nextIntentId,text:"one"});
+      const requested = {modelProfileId:"second",fileAccessLevel:"read-only"};
+      expect((await f.invoke(IPC.SIDE_CHAT_CONFIGURE,{...key,...requested})).controls).toMatchObject({modelProfileId:"saved-model",pending:requested});
+      expect(f.runs[0].request.lease.modelProfileId).toBe("saved-model");
+      await f.finish(0,"success","first");
+      const next = await f.invoke(IPC.SIDE_CHAT_STATUS,key);
+      await f.invoke(IPC.SIDE_CHAT_SEND,{...key,intentId:next.nextIntentId,text:"two"});
+      expect(f.runs[1].request.lease.modelProfileId).toBe("second");
+      expect(f.runs[1].request.lease.fileAccessLevel).toBe("read-only");
+      expect(f.store.getSession(f.runs[1].request.lease.sessionId)?.modelProfileId).toBe("second");
+      expect(f.store.getSession(f.primary.id)?.modelProfileId).toBe("saved-model");
+      await f.finish(1,"success","second");
+    } finally { await f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
+  it("admits task controls only through the original document and the exact real task pair", async () => {
+    const f = await fixture();
+    try {
+      const key = f.keyOf(await f.open()), target = {...key,taskId:"task-live",childRunId:"run-live"};
+      expect(await f.invoke(IPC.SIDE_TASK_STATUS,target)).toMatchObject({taskId:"task-live",childRunId:"run-live"});
+      expect(await f.invoke(IPC.SIDE_TASK_CONFIGURE,{...target,modelProfileId:"second"})).toMatchObject({controls:{modelProfileId:"second"}});
+      for (const payload of [{...target,childRunId:"other"}, {...target,workspaceRoot:"E:/other"}, {...target,parentSessionId:"other"}])
+        await expect(f.invoke(IPC.SIDE_TASK_STATUS,payload)).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      await expect(f.invoke(IPC.SIDE_TASK_CONFIGURE,{...target,modelProfileId:"second"},f.caller,"stale")).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+      for (const invalid of [{...key,fileAccessLevel:"full"}, {...key,modelProfileId:""}, {...key,apiKey:"x"}, key])
+        await expect(f.invoke(IPC.SIDE_CHAT_CONFIGURE,invalid)).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+    } finally { await f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
+  });
   it("uses host intent and turn identities, isolates text/snapshot, and deduplicates only the exact original send", async () => {
     const f = await fixture();
     try {

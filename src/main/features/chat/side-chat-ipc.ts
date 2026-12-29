@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
 import type { SideChatKey, SideChatMessage, SideRevokedEvent, SideRunEvent, SideIntent, SideRunIdentity, SideSnapshot, SideTerminal } from "../../../shared/side-chat";
+import type { LiveTaskView, SideControlPatch } from "../../../shared/side-session-controls";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
 import type { ActiveChatTargetRegistry } from "../../platform/interaction/active-chat-target";
@@ -38,6 +39,18 @@ function keyFrom(value: Record<string, unknown>): SideChatKey {
   if (typeof value.sideId !== "string" || value.sideId.length > 128
       || typeof value.generation !== "number" || !Number.isSafeInteger(value.generation) || value.generation < 1) return unavailable();
   return { sideId: value.sideId, generation: value.generation };
+}
+const id = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f]/.test(value);
+function patchFrom(value: Record<string, unknown>): SideControlPatch {
+  const { modelProfileId, fileAccessLevel } = value;
+  if (modelProfileId !== undefined && !id(modelProfileId) || fileAccessLevel !== undefined && fileAccessLevel !== "full" && fileAccessLevel !== "per-action" && fileAccessLevel !== "read-only"
+      || modelProfileId === undefined && fileAccessLevel === undefined) return unavailable();
+  return { ...(modelProfileId !== undefined ? {modelProfileId} : {}), ...(fileAccessLevel !== undefined ? {fileAccessLevel} : {}) };
+}
+type ChildTarget = { taskId: string; childRunId: string };
+function childFrom(value: Record<string, unknown>): ChildTarget {
+  if (!id(value.taskId) || !id(value.childRunId)) return unavailable();
+  return {taskId:value.taskId, childRunId:value.childRunId};
 }
 function intentFrom(value: Record<string, unknown>): SideIntent {
   const key = keyFrom(value);
@@ -77,9 +90,12 @@ interface RecordState {
   active?: Flight;
   last?: Flight;
   truncated: boolean;
+  pending?: SideControlPatch;
 }
 type SideIpcOptions = Omit<SideChatOwnerOptions, "targets" | "createTemporary" | "onRevoked"> & {
   targets: SideChatOwnerOptions["targets"] & Pick<ActiveChatTargetRegistry, "notifySessionDeleted">;
+  inspectTask?(lease: SideChatLease, target: ChildTarget): LiveTaskView;
+  configureTask?(lease: SideChatLease, target: ChildTarget, patch: SideControlPatch): LiveTaskView;
   ingress: SideAguiIngress;
   deleteTemporaryTranscript(conversationId: string): Promise<void>;
   clearObservedParent?(): void;
@@ -95,6 +111,8 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
   let disposed = false;
   const owner = createSideChatOwner({
     ...options,
+    saveSideModel: (id, model) => isPrivateSideSession(id) && ephemeralConversations.has(id)
+      && chatsStore.setSessionModelProfile(id, model)?.modelProfileId === model,
     createTemporary: modelProfileId => chatsStore.createSession({ mode: "chat", temporary: true, modelProfileId }),
     async onRevoked(lease) {
       const retired = record?.lease === lease ? record : undefined;
@@ -175,6 +193,9 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     if (!live(state)) return unavailable();
     return {
       ...state.lease.key, seq: state.seq, messages: projected.messages,
+      controls: { modelProfileId:state.lease.modelProfileId, fileAccessLevel:state.lease.fileAccessLevel,
+        parentFileAccessLevel:state.lease.parentFileAccessLevel, workspaceBound:!!state.lease.workspaceBindingId,
+        ...(state.pending ? {pending:{...state.pending}} : {}) },
       phase: state.active ? "running" : !turn ? "idle" : turn.saved ? "terminal" : "unavailable",
       ...(state.nextIntentId ? { nextIntentId: state.nextIntentId } : {}),
       ...(turn ? { intentId: turn.intentId, assistantTurnId: turn.assistantTurnId,
@@ -248,6 +269,11 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     const previous = state.intents.get(intent.intentId);
     if (previous) return previous.text === text ? previous.ack : unavailable();
     if (state.active || intent.intentId !== state.nextIntentId || !availableNext(state)) return unavailable();
+    if (state.pending) {
+      // Re-admit the selected configuration at dispatch; an absent profile / reduced parent cap must not silently fall back.
+      owner.configure(state.lease,state.pending);
+      state.pending = undefined;
+    }
     let resolveAck!: (identity: SideRunIdentity) => void, rejectAck!: (error: Error) => void, settleDone!: () => void;
     const ack = new Promise<SideRunIdentity>((resolve, reject) => { resolveAck = resolve; rejectAck = reject; });
     const done = new Promise<void>(resolve => { settleDone = resolve; });
@@ -305,6 +331,33 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     routes.handle(IPC.SIDE_CHAT_STATUS, guard((event: IpcMainInvokeEvent, pageKey: string, payload: unknown) =>
       snapshot(requireRecord(event, pageKey, keyFrom(plain(payload, ["sideId", "generation"]))))));
     registered.add(IPC.SIDE_CHAT_STATUS);
+    routes.handle(IPC.SIDE_CHAT_CONFIGURE, guard((event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
+      const value = plain(payload, ["sideId","generation","modelProfileId","fileAccessLevel"]);
+      const state = requireRecord(event,pageKey,keyFrom(value));
+      const change = { ...state.pending, ...patchFrom(value) };
+      if (state.active) {
+        owner.validate(state.lease,change);
+        state.pending = change;
+      } else {
+        owner.configure(state.lease,change);
+        state.pending = undefined;
+      }
+      state.seq++;
+      return snapshot(state);
+    }));
+    registered.add(IPC.SIDE_CHAT_CONFIGURE);
+    routes.handle(IPC.SIDE_TASK_STATUS, guard((event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
+      const value = plain(payload, ["sideId","generation","taskId","childRunId"]);
+      const state = requireRecord(event,pageKey,keyFrom(value));
+      return options.inspectTask?.(state.lease, childFrom(value)) ?? unavailable();
+    }));
+    registered.add(IPC.SIDE_TASK_STATUS);
+    routes.handle(IPC.SIDE_TASK_CONFIGURE, guard((event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
+      const value = plain(payload, ["sideId","generation","taskId","childRunId","modelProfileId","fileAccessLevel"]);
+      const state = requireRecord(event,pageKey,keyFrom(value));
+      return options.configureTask?.(state.lease, childFrom(value), patchFrom(value)) ?? unavailable();
+    }));
+    registered.add(IPC.SIDE_TASK_CONFIGURE);
     routes.handle(IPC.SIDE_CHAT_SEND, guard(send));
     registered.add(IPC.SIDE_CHAT_SEND);
     routes.handle(IPC.SIDE_CHAT_CANCEL, (event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {

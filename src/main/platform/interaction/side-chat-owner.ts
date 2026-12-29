@@ -42,7 +42,7 @@ export interface SideChatOwnerOptions {
   readParent(id: string): ParentAuthority | null | undefined;
   acquireModelLease(profileId: string): ModelLease | undefined;
   parentFileAccessLevel?(): SideFileAccessLevel;
-  readParentWorkspace?(parentSessionId: string): string | undefined;
+  readParentWorkspace?(parentSessionId: string, mode: ConversationMode): string | undefined;
   onParentWorkspaceChanged?(listener: (sessionId: string) => void): () => void;
   saveSideModel?(privateSessionId: string, profileId: string): boolean;
   createTemporary(profileId: string): TemporarySession;
@@ -180,6 +180,14 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
     if (live && (id === live.lease.parentSessionId || id === live.lease.sessionId)) void retire(live);
   });
 
+  function checkedControls(lease: SideChatLease, patch: SideControlPatch): LiveRecord {
+    const record = live;
+    if (!record || record.lease !== lease || !current(record)) return unavailable();
+    const level = patch.fileAccessLevel, id = patch.modelProfileId;
+    if (level !== undefined && (!levels.includes(level) || levels.indexOf(level) > levels.indexOf(ceiling()))
+        || id !== undefined && !validId(id)) return unavailable();
+    return record;
+  }
   return Object.freeze({
     open(caller: Caller, parentSessionId: string, pageTargetKey: string): SideChatLease {
       if (disposed || opening || closing || cleanupFailed) return unavailable();
@@ -199,13 +207,13 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
         if (!document || document.aborted) return unavailable();
         model = options.acquireModelLease(parent.modelProfileId);
         if (!model || model.signal.aborted || foreground.aborted || document.aborted) return unavailable();
+        const workspaceBindingId = options.readParentWorkspace?.(parentSessionId, parent.mode);
         const session = options.createTemporary(parent.modelProfileId);
         if (!validId(session?.id) || session.id === parentSessionId || session.mode !== "chat" || session.temporary !== true
             || session.modelProfileId !== parent.modelProfileId || isPrivateSideSession(session.id)) return unavailable();
         privateSideSessions.add(session.id);
         const stop = new AbortController();
         const key = Object.freeze({ sideId: "side-" + randomUUID(), generation: ++generation });
-        const workspaceBindingId = options.readParentWorkspace?.(parentSessionId);
         const lease: SideChatLease = Object.freeze({
           key, sessionId: session.id, parentSessionId, parentMode: parent.mode, workspaceBindingId,
           get modelProfileId() { return record?.profileId ?? parent.modelProfileId; },
@@ -234,11 +242,16 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
       if (!record || !sameKey(record, key) || !sameCaller(record, caller, pageTargetKey) || !current(record)) return unavailable();
       return record.lease;
     },
+    validate(lease: SideChatLease, patch: SideControlPatch): void {
+      const record = checkedControls(lease,patch), id = patch.modelProfileId;
+      if (!id || id === record.profileId) return;
+      const test = options.acquireModelLease(id);
+      if (!test) return unavailable();
+      try { if (test.signal.aborted) return unavailable(); } finally { test.release(); }
+    },
     configure(lease: SideChatLease, patch: SideControlPatch): void {
-      const record = live;
-      if (!record || record.lease !== lease || !current(record)) return unavailable();
+      const record = checkedControls(lease,patch);
       const level = patch.fileAccessLevel, id = patch.modelProfileId;
-      if (level !== undefined && (!levels.includes(level) || levels.indexOf(level) > levels.indexOf(ceiling()))) return unavailable();
       if (id !== undefined && id !== record.profileId) {
         if (!validId(id) || !options.saveSideModel) return unavailable();
         const next = options.acquireModelLease(id);
