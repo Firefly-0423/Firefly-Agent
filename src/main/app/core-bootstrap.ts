@@ -81,7 +81,6 @@ export interface CoreDependencies {
   initPlanMode(): void;
   initSandbox(): void | Promise<void>;
   createLowCostServices(): CoreServices;
-  initSkills(): void | Promise<void>;
   migrateStagedExternalContent(): void;
   shutdown: ShutdownCoordinator;
   activation: WindowActivationBroker;
@@ -124,10 +123,9 @@ export async function startCore(deps: CoreDependencies): Promise<CoreResult> {
     }
   };
 
-  // 必须早于任何 prompts/skills 的读取
+  // 必须早于任何 prompts 的读取
   deps.migrateStagedExternalContent();
 
-  await softStep("initSkills", "skills", "[Core] initSkills failed:", () => deps.initSkills());
 
   const services = deps.createLowCostServices();
 

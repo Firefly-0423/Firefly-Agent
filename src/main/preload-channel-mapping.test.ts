@@ -129,7 +129,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "fireflyFont.get", op: "invoke", channel: IPC.UI_FONT_GET, callArgs: [], expectedArgs: [] },
   { path: "fireflyAppearance.get", op: "invoke", channel: IPC.SETTINGS_GET_GENERAL, callArgs: [], expectedArgs: [] },
 
-  // settings (65 top-level + 5 externalSkills = 70)
+  // settings (59 top-level methods)
   { path: "settings.minimize", op: "send", channel: IPC.SETTINGS_MINIMIZE, callArgs: [], expectedArgs: [] },
   { path: "settings.close", op: "send", channel: IPC.SETTINGS_CLOSE, callArgs: [], expectedArgs: [] },
   { path: "settings.getConfig", op: "invoke", channel: IPC.SETTINGS_GET_CONFIG, callArgs: [], expectedArgs: [] },
@@ -401,7 +401,7 @@ describe("preload IPC channel and argument mapping", () => {
     expect(mapped).toHaveLength(245); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(301);
+    expect(allExposedFunctions).toHaveLength(290);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

@@ -20,7 +20,7 @@ function fixture(petVisible = true, sidebarVisible = false) {
     const deps: CoreDependencies = {
         readiness, shutdown: createShutdownCoordinator({ readiness }), activation: createWindowActivationBroker(),
         shell: { ipc: { handle: vi.fn(), on: vi.fn(), dispose: vi.fn() }, splashWindow: null, loadingShownAt: 600, windowManager, chat: { window: {}, load, show: vi.fn() }, tray: {}, live2dWindowLifecycle: { attach: vi.fn(), clear: vi.fn() } } as never,
-        migrateStagedExternalContent: note("migration"), initSkills: note("skills"), createLowCostServices: () => services,
+        migrateStagedExternalContent: note("migration"), createLowCostServices: () => services,
         initSandbox: note("sandbox"), initPlanMode: note("planning"), registerAllTools: note("tools"), initRag: async () => { events.push("rag"); },
         createRuntime: () => runtime as never,
         createChannels: () => ({ initialize: note("adapters"), adaptersRegistered: Promise.resolve(), start: note("network"), shutdown: note("channels-stop") }) as never,
@@ -36,7 +36,7 @@ describe("core startup boundaries", () => {
     it("assembles adapters, schedule storage, plugins, IPC and toast before loading a renderer", async () => {
         const { deps, events, runtime } = fixture();
         await startCore(deps);
-        expect(events).toEqual(["migration", "skills", "sandbox", "planning", "tools", "rag", "adapters", "schedule-store", "plugins", "ipc", "toast", "renderer", "preferences", "reveal", "windows-ready"]);
+        expect(events).toEqual(["migration", "sandbox", "planning", "tools", "rag", "adapters", "schedule-store", "plugins", "ipc", "toast", "renderer", "preferences", "reveal", "windows-ready"]);
         expect(events).not.toContain("network");
         expect(events).not.toContain("timer");
         expect(deps.startPlugins).toHaveBeenCalledWith(expect.anything(), expect.anything(), runtime);
@@ -44,15 +44,11 @@ describe("core startup boundaries", () => {
         await deps.shutdown.requestControlledShutdown({ reason: "close", finalAction: vi.fn() });
         expect(events.slice(-2)).toEqual(["plugins-stop", "channels-stop"]);
     });
-    it.each(["rag", "skills"] as const)("degrades %s without blocking chat", async (capability) => {
+    it("degrades rag without blocking chat", async () => {
         const { deps, load } = fixture();
-        const fail = () => { throw new Error("optional capability unavailable"); };
-        if (capability === "rag")
-            deps.initRag = async () => fail();
-        else
-            deps.initSkills = fail;
+        deps.initRag = async () => { throw new Error("optional capability unavailable"); };
         await expect(startCore(deps)).resolves.toBeDefined();
-        expect(deps.readiness.getDegradedReasons().has(capability)).toEqual(true);
+        expect(deps.readiness.getDegradedReasons().has("rag")).toEqual(true);
         expect(load).toHaveBeenCalledTimes(1);
     });
     it("does not start plugins until builtin adapter registration settles", async () => {

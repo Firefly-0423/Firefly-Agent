@@ -11,11 +11,12 @@ afterEach(() => rmSync(profile.root, { recursive: true, force: true }));
 const retired = { momentsEnabled: true, chatMomentsContextEnabled: true, fireflyMomentsPostingEnabled: true,
   fireflyMomentsReactionsEnabled: true, momentsCharacterReactionsEnabled: true, momentsLiveliness: "quiet" };
 const fresh = async () => { vi.resetModules(); return import("./settings-facade"); };
-it("drops retired Moments controls while retaining shared and historic skill preferences", () => {
+it("drops retired Moments controls and no longer exposes historical Skill preferences", () => {
   const shared = { chatSocialContextEnabled: true, asrEngine: "mossland" as const,
     toolModeOverrides: { garden_search: { work: true } }, skillModeOverrides: { assessment: { work: false },
       tutoring: { work: true }, "knowledge-workspace": { work: true } } };
-  expect(normalize({ ...shared, ...retired } as never)).toMatchObject(shared);
+  expect(normalize({ ...shared, ...retired } as never)).toMatchObject({ asrEngine: shared.asrEngine, toolModeOverrides: shared.toolModeOverrides, chatSocialContextEnabled: true });
+  expect(normalize(shared)).not.toHaveProperty("skillModeOverrides");
   for (const key of Object.keys(retired)) {
     expect(normalize({ ...retired } as never)).not.toHaveProperty(key);
     expect(normalize({})).not.toHaveProperty(key);
@@ -25,7 +26,7 @@ it("discards removed modes without losing explicit work overrides", () => {
   const result = normalize({ toolModeOverrides: { garden_edit: { learn: true, work: false }, garden_read: { learn: true } },
     skillModeOverrides: { horticulture: { learn: true }, planting: { learn: true, work: false } } } as never);
   expect(result.toolModeOverrides).toEqual({ garden_edit: { work: false } });
-  expect(result.skillModeOverrides).toEqual({ planting: { work: false } });
+  expect(result).not.toHaveProperty("skillModeOverrides");
 });
 it("validates LSP ids, removes duplicate or blank overrides and strips unsafe object keys", () => {
   const result = normalize({ lspServerOverrides: [

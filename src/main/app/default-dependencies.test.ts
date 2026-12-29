@@ -88,7 +88,6 @@ const m = vi.hoisted(() => {
   state.channels = { kind: "channels" };
   state.browserService = { kind: "browser-service" };
   state.desktopAsr = { dispose: vi.fn(), cancelAll: vi.fn() };
-  state.externalSkillsIpc = { dispose: vi.fn(), refreshHost: vi.fn() };
   state.workspaceFiles = { confirmBeforeShutdown: vi.fn(async () => true) };
   state.screenshot = { prewarm: vi.fn() };
   state.update = { install: vi.fn() };
@@ -168,7 +167,7 @@ vi.mock("../platform/windows/app-icon", () => ({ getAppIconPath: vi.fn(() => "ap
 vi.mock("../base/identity/env", () => ({ isDev: false }));
 vi.mock("../base/logging/logger", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  LogTag: { Runtime: "runtime", RAG: "rag", Skills: "skills", Reranker: "reranker", MCP: "mcp" },
+  LogTag: { Runtime: "runtime", RAG: "rag", Reranker: "reranker", MCP: "mcp" },
 }));
 vi.mock("../../shared/banner", () => ({ renderBanner: () => "BANNER" }));
 vi.mock("../../shared/ipc-channels", () => ({
@@ -256,20 +255,7 @@ vi.mock("../base/lifecycle/shutdown", () => ({
 }));
 vi.mock("./electron-lifecycle", () => ({ installUpdateShutdownFallback: vi.fn() }));
 
-// --- skills / plugins / schedulers ---
-vi.mock("../knowledge/skills", () => ({
-  initSkills: vi.fn(async () => {}),
-  rescanSkills: vi.fn(),
-  shippedSkillIds: () => new Set(),
-  skillRegistry: {},
-}));
-vi.mock("../knowledge/skills/external-service", () => ({ createExternalSkillService: vi.fn(() => ({})) }));
-vi.mock("../knowledge/skills/external-ipc", () => ({
-  registerExternalSkillsIpc: vi.fn(() => m.externalSkillsIpc),
-}));
-vi.mock("../knowledge/skills/external-install", () => ({ recoverExternalSkills: vi.fn() }));
-vi.mock("../knowledge/skills/external-state", () => ({ ExternalSkillStateStore: class {} }));
-vi.mock("../knowledge/skills/external-reviews", () => ({ EXTERNAL_SKILL_REVIEWS: [] }));
+// --- plugins / schedulers ---
 vi.mock("../platform/interaction/active-chat-target", () => ({ activeChatTargetRegistry: {
   onSessionDeleted: vi.fn(() => vi.fn()), onInvalidated: vi.fn(() => vi.fn()), getActive: vi.fn(()=>null), captureActiveSignal: vi.fn(()=>undefined),
 } }));
@@ -346,7 +332,7 @@ vi.mock("../platform/permission/bootstrap", () => ({ bootstrapPermission: vi.fn(
 // --- I/O services / updates / protocols ---
 vi.mock("../base/identity/gpu-sandbox-acl", () => ({ ensureGpuSandboxAcl: vi.fn() }));
 vi.mock("../base/storage/external-content-paths", () => ({
-  getExternalContentPaths: () => ({ installRoot: "", builtinSkillDirectory: "", userSkillDirectories: [], promptDirectories: [] }),
+  getExternalContentPaths: () => ({ installRoot: "", promptDirectories: [] }),
 }));
 vi.mock("../base/storage/external-content-migration", () => ({ migrateStagedExternalContent: vi.fn() }));
 vi.mock("../platform/updater/app-update-ipc", () => ({ registerAppUpdateIpc: vi.fn() }));
@@ -798,14 +784,14 @@ describe("core phase", () => {
     expect(markStartupPhaseReady).toHaveBeenCalled();
   });
 
-  it("requires a primary process before initializing skills", async () => {
+  it("does not expose the retired catalog startup hook to secondary processes", async () => {
     const deps = createDeps();
     await deps.prepare();
     await deps.startShell();
     await deps.startCore(m.shellResult);
     m.lockResult = false;
     await m.prepareDeps.installSingleInstance(vi.fn());
-    await expect(m.coreDeps.initSkills()).rejects.toThrow("STATE_INVALID");
+    expect(m.coreDeps).not.toHaveProperty("initSkills");
   });
 
   it("assembles low-cost services and locale/bootstrap configuration", async () => {
