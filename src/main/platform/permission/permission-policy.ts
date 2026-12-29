@@ -2,7 +2,7 @@
 // 验证流水线等核心模块可以直接引用而不必拉起权限宿主。
 import type { ToolRiskLevel } from "../../../shared/permission-approval";
 
-export type AgentFileAccessLevel = "read-only" | "per-action" | "full";
+export type AgentFileAccessLevel = import("../../../shared/side-session-controls").SideFileAccessLevel;
 
 // 风险类型的权威定义在 shared，这里转出，旧的引用路径继续可用。
 export type { ToolRiskLevel };

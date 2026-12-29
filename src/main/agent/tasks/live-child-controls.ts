@@ -1,0 +1,81 @@
+import type { SideControlPatch, LiveTaskView, SideFileAccessLevel as Level } from "../../../shared/side-session-controls";
+import type { TaskSessionStatus } from "../../../shared/task-session";
+
+interface Target { taskId: string; childRunId: string }
+export interface TaskParentScope { parentSessionId: string; workspaceRoot: string; parentFileAccessLevel: Level; bindingId?: string }
+interface Source extends TaskParentScope, Target {
+  agentId: string; description: string; modelProfileId: string; fileAccessLevel: Level;
+  /** Logical workspace identity and current parent authorization, supplied only by Main. */
+  current?: () => boolean;
+}
+interface Record {
+  source: Source; status: TaskSessionStatus; pending: SideControlPatch;
+  model: string; level: Level; known: (id:string)=>boolean;
+  progress: { rounds:number;tools:number;completedTodos:number;totalTodos:number };
+}
+const unavailable = (): never => { throw new Error("SIDE_TASK_UNAVAILABLE"); };
+const ranks: Record<Level, number> = {"read-only":0,"per-action":1,full:2};
+export const minimumLevel = (a:Level,b:Level):Level => ranks[a]<=ranks[b]?a:b;
+const recKey = (key:Target) => JSON.stringify([key.taskId,key.childRunId]);
+function validPatch(p: SideControlPatch): boolean {
+  if (!p || typeof p!=="object" || Array.isArray(p) || ![Object.prototype,null].includes(Object.getPrototypeOf(p))) return false;
+  const keys=Reflect.ownKeys(p);
+  return keys.length>0 && keys.every(key=>(key==="modelProfileId" || key==="fileAccessLevel") &&
+    "value" in Object.getOwnPropertyDescriptor(p,key)!)
+    && (!Object.hasOwn(p,"modelProfileId") || (typeof p.modelProfileId==="string" && p.modelProfileId.length>0 && p.modelProfileId.length<=256))
+    && (!Object.hasOwn(p,"fileAccessLevel") || (typeof p.fileAccessLevel==="string" && Object.hasOwn(ranks,p.fileAccessLevel)));
+}
+/** Only active execution callbacks feed this view. Stored transcripts are never a source of live identity or authority. */
+export class LiveChildControls {
+  private readonly records = new Map<string,Record>();
+  start(source: Source, known: (id:string)=>boolean) {
+    const key=recKey(source);
+    if(this.records.has(key)) return unavailable();
+    const r:Record={source,known,status:"running",pending:{},model:source.modelProfileId,
+      level:minimumLevel(source.fileAccessLevel,source.parentFileAccessLevel), progress:{rounds:0,tools:0,completedTodos:0,totalTodos:0}};
+    this.records.set(key,r);
+    return {
+      observe: (event:{kind:string;phase?:string})=>{
+        if(event.phase==="start" && event.kind==="round") r.progress.rounds++;
+        if(event.phase==="start" && event.kind==="tool") r.progress.tools++;
+      },
+      todos: (items:readonly {status:string}[])=>{
+        r.progress.completedTodos=items.filter(i=>i.status==="completed").length;
+        r.progress.totalTodos=items.length;
+      },
+      level: ()=>r.level,
+      finish: (status:Exclude<TaskSessionStatus,"running">)=>{
+        r.status=status;
+        const ended=[...this.records].filter(([,entry])=>entry.status!=="running");
+        for(const [id] of ended.slice(0,Math.max(0,ended.length-32))) this.records.delete(id);
+      },
+    };
+  }
+  private resolve(scope:TaskParentScope,key:Target): Record {
+    const r=this.records.get(recKey(key));
+    if(!r || r.source.parentSessionId!==scope.parentSessionId || r.source.workspaceRoot!==scope.workspaceRoot
+      || r.source.bindingId!==scope.bindingId || r.source.current?.()===false) return unavailable();
+    return r;
+  }
+  status(scope: TaskParentScope,key:Target): LiveTaskView {
+    const r=this.resolve(scope,key), cap=minimumLevel(r.source.parentFileAccessLevel,scope.parentFileAccessLevel);
+    return {...key,agentId:r.source.agentId,description:r.source.description,status:r.status,progress:{...r.progress},
+      controls:{modelProfileId:r.model,fileAccessLevel:minimumLevel(r.level,cap),parentFileAccessLevel:cap,
+        workspaceBound:true,...(Object.keys(r.pending).length?{pending:{...r.pending}}:{})}};
+  }
+  configure(scope: TaskParentScope,key:Target,patch:SideControlPatch): LiveTaskView {
+    const r=this.resolve(scope,key);
+    if(r.status!=="running" || !validPatch(patch))return unavailable();
+    if(patch.fileAccessLevel && ranks[patch.fileAccessLevel]>ranks[minimumLevel(scope.parentFileAccessLevel,r.source.parentFileAccessLevel)])return unavailable();
+    if(patch.modelProfileId && !r.known(patch.modelProfileId))return unavailable();
+    if(patch.fileAccessLevel)r.level=patch.fileAccessLevel;
+    if(patch.modelProfileId) r.pending=patch.modelProfileId===r.model?{}:{modelProfileId:patch.modelProfileId};
+    return this.status(scope,key);
+  }
+}
+const byOwner=new WeakMap<object,LiveChildControls>();
+export function getLiveChildControls(owner:object) {
+  let live=byOwner.get(owner);
+  if(!live){live=new LiveChildControls();byOwner.set(owner,live);}
+  return live;
+}
