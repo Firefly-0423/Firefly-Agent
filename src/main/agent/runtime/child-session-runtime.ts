@@ -118,7 +118,7 @@ async function runChildSessionInner(input: {
     ? getLiveChildControls(store).start({
       taskId:session.id,childRunId:session.childRunId,parentSessionId:parent.parentConversationId,mode:parent.mode,
       workspaceRoot:liveScope.binding.workspaceRoot,bindingId:liveScope.binding.bindingId,current:liveScope.directoryCurrent,
-      parentFileAccessLevel:parent.fileAccessLevel,fileAccessLevel:parent.fileAccessLevel,
+      parentFileAccessLevel:parent.fileAccessLevel,fileAccessLevel:parent.fileAccessLevel,parentLevel:parent.liveChild.parentLevel,
       ...(session.agent.id==="research"?{roleFileAccessCeiling:"read-only" as const}:{}),
       description:input.description,agentId:session.agent.id,modelProfileId:session.agent.savedModelProfileId,
     },parent.liveChild.knowsModel):undefined;

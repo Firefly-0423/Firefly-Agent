@@ -499,10 +499,11 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
         ...(!options.usagePluginId && !options.channelToolsOnly && options.workspaceAuthority?.binding.bindingId && options.isDesktopApprovalCurrent ? {
           liveChild: {
             workspace: options.workspaceAuthority,
-            knowsModel: (id:string)=>loadModelSettings().modelProfiles?.filter(p=>p.id===id&&!!p.model.trim()&&!!p.baseUrl.trim()).length===1,
+            parentLevel:()=>minimumLevel(fileAccessLevel,getCurrentLevel()),
+            knowsModel: (id:string)=>loadModelSettings().modelProfiles?.filter(p=>p.id===id&&!!p.model?.trim()&&!!p.baseUrl?.trim()).length===1,
             resolveModel:(id:string)=>{
               const saved=loadModelSettings();
-              if(saved.modelProfiles?.filter(p=>p.id===id&&!!p.model.trim()&&!!p.baseUrl.trim()).length!==1)throw Error("SIDE_MODEL_UNAVAILABLE");
+              if(saved.modelProfiles?.filter(p=>p.id===id&&!!p.model?.trim()&&!!p.baseUrl?.trim()).length!==1)throw Error("SIDE_MODEL_UNAVAILABLE");
               const profile=resolveModelSettingsProfile(saved,id);
               if(profile.profileId!==id)throw Error("SIDE_MODEL_UNAVAILABLE");
               return {vendorConfig:vendorConfigFromSettings(profile),contextWindowTokens:profile.contextWindowTokens};

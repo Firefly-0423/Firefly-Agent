@@ -35,6 +35,7 @@ interface ParentAccessContext {
   liveChild?: {
     workspace: import("../../tooling/registry/tool-context").WorkspaceRunAuthority;
     knowsModel(id:string): boolean;
+    parentLevel?:()=>import("../../../shared/side-session-controls").SideFileAccessLevel;
     resolveModel?(id:string): {vendorConfig:VendorConfig;contextWindowTokens?:number};
     check: (level: import("../../../shared/side-session-controls").SideFileAccessLevel, ...args: Parameters<NonNullable<AgentLoopInput["checkPermission"]>>) => ReturnType<NonNullable<AgentLoopInput["checkPermission"]>>;
     revalidate: (level: import("../../../shared/side-session-controls").SideFileAccessLevel,...args: Parameters<NonNullable<import("../../tooling/registry/tool-context").ToolContext["revalidateToolPermission"]>>) => boolean;

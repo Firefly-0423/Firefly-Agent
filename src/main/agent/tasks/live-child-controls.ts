@@ -7,6 +7,7 @@ interface Source extends TaskParentScope, Target {
   mode?: "work" | "code"; agentId: string; description: string; modelProfileId: string; fileAccessLevel: Level;
   /** Logical workspace identity and current parent authorization, supplied only by Main. */
   current?: () => boolean;
+  parentLevel?:()=>Level;
   roleFileAccessCeiling?: Level;
 }
 interface LiveRecord {
@@ -48,7 +49,7 @@ export class LiveChildControls {
         r.progress.completedTodos=items.filter(i=>i.status==="completed").length;
         r.progress.totalTodos=items.length;
       },
-      level: ()=>r.level,
+      level: ()=>minimumLevel(r.level,r.source.parentLevel?.()??r.source.parentFileAccessLevel),
       requestedModel: ()=>r.pending.modelProfileId,
       currentModel: ()=>r.model,
       adoptModel: (id:string)=>{
@@ -56,7 +57,7 @@ export class LiveChildControls {
         r.model=id;r.pending={};
       },
       finish: (status:Exclude<TaskSessionStatus,"running">)=>{
-        r.status=status;r.activeTools.clear();
+        r.status=status;r.pending={};r.activeTools.clear();
         const ended=[...this.records].filter(([,entry])=>entry.status!=="running");
         for(const [id] of ended.slice(0,Math.max(0,ended.length-32))) this.records.delete(id);
       },
@@ -69,7 +70,7 @@ export class LiveChildControls {
     return r;
   }
   status(scope: TaskParentScope,key:Target): LiveTaskView {
-    const r=this.resolve(scope,key), cap=minimumLevel(r.source.parentFileAccessLevel,scope.parentFileAccessLevel);
+    const r=this.resolve(scope,key), cap=minimumLevel(minimumLevel(r.source.parentFileAccessLevel,scope.parentFileAccessLevel),r.source.parentLevel?.()??"full");
     return {...key,agentId:r.source.agentId,description:r.source.description,status:r.status,progress:{...r.progress,stage:r.status!=="running"?"done":r.activeTools.size?"tools":"model",activeTools:[...new Set(r.activeTools.values())]},
       controls:{...(r.source.mode?{mode:r.source.mode}:{}),modelProfileId:r.model,fileAccessLevel:minimumLevel(r.level,cap),parentFileAccessLevel:cap,
         ...(r.source.roleFileAccessCeiling?{roleFileAccessCeiling:r.source.roleFileAccessCeiling}:{}),workspaceBound:true,...(Object.keys(r.pending).length?{pending:{...r.pending}}:{})}};
@@ -77,7 +78,7 @@ export class LiveChildControls {
   configure(scope: TaskParentScope,key:Target,patch:SideControlPatch): LiveTaskView {
     const r=this.resolve(scope,key);
     if(r.status!=="running" || !validPatch(patch))return unavailable();
-    if(patch.fileAccessLevel && ranks[patch.fileAccessLevel]>ranks[minimumLevel(scope.parentFileAccessLevel,r.source.parentFileAccessLevel)])return unavailable();
+    if(patch.fileAccessLevel && ranks[patch.fileAccessLevel]>ranks[minimumLevel(minimumLevel(scope.parentFileAccessLevel,r.source.parentFileAccessLevel),r.source.parentLevel?.()??"full")])return unavailable();
     if(patch.fileAccessLevel && ranks[patch.fileAccessLevel]>ranks[r.source.roleFileAccessCeiling ?? "full"])return unavailable();
     if(patch.modelProfileId && !r.known(patch.modelProfileId))return unavailable();
     if(patch.fileAccessLevel)r.level=patch.fileAccessLevel;

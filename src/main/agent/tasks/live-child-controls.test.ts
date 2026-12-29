@@ -21,6 +21,13 @@ describe("live child control surface", () => {
     expect(controls.status(parent,key).status).toBe("completed");
     expect(() => controls.configure(parent,key,{modelProfileId:"n"})).toThrow();
   });
+  it("immediately clamps an active worker when its parent is lowered, before the sidebar is polled",()=>{
+    let cap:"per-action"|"read-only"="per-action";
+    const controls=new LiveChildControls(), lease=controls.start({...info,fileAccessLevel:"per-action",parentLevel:()=>cap},profileKnown);
+    expect(lease.level()).toBe("per-action");cap="read-only";
+    expect(lease.level()).toBe("read-only");expect(controls.status(parent,key).controls.parentFileAccessLevel).toBe("read-only");
+    expect(()=>controls.configure(parent,key,{fileAccessLevel:"per-action"})).toThrow("SIDE_TASK_UNAVAILABLE");
+  });
   it("keeps requested and effective model separate, rejects unknown profiles and access above the parent", () => {
     const controls = new LiveChildControls();
     controls.start(info,profileKnown);
