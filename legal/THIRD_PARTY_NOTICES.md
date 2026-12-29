@@ -32,7 +32,7 @@ Runtime and build dependencies are declared in `package.json` and locked in `pnp
 
 ## Historical Skill metadata parser
 
-Earlier releases used the MIT-licensed gray-matter fork and js-yaml grammar. Their historical [license text](../vendor/security/skill-frontmatter/js-yaml-LICENSE) is retained. No Firefly Skill parser ships with the current product.
+Earlier releases used the MIT-licensed gray-matter fork and js-yaml grammar. Their historical [license text](https://github.com/Firefly-0423/Firefly-Agent/blob/086af2276510eeb4b09d31d846015f26f0db5f20/vendor/security/skill-frontmatter/js-yaml-LICENSE) is retained. No Firefly Skill parser ships with the current product.
 
 ## ZIP parsing and extraction
 
@@ -116,7 +116,7 @@ The logos in `src/renderer/public/icons/providers/` identify each model provider
 
 ## Additional Skill and package licenses
 
-- The Skill `tob-property-based-testing` is adapted from Trail of Bits and is licensed under CC BY-SA 4.0; its [license and notice](../vendor/firefly-skills/historical-notices/vendor/firefly-skills/skills/tob-property-based-testing/) are retained for past distributions.
+- The Skill `tob-property-based-testing` is adapted from Trail of Bits and is licensed under CC BY-SA 4.0; its [license and notice](https://github.com/Firefly-0423/Firefly-Agent/tree/086af2276510eeb4b09d31d846015f26f0db5f20/vendor/firefly-skills/skills/tob-property-based-testing) are retained for past distributions.
 - `@img/sharp-*` (via `@xenova/transformers`) ships libvips as unmodified dynamic libraries under Apache-2.0 AND LGPL-3.0-or-later. `elkjs` is used unmodified under EPL-2.0.
 - Where a dependency offers a choice of licenses, this project uses: `jszip` under MIT, `dompurify` under Apache-2.0, `node-forge` under BSD (see above).
 - `pdfkit` includes Adobe core-font metrics files, © 1985-1997 Adobe Systems Incorporated.
