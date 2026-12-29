@@ -36,8 +36,8 @@ describe("host permissions on write and delegation", () => {
     const parentTools = ["read_file", "task", "ask_user", "confirm_uncertain_effect"].map(id => ({
       id, name: id, description: id, enabled: true, inputSchema: { type: "object" as const, properties: {} }, execute,
     }));
-    for (const profile of createSpecialistProfiles("work", parentTools, [])) {
-      expect(resolveAgentCapabilities(profile, "work", parentTools, []).tools.map(tool => tool.id)).toEqual(["read_file"]);
+    for (const profile of createSpecialistProfiles("work", parentTools)) {
+      expect(resolveAgentCapabilities(profile, "work", parentTools).tools.map(tool => tool.id)).toEqual(["read_file"]);
     }
     expect(execute).not.toHaveBeenCalled();
   });

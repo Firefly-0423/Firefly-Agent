@@ -193,7 +193,7 @@ export type SettingsApi = {
   rerankerSetMode?: (mode: string) => Promise<boolean>;
   getRerankerStatus?: () => Promise<{ light: boolean; standard: boolean }>;
 
-  // 工具、技能和 MCP。
+  // 工具和 MCP。
   getToolCatalog?: () => Promise<ToolCatalogEntry[]>;
   getToolModeOverrides?: () => Promise<Record<string, Partial<Record<WindowMode, boolean>>>>;
   setToolModeOverride?: (toolId: string, mode: WindowMode, enabled: boolean) => Promise<Acknowledgement>;
