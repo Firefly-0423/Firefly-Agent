@@ -44,3 +44,31 @@ it.each(["page_loading", "load_failed"] as const)("reports %s as navigation stat
     message: expect.not.stringContaining("授权"),
   });
 });
+
+it("reports a cancelled observation without asking for a fresh takeover", async () => {
+  const execute = vi.fn(async () => ({ ok: false as const, code: "cancelled" as const }));
+  const tool = createBrowserWorkspaceTool(execute);
+  await expect(tool.execute({ operation: "observe" }, context())).rejects.toMatchObject({
+    code: "BROWSER_CANCELLED", category: "semantic_failure", retryable: false,
+    effectState: "not_applied", message: expect.not.stringContaining("让流萤接管"),
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it("retains the explicit user takeover guidance when permission is really denied", async () => {
+  const tool = createBrowserWorkspaceTool(async () => ({ ok: false, code: "permission_denied" }));
+  await expect(tool.execute({ operation: "observe" }, context())).rejects.toMatchObject({
+    code: "BROWSER_PERMISSION_DENIED", category: "permission_denied", retryable: false,
+    effectState: "not_applied", message: expect.stringContaining("让流萤接管"),
+  });
+});
+
+it("reports a cancelled mutation as uncertain and never asks to repeat it", async () => {
+  const execute = vi.fn(async () => ({ ok: false as const, code: "cancelled" as const }));
+  const tool = createBrowserWorkspaceTool(execute);
+  await expect(tool.execute({ operation: "click", ref: "1", snapshotId: "snapshot" }, context())).rejects.toMatchObject({
+    code: "BROWSER_CANCELLED", category: "semantic_failure", retryable: false,
+    effectState: "unknown", message: expect.stringContaining("不要重复执行"),
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});

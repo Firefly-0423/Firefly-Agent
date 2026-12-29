@@ -33,6 +33,13 @@ export function createBrowserWorkspaceTool(execute: BrowserWorkspaceExecutor): T
             "not_applied",
           );
         }
+        if (result.code === "cancelled") {
+          const observation = args.operation === "observe";
+          throw new ToolExecutionError("BROWSER_CANCELLED", observation
+            ? "右侧浏览器：此次观察已取消或页面已变化，未取得有效的新内容。"
+            : "右侧浏览器：此次操作已取消，无法确认是否生效。不要重复执行，先核对当前页面状态。",
+            "semantic_failure", false, observation ? "not_applied" : "unknown");
+        }
         const denied = ["permission_denied", "blocked_url", "owner_mismatch", "closed"].includes(result.code);
         throw new ToolExecutionError(`BROWSER_${result.code.toUpperCase()}`, `右侧浏览器：${result.code}。请让用户在右侧浏览器点击「让流萤接管」并确认；授权只能由用户在右侧完成。`, denied ? "permission_denied" : "semantic_failure", false,
           args.operation === "observe" || ["permission_denied", "blocked_url", "closed"].includes(result.code) ? "not_applied" : "unknown");
