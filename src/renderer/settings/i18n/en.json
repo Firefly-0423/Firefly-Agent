@@ -532,6 +532,11 @@
         }
       },
       "general": {
+        "srtSetup": {
+          "title": "Windows AI Shell sandbox",
+          "desc": "Only required for restricted AI commands. First-time setup or a required upgrade needs manual administrator approval once. Check compatibility with older versions first.",
+          "link": "Official setup and upgrade guide"
+        },
         "heading": "General",
         "subheading": "Choose Firefly's interface language. Changes are saved immediately.",
         "language": {

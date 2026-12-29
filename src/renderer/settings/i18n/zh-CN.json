@@ -78,6 +78,11 @@
     },
     "panel": {
       "general": {
+        "srtSetup": {
+          "title": "Windows AI Shell 沙箱",
+          "desc": "仅受限 AI 命令需要。首次安装和必要升级需自行完成一次管理员确认；请先核对旧版共存影响。",
+          "link": "官方安装与升级说明"
+        },
         "toastSound": {
           "title": "提醒音效",
           "desc": "流萤有事等你确认或任务跑完时，右下角弹窗的提示音。"

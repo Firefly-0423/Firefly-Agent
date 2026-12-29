@@ -97,6 +97,31 @@ describe("run_shell input and authorization", () => {
     expect(result).toMatchObject({ success: false, errorCode: "E_SHELL_REJECTED", effectState: "not_applied", exitCode: -1, stdout: "", sandboxed: false });
     expect(mocks.spawn).not.toHaveBeenCalled(); expect(mocks.background).not.toHaveBeenCalled();
   });
+  it.each(["not_provisioned", "reinstall_required"] as const)("provides an official, user-managed setup link and blocks execution for %s", async setupRequired => {
+    mocks.wrap.mockResolvedValue({ ok: false, reason: "not_ready", setupRequired });
+    for (const level of ["read-only", "per-action"] as const) {
+      mocks.level.mockReturnValue(level);
+      for (const run_in_background of [false, true]) {
+        const args = { command: "git status", run_in_background };
+        const result = await run(args, { userQuery: "fixture", fileAccessLevel: level, resolvedWorkspaceRoot: process.cwd(),
+          authorizedToolCall: { toolId: "run_shell", args, approvalRequired: true } });
+        expect(result).toMatchObject({ success: false, errorCode: "E_SHELL_REJECTED", effectState: "not_applied", exitCode: -1, stdout: "", sandboxed: false });
+        expect(result.stderr).toContain("https://github.com/anthropics/sandbox-runtime/blob/v0.0.84/README.md#windows-alpha");
+        expect(result.stderr).toContain("管理员");
+        expect(result.stderr).toContain("旧版");
+        expect(result.stderr).not.toContain("请在设置中安装沙箱");
+      }
+    }
+    expect(mocks.spawn).not.toHaveBeenCalled(); expect(mocks.background).not.toHaveBeenCalled();
+  });
+  it("does not misdiagnose an unknown readiness failure as a required reinstall", async () => {
+    mocks.level.mockReturnValue("read-only"); mocks.wrap.mockResolvedValue({ ok: false, reason: "not_ready", detail: "synthetic probe failure" });
+    const result = await run({ command: "git status" });
+    expect(result.stderr).toContain("未执行");
+    expect(result.stderr).not.toContain("请在设置中安装沙箱");
+    expect(result.stderr).not.toContain("synthetic probe failure");
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
   it("fails closed if the sandbox wrapper throws", async () => {
     mocks.level.mockReturnValue("read-only"); mocks.wrap.mockRejectedValue(new Error("broken wrapper"));
     expect(await run({ command: "git status" })).toMatchObject({ errorCode: "E_SHELL_REJECTED", stderr: "[拒绝] 沙箱包装异常，该命令已终止（未执行）" });
