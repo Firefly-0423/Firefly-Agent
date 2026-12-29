@@ -1,6 +1,6 @@
 import { createBrowserAuthorizationDomainRegistry } from "../../platform/browser/browser-authorization-domain";
 import { createBrowserService, type BrowserHostPort, type BrowserGuestPort, type TrustedBrowserOwner } from "../../platform/browser/browser-service";
-import { registerBrowserServiceIpc, registerManualBrowserWorkspaceIpc, installBrowserServiceLifecycle } from "../../platform/browser/browser-service-ipc";
+import { registerManualBrowserWorkspaceIpc, installBrowserServiceLifecycle } from "../../platform/browser/browser-service-ipc";
 import { createManualBrowserWorkspace } from "../../platform/browser/manual-browser-workspace";
 import { BROWSER_PUBLIC_SCOPE, MANUAL_BROWSER_WORKSPACE_IPC, type BrowserOwnedPageDto, type BrowserPermissionScope } from "../../../shared/manual-browser";
 import { createShutdownCoordinator } from "../../base/lifecycle/shutdown";
@@ -224,7 +224,11 @@ function browserLanes() {
   manual.registerHost(host, () => manualOwner); cleanup.push(() => manual.dispose());
   const agent = make(false, agentOwner), handlers = new Map<string, (...args: any[]) => any>();
   const scope = { handle: (channel: string, handler: (...args: any[]) => any) => handlers.set(channel, handler) };
-  registerBrowserServiceIpc(scope, agent); registerManualBrowserWorkspaceIpc(scope, manual);
+  registerManualBrowserWorkspaceIpc(scope, manual);
+  // Only the real shared workspace is registered. The fixed-scope service below
+  // exercises the common browser security primitives directly, not an obsolete IPC lane.
+  expect(handlers.has("browser:permission")).toBe(false);
+  expect(handlers.has("browser:command")).toBe(false);
   const event = { sender: native, senderFrame: frame };
   return { manual, agent, manualOwner, agentOwner, manualAbort, agentAbort, native, host, event, effects, guests, confirmations,
     decide: (next: typeof decide) => { decide = next; }, invoke: (channel: string, input: unknown, sender = event) => handlers.get(channel)!(sender, input) };
@@ -234,7 +238,7 @@ it("market_browser_ipc renderer gate, owner or target fields cannot open an ungr
   const f = browserLanes();
   expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "open", url: "https://public.example/", gateOpen: true,
     owner: f.manualOwner, target: "agent", scope: manualSite })).toEqual({ ok: false, code: "permission_denied" });
-  expect(await f.invoke(IPC.BROWSER_COMMAND, { kind: "open", url: "https://github.com/", gateOpen: true,
+  expect(await f.agent.dispatch(f.event, { kind: "open", url: "https://github.com/", gateOpen: true,
     owner: f.manualOwner, target: "manual" })).toEqual({ ok: false, code: "permission_denied" });
   expect(await f.agent.executeAgent(f.agentOwner, { operation: "open", url: "https://github.com/" },
     { conversationId: "agent-chat", runId: "run", signal: new AbortController().signal, isCurrent: () => true })).toEqual({ ok: false, code: "permission_denied" });
@@ -242,13 +246,10 @@ it("market_browser_ipc renderer gate, owner or target fields cannot open an ungr
 });
 it.each(["foreign-window", "subframe"] as const)("market_browser_ipc %s cannot use either permission lane or allocate native state", async kind => {
   const f = browserLanes(), event = kind === "foreign-window" ? { ...f.event, sender: { ...f.native } } : { ...f.event, senderFrame: {} };
-  for (const target of [undefined, "agent"]) {
-    expect(await f.invoke(target === "agent" ? IPC.BROWSER_PERMISSION : MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "request", target,
-      scope: target === "agent" ? { mode: "agent", ...BROWSER_PUBLIC_SCOPE } : manualSite }, event)).toEqual({ ok: false, code: "owner_mismatch" });
-  }
-  for (const channel of [MANUAL_BROWSER_WORKSPACE_IPC.command, IPC.BROWSER_COMMAND]) {
-    expect(await f.invoke(channel, { kind: "open", url: "https://public.example/" }, event)).toEqual({ ok: false, code: "owner_mismatch" });
-  }
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "request", scope: manualSite }, event)).toEqual({ ok: false, code: "owner_mismatch" });
+  expect(await f.agent.dispatchPermission(event, { kind: "request", target: "agent", scope: { mode: "agent", ...BROWSER_PUBLIC_SCOPE } })).toEqual({ ok: false, code: "owner_mismatch" });
+  expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "open", url: "https://public.example/" }, event)).toEqual({ ok: false, code: "owner_mismatch" });
+  expect(await f.agent.dispatch(event, { kind: "open", url: "https://public.example/" })).toEqual({ ok: false, code: "owner_mismatch" });
   expect(f.effects).toEqual([]); expect(f.confirmations).toEqual([]);
 });
 it("market_browser_ipc requires native consent and never turns a manual grant into Agent authority", async () => {
@@ -263,14 +264,15 @@ it("market_browser_ipc requires native consent and never turns a manual grant in
   f.decide(async () => true);
   expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "request", scope: manualSite })).toMatchObject({ ok: true, value: { scope: manualSite, status: "granted" } });
   expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "open", url: "https://public.example/" })).toMatchObject({ ok: true });
-  expect(await f.invoke(IPC.BROWSER_PERMISSION, { kind: "get" })).toMatchObject({ ok: true, value: { conversationId: "agent-chat", status: "required" } });
+  expect(await f.agent.dispatchPermission(f.event, { kind: "get" })).toMatchObject({ ok: true, value: { conversationId: "agent-chat", status: "required" } });
   const before = [...f.effects], run = { conversationId: "agent-chat", runId: "run", signal: new AbortController().signal, isCurrent: () => true };
   expect(await f.agent.executeAgent(f.agentOwner, { operation: "open", url: "https://public.example/" }, run)).toEqual({ ok: false, code: "permission_denied" });
   expect(await f.manual.executeAgent()).toEqual({ ok: false, code: "owner_mismatch" });
+  expect(await f.manual.executeAgent(f.manualOwner, { operation: "open", url: "https://public.example/" }, run)).toEqual({ ok: false, code: "permission_denied" });
   expect(f.effects).toEqual(before);
   expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "open", url: "https://github.com/", target: "agent" })).toEqual({ ok: false, code: "blocked_url" });
 });
-it("market_browser_ipc Agent consent retains exactly four fixed hosts and four actions; resource proposals cannot widen it", async () => {
+it("market_browser_core fixed-scope consent retains exactly four fixed hosts and four actions; resource proposals cannot widen it", async () => {
   const f = browserLanes();
   expect(BROWSER_PUBLIC_SCOPE).toEqual({ hosts: ["example.com", "github.com", "github.githubassets.com", "avatars.githubusercontent.com"],
     actions: ["navigate", "observe", "click", "type"] });
@@ -279,17 +281,17 @@ it("market_browser_ipc Agent consent retains exactly four fixed hosts and four a
     { mode: "agent", hosts: ["github.com"], actions: ["download"] },
     { mode: "agent", hosts: ["github.com"], resourceHosts: ["cdn.example"], actions: ["navigate"] },
     { ...manualSite, resourceHosts: ["cdn.example"], sourceBrowserId: "forged", sourceRequestId: 1 },
-  ]) expect(await f.invoke(IPC.BROWSER_PERMISSION, { kind: "request", target: "agent", scope })).toEqual({ ok: false, code: "permission_denied" });
+  ]) expect(await f.agent.dispatchPermission(f.event, { kind: "request", target: "agent", scope })).toEqual({ ok: false, code: "permission_denied" });
   expect(f.confirmations).toEqual([]); expect(f.effects).toEqual([]);
-  expect(await f.invoke(IPC.BROWSER_PERMISSION, { kind: "request", scope: { mode: "agent", ...BROWSER_PUBLIC_SCOPE } })).toMatchObject({ ok: true,
+  expect(await f.agent.dispatchPermission(f.event, { kind: "request", scope: { mode: "agent", ...BROWSER_PUBLIC_SCOPE } })).toMatchObject({ ok: true,
     value: { conversationId: "agent-chat", status: "granted", scope: { mode: "agent", ...BROWSER_PUBLIC_SCOPE } } });
   const run = { conversationId: "agent-chat", runId: "run", signal: new AbortController().signal, isCurrent: () => true };
   expect(await f.agent.executeAgent(f.agentOwner, { operation: "open", url: "https://public.example/" }, run)).toEqual({ ok: false, code: "blocked_url" });
   expect(await f.agent.executeAgent(f.agentOwner, { operation: "download" }, run)).toEqual({ ok: false, code: "permission_denied" });
-  expect(await f.invoke(IPC.BROWSER_COMMAND, { kind: "open", url: "https://public.example/",
+  expect(await f.agent.dispatch(f.event, { kind: "open", url: "https://public.example/",
     gateOpen: true, owner: f.manualOwner })).toEqual({ ok: false, code: "blocked_url" });
   expect(f.effects).toEqual([]);
-  expect(await f.invoke(IPC.BROWSER_COMMAND, { kind: "open", url: "https://github.com/" })).toMatchObject({ ok: true,
+  expect(await f.agent.dispatch(f.event, { kind: "open", url: "https://github.com/" })).toMatchObject({ ok: true,
     value: { conversationId: "agent-chat", url: "https://github.com/" } });
   expect(f.effects.filter(effect => effect.startsWith("load:"))).toEqual(["load:https://github.com/"]);
 });
@@ -314,7 +316,7 @@ it("market_browser_ipc both native lanes quiesce and dispose through real shutdo
   const f = browserLanes(), app = new EventEmitter(), readiness = createStartupReadiness(); readiness.transition("shell-ready");
   await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "request", scope: manualSite });
   expect(await f.invoke(MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "open", url: "https://public.example/" })).toMatchObject({ ok: true });
-  await f.invoke(IPC.BROWSER_PERMISSION, { kind: "request", scope: { mode: "agent", ...BROWSER_PUBLIC_SCOPE } });
+  await f.agent.dispatchPermission(f.event, { kind: "request", scope: { mode: "agent", ...BROWSER_PUBLIC_SCOPE } });
   expect(await f.agent.executeAgent(f.agentOwner, { operation: "open", url: "https://github.com/" },
     { conversationId: "agent-chat", runId: "run", signal: new AbortController().signal, isCurrent: () => true })).toMatchObject({ ok: true });
   const shutdown = createShutdownCoordinator({ readiness }), order: string[] = [];

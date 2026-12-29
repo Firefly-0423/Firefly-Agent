@@ -917,7 +917,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
       },
       proxyFactory: async () => ({ endpoint: { host: "127.0.0.1", port: 1234, realm: "fixture" }, credentialsFor: () => null, revoke: async () => { f.effects.push("proxyRevoke"); } }),
     });
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({
       host: f.host, profile: f.profile, targets, service: service2,
       readSession: id => ({ id, mode: "work" }),
@@ -978,7 +978,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
   it("supports parallel Agent browser runs across different conversations without cross-talk", async () => {
     const f = fixture(false, async () => true, true, false, false);
     const targets = createActiveChatTargetRegistry();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const service2 = createBrowserService({
       profile: f.profile, gateOpen: false, manualBrowsing: true,
       permissionPolicy: { hosts: ["example.com", "github.com"], actions: ["navigate", "observe", "click", "type"] },
@@ -1070,7 +1070,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
     const liveWindows = new Set<BrowserHostPort>([winA.win, winB.win]);
     const activeRuns = new Set<string>(["a:run-a", "b:run-b"]);
     const isRunActive = (cid: string, rid: string) => activeRuns.has(`${cid}:${rid}`);
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const bindings = new Map<BrowserHostPort, ReturnType<typeof registerBrowserHostOwner<object>>>();
 
     const service = createBrowserService({
@@ -1176,7 +1176,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
       return { win, sender: { sender: wc, senderFrame: topFrame } };
     };
     const winA = makeWindow(41), winB = makeWindow(42);
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const bindings = new Map<BrowserHostPort, ReturnType<typeof registerBrowserHostOwner<object>>>();
 
     const service = createBrowserService({
@@ -1268,7 +1268,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
   it("immediately invalidates network grants and drops in-flight results on permission revoke", async () => {
     const f = fixture(false, async () => true, true, false, false);
     const targets = createActiveChatTargetRegistry();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const pendingLoad = deferred<void>();
     let holdNextLoad = false;
     const pushed: unknown[] = [];
@@ -1431,7 +1431,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("allows background observe on switch/hide/minimize while keeping blur blocked (Q1) and settling mutations as observe_required without killing the run", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1508,7 +1508,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("pauses leased agent input on human interaction until the trusted page resumes and observes again", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     try {
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
@@ -1543,7 +1543,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("pauses the leased agent on an explicit take-over command, invalidates the observation and lets the trusted page resume it", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     try {
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
@@ -1568,7 +1568,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("lets the leased run close a page the user took over, without resuming the agent first", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     try {
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
@@ -1590,7 +1590,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("denies background open before first open (Q8) and invalidates observation on any 1px viewport width or height change (Q7-1)", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1635,7 +1635,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("a new page's first layouts while its open is still loading do not cancel that open", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1658,7 +1658,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("clears the switch-back notice when the page is re-attached, so the panel settles before the fresh snapshot", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1685,7 +1685,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
   });
   it("handles concurrent race conditions: simultaneous release & input, permission change while detached, and reused ref on new element", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1745,7 +1745,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     for (const opKind of ["observe", "act", "loadURL"] as const) {
       for (const disruption of ["requestId", "presentationRevision", "leaseRevoke"] as const) {
         const f = leasedFixture();
-        const { registerBrowserHostOwner } = await import("./browser-host-owner");
+        const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
         const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
         f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
         binding.refresh();
@@ -1807,7 +1807,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     const cases = ["switch", "hide", "minimize"] as const;
     for (const mode of cases) {
       const f = leasedFixture();
-      const { registerBrowserHostOwner } = await import("./browser-host-owner");
+      const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
       const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
       binding.refresh();

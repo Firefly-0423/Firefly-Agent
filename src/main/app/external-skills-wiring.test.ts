@@ -29,7 +29,7 @@ vi.mock("../platform/windows/window-activation", () => ({ createWindowActivation
 vi.mock("../platform/windows/window-manager", () => ({ createWindowManager: (options: any) => { m.windowOptions = options; return {} } }));
 vi.mock("../agent/memory-runtime/main-default-memory", () => ({ createMainDefaultMemory: () => null }));
 vi.mock("../features/plugins/host/pending-turn-lifecycle", () => ({ createPendingTurnLifecycle: () => ({ disposeAll: vi.fn() }) }));
-vi.mock("../platform/browser/browser-host-owner", () => ({ registerBrowserHostOwner: () => ({ dispose: vi.fn() }), registerManualBrowserHostOwner: () => ({ dispose: vi.fn() }) }));
+vi.mock("../platform/browser/browser-host-owner", () => ({ registerManualBrowserHostOwner: () => ({ dispose: vi.fn() }) }));
 vi.mock("../platform/speech/asr/desktop-asr-ipc", () => ({ registerDesktopAsrIpc: () => ({ dispose: vi.fn() }) }));
 vi.mock("../model/config/model-settings", () => ({ getDefaultModelProfile: vi.fn(), acquireSavedModelProfileLease: vi.fn(), getCachedSavedModelProfile: vi.fn(), listCachedSavedModelProfileIds: vi.fn(), loadModelSettings: () => ({}), saveModelSettings: vi.fn(), onModelConnectionChanged: () => () => {} }));
 vi.mock("../memory/policy/memory-settings-ipc", () => ({ registerMemorySettingsIpc: vi.fn() }));
@@ -71,7 +71,7 @@ vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn() }))
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn() }));
 vi.mock("../platform/browser/electron-browser-service", () => ({ createElectronBrowserService: vi.fn() }));
 vi.mock("../platform/browser/browser-startup-config", () => ({ createStartupBrowserService: vi.fn() }));
-vi.mock("../platform/browser/browser-service-ipc", () => ({ registerBrowserServiceIpc: vi.fn(), registerManualBrowserWorkspaceIpc: vi.fn(), installBrowserServiceLifecycle: vi.fn() }));
+vi.mock("../platform/browser/browser-service-ipc", () => ({ registerManualBrowserWorkspaceIpc: vi.fn(), installBrowserServiceLifecycle: vi.fn() }));
 vi.mock("../platform/interaction/active-chat-target", async load => {
   const actual = await load<typeof import("../platform/interaction/active-chat-target")>();
   return { ...actual, activeChatTargetRegistry: actual.createActiveChatTargetRegistry() };
