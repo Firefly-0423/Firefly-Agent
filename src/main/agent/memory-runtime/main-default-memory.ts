@@ -1,3 +1,4 @@
+import {resolveChildModelSection} from "../loop/child-model-section";
 import {desktopEvidenceEpoch} from "./desktop-evidence-epoch";
 import {chatLocalReranker,localChatEmbedding} from "./chat-local-reranker";
 import {combineRunEvidenceSources} from "./run-evidence-source";
@@ -997,14 +998,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     };
     assertRecoveryCurrent();
     if (context.entry !== "child" || previousRunId === currentRunId) return fail("MEMORY_CHILD_RECOVERY_DENIED");
-    const requirePrevious = () => {
+    const requireOwner = () => {
       const previous = options.runReader?.session?.(previousRunId);
       if (!previous) return fail("MEMORY_CHILD_RECOVERY_EVIDENCE_UNAVAILABLE");
       if (previous.runId !== previousRunId || previous.conversationId !== context.sessionId) return fail("MEMORY_CHILD_RECOVERY_IDENTITY_MISMATCH");
       if (previous.status !== "running" && previous.status !== "interrupted") return fail("MEMORY_CHILD_RECOVERY_NOT_INTERRUPTED");
       return previous;
     };
-    const previous = requirePrevious(), snapshot = await options.store.read(context.sessionId);
+    const getSection=()=>resolveChildModelSection(requireOwner(),id=>options.runReader?.session?.(id));
+    const closeSection=async(requirePrevious:typeof requireOwner) => {
+    const previous = requirePrevious(), snapshot = await options.store.read(previous.conversationId);
+    const previousRunId=previous.runId;
     assertRecoveryCurrent(); requirePrevious();
     const assistants = snapshot.entries.filter(entry => entry.kind === "assistant" && entry.runId === previousRunId);
     if (!assistants.length && previous.toolCalls.length) return fail("MEMORY_CHILD_RECOVERY_BINDING_MISMATCH");
@@ -1018,7 +1022,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if (!instruction || instruction.kind !== "user" || instruction.payload.text !== previous.messages.find(message => message.role === "user")?.content) return fail("MEMORY_CHILD_RECOVERY_BINDING_MISMATCH");
     // Use the accepted canonical closer. The fresh ingress/owner fence applies to
     // each append; no former source capability or history snapshot is restored.
-    const sink = createTranscriptSink({ store: options.store, conversationId: context.sessionId, runId: previousRunId, assistantTurnId: `${previousRunId}-assistant` });
+    const sink = createTranscriptSink({ store: options.store, conversationId: previous.conversationId, runId: previousRunId, assistantTurnId: `${previousRunId}-assistant` });
     await sink.closeInterruption({ reason: "user_cancel", runSession: previous, assertCurrent: () => { assertRecoveryCurrent(); requirePrevious(); }, createGuard: throughSeq => ({
       throughSeq,
       checkCurrent: () => { assertRecoveryCurrent(); requirePrevious(); },
@@ -1026,6 +1030,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       commit: async write => { assertRecoveryCurrent(); requirePrevious(); return write(); },
     }) });
     assertRecoveryCurrent();
+    };
+    const section=getSection();
+    if(section && (section.status==="running" || section.status==="interrupted")){
+      await closeSection(()=>{
+        const current=getSection();
+        if(!current || current.runId!==section.runId || (current.status!=="running" && current.status!=="interrupted"))
+          return fail("MEMORY_CHILD_RECOVERY_IDENTITY_MISMATCH");
+        return current;
+      });
+    }
+    await closeSection(requireOwner);
   }
   const backgroundHost: BackgroundMemoryHost = Object.freeze({
     prepareBackgroundRun(input: Parameters<BackgroundMemoryHost["prepareBackgroundRun"]>[0]): Promise<BackgroundMemoryPreparedRun> {

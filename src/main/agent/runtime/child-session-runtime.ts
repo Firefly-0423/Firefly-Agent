@@ -1,3 +1,4 @@
+import {childSectionSessionId} from "../loop/child-model-section";
 import { getLiveChildControls } from "../tasks/live-child-controls";
 import { getStorageContext } from "../../base/storage/storage-context";
 import { createHash, randomUUID } from "node:crypto";
@@ -158,9 +159,11 @@ async function runChildSessionInner(input: {
   };
   const drain = (close: () => Promise<void>) => coordinator
     ? settleChildExecution({ coordinator, childRunId: session.childRunId, close }) : close();
+  const originalLedgerId=session.childRunId;
+  let ledgerId=originalLedgerId;
   const closeCanonicalRun = async (interrupted: boolean): Promise<void> => {
     if (interrupted) controller.abort();
-    if (interrupted) await sink?.closeInterruption({ reason: "user_cancel", runSession: runStore?.get(session.childRunId) ?? null });
+    if (interrupted) await sink?.closeInterruption({ reason: "user_cancel", runSession: runStore?.get(ledgerId) ?? null });
     await sink?.checkpoint();
     // Memory close also drains genuine prepared SDK operations that outlive cancellation.
     await memoryRun?.close(); await prepared?.close();
@@ -206,8 +209,6 @@ async function runChildSessionInner(input: {
         } });
     }
     let effectiveProfile=session.agent.savedModelProfileId;
-    const originalLedgerId=session.childRunId;
-    let ledgerId=originalLedgerId;
     const changeModel=async(id:string,round:number):Promise<import("../loop/types").SessionModelChange>=>{
       const resolve=parent.liveChild?.resolveModel;
       if(!live || !resolve || !liveScope?.directoryCurrent() || !liveScope.binding.bindingId)throw Error("SIDE_MODEL_UNAVAILABLE");
@@ -217,7 +218,7 @@ async function runChildSessionInner(input: {
       const validateCurrent=()=>{
         signal.throwIfAborted();
         if(!liveScope.directoryCurrent() || JSON.stringify(resolve(id))!==destination ||
-          (activated ? live.currentModel()!==id || !!live.requestedModel() : live.requestedModel()!==id))
+          (activated ? live.currentModel()!==id : live.requestedModel()!==id))
           throw Error("SIDE_MODEL_UNAVAILABLE");
       };
       validateCurrent();
@@ -233,7 +234,7 @@ async function runChildSessionInner(input: {
       await memoryRun?.close();await prepared?.close();
       prepared=undefined;memoryRun=undefined;sink=undefined;
       if(parent.backgroundMemory){
-        const section=randomUUID(), segmentSession=`child-model-${section}`;
+        const section=randomUUID(), segmentSession=childSectionSessionId(originalLedgerId,section);
         const ingress=issuer.capture({source,sessionId:segmentSession,sourceKey:session.id,instructionText:seed,signal});
         // A new source/model pair cannot inherit the old provider's canonical transcript or parent read grant.
         prepared=await parent.backgroundMemory.prepareBackgroundRun({ingress,modelProfileId:id,runId:section,
@@ -248,7 +249,11 @@ async function runChildSessionInner(input: {
         sink=memoryRun.bindSink(prepared.transcriptSink);
         if(!oldLedger||!runStore)throw Error("SIDE_MODEL_LEDGER_UNAVAILABLE");
         runStore.create({conversationId:segmentSession,runId:section,messages,state:oldLedger.state,request:{
-          ...oldLedger.request,provider:target.vendorConfig.provider,model:target.vendorConfig.model,contextWindowTokens:size.tokens}});
+          ...oldLedger.request,activeChildSectionId:undefined,ownerChildRunId:originalLedgerId,
+          provider:target.vendorConfig.provider,model:target.vendorConfig.model,contextWindowTokens:size.tokens}});
+        const anchor=runStore.get(originalLedgerId);
+        if(!anchor)throw Error("SIDE_MODEL_LEDGER_UNAVAILABLE");
+        runStore.checkpoint(originalLedgerId,{request:{...anchor.request,activeChildSectionId:section}});
         ledgerId=section;
         // The previous section has settled completely before any tool from the new model can start.
         if(oldLedger.runId!==originalLedgerId)runStore.markTerminal(oldLedger.runId,"completed");
@@ -266,7 +271,7 @@ async function runChildSessionInner(input: {
       config: { ...input.config, contextWindowTokens }, initialState: { todoItems: session.todoItems, uncertainEffects: session.uncertainEffects ?? [] },
       quiesceExecution: () => { executionQuiesced = true; controller.abort(); },
       ...(live ? {prepareSessionModelChange:(round:number)=>{const id=live.requestedModel();return id ? changeModel(id,round):undefined;},
-        validateSessionModelSend:()=>{if(!liveScope?.directoryCurrent() || live.requestedModel() || live.currentModel()!==effectiveProfile)throw Error("SIDE_MODEL_UNAVAILABLE");}}:{}),
+        validateSessionModelSend:()=>{if(!liveScope?.directoryCurrent() || live.currentModel()!==effectiveProfile)throw Error("SIDE_MODEL_UNAVAILABLE");}}:{}),
       signal, toolContext: { ...toolContext, signal,
         get fileAccessLevel(){return live?.level() ?? parent.fileAccessLevel;},
         get permissionMode(){return !live || live.level()==="full" ? parent.permissionMode : "normal" as const;},
@@ -329,6 +334,7 @@ async function runChildSessionInner(input: {
       code: status === "cancelled" ? "TASK_CANCELLED" : "TASK_RUNTIME_ERROR", message: error instanceof Error ? error.message : String(error),
     };
     const evidence = executionEvidence();
+    if(ledgerId!==session.childRunId && runStore?.get(ledgerId))runStore.markTerminal(ledgerId,status);
     if (runStore?.get(session.childRunId)) runStore.markTerminal(session.childRunId, status);
     flushTrace();
     store.checkpoint(session.id, { status, error: taskError, completedAt: Date.now() });

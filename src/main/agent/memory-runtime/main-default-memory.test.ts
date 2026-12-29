@@ -1581,8 +1581,48 @@ it('passes the trusted background observer factory to exact prepared execution w
 });
 
 
-async function interruptedChild(f:Awaited<ReturnType<typeof fixture>>,sessionId='recover-child',foreignConversationId?:string){
- const runId='recover-old-run',instructionText='old synthetic child instruction',event=await backgroundIngress('child',sessionId,instructionText);
+it("runs both provider rounds through their real child Main memory admissions with isolated canonical transcripts",async()=>{
+ const f=await fixture(), entered=Promise.withResolvers<void>(), release=Promise.withResolvers<void>();
+ const {TaskSessionStore}=await import("../tasks/task-session-store"),{AgentSessionRegistry}=await import("../tasks/agent-session-registry");
+ const {getLiveChildControls}=await import("../tasks/live-child-controls"),{runChildSession}=await import("../runtime/child-session-runtime");
+ const tasks=new TaskSessionStore(f.root), alt={...f.config,model:"synthetic-alternate"};
+ f.settings.modelProfiles!.push({...f.settings.modelProfiles![0],...alt,id:"second"});
+ const privateSeed="INITIAL_PRIVATE_MODEL_TASK_CANARY", publicGoal="核对测试任务";
+ const session=new AgentSessionRegistry(tasks).acquire({agentId:"fixture",modelProfile:"coding",savedModelProfileId:"luna",
+  parentRunId:"h4-parent-run",parentConversationId:"h4-parent",mode:"code",resolvedWorkspaceRoot:f.root,description:publicGoal,prompt:privateSeed});
+ const lookup=vi.fn(async()=>"OLD_TOOL_PAYLOAD_CANARY");
+ f.respond(async()=>{
+   const first=f.sent.length===1;
+   if(first){entered.resolve();await release.promise;}
+   const choices=first?[{index:0,delta:{role:"assistant",content:"OLD_ASSISTANT_CANARY",reasoning_content:"OLD_REASONING_CANARY"}},
+    {index:0,delta:{tool_calls:[{index:0,id:"private-row",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]:
+    [{index:0,delta:{role:"assistant",content:"completed"},finish_reason:"stop"}];
+   return new Response(choices.map(c=>"data: "+JSON.stringify({choices:[c]})+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
+ });
+ const key={taskId:session.id,childRunId:session.childRunId},scope={parentSessionId:"h4-parent",bindingId:"fixture-a",workspaceRoot:f.root,parentFileAccessLevel:"per-action" as const};
+ const running=runChildSession({session,store:tasks,runStore:f.runStore,prompt:privateSeed,description:publicGoal,
+  publicRolePrompt:"worker",systemPrompt:"worker OLD_SKILL_CANARY",tools:[{id:"lookup",name:"Lookup",description:"Synthetic lookup",enabled:true,
+  inputSchema:{type:"object",properties:{}},effectKind:"read",execute:lookup}],lease:null,config:{contextWindowTokens:128000,maxRounds:3},parent:{
+    mode:"code",backgroundMemory:f.memory,parentConversationId:"h4-parent",parentRunId:"h4-parent-run",systemPrompt:"parent",
+    vendorConfig:f.config,tools:[],resolvedWorkspaceRoot:f.root,fileAccessLevel:"per-action",signal:new AbortController().signal,
+    liveChild:{workspace:{binding:{workspaceRoot:f.root,bindingId:"fixture-a",displayName:"fixture",boundAt:1},directoryCurrent:()=>true,observedDirectoryKey:()=>true},
+      knowsModel:id=>id==="second",resolveModel:()=>({vendorConfig:alt,contextWindowTokens:128000}),check:async()=>true,revalidate:()=>true}}});
+ try {
+   await Promise.race([entered.promise,running.then(r=>{throw Error("No initial request: "+r.status+" "+r.text)})]);
+   expect(getLiveChildControls(tasks).configure(scope,key,{modelProfileId:"second"}).controls.modelProfileId).toBe("luna");
+ }finally{release.resolve();}
+ expect(await running).toMatchObject({status:"completed",taskId:key.taskId});
+ expect(f.sent.map(x=>JSON.parse(x).model)).toEqual([f.config.model,alt.model]);expect(lookup).toHaveBeenCalledTimes(1);
+ expect(f.sent[0]).toContain(privateSeed);expect(f.sent[1]).toContain(publicGoal);
+ expect(f.sent[1]).not.toMatch(/OLD_TOOL_PAYLOAD_CANARY|OLD_REASONING_CANARY|OLD_ASSISTANT_CANARY|INITIAL_PRIVATE_MODEL_TASK_CANARY|OLD_SKILL_CANARY/);
+ const outer=f.runStore.get(key.childRunId)!, inner=f.runStore.get(outer.request.activeChildSectionId!)!;
+ expect(inner.request.ownerChildRunId).toBe(key.childRunId);expect(inner.request.model).toBe(alt.model);
+ expect(outer.request.model).toBe(f.config.model);expect((await f.store.read(session.id)).entries).not.toEqual((await f.store.read(inner.conversationId)).entries);
+ await f.memory.close();
+});
+
+async function interruptedChild(f:Awaited<ReturnType<typeof fixture>>,sessionId='recover-child',foreignConversationId?:string,runId='recover-old-run'){
+ const instructionText='old synthetic child instruction',event=await backgroundIngress('child',sessionId,instructionText);
  const prepared=await f.memory.prepareBackgroundRun({ingress:event.ingress,instructionText,modelProfileId:'luna',runId,userTurnId:runId+'-instruction',assistantTurnId:runId+'-assistant'});
  const input={...f.input(),conversationId:sessionId,runId,transcriptSink:prepared.transcriptSink,signal:prepared.signal};
  const run=await prepared.openMemoryRun(input),sink=run.bindSink(prepared.transcriptSink);await run.call(f.call());
@@ -1595,6 +1635,25 @@ async function interruptedChild(f:Awaited<ReturnType<typeof fixture>>,sessionId=
  const request={ingress:continuation.ingress,instructionText:continuation.instructionText,modelProfileId:'luna',runId:'recover-new-run',userTurnId:'recover-new-run-instruction',assistantTurnId:'recover-new-run-assistant',recoverRunId:runId};
  return{runId,sessionId,request,calls};
 }
+it('recovers a changed model section against its own durable receipts without replaying it in the original session',async()=>{
+ const f=await fixture(), owner=await interruptedChild(f);
+ const sid=`child-model-${owner.runId}-section-2`;
+ const section=await interruptedChild(f,sid,undefined,'section-2');
+ const parentRow=f.runStore.get(owner.runId)!, childRow=f.runStore.get(section.runId)!;
+ f.runStore.checkpoint(owner.runId,{request:{...parentRow.request,activeChildSectionId:section.runId}});
+ await expect(f.memory.prepareBackgroundRun(owner.request)).rejects.toThrow("AGENT_RECOVERY_EVIDENCE_MISMATCH");
+ expect((await f.store.read(sid)).entries.filter(e=>e.kind==='interruption')).toHaveLength(0);
+ f.runStore.checkpoint(section.runId,{request:{...childRow.request,ownerChildRunId:owner.runId}});
+ const initialWire=f.sent.length;
+ const next=await f.memory.prepareBackgroundRun(owner.request);
+ expect(f.sent.length).toBe(initialWire);
+ for(const id of [sid, owner.sessionId]){
+   const events=(await f.store.read(id)).entries;
+   expect(events.filter(e=>e.kind==='interruption')).toHaveLength(1);
+   expect(events.filter(e=>e.kind==='tool_result' && e.payload.toolCallId==='started-write' && e.payload.outcome==='unknown')).toHaveLength(1);
+ }
+ await next.close();
+});
 it('recovers only the authorized child continuation through existing canonical interruption closure',async()=>{
  const f=await fixture(),old=await interruptedChild(f),before=(await f.store.read(old.sessionId)).entries;
  const prepared=await f.memory.prepareBackgroundRun(old.request),entries=(await f.store.read(old.sessionId)).entries;

@@ -1,3 +1,4 @@
+import {resolveChildModelSection} from "../loop/child-model-section";
 import {scopedSkillSections} from "../../model/prompt/skill-context";
 import type { AgentExecuteRequest, AgentExecuteResult } from "../loop/run-ports";
 export type { AgentExecuteRequest, AgentExecuteResult };
@@ -104,7 +105,8 @@ export function createAgentExecutor(input: {
       if (priorRun.conversationId !== previous.id || priorRun.runId !== priorId) throw Error("AGENT_RECOVERY_EVIDENCE_MISMATCH");
       if (priorRun) {
         if (priorRun.status === "running" || priorRun.status === "interrupted") recoverRunId = priorId;
-        const recovered = prepareAgentRunRecovery({ ...priorRun, status: "interrupted" }, {
+        const section=resolveChildModelSection(priorRun,id=>recoveryStore?.get(id));
+        const recovered = prepareAgentRunRecovery({ ...section??priorRun, status: "interrupted" }, {
           workspaceRoot: input.parent.resolvedWorkspaceRoot, provider: model.provider, model: model.model, enabledToolIds: capabilities.tools.map(tool => tool.id),
         });
         const instructionIndex = previous.messages.map(message => message.role).lastIndexOf("user");
@@ -116,7 +118,7 @@ export function createAgentExecutor(input: {
           else if (effect.argumentsUnavailable === true) existing.argumentsUnavailable = true;
         }
         input.store.checkpoint(previous.id, {
-          ...(previous.recoveryRunId ? {} : { messages: [...prefix, ...recovered.messages] as TaskTranscriptMessage[] }),
+          ...(previous.recoveryRunId || section ? {} : { messages: [...prefix, ...recovered.messages] as TaskTranscriptMessage[] }),
           uncertainEffects: effects, recoveryRunId: recoverRunId ?? null,
         });
       }

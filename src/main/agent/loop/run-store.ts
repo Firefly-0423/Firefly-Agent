@@ -11,6 +11,10 @@ import { resumeTaskModelBudgetSnapshot, type TaskModelBudgetSnapshot } from "../
 export type AgentRunStatus = "failed" | "cancelled" | "completed" | "interrupted" | "running";
 export type PersistedToolCallStatus = "not_executed" | "unknown" | "committed" | "started" | "planned";
 export type AgentRunRequestSnapshot = {
+  /** Internal child model sections keep provider transcripts/receipts separate without
+   * changing the user-facing TaskSession or duplicating an action after interruption. */
+  activeChildSectionId?:string;
+  ownerChildRunId?:string;
   workspaceRoot?: string; enabledToolIds?: string[]; toolSchemaFingerprint: string; promptFingerprint: string;
   mode?: string; reasoning?: string; contextWindowTokens: number; model: string; provider: string;
   /** Private desktop observations and approvals are not resumable. */
