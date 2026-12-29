@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent, WebContents, WebFrameMain } from "electron";
 import type { ConversationMode } from "../../../shared/chat-types";
+import type { SideControlPatch, SideFileAccessLevel } from "../../../shared/side-session-controls";
 import type { SideChatKey } from "../../../shared/side-chat";
 import type { ActiveChatTarget, ActiveChatTargetRegistry } from "./active-chat-target";
 
@@ -26,6 +27,9 @@ export interface SideChatLease {
   readonly parentSessionId: string;
   readonly parentMode: ConversationMode;
   readonly modelProfileId: string;
+  readonly fileAccessLevel: SideFileAccessLevel;
+  readonly parentFileAccessLevel: SideFileAccessLevel;
+  readonly workspaceBindingId?: string;
   readonly webContentsId: number;
   readonly signal: AbortSignal;
   current(): boolean;
@@ -37,6 +41,10 @@ export interface SideChatOwnerOptions {
   getDocumentSignal(caller: Caller, pageTargetKey: string): AbortSignal | undefined;
   readParent(id: string): ParentAuthority | null | undefined;
   acquireModelLease(profileId: string): ModelLease | undefined;
+  parentFileAccessLevel?(): SideFileAccessLevel;
+  readParentWorkspace?(parentSessionId: string): string | undefined;
+  onParentWorkspaceChanged?(listener: (sessionId: string) => void): () => void;
+  saveSideModel?(privateSessionId: string, profileId: string): boolean;
   createTemporary(profileId: string): TemporarySession;
   /** Revoke first, then cancel/settle and purge the existing volatile stores. */
   onRevoked(lease: SideChatLease): void | Promise<void>;
@@ -53,6 +61,8 @@ interface LiveRecord {
   document: AbortSignal;
   pageTargetKey: string;
   model: ModelLease;
+  profileId: string;
+  level: SideFileAccessLevel;
   stop: AbortController;
   invalidate(): void;
   retirement?: Promise<boolean>;
@@ -79,6 +89,17 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
   let disposed = false;
   let opening = false;
   let cleanupFailed = false;
+
+  const levels: readonly SideFileAccessLevel[] = ["read-only", "per-action", "full"];
+  function ceiling(): SideFileAccessLevel {
+    const level = options.parentFileAccessLevel?.();
+    return level && levels.includes(level) ? level : "read-only";
+  }
+  function clamp(record: LiveRecord): SideFileAccessLevel {
+    const limit = ceiling();
+    if (levels.indexOf(record.level) > levels.indexOf(limit)) record.level = limit;
+    return record.level;
+  }
 
   function trusted(caller: Caller): caller is Caller & { senderFrame: WebFrameMain } {
     try {
@@ -150,7 +171,10 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
     void retire(record);
     return false;
   }
-  function refresh(): void { if (live) current(live); }
+  function refresh(): void { if (live) { clamp(live); current(live); } }
+  const stopWorkspaceChanges = options.onParentWorkspaceChanged?.(id => {
+    if (live && id === live.lease.parentSessionId) void retire(live);
+  });
   const stopParentChanges = options.onParentAuthorityChanged(refresh);
   const stopDeleted = options.targets.onSessionDeleted(id => {
     if (live && (id === live.lease.parentSessionId || id === live.lease.sessionId)) void retire(live);
@@ -181,12 +205,16 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
         privateSideSessions.add(session.id);
         const stop = new AbortController();
         const key = Object.freeze({ sideId: "side-" + randomUUID(), generation: ++generation });
-        const lease = Object.freeze({
-          key, sessionId: session.id, parentSessionId, parentMode: parent.mode, modelProfileId: parent.modelProfileId,
+        const workspaceBindingId = options.readParentWorkspace?.(parentSessionId);
+        const lease: SideChatLease = Object.freeze({
+          key, sessionId: session.id, parentSessionId, parentMode: parent.mode, workspaceBindingId,
+          get modelProfileId() { return record?.profileId ?? parent.modelProfileId; },
+          get fileAccessLevel() { return record ? clamp(record) : "read-only"; },
+          get parentFileAccessLevel() { return ceiling(); },
           webContentsId: caller.sender.id, signal: stop.signal, current: () => !!record && current(record),
         });
         record = { lease, sender: caller.sender, frame, target: Object.freeze({ ...target }), parent, foreground,
-          document, pageTargetKey, model, stop, invalidate: () => { if (record) void retire(record); } };
+          document, pageTargetKey, model, profileId: parent.modelProfileId, level: ceiling(), stop, invalidate: () => { if (record) void retire(record); } };
         live = record;
         const admitted = record;
         issuedSideLeases.set(lease, (invocation, key) => (!invocation || sameCaller(admitted, invocation, key)) && current(admitted));
@@ -206,6 +234,28 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
       if (!record || !sameKey(record, key) || !sameCaller(record, caller, pageTargetKey) || !current(record)) return unavailable();
       return record.lease;
     },
+    configure(lease: SideChatLease, patch: SideControlPatch): void {
+      const record = live;
+      if (!record || record.lease !== lease || !current(record)) return unavailable();
+      const level = patch.fileAccessLevel, id = patch.modelProfileId;
+      if (level !== undefined && (!levels.includes(level) || levels.indexOf(level) > levels.indexOf(ceiling()))) return unavailable();
+      if (id !== undefined && id !== record.profileId) {
+        if (!validId(id) || !options.saveSideModel) return unavailable();
+        const next = options.acquireModelLease(id);
+        if (!next) return unavailable();
+        let installed = false;
+        try {
+          if (next.signal.aborted || !current(record) || !options.saveSideModel(lease.sessionId, id)) return unavailable();
+          if (next.signal.aborted || !current(record)) { void retire(record); return unavailable(); }
+          const previous = record.model;
+          previous.signal.removeEventListener("abort", record.invalidate);
+          record.model = next; record.profileId = id; installed = true;
+          next.signal.addEventListener("abort", record.invalidate, { once: true });
+          previous.release();
+        } finally { if (!installed) next.release(); }
+      }
+      if (level !== undefined) record.level = level;
+    },
     close(caller: Caller, key: SideChatKey, pageTargetKey: string): Promise<boolean> {
       const record = live;
       if (record && sameKey(record, key) && sameOriginalCaller(record, caller, pageTargetKey)) return retire(record);
@@ -217,7 +267,7 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
       if (!disposed) {
         disposed = true;
         if (live) void retire(live);
-        stopParentChanges();
+        stopParentChanges(); stopWorkspaceChanges?.();
         stopDeleted();
       }
       return closing?.retirement ?? Promise.resolve(!cleanupFailed);

@@ -34,15 +34,18 @@ function fixture(cleanup?: () => Promise<void>) {
   const revoked = vi.fn(async () => { await cleanup?.(); });
   const changes = new Set<() => void>();
   const onParentAuthorityChanged = (callback: () => void) => { changes.add(callback); return () => changes.delete(callback); };
+  let ceiling: "read-only" | "per-action" | "full" = "per-action";
+  const saveSideModel = vi.fn(() => true);
   const rawOwner = createSideChatOwner({ targets, getChatWindow: () => window, readParent,
     getDocumentSignal: (_caller, key) => key === documentKey ? document.signal : undefined,
-    acquireModelLease, createTemporary, onRevoked: revoked, onParentAuthorityChanged });
+    acquireModelLease, createTemporary, onRevoked: revoked, onParentAuthorityChanged,
+    parentFileAccessLevel: () => ceiling, saveSideModel });
   const owner = { ...rawOwner,
     open: (caller: Parameters<typeof rawOwner.open>[0], parentId: string) => rawOwner.open(caller, parentId, documentKey),
     require: (caller: Parameters<typeof rawOwner.require>[0], key: Parameters<typeof rawOwner.require>[1]) => rawOwner.require(caller, key, documentKey),
     close: (caller: Parameters<typeof rawOwner.close>[0], key: Parameters<typeof rawOwner.close>[1]) => rawOwner.close(caller, key, documentKey),
   };
-  return { owner, rawOwner, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
+  return { owner, rawOwner, saveSideModel, setCeiling: (level: typeof ceiling) => { ceiling = level; }, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
     documentAbort: () => document.abort(), replaceDocument: () => { document = new AbortController(); documentKey = "next-page-key"; },
     profile, mutateParent: (patch: Partial<typeof parent>) => { parent = { ...parent, ...patch }; },
     notifyParentChange: () => { for (const change of [...changes]) change(); },
@@ -85,6 +88,29 @@ describe("independent side-chat identity", () => {
         expect(f.readParent).not.toHaveBeenCalled();
       f.owner.dispose();
     });
+  it("changes only the live private profile; parent scope is a ceiling, not a grant", () => {
+    const f = fixture(), lease = f.owner.open(f.page.invocation(), "parent");
+    const replacement = new AbortController(), releaseReplacement = vi.fn();
+    f.acquireModelLease.mockReturnValueOnce({ signal: replacement.signal, release: releaseReplacement });
+    expect(() => f.owner.configure(lease, { fileAccessLevel: "full" })).toThrow("SIDE_CHAT_UNAVAILABLE");
+    f.owner.configure(lease, { modelProfileId: "chosen", fileAccessLevel: "read-only" });
+    expect(f.saveSideModel).toHaveBeenCalledExactlyOnceWith(lease.sessionId, "chosen");
+    expect(lease.modelProfileId).toBe("chosen");
+    expect(lease.fileAccessLevel).toBe("read-only");
+    expect(f.modelRelease).toHaveBeenCalledTimes(1);
+    f.profile.abort();
+    expect(lease.current()).toBe(true);
+    f.owner.configure(lease, { fileAccessLevel: "per-action" });
+    f.setCeiling("read-only");
+    expect(lease.fileAccessLevel).toBe("read-only");
+    f.setCeiling("full");
+    expect(lease.fileAccessLevel).toBe("read-only");
+    replacement.abort();
+    expect(lease.current()).toBe(false);
+    expect(() => f.owner.configure(lease, {modelProfileId: "new"})).toThrow("SIDE_CHAT_UNAVAILABLE");
+    expect(releaseReplacement).toHaveBeenCalledTimes(1);
+    f.owner.dispose();
+  });
   it("rejects forged side IDs, generations and frames without revoking an authentic live conversation", () => {
     const f = fixture(), lease = f.owner.open(f.page.invocation(), "parent");
     for (const [caller, key] of [
