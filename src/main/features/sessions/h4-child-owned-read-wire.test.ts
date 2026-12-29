@@ -32,7 +32,13 @@ const cases = (["researcher", "coder"] as const).flatMap(role =>
     {tool:"search_text" as const,change:"mixed" as const},
     {tool:"list_dir" as const,change:"outside-approved" as const},
   ]).map(value => ({role,...value})));
-it.each(cases)("shares the selected A read with the real $role child: $tool $change", async ({ role, tool, change }) => {
+// Keep the original representative matrix and prove every newly-available
+// identity uses its own selected-workspace grant and child ID on the SDK wire.
+const namedCases = [
+  ...["knowledge", "documents-data", "strategy-planning", "coordination-debug"].map(partnerId => ({ role:"researcher" as const, partnerId })),
+  ...["architecture", "tooling-skills", "ops-release"].map(partnerId => ({ role:"coder" as const, partnerId })),
+].flatMap(value => (["stable", "rebind"] as const).map(change => ({ ...value, tool:"read_file" as const, change })));
+it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined})), ...namedCases])("shares the selected A read with the real $role/$partnerId child: $tool $change", async ({ role, partnerId, tool, change }) => {
   vi.resetModules();
   edge.handlers.clear();
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-h4-child-wire-"));
@@ -163,7 +169,8 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
         ?{tainted:true,severity:"high",signals:["synthetic-child-evidence"]}:original(body,trust));
     }
     const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
-    const tools=prepareToolRuntime({options:{...options,runId,conversationMode:"work",permissionMode:"normal"},
+    const tools=prepareToolRuntime({options:{...options,runId,conversationMode:"work",permissionMode:"normal",
+      ...(partnerId ? {isDesktopApprovalCurrent:()=>!controller.signal.aborted && scope.directoryCurrent()} : {})},
       prepared:{threadId:id,runId,systemPrompt:"local parent",vendorConfig:profile,tools:[toolRegistry.getById("read_file")!,toolRegistry.getById("write_file")!,...(tool==="read_file"?[]:[toolRegistry.getById(tool)!])],
         runStore:runs} as Parameters<typeof prepareToolRuntime>[0]["prepared"],signal:controller.signal,sendBaseEvent:()=>{}});
     cleanup.push(()=>tools.quiesceExecution());
@@ -180,6 +187,17 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     const {currentStoredRetrievalMessage}=await import("../../agent/loop/scoped-retrieval-evidence");
     verifyWire=async()=>{
       const [child]=sessions.listForParent(id); if(!child) throw Error("missing child session");
+      if(partnerId && change==="stable"){
+        const {getLiveChildControls}=await import("../../agent/tasks/live-child-controls");
+        const live=getLiveChildControls(sessions), target={taskId:child.id,childRunId:child.childRunId};
+        const owner={parentSessionId:id,workspaceRoot:root,parentFileAccessLevel:"per-action" as const,bindingId:binding};
+        const view=live.status(owner,target);
+        expect(view).toMatchObject({...target,agentId:partnerId,status:"running",controls:{
+          modelProfileId:child.agent.savedModelProfileId,fileAccessLevel:role==="researcher"?"read-only":"per-action",workspaceBound:true}});
+        expect(view.progress.tools).toBeGreaterThan(0);
+        expect(()=>live.status({...owner,parentSessionId:runId},target)).toThrow("SIDE_TASK_UNAVAILABLE");
+        expect(()=>live.configure(owner,target,{fileAccessLevel:role==="researcher"?"per-action":"full"})).toThrow("SIDE_TASK_UNAVAILABLE");
+      }
       const entry=(await transcript.read(child.id)).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId===call);
       if(!entry)return;
       validChildProof=!!currentStoredRetrievalMessage(transcript,child.id,child.childRunId,entry);
@@ -205,10 +223,10 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
       promptFingerprint:"fixture",toolSchemaFingerprint:"fixture",mode:"work"}});
     expect(tools.agentExecutor).toBeTypeOf("function");
     const result=await runInTaskModelBudget(openTaskModelBudget(runs,runId,id,profile.contextWindowTokens),()=>tools.agentExecutor!({
-      agentId:role,prompt:objective,intent:{capability:role,objective,done_when:"Report completion",toolCallId:"parent-delegate"}}));
+      agentId:role,prompt:objective,intent:{capability:role, ...(partnerId ? {partnerId} : {}),objective,done_when:"Report completion",toolCallId:"parent-delegate"}}));
     const child=sessions.get(result.sessionId)!;
     expect(child.id).not.toBe(id); expect(child.childRunId).not.toBe(runId);
-    expect(child.agent.id).toBe(role==="researcher"?"research":"implementation");
+    expect(child.agent.id).toBe(partnerId ?? (role==="researcher"?"research":"implementation"));
     const receipt=(await transcript.read(child.id)).entries.filter(e=>e.kind==="tool_result"&&e.payload.toolCallId===call);
     expect(external).toEqual([]); expect(cards).toEqual(tool==="read_file"&&(change==="parent-selected"||localTaint)?["read_file"]:tool==="list_dir"&&(change==="parent-selected"||change==="outside-approved")?["list_dir"]:[]);
     expect(receipt).toHaveLength(1);
