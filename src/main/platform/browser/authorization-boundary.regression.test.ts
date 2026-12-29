@@ -31,12 +31,8 @@ const unchangedBoundaries = {
   // certificate denial and fixed isolated-world scripts retain their boundaries.
   // See docs/browser-reference-audit.md (boundary preimage review).
   "src/main/platform/browser/electron-browser-guest.ts": "07b25a7a1d40e085c4aef4381767e3a89c254c79ed60fd192294bb4825d17a6b",
-  // Three-level permissions (2026-11-21, docs/superpowers/specs/plugin-sdk-1-2-0.md §7.2): removed legacy
-  // project-read-only and scoped levels from AgentFileAccessLevel, keeping read-only, per-action, and full,
-  // and falling back legacy persisted values to default read-only.
-  // Plugin tools policy (2026-11-22, Spec §7.2): added policyForPluginRisk (shell under read-only -> ask,
-  // safe -> deny) and policyForTool (strictest verdict over declared multi-risk lists); built-in policyFor is unchanged.
-  "src/main/platform/permission/permission-policy.ts": "db2e3e097f656f618275f9de216c89cdf761644238329c74a3231c5ecbd8e3af",
+  // The three shared permission levels are a behavioral contract, not a source-file fingerprint.
+  // permission-policy.matrix.test.ts and plugins/v2/tools/tool-service.test.ts cover the built-in and plugin verdicts.
   // Reimplemented from observable behavior with identical allow/ask/deny decisions; verified by the policyFor decision-table
   // test (permission-policy.matrix.test.ts) and the approval contract tests (permission.contract.test.ts, permission.test.ts).
   // The only difference is stricter: an unrecognised session level now denies instead of yielding no decision.
