@@ -15,7 +15,7 @@ import { registerSideChatIpc } from "../features/chat/side-chat-ipc";
 import * as chatsStore from "../features/sessions/chats-store";
 import { registerUserTerminalIpc } from "../features/sessions/user-terminal-ipc";
 import { createTerminalJobsOwner } from "../features/sessions/user-terminal-jobs";
-import { acquireSavedModelProfileLease, getDefaultModelProfile, listCachedSavedModelProfileIds, loadModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
+import { acquireSavedModelProfileLease, getCachedSavedModelProfile, getDefaultModelProfile, listCachedSavedModelProfileIds, loadModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
 import { activeChatTargetRegistry } from "../platform/interaction/active-chat-target";
 import { createInspectorTerminalAuthority } from "../platform/interaction/inspector-terminal-authority";
 import { isPrivateSideSession } from "../platform/interaction/side-chat-owner";
@@ -131,6 +131,10 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
       },
       readParent: id => options.isReady() ? parent.read(id) : null,
       acquireModelLease: acquireSavedModelProfileLease,
+      isSelectableProfile: id => {
+        const profile = getCachedSavedModelProfile(id);
+        return !!profile?.model.trim() && !!profile.baseUrl.trim();
+      },
       inspectTask: inspectLiveChildTask, configureTask: configureLiveChildTask,
       parentFileAccessLevel: getCurrentLevel,
       readParentWorkspace: (id,mode) => chatsStore.captureWorkspaceBindingForRun(id,mode)?.binding.bindingId,

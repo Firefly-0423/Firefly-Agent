@@ -40,6 +40,7 @@ export interface SideChatOwnerOptions {
   /** Trusted transport closure supplies the current certified Main document epoch, not renderer DTO authority. */
   getDocumentSignal(caller: Caller, pageTargetKey: string): AbortSignal | undefined;
   readParent(id: string): ParentAuthority | null | undefined;
+  isSelectableProfile?(profileId: string): boolean;
   acquireModelLease(profileId: string): ModelLease | undefined;
   parentFileAccessLevel?(): SideFileAccessLevel;
   readParentWorkspace?(parentSessionId: string, mode: ConversationMode): string | undefined;
@@ -185,7 +186,7 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
     if (!record || record.lease !== lease || !current(record)) return unavailable();
     const level = patch.fileAccessLevel, id = patch.modelProfileId;
     if (level !== undefined && (!levels.includes(level) || levels.indexOf(level) > levels.indexOf(ceiling()))
-        || id !== undefined && !validId(id)) return unavailable();
+        || id !== undefined && (!validId(id) || options.isSelectableProfile?.(id) === false)) return unavailable();
     return record;
   }
   return Object.freeze({

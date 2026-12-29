@@ -39,7 +39,7 @@ function fixture(cleanup?: () => Promise<void>) {
   const rawOwner = createSideChatOwner({ targets, getChatWindow: () => window, readParent,
     getDocumentSignal: (_caller, key) => key === documentKey ? document.signal : undefined,
     acquireModelLease, createTemporary, onRevoked: revoked, onParentAuthorityChanged,
-    parentFileAccessLevel: () => ceiling, saveSideModel });
+    parentFileAccessLevel: () => ceiling, isSelectableProfile: id => id !== "incomplete", saveSideModel });
   const owner = { ...rawOwner,
     open: (caller: Parameters<typeof rawOwner.open>[0], parentId: string) => rawOwner.open(caller, parentId, documentKey),
     require: (caller: Parameters<typeof rawOwner.require>[0], key: Parameters<typeof rawOwner.require>[1]) => rawOwner.require(caller, key, documentKey),
@@ -93,6 +93,7 @@ describe("independent side-chat identity", () => {
     const replacement = new AbortController(), releaseReplacement = vi.fn();
     f.acquireModelLease.mockReturnValueOnce({ signal: replacement.signal, release: releaseReplacement });
     expect(() => f.owner.configure(lease, { fileAccessLevel: "full" })).toThrow("SIDE_CHAT_UNAVAILABLE");
+    expect(() => f.owner.configure(lease, {modelProfileId:"incomplete"})).toThrow("SIDE_CHAT_UNAVAILABLE");
     f.owner.configure(lease, { modelProfileId: "chosen", fileAccessLevel: "read-only" });
     expect(f.saveSideModel).toHaveBeenCalledExactlyOnceWith(lease.sessionId, "chosen");
     expect(lease.modelProfileId).toBe("chosen");
