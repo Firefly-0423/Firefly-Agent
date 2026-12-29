@@ -19,7 +19,7 @@ afterEach(() => { vi.unstubAllGlobals(); for (const root of roots.splice(0)) fs.
 async function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "entry-adapter-")); roots.push(root);
   const store = new TaskSessionStore(root), transcripts = new ConversationTranscriptStore(root), runStore = new AgentRunStore(root);
-  const profile = { id: "specialist", nickname: "艾利欧", role: "review", description: "review", systemPrompt: "system fixture", modelProfile: "coding", allowedToolIds: ["inspect"], allowedSkillIds: [], supportedModes: ["code" as const], persistent: true as const, timeoutMs: 0, maxConcurrency: 1 as const };
+  const profile = { id: "specialist", nickname: "艾利欧", role: "review", description: "review", systemPrompt: "system fixture", modelProfile: "coding", allowedToolIds: ["inspect"], supportedModes: ["code" as const], persistent: true as const, timeoutMs: 0, maxConcurrency: 1 as const };
   const model = { id: "saved-luna", provider: "OpenAI", baseUrl: "https://synthetic.invalid/v1", model: "fixture", apiKey: "synthetic", contextWindowTokens: 64000 };
   const requests: any[] = [], prepared: any[] = [];
   let resolveTool!: () => void, toolEntered!: () => void;

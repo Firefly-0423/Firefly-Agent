@@ -160,7 +160,7 @@ async function setup(mode:"work"|"code"="work",localReview=false){
   const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");const {toolRegistry}=await import("../../tooling/registry/tool-registry");
   const controls:{beforePluginContext?:()=>Promise<void>}={};
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
-    skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
+    socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
     getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>{await controls.beforePluginContext?.();return "";},
     defaultMemory:{openRun:()=>{throw Error("no foreground model in fixture");}}} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
   const {registerAgUiIpc,hasActiveConversationRun}=await import("./agui-bridge");

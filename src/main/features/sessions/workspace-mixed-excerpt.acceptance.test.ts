@@ -200,8 +200,7 @@ async function setup(){
   cleanup.push(()=>memoryRun.close());
   const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:settings.loadGeneralSettings,
-    loadModelSettings:()=>modelSettings,loadUserProfile:()=>({}),skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},
-    socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,
+    loadModelSettings:()=>modelSettings,loadUserProfile:()=>({}),socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,
     publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:{openRun:async()=>memoryRun}
   } as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
   const build=async(target=id,userTurnId="user-w1",grant=attachmentGrant)=>{

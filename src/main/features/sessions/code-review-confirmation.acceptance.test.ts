@@ -100,13 +100,10 @@ async function setup({ wired = true, local = false } = {}) {
     captureWorkspaceBindingForRun: (id:string,mode:string) => captureFixtureWorkspace(owner,id,mode), loadModelSettings: load,
     chatRequestTimeoutMs: 2_000, normalizeChatMessages: (messages: ReadonlyArray<unknown>) => messages as ChatMessage[],
     toolRegistry: { getEnabled: () => [], getEnabledToolsForMode: () => [] },
-    skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null },
     loadGeneralSettings: () => ({}), loadUserProfile: () => ({ nickname: "Fixture" }),
     buildToolSystemPrompt: () => "", buildSoulSystemBasePrompt: () => "", buildModePrompt: () => "",
     buildEnvironmentContext: () => "", buildRelationshipContext: async () => "", buildAlwaysOnContext: async () => "",
-    buildToneInjection: () => "", resolveSlashActivation: () => "",
-    buildAutoInjectedSkillContext: () => "", buildSkillCatalog: () => "",
-  } as unknown as BuildOptionsDeps;
+    buildToneInjection: () => "", } as unknown as BuildOptionsDeps;
   const built = await buildAgentRunOptions({ mode: "code", executionMode: "code", sessionId, messages: [
     { role: "user", content: "PARENT_HISTORY_SENTINEL" }, { role: "assistant", content: "Earlier synthetic reply." },
     { role: "user", content: "Review the selected changes." },
