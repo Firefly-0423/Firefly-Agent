@@ -366,3 +366,57 @@ it("retires the old desktop workspace grant after same-tick clear and rebind, wi
  expect((await runtime.buildOptions(request)).options.localRetrieval!.assertCandidate("search_text",file)).toBe(true);
  owner.dispose();
 });
+it("uses only the current selected A for an ordinary side read, without enabling Main history or granting B", async () => {
+  effects.root=temporary();
+  const {EventEmitter}=await import("node:events");
+  const {createActiveChatTargetRegistry}=await import("../../platform/interaction/active-chat-target");
+  const {createSideChatOwner}=await import("../../platform/interaction/side-chat-owner");
+  const {toolRegistry}=await import("../../tooling/registry/tool-registry");
+  await import("../tools/fs-tools");
+  const {evaluateGovernancePolicy}=await import("../governance/governance-engine");
+  const {captureIssuedWorkspaceReadAuthority}=await import("../../tooling/registry/tool-context");
+  const parentId="calendar-session",modelId="calendar-profile",root=fs.realpathSync.native(temporary());
+  const file=path.join(root,"side-a.txt"),outside=path.join(temporary(),"outside.txt");
+  fs.writeFileSync(file,"ordinary fixture");fs.writeFileSync(outside,"unselected fixture");
+  const authority=fixtureWorkspace(parentId,"work",root);
+  const sender=Object.assign(new EventEmitter(),{id:12,mainFrame:{},isDestroyed:()=>false}) as unknown as import("electron").WebContents;
+  const targets=createActiveChatTargetRegistry();targets.setActive({sender,sessionId:parentId,mode:"work",rendererTargetId:"test-page"});
+  const doc=new AbortController(),scope={},event={sender,senderFrame:sender.mainFrame};
+  const owner=createSideChatOwner({targets,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}),
+    readParent:()=>({id:parentId,mode:"work",modelProfileId:modelId,scope,selectionRevision:1}),
+    readParentWorkspace:()=>({bindingId:authority.binding.bindingId!,root,current:authority.directoryCurrent}),
+    parentFileAccessLevel:()=>"per-action",getDocumentSignal:()=>doc.signal,
+    createTemporary:id=>({id:"test-private-side",mode:"chat",temporary:true,modelProfileId:id}),
+    acquireModelLease:()=>({signal:doc.signal,release(){}}),onRevoked(){},onParentAuthorityChanged:()=>()=>{}});
+  const lease=owner.open(event,parentId,"test-page"),tool=toolRegistry.getById("read_file")!;
+  const write=toolRegistry.getById("write_file")!,nativeTools=[tool,write];
+  const deps=dependencies({defaultMemory:{openRun:vi.fn()},toolRegistry:{getEnabledTools:()=>nativeTools,getEnabledToolsForMode:()=>nativeTools}} as never);
+  deps.chatsStore.captureWorkspaceBindingForRun=()=>authority;
+  const {options}=await createAgentRuntime(deps).buildOptions({sessionId:lease.sessionId,mode:"chat",executionMode:"chat",
+    modelProfileId:modelId,workspaceBindingSessionId:null,useTranscriptContext:true,userTurnId:"u",assistantTurnId:"a",messages:[]},{sideChat:lease});
+  const ctx={caller:"firefly" as const,userQuery:"",runId:"side-ordinary",conversationId:lease.sessionId,mode:"work" as const,
+    workspaceAuthority:options.workspaceAuthority,localRetrieval:options.localRetrieval,signal:lease.signal,revalidateToolPermission:()=>true};
+  const classify=(file:string)=>evaluateGovernancePolicy({tool,args:{path:file},toolContext:ctx,conversationId:lease.sessionId,
+    fileAccessLevel:"per-action",getCurrentLevel:()=>"per-action"});
+  expect(classify(file)).toMatchObject({verdict:"allow",ownerWorkspaceRead:true});
+  expect(classify(outside).ownerWorkspaceRead).toBeUndefined();
+  expect(captureIssuedWorkspaceReadAuthority(options.localRetrieval!,"read_file")).toBeUndefined();
+  expect(options.prepareRunEvidence).toBeUndefined();expect(options.backgroundMemory).toBeUndefined();
+  // Real product adapter, policy, dispatcher, and disk; only the global preference and OS window are fixture-owned.
+  const permission=await import("../../platform/permission/permission");
+  vi.spyOn(permission,"getCurrentLevel").mockReturnValue("per-action");
+  const {prepareToolRuntime}=await import("./adapter/tool-runtime"),{dispatchToolCall}=await import("../loop/tool-dispatcher"),
+    {ExecutionLedger}=await import("../loop/execution-ledger");
+  const rt=prepareToolRuntime({options:{...options,runId:"side-ordinary"},prepared:{threadId:lease.sessionId,runId:"side-ordinary",
+    systemPrompt:"fixture",vendorConfig:{},tools:options.tools,runStore:{}} as never,signal:lease.signal,sendBaseEvent:vi.fn()});
+  const env={tools:nativeTools,toolContext:rt.toolContext,checkPermission:rt.checkPermission,executionLedger:new ExecutionLedger(),state:{uncertainEffects:[],todoItems:[]}};
+  const r=await dispatchToolCall({id:"read",name:"read_file",arguments:JSON.stringify({path:file})},env);
+  expect(r.outcome,r.message).toBe("success");expect(r.output).toContain("ordinary fixture");
+  const newFile=path.join(root,"new.txt");
+  const action={id:"write",name:"write_file",arguments:JSON.stringify({path:newFile,content:"inside A"})};
+  const w=await dispatchToolCall(action,env);expect(w.outcome,w.message).toBe("success");expect(fs.readFileSync(newFile,"utf8")).toBe("inside A");
+  expect(await rt.checkPermission!("write_file",{path:outside,content:"out"})).toBe(false);
+  await owner.close(event,lease.key,"test-page");
+  expect(await rt.checkPermission!("read_file",{path:file})).toBe(false);
+  expect(classify(file).ownerWorkspaceRead).toBeUndefined();
+});

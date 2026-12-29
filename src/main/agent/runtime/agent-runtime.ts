@@ -252,7 +252,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
     const tools = available(), toolIds = new Set(tools.map(tool=>tool.id));
     const localRetrieval = workspaceAuthority && createRunLocalRetrieval({mode,session:side.sessionId,
       currentMode:()=>isLiveSideChatLease(side)?side.mode:undefined,
-      workspaceAuthority, available:id=>toolIds.has(id)&&available().some(tool=>tool.id===id),
+      workspaceAuthority, ordinarySideWorkspaceRead:true, available:id=>toolIds.has(id)&&available().some(tool=>tool.id===id),
     });
     const loadSideModel = async () => {
       const id=side.modelProfileId;

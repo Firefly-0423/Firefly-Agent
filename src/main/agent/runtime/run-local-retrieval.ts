@@ -29,6 +29,8 @@ interface Inputs {
  workspaceAuthority?:WorkspaceRunAuthority;
  /** The interactive run owns the original grants used by this read; never inherited from a receipt. */
  observeLocalReads?:boolean;
+ /** A private side may use its own live selection for this operation, never for history. */
+ ordinarySideWorkspaceRead?:true;
  attachmentGrant?:MainAttachmentGrant;
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
@@ -146,7 +148,7 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    return out.join("\n\n");}
  });
  if(input.attachmentGrant)recordOriginalRetrievalSelection(access,withdrawnPath);
- if(input.observeLocalReads&&(input.workspaceAuthority||input.attachmentGrant))
+ if((input.observeLocalReads||input.ordinarySideWorkspaceRead)&&(input.workspaceAuthority||input.attachmentGrant))
   installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority,
    initiallyUnselected&&input.workspaceAuthority?.binding.bindingId&&(mode==="work"||mode==="code")
     ? request=>request.workspace===input.workspaceAuthority&&request.session===input.session&&request.mode===mode
