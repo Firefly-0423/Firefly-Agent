@@ -1,6 +1,6 @@
 import { isContinuationOrigin } from "../../model/providers/native-continuation";
 import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
-import { type StoredRetrievalCheck, projectStoredSearch, hasStoredFileObservation, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
+import { type StoredRetrievalCheck, projectStoredSearch, hasStoredFileObservation, historicalReadOriginDigest, currentStoredRetrievalMessage, currentStoredRetrievalDenial, RETRIEVAL_DENIED, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
 import { isLocalRetrievalId, isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
@@ -98,7 +98,11 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
    const proof=currentStoredRetrievalMessage(options.store,actor.sessionId,runId,entry,modelSearchProjection);
    if(proof)retrievalSequences?.add(entry.seq);
    return proof;
-  }:undefined,searchFrame),result:CanonicalTranscript[]=[];
+  }:undefined,searchFrame,runId&&!options.checkpointCapture?(entry,parent)=>{
+   const denied=currentStoredRetrievalDenial(options.store,actor.sessionId,runId,entry,parent);
+   if(denied)retrievalSequences?.add(entry.seq); // transient; cannot become a reusable summary
+   return denied;
+  }:undefined),result:CanonicalTranscript[]=[];
   for(let i=0;i<whole.unit.messages.length;i++){
    const message=whole.unit.messages[i],source=whole.provenance![i];
    if(message.role==="user"){
@@ -275,8 +279,8 @@ export function checkpointTurnProof(sources: readonly { entryDigest?: string }[]
  * Pure per-turn view of a canonical transcript for a temporary run. It carries no source,
  * suppression or ledger state: a temporary conversation has none, and nothing here is persisted.
  */
-export function canonicalTurnUnits(snapshot:TranscriptSnapshot,sessionId:string,runReader?:TranscriptRunReader,policy?:{scopedRetrieval:boolean;proof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=>StoredRetrievalCheck|undefined;checks?:Set<()=>void>;frame?:SearchSendFrame}):ContextUnit[] {
- const whole=canonical(snapshot,sessionId,"temporary",1,new Map(),undefined,policy?.checks,runReader,false,policy?.scopedRetrieval,policy?.proof,policy?.frame),units:ContextUnit[]=[];
+export function canonicalTurnUnits(snapshot:TranscriptSnapshot,sessionId:string,runReader?:TranscriptRunReader,policy?:{scopedRetrieval:boolean;proof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=>StoredRetrievalCheck|undefined;checks?:Set<()=>void>;frame?:SearchSendFrame;denial?:(entry:TranscriptEntry,parent:TranscriptEntry)=>StoredRetrievalCheck|undefined}):ContextUnit[] {
+ const whole=canonical(snapshot,sessionId,"temporary",1,new Map(),undefined,policy?.checks,runReader,false,policy?.scopedRetrieval,policy?.proof,policy?.frame,policy?.denial),units:ContextUnit[]=[];
  for(let i=0;i<whole.unit.messages.length;i++){
   const message=whole.unit.messages[i],source=whole.provenance![i];
   if(message.role==="user"){
@@ -293,9 +297,9 @@ function canonicalUserText(entry:TranscriptEntry):string {
  const payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
  if(!payload||typeof payload.text!=="string")contextFail("MEMORY_CONTEXT_TRANSCRIPT_FORMAT_UNSUPPORTED");return payload.text;
 }
-function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval:boolean|"workspace-files"=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
+function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval:boolean|"workspace-files"=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame,denial?:(entry:TranscriptEntry,parent:TranscriptEntry)=>StoredRetrievalCheck|undefined):CanonicalTranscript {
  let sequence=0;
- const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry,{state:"live"|"withheld";historical?:{check:StoredRetrievalCheck;parent:TranscriptEntry}}>();
+ const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry,{state:"live"|"withheld"|"denied";historical?:{check:StoredRetrievalCheck;parent:TranscriptEntry}}>();
  for(const entry of snapshot.entries){
   if(!Number.isSafeInteger(entry.seq)||entry.seq<=sequence)contextFail("MEMORY_CONTEXT_TRANSCRIPT_CHANGED");
   sequence=entry.seq;
@@ -332,6 +336,12 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   let observedText:string|undefined;
   const sourceTool=priorName??message.name??"";
   if(message.role==="tool"&&entry.kind==="tool_result"&&(scopedRetrieval===true?isLocalRetrievalId(sourceTool):scopedRetrieval==="workspace-files"&&isOrdinaryWorkspaceReadId(sourceTool))){
+   const denied=!checkpointCapture && lastCallParent===entry.payload.assistantEntryId &&
+     priorName===message.name && priorCall && denial?.(entry,priorCall);
+   if(denied){
+    attachmentChecks?.add(denied);scopedProofs.set(entry,{state:"denied"});
+    return {role:"tool",name:message.name,toolCallId:message.toolCallId,text:RETRIEVAL_DENIED};
+   }
    const adjacentSearch=!!searchFrame && priorName===message.name && (searchTool(priorName)||priorName==="read_file") && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
    let proof=retrievalProof?.(entry,adjacentSearch||!!searchFrame&&priorName==="read_file");
    if(searchFrame && (searchTool(priorName??message.name)||hasStoredFileObservation(proof))){

@@ -1,5 +1,5 @@
 import { createSearchSendFrame } from "../loop/search-observation";
-import { currentStoredRetrievalMessage } from "../loop/scoped-retrieval-evidence";
+import { currentStoredRetrievalMessage, currentStoredRetrievalDenial } from "../loop/scoped-retrieval-evidence";
 import type { TranscriptRunReader } from "../loop/conversation-transcript-context";
 import type { TranscriptEntry, TranscriptSnapshot } from "../../conversation/transcript/conversation-transcript-types";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -73,7 +73,7 @@ export function createTemporaryRunCapture(options: TemporaryRunCaptureOptions): 
       const searchFrame=options.scopedRetrieval?createSearchSendFrame(logical):undefined;
       const projected = options.priorProviderThroughSeq===undefined?snapshot:projectTemporaryProviderContext(snapshot,options.priorProviderThroughSeq);
       const units = canonicalTurnUnits(projected, conversationId, options.runReader, options.scopedRetrieval?{
-        scopedRetrieval:true,checks,frame:searchFrame,proof:(entry,projection)=>currentStoredRetrievalMessage(store,conversationId,runId,entry,projection)
+        scopedRetrieval:true,checks,frame:searchFrame,denial:(entry,parent)=>currentStoredRetrievalDenial(store,conversationId,runId,entry,parent),proof:(entry,projection)=>currentStoredRetrievalMessage(store,conversationId,runId,entry,projection)
       }:undefined);
       if (!units.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
       return { units, searchFrame, assertCurrent: () => { check(signal); if (epoch !== seen) contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE"); for(const proof of checks)proof(); } };

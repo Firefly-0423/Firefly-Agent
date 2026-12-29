@@ -71,6 +71,14 @@ export type ToolDispatchContext = {
   state: AgentState;
 };
 export type ToolDispatchResult = ArtifactToolObservation & { rawResult?: ToolCallResult; artifactRef?: string; retrievalCurrent?:()=>boolean };
+
+// Only the pre-execution permission branch below can issue this process-local witness.
+// Receipt text, plugin output, cached observations and copied results cannot mint one.
+type DenialOrigin = {session:string; runId:string; name:string; call:string; args:string; lease:object};
+const refusedBeforeExecution = new WeakMap<ToolDispatchResult,DenialOrigin>();
+export function retrievalDenialOrigin(result:ToolDispatchResult):Readonly<DenialOrigin>|undefined {
+  return refusedBeforeExecution.get(result);
+}
 const retrievalLedgerProofs=new WeakMap<ExecutionLedger,Map<string,{owner:NonNullable<ToolContext["localRetrieval"]>;current:()=>boolean}>>();
 function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
   return { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: "aborted_before_dispatch" };
@@ -249,10 +257,17 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       if (isAbortError(cause) || ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
       throw cause;
     }
+    const refused = (result:ToolDispatchResult):ToolDispatchResult => {
+      const scope=ctx.toolContext;
+      if(originalLocalOwner && scope?.conversationId && scope.runId && !scope.signal?.aborted)
+        refusedBeforeExecution.set(result,{session:scope.conversationId,runId:scope.runId,
+          name:definition.id,call:call.id,args:call.arguments,lease:originalLocalOwner});
+      return result;
+    };
     if (typeof permissionResult === "boolean") {
-      if (!permissionResult) return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+      if (!permissionResult) return refused({ outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` });
     } else if (permissionResult.softReject === true) {
-      return {
+      return refused({
         outcome: "not_executed",
         category: "permission_denied",
         tool: call.name,
@@ -260,9 +275,9 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
         rejectContent: permissionResult.rejectContent,
         softRejected: true,
         retryDecision: "no_retry",
-      };
+      });
     } else if (!permissionResult.allowed) {
-      return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+      return refused({ outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` });
     } else if (permissionResult.ownerWorkspaceWrite) {
       ownerWorkspaceWrite=permissionResult.ownerWorkspaceWrite;
       approvalRequired=false;

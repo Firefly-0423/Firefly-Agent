@@ -51,7 +51,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
   const query = "Delegate this synthetic multi-part inspection and report completion.";
   const objective = "Inspect the selected workspace note and report completion.";
   const call = "child-read-note", external: string[] = [], cards: string[] = [];
-  const childWire: Array<{ read: boolean; anywhere: boolean; excluded: boolean; tools: string[] }> = [];
+  const childWire: Array<{ read: boolean; anywhere: boolean; denied:boolean; excluded: boolean; tools: string[] }> = [];
   const cleanup: Array<() => void | Promise<void>> = [];
   const controller = new AbortController(); let validChildProof = false, boundToParent = false;
   let verifyWire = async () => {};
@@ -63,7 +63,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
       const tools = (body.tools ?? []).map((t: {function: {name: string}}) => t.function.name);
       const msg = body.messages.find((m: {role:string;tool_call_id?:string}) => m.role === "tool" && m.tool_call_id === call);
       const requestText = JSON.stringify(body);
-      childWire.push({ read: typeof msg?.content === "string" && msg.content.includes(marker), anywhere: requestText.includes(marker), excluded: requestText.includes(excluded), tools });
+      childWire.push({ denied:msg?.content==="[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]", read: typeof msg?.content === "string" && msg.content.includes(marker), anywhere: requestText.includes(marker), excluded: requestText.includes(excluded), tools });
       if (childWire.length > (localTaint?5:2)) throw Error("unexpected child request");
       if (childWire.length === 2) await verifyWire();
       const readId = childWire.length===1?call:localTaint&&childWire.length===2?nextCall:localTaint&&childWire.length===4?cleanCall:undefined;
@@ -220,6 +220,10 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     expect((await transcript.read(id)).entries.some(e=>e.kind==="tool_result"&&e.payload.toolCallId===call)).toBe(false);
     expect(childWire[0]?.tools).toContain(tool);
     if(role==="researcher")expect(childWire[0].tools).not.toContain("write_file");
+    if(change==="parent-selected" && (tool==="read_file"||tool==="list_dir")){
+      expect(childWire.map(w=>w.denied)).toEqual([false,true]);
+      expect(validChildProof).toBe(false);
+    }
     if(localTaint){
       expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(childWire).toHaveLength(3);
       const denied=(await transcript.read(child.id)).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId===nextCall);
