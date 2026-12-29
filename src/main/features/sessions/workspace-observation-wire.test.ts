@@ -36,13 +36,13 @@ let home="",root="",base="",protectedRoot="";
 let server:http.Server|undefined;
 let baseUrl="",wire:string[],blocked:string[],serverFailures:string[];
 let scenario:Scenario="stable";
-let freshWireStart=-1;
+let freshWireStart=-1, inspectDenial:(()=>Promise<void>)|undefined;
 type ReadCase = {level:"read-only"|"per-action"|"full";selectedPath?:string;approve?:boolean;classifier?:boolean};
-let fileReadArgs:string|undefined;
+let fileReadArgs:string|undefined, fileReadTool:"read_file"|"ast_grep_search"="read_file";
 let activeMode:"work"|"code"="work",activeTool:"search_text"|"search_code"="search_text";
 const cleanup:Array<()=>void|Promise<void>>=[];
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();edge.approvalWindow=false;fileReadArgs=undefined;activeMode="work";activeTool="search_text";freshWireStart=-1;scenario="stable";
+  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();edge.approvalWindow=false;fileReadArgs=undefined;fileReadTool="read_file";activeMode="work";activeTool="search_text";freshWireStart=-1;inspectDenial=undefined;scenario="stable";
   base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-w1-real-owner-"));
   home=path.join(base,"test-home");root=path.join(base,"workspace");
   const isolate=path.join(base,"profile"),production=path.join(base,"unused-production");
@@ -66,7 +66,7 @@ beforeEach(async()=>{
   // Real HTTP request bodies from the production SDK, not a replacement model
   // adapter or request serializer. The endpoint replies solely with scripted synthetic text.
   server=http.createServer((req,res)=>{
-    let body="";req.on("data",chunk=>{body+=chunk.toString();});req.on("end",()=>{
+    let body="";req.on("data",chunk=>{body+=chunk.toString();});req.on("end",async()=>{
       if(req.method!=="POST"||!req.url?.endsWith("/chat/completions")){
         res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify({data:[]}));return;
       }
@@ -75,10 +75,12 @@ beforeEach(async()=>{
         if(!Array.isArray(request.messages))throw Error("missing actual wire messages");
         const physical=wire.push(body)-1,index=freshWireStart<0?physical:physical-freshWireStart;
         if(index>2||freshWireStart>=0&&index>1)throw Error("unexpected request; no retries authorized by fixture");
+        if(index===1)await inspectDenial?.();
         const id=fileReadArgs!==undefined?"h4-read":freshWireStart>=0?"search-fresh":index===0?"search-first":"search-next";
         const search=index===0||(freshWireStart<0&&index===1&&scenario==="changed-ignore");
-        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:fileReadArgs!==undefined?"read_file":activeTool,arguments:fileReadArgs??toolArgs}},...(freshWireStart<0&&index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
-        const finish=search?"tool_calls":"stop";
+        const independent=inspectDenial && index===1;
+        const message=independent?{role:"assistant",tool_calls:[{index:0,id:"independent-todo",type:"function",function:{name:"update_todo",arguments:JSON.stringify({todos:[]})}}]}:search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:fileReadArgs!==undefined?fileReadTool:activeTool,arguments:fileReadArgs??toolArgs}},...(freshWireStart<0&&index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
+        const finish=search||independent?"tool_calls":"stop";
         res.writeHead(200,{"content-type":request.stream?"text/event-stream":"application/json"});
         if(!request.stream){res.end(JSON.stringify({id:"fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{index:0,message,finish_reason:finish}]}));return;}
         res.end([{choices:[{index:0,delta:message,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:finish}]}].map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n");
@@ -112,7 +114,7 @@ afterEach(async()=>{
   expect(blocked).toEqual([]);expect(serverFailures).toEqual([]);
 });
 
-async function setup(read?:ReadCase){
+async function setup(read?:ReadCase,sessionMode:"persistent"|"temporary"="persistent"){
   const contents=Object.assign(new EventEmitter(),{id:37,mainFrame:{},isDestroyed:()=>false,send:vi.fn()});
   edge.contents=contents;edge.window={webContents:contents,isDestroyed:()=>false};
   const event={sender:contents,senderFrame:contents.mainFrame};
@@ -174,20 +176,28 @@ async function setup(read?:ReadCase){
   const {resolveMemoryCounter}=await import("../../agent/memory-runtime/model-counting");
   const {createDefaultRunCapture}=await import("../../agent/memory-runtime/default-run-capture");
   const {createMainMemoryRuntime}=await import("../../agent/memory-runtime/main-memory-runtime");
-  const modes=createMemorySessionModes();modes.bind(id,"persistent");
+  const modes=createMemorySessionModes();modes.bind(id,sessionMode);
   const authority=createMemoryRunAuthority({actors:memory.actorAuthority,sessionModes:modes,resolveProfile:key=>key===profile.id?{id:key,revision:1}:null,resolveEntry:()=>({revision:1}),canRead:(a,b)=>a.actorKey===b.actorKey});
   const binding={profileId:profile.id,revision:1,config:profile,adapter:getAdapterForConfig(profile),counter:resolveMemoryCounter(profile,1),
     budget:{admissionMode:"bounded" as const,maxContextTokens:100000,reservedOutputTokens:8192,safetyMarginTokens:512,maxSTokens:30000,minRecentCompleteTurns:1},
     assertCurrent:()=>{}};
   const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");
   const attachmentOwner=createMainAttachmentProjectionAuthority();cleanup.push(()=>attachmentOwner.close());
+  const {createTemporaryRunCapture}=await import("../../agent/memory-runtime/temporary-run-capture");
   const memoryRuntime=createMainMemoryRuntime({actorAuthority:memory.actorAuthority,registry:memory.registry,transport:memory.transport,runAuthority:authority,
+    createTemporaryCapture:({run})=>createTemporaryRunCapture({store:transcript,conversationId:run.identity.sessionId,
+      runId:run.identity.runId,assistantTurnId:"assistant-w1",scopedRetrieval:true}),
     clock:()=>1700000000000,resolveModel:()=>binding,createCapture:({context,run})=>createDefaultRunCapture({context,actorAuthority:memory.actorAuthority,actorToken:run.actorToken,registry:memory.registry,store:transcript,
       conversationId:run.identity.sessionId,runId:run.identity.runId,assistantTurnId:run.identity.sessionId===id?"assistant-w1":"assistant-fresh",scopedRetrieval:true,attachmentProjection:attachmentOwner.token})});
   cleanup.push(()=>memoryRuntime.close());
   const signal=new AbortController(),runId=randomUUID();
 
 
+  const actor=sessionMode==="persistent"?memory.actor:memory.actorAuthority.bindActor(memory.access,memory.adapter,memory.identity,{sessionMode});
+  if(sessionMode==="temporary"){
+    const {ephemeralConversations}=await import("../../base/storage/ephemeral-conversations");
+    ephemeralConversations.mark(id);cleanup.push(()=>ephemeralConversations.release(id));
+  }
   const attachmentFile=read?.selectedPath??(usesSelectedFile(scenario)?path.join(root,"old.md"):undefined);
   const attachments=attachmentFile?[{kind:"document" as const,filePath:attachmentFile,name:path.basename(attachmentFile),readScope:{
     path:attachmentFile,name:path.basename(attachmentFile),endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(fs.readFileSync(attachmentFile)).digest("hex")
@@ -198,8 +208,8 @@ async function setup(read?:ReadCase){
   await transcript.append(id,{id:"user-w1",at:1000,kind:"user",turnId:"user-w1",revision:1,payload:{text:"Find pigment.",...(attachments.length?{attachments}: {})}});
   let desktopDocuments:import("../../agent/memory-runtime/run-evidence-source").PrepareRunEvidence|undefined;
   const verifyDesktopDocs=scenario==="selected-snapshot-edit"||scenario==="selected-snapshot-delete";
-  const memoryRun=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:profile.id,sessionMode:"persistent"},
-    actorToken:memory.actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode},
+  const memoryRun=await memoryRuntime.openRun(authority.issue({identity:{entry:"desktop",sessionId:id,runId,modelProfileId:profile.id,sessionMode},
+    actorToken:actor,sourceProvider:memory.adapter,readActorTokens:[],signal:signal.signal}),{compactTarget:{mode:activeMode},
       ...(verifyDesktopDocs?{prepareRunEvidence:((target,signal)=>{
         if(!desktopDocuments)throw Error("missing actual Main document-evidence preparation");
         return desktopDocuments(target,signal);
@@ -505,6 +515,54 @@ it("finite protected root resolver rejects conflicting case-folded mappings with
 // retrieval send gate still decide. Only the Electron input edge and model
 // endpoint are scripted. A native handle-backed read/no-prompt redesign is
 // intentionally not implied by this path-based tool observation.
+// Use the registered AST tool and genuine application permission card; the only provider
+// is the loopback scripted SDK endpoint. Exercise the private-side capture and the direct
+// (no-memory) sender, not just a serializer with a made-up permission_denied category.
+it.each(["temporary","direct"] as const)("returns the declined AST action to the next %s SDK request", async kind=>{
+  fileReadTool="ast_grep_search";
+  fileReadArgs=JSON.stringify({pattern:"console.log($A)",language:"typescript",paths:[root]});
+  const f=await setup({level:"per-action",approve:false},kind==="temporary"?"temporary":"persistent");
+  const {registerAstGrepTools}=await import("../../agent/tools/ast-grep-tools");registerAstGrepTools();
+  const tool=f.toolRegistry.getById(fileReadTool)!;
+  const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
+  const runtime=prepareToolRuntime({options:{...f.options,runId:f.runId,conversationMode:"work",permissionMode:"normal",allowDelegation:false},
+    prepared:{threadId:f.id,runId:f.runId,systemPrompt:"Declined AST synthetic test",vendorConfig:f.profile,tools:[tool]} as Parameters<typeof prepareToolRuntime>[0]["prepared"],
+    signal:f.signal.signal,sendBaseEvent:()=>undefined});
+  cleanup.push(()=>runtime.quiesceExecution());
+  const {createTranscriptSink}=await import("../../agent/loop/transcript-sink");
+  const sink=createTranscriptSink({store:f.transcript,conversationId:f.id,runId:f.runId,assistantTurnId:"assistant-w1"});
+  const {currentStoredRetrievalMessage,currentStoredRetrievalDenial}=await import("../../agent/loop/scoped-retrieval-evidence");
+  let atSend:(()=>void)|undefined;
+  inspectDenial=async()=>{
+    const {entries}=await f.transcript.read(f.id);
+    const row=entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId==="h4-read");
+    if(row?.kind!=="tool_result")throw Error("missing durable failure");
+    const parent=entries.find(e=>e.kind==="assistant"&&e.id===row.payload.assistantEntryId);
+    if(parent?.kind!=="assistant")throw Error("missing paired declaration");
+    atSend=currentStoredRetrievalDenial(f.transcript,f.id,f.runId,row,parent);expect(atSend).toBeTypeOf("function");
+    expect(currentStoredRetrievalMessage(f.transcript,f.id,f.runId,row)).toBeUndefined();
+    expect(currentStoredRetrievalDenial(f.transcript,f.id,"another-run",row,parent)).toBeUndefined();
+    expect(currentStoredRetrievalDenial(f.transcript,f.id,f.runId,{...row,payload:{...row.payload,outcome:"unknown"}},parent)).toBeUndefined();
+    expect(currentStoredRetrievalDenial(f.transcript,f.id,f.runId,{...row,payload:{...row.payload,message:{...row.payload.message,content:"permission_denied"}}},parent)).toBeUndefined();
+    expect(currentStoredRetrievalDenial(f.transcript,f.id,f.runId,row,{...parent,payload:{...parent.payload,
+      toolCalls:parent.payload.toolCalls!.map(c=>({...c,arguments:"{}"}))}})).toBeUndefined();
+  };
+  let starts=0;
+  const {runAgentLoop}=await import("../../agent/loop/agent-loop");
+  const result=await runAgentLoop({conversationMode:"work",vendorConfig:f.profile,...(kind==="temporary"?{memoryRun:f.memoryRun}:{}),
+    transcriptSink:sink,runId:f.runId,systemPrompt:"Declined AST synthetic test",messages:[{role:"user",content:"Find pigment."}],
+    tools:[tool],config:{maxRounds:3,maxParallelToolCalls:1},toolOutputStore:runtime.toolOutputStore,toolContext:runtime.toolContext,
+    signal:runtime.signal,checkPermission:runtime.checkPermission,
+    onEvent:event=>{if(event.type==="tool_start"&&event.toolCallId==="h4-read")starts++;}});
+  expect(result.failure).toBeUndefined();
+  expect(f.approvalCards.map(c=>c.toolId)).toEqual(["ast_grep_search"]);expect(starts).toBe(0);
+  const sent=wire.flatMap(w=>(JSON.parse(w) as Wire).messages.filter(m=>m.role==="tool"&&m.tool_call_id==="h4-read").map(m=>m.content));
+  expect(atSend).toBeTypeOf("function");expect(()=>atSend!()).toThrow("MEMORY_CONTEXT_TRANSCRIPT_STALE");
+  const todo=(await f.transcript.read(f.id)).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId==="independent-todo");
+  expect(todo?.kind==="tool_result"&&todo.payload.outcome).toBe("success");
+  expect(wire).toHaveLength(3);expect(sent).toEqual(Array(2).fill("[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]"));
+},30000);
+
 const h4ReadCases=[
   "A-per-action", "A-read-only", "A-full", "A-classifier-rejected", "A-classifier-approved",
   "A-revoked", "A-rebound-before-execution", "A-mode-downgraded", "A-selected", "A-tool-replaced",
@@ -595,6 +653,11 @@ it.each((["work","code"] as const).flatMap(mode=>h4ReadCases.map(kind=>({mode,ki
   }else{
     expect(receipt.payload.outcome).not.toBe("success");
     for(const hidden of [before,bLine])expect(raw).not.toContain(hidden);
+  }
+  if(kind==="A-classifier-rejected"){
+    // Real card refusal: the following SDK turn must not ask the model to rerun retrieval.
+    expect(wire).toHaveLength(2);
+    expect(sent).toEqual(["[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]"]);
   }
   if(delivered){
     expect(result.failure).toBeUndefined();

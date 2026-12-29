@@ -5,11 +5,11 @@ import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
 import {readHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
 import { bindScopedRetrievalReceipt, TranscriptWriteError } from "./transcript-sink";
-import { bindLiveRetrievalMessage } from "./scoped-retrieval-evidence";
+import { bindLiveRetrievalMessage, bindRetrievalDenial } from "./scoped-retrieval-evidence";
 import type { ToolObservation, ToolCallOutcome, SideEffectKind, AgentLoopToolLifecycleEvent, AgentLoopToolFinishedEvent } from "./types";
 import type { ToolRiskLevel } from "../../platform/permission/permission-policy";
 import { parseToolCallArgs, tryParseToolCallArgs, toolCallFingerprint } from "./types";
-import { dispatchToolCall, persistToolDispatchResult, type ToolDispatchResult } from "./tool-dispatcher";
+import { dispatchToolCall, retrievalDenialOrigin, persistToolDispatchResult, type ToolDispatchResult } from "./tool-dispatcher";
 import { classifyToolExecutionMode, scheduleToolCalls, type ToolScheduleCommitDecision,
   type ToolCallScheduleResult, type ToolCallExecution } from "./tool-call-scheduler";
 import { resolveSideEffect } from "./side-effect-resolver";
@@ -249,7 +249,7 @@ function preserveUncertainEffectIfNeeded(run: AgentLoopRun, call: ToolCall, tool
 }
 async function commitToolResultMessage(run: AgentLoopRun, input: {
   call: ToolCall; message: ChatMessage; outcome: ToolCallOutcome; fullRef?: string; fileRead?: FileReadEvidence;
-  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;historicalRead?:HistoricalReadProof;
+  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;historicalRead?:HistoricalReadProof; denied?:ToolDispatchResult;
 }): Promise<DurableToolResultReceipt|void> {
   const advertised = run.disclosureRefs?.has(input.call) ? CALL : run.routedToolDeclarations?.get(input.call)?.name;
   const message = advertised ? { ...input.message, name: advertised } : input.message;
@@ -262,6 +262,11 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
     if(input.retrievalCurrent){
       bindLiveRetrievalMessage(message,input.retrievalCurrent,input.outcome==="success"&&!run.input.memoryRun?run:undefined);
       if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent,parent,input.historicalRead);
+    }
+    if(input.denied && input.outcome!=="success"){
+      const current=bindRetrievalDenial(run,message,input.denied);
+      if(current && run.input.transcriptSink)
+        bindScopedRetrievalReceipt(run.input.transcriptSink,message,current,parent);
     }
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);
@@ -539,7 +544,7 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   const fileRead = readFileEvidence(call, commitResult);
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   const durable=await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
-    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent,historicalRead:readHistoricalReadProof(commitResult) });
+    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent,historicalRead:readHistoricalReadProof(commitResult),denied:retrievalDenialOrigin(result)?result:undefined });
   if(run.input.transcriptSink&&(call.name==="run_verification"||isRepairEditTool(call.name))){
     const settled=commitResult.outcome==="success"&&paired.toolCallId===call.id&&
       commitResult.rawResult?.toolExecuted!==false&&!commitResult.rawResult?.deduplicated;

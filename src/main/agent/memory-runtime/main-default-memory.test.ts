@@ -3864,8 +3864,8 @@ it("private side selected runtime uses the actual text-only F0 model loop, no ge
   } finally { owner.dispose(); primary.release(); await shutdownTelemetry(); }
 });
 
-it.each([false,true,"outside","revoked"] as const)("private side follows the authorized Work/Code execution lane, scenario=%s", async (scenario) => {
-  const switchModel=scenario===true;
+it.each([false,true,"outside","revoked","switch-denied"] as const)("private side follows the authorized Work/Code execution lane, scenario=%s", async (scenario) => {
+  const switchModel=scenario===true || scenario==="switch-denied";
   const f = await fixture("code");
   const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
   const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
@@ -3947,7 +3947,7 @@ it.each([false,true,"outside","revoked"] as const)("private side follows the aut
         expect(JSON.stringify(body)).toContain(text);
       }
       const shouldRead=n===1||(n===2&&switchModel);
-      const message=shouldRead?{role:"assistant",tool_calls:[{index:0,id:n===1?"side-read":"fresh-provider-read",type:"function",function:{name:"read_file",arguments:JSON.stringify({path:scenario==="outside"?outside:file})}}]}
+      const message=shouldRead?{role:"assistant",tool_calls:[{index:0,id:n===1?"side-read":"fresh-provider-read",type:"function",function:{name:"read_file",arguments:JSON.stringify({path:scenario==="outside"||scenario==="switch-denied"&&n===2?outside:file})}}]}
         :{role:"assistant",content:"Read complete"};
       const reason=shouldRead?"tool_calls":"stop";
       if(!body.stream)return Response.json({choices:[{index:0,message,finish_reason:reason}]});
@@ -3970,7 +3970,11 @@ it.each([false,true,"outside","revoked"] as const)("private side follows the aut
     expect(agent.lastResult?.terminal).toMatchObject({status:"success"});
     expect(rounds).toBe(switchModel?3:2);
     if(switchModel){
-      expect(f.sent.at(-1)).toContain("SIDE_SCOPED_CONTENT");
+      if(scenario==="switch-denied"){
+        const reply=JSON.parse(f.sent.at(-1)!).messages.find((m:{tool_call_id?:string})=>m.tool_call_id==="fresh-provider-read");
+        expect(reply?.content).toBe("[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]");
+        expect(f.sent.at(-1)).not.toMatch(/SIDE_SCOPED_CONTENT|SIDE_OUTSIDE_SECRET/);
+      }else expect(f.sent.at(-1)).toContain("SIDE_SCOPED_CONTENT");
       expect(f.sent.at(-1)).toContain("fresh-provider-read");
       expect(f.sent.at(-1)).not.toContain("side-read");
       expect(f.sent.at(-1)).toContain(text);
