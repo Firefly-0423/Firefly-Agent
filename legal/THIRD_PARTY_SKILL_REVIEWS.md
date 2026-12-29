@@ -1,5 +1,7 @@
 # External Skill static reviews
 
+> Historical evidence only (pre-retirement releases). Firefly no longer installs, discovers or activates Skills; the old runtime paths and review-draft script below have been removed. Keep these prior review records and license evidence for provenance, not as current installation guidance.
+
 These are engineering license-scope and complete-text compatibility reviews, not legal advice, runtime verification, installation, or activation. The Main-only static table is `src/main/knowledge/skills/external-reviews.ts`. User confirmation cannot create or bypass a review. Synthetic test entries never appear in this table.
 
 ## Review boundary
