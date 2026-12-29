@@ -107,10 +107,20 @@ export class FileToolOutputStore implements ToolOutputStore {
   private readonly directory: string;
   private readonly sessionDirectory: string;
   private readonly clock: () => number;
-  constructor(root: string, options: FileToolOutputStoreOptions = {}) {
+  private sectionId?: string;
+  get modelSectionRunId(): string | undefined { return this.sectionId; }
+  constructor(private readonly root: string, options: FileToolOutputStoreOptions = {}) {
     this.directory = path.resolve(fireflyDataDirectory(root, "runs"), "tool-results");
     this.sessionDirectory = path.resolve(root, ".firefly", "sessions");
     this.clock = options.now ?? Date.now;
+  }
+  forNextModel(): FileToolOutputStore {
+    const store = new FileToolOutputStore(this.root, {now:this.clock});
+    store.sectionId = "model-results-" + randomUUID();
+    return store;
+  }
+  private owner<T extends {ownerSessionId?:string}>(input:T):T {
+    return this.sectionId ? {...input,ownerSessionId:this.sectionId} : input;
   }
   private metadata(input: PutToolOutputInput, id: string): RecordMeta {
     const body = Buffer.from(input.output, "utf8");
@@ -133,6 +143,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     if (meta.runId !== input.runId || meta.toolCallId !== input.toolCallId || meta.ownerSessionId !== input.ownerSessionId || meta.requiresSourceLease===false&&input.requiresSourceLease===true) throw new ToolOutputCorruptError("工具结果记录身份不匹配");
   }
   async put(input: PutToolOutputInput): Promise<ToolOutputRef> {
+    if (this.sectionId) input = {...this.owner(input),runId:this.sectionId};
     this.validatePutInput(input);
     const id = toolOutputRecordId(input.conversationId, input.runId, input.toolCallId);
     if (ephemeralConversations.has(input.conversationId)) {
@@ -171,6 +182,7 @@ export class FileToolOutputStore implements ToolOutputStore {
     return !name || ["invoke_skill","read_skill_reference","read_tool_result","load_artifact"].includes(name) ? "skill" : "other";
   }
   async read(input: ReadToolOutputInput): Promise<ReadToolOutputResult | null> {
+    input=this.owner(input);
     validateOwnerSessionId(input.ownerSessionId);
     validateRange(input.offset, input.length);
     const id = parseResultRef(input.resultRef);
@@ -180,6 +192,7 @@ export class FileToolOutputStore implements ToolOutputStore {
       totalCodePoints: stored.meta.codePoints, resultRef: input.resultRef };
   }
   async find(input: FindToolOutputInput): Promise<FindToolOutputResult | null> {
+    input=this.owner(input);
     validateOwnerSessionId(input.ownerSessionId);
     if (!input.query || Array.from(input.query).length > MAX_READ_CODE_POINTS) throw new ToolOutputInvalidInputError("query 必须是 1-8192 个 Unicode 码点");
     const id = parseResultRef(input.resultRef);
@@ -199,6 +212,7 @@ export class FileToolOutputStore implements ToolOutputStore {
   /** Resolve only storage metadata so the compatibility tool can redirect a new
    * artifact without silently switching the caller's byte and code-point units. */
   async findArtifactRef(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId" | "denyScopedRetrieval">): Promise<string | null> {
+    input=this.owner(input);
     validateOwnerSessionId(input.ownerSessionId);
     const id = parseResultRef(input.resultRef);
     const meta = ephemeralConversations.has(input.conversationId) ? memoryResults.get(input.conversationId)?.get(id)?.meta
@@ -209,6 +223,7 @@ export class FileToolOutputStore implements ToolOutputStore {
   /** Receipts may be retained, but tool resumption never receives this body unless requested.
    * Hash only the bounded set of blocks selected by the requested byte range. */
   async readArtifact(input: ReadArtifactInput): Promise<ReadArtifactResult | null> {
+    input=this.owner(input);
     validateOwnerSessionId(input.ownerSessionId);
     const recordId = typeof input.artifactRef === "string" && input.artifactRef.startsWith(artifactPrefix) ? input.artifactRef.slice(artifactPrefix.length) : "";
     if (!hexDigest.test(recordId)) throw new ToolOutputInvalidInputError("工件引用无效");

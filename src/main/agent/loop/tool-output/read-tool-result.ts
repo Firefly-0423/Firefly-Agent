@@ -26,20 +26,20 @@ function runtimeSafety(message: string): ToolObservation {
 function notFound(): ToolObservation {
   return { outcome: "failure", category: "not_found", tool: READ_TOOL_RESULT_TOOL_ID, message: "未找到可读取的工具结果" };
 }
-function resolveResultRef(args: Record<string, unknown>, toolContext: ToolContext | undefined): { value: string } | { error: ToolObservation } {
+function resolveResultRef(args: Record<string, unknown>, toolContext: ToolContext | undefined, sectionRunId?: string): { value: string } | { error: ToolObservation } {
   const reference = typeof args.result_ref === "string" ? args.result_ref.trim() : "";
   if (reference) return toolContext?.conversationId ? { value: reference } : { error: runtimeSafety("读取工具结果缺少当前会话标识") };
   const callId = typeof args.tool_call_id === "string" ? args.tool_call_id.trim() : "";
   if (!callId) return { error: invalidArguments("result_ref 与 tool_call_id 至少提供一个") };
   if (!toolContext?.conversationId || !toolContext.runId) return { error: runtimeSafety("按 tool_call_id 读取需要当前会话和运行标识") };
-  return { value: toolOutputResultRef(toolOutputRecordId(toolContext.conversationId, toolContext.runId, callId)) };
+  return { value: toolOutputResultRef(toolOutputRecordId(toolContext.conversationId, sectionRunId ?? toolContext.runId, callId)) };
 }
 export async function executeReadToolResult(call: ToolCall, store: ToolOutputStore | undefined,
   toolContext: ToolContext | undefined, beginAction?: BeginBuiltinAction, redirectArtifact = false): Promise<ToolObservation> {
   if (!store) return runtimeSafety("工具结果存储未注入，当前运行无法读取完整结果");
   const parsed = tryParseToolCallArgs(call);
   if (parsed === undefined) return invalidToolCallArguments(call);
-  const reference = resolveResultRef(parsed, toolContext);
+  const reference = resolveResultRef(parsed, toolContext, store.modelSectionRunId);
   if ("error" in reference) return reference.error;
   const needle = typeof parsed.query === "string" ? parsed.query : undefined;
   const from = parsed.offset === undefined ? 0 : parsed.offset;

@@ -1590,19 +1590,24 @@ it("runs both provider rounds through their real child Main memory admissions wi
  const privateSeed="INITIAL_PRIVATE_MODEL_TASK_CANARY", publicGoal="核对测试任务";
  const session=new AgentSessionRegistry(tasks).acquire({agentId:"fixture",modelProfile:"coding",savedModelProfileId:"luna",
   parentRunId:"h4-parent-run",parentConversationId:"h4-parent",mode:"code",resolvedWorkspaceRoot:f.root,description:publicGoal,prompt:privateSeed});
- const lookup=vi.fn(async()=>"OLD_TOOL_PAYLOAD_CANARY");
+ const {FileToolOutputStore}=await import("../loop/tool-output/file-tool-output-store");
+ const toolOutputStore=new FileToolOutputStore(f.root);
+ const outputMarker="FRESH_MODEL_RESULT_PAGE", prefix="normal text ".repeat(1050);
+ const lookup=vi.fn().mockResolvedValueOnce("OLD_TOOL_PAYLOAD_CANARY").mockResolvedValueOnce(prefix+outputMarker+" done");
  f.respond(async()=>{
    const first=f.sent.length===1;
    if(first){entered.resolve();await release.promise;}
    const choices=first?[{index:0,delta:{role:"assistant",content:"OLD_ASSISTANT_CANARY",reasoning_content:"OLD_REASONING_CANARY"}},
     {index:0,delta:{tool_calls:[{index:0,id:"private-row",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}]:
+    f.sent.length===2 ? [{index:0,delta:{tool_calls:[{index:0,id:"new-result",type:"function",function:{name:"lookup",arguments:"{}"}}]},finish_reason:"tool_calls"}] :
+    f.sent.length===3 ? [{index:0,delta:{tool_calls:[{index:0,id:"page",type:"function",function:{name:"read_tool_result",arguments:JSON.stringify({tool_call_id:"new-result",offset:prefix.length,length:outputMarker.length})}}]},finish_reason:"tool_calls"}]:
     [{index:0,delta:{role:"assistant",content:"completed"},finish_reason:"stop"}];
    return new Response(choices.map(c=>"data: "+JSON.stringify({choices:[c]})+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
  });
  const key={taskId:session.id,childRunId:session.childRunId},scope={parentSessionId:"h4-parent",bindingId:"fixture-a",workspaceRoot:f.root,parentFileAccessLevel:"per-action" as const};
  const running=runChildSession({session,store:tasks,runStore:f.runStore,prompt:privateSeed,description:publicGoal,
   publicRolePrompt:"worker",systemPrompt:"worker OLD_SKILL_CANARY",tools:[{id:"lookup",name:"Lookup",description:"Synthetic lookup",enabled:true,
-  inputSchema:{type:"object",properties:{}},effectKind:"read",execute:lookup}],lease:null,config:{contextWindowTokens:128000,maxRounds:3},parent:{
+  inputSchema:{type:"object",properties:{}},effectKind:"read",execute:lookup}],lease:null,config:{contextWindowTokens:128000,maxRounds:4},parent:{toolOutputStore,
     mode:"code",backgroundMemory:f.memory,parentConversationId:"h4-parent",parentRunId:"h4-parent-run",systemPrompt:"parent",
     vendorConfig:f.config,tools:[],resolvedWorkspaceRoot:f.root,fileAccessLevel:"per-action",signal:new AbortController().signal,
     liveChild:{workspace:{binding:{workspaceRoot:f.root,bindingId:"fixture-a",displayName:"fixture",boundAt:1},directoryCurrent:()=>true,observedDirectoryKey:()=>true},
@@ -1612,7 +1617,10 @@ it("runs both provider rounds through their real child Main memory admissions wi
    expect(getLiveChildControls(tasks).configure(scope,key,{modelProfileId:"second"}).controls.modelProfileId).toBe("luna");
  }finally{release.resolve();}
  expect(await running).toMatchObject({status:"completed",taskId:key.taskId});
- expect(f.sent.map(x=>JSON.parse(x).model)).toEqual([f.config.model,alt.model]);expect(lookup).toHaveBeenCalledTimes(1);
+ expect(f.sent.map(x=>JSON.parse(x).model)).toEqual([f.config.model,alt.model,alt.model,alt.model]);expect(lookup).toHaveBeenCalledTimes(2);
+ const paged=JSON.parse(f.sent[3]).messages.find((m:{tool_call_id?:string})=>m.tool_call_id==="page");
+ expect(paged?.content).toContain(outputMarker);
+ expect(f.sent.slice(1).join("")).not.toContain("OLD_TOOL_PAYLOAD_CANARY");
  expect(f.sent[0]).toContain(privateSeed);expect(f.sent[1]).toContain(publicGoal);
  expect(f.sent[1]).not.toMatch(/OLD_TOOL_PAYLOAD_CANARY|OLD_REASONING_CANARY|OLD_ASSISTANT_CANARY|INITIAL_PRIVATE_MODEL_TASK_CANARY|OLD_SKILL_CANARY/);
  const outer=f.runStore.get(key.childRunId)!, inner=f.runStore.get(outer.request.activeChildSectionId!)!;

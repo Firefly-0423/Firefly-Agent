@@ -187,7 +187,7 @@ function applySessionModelChange(run:AgentLoopRun, change:import("./types").Sess
     config:{...prior.config,contextWindowTokens:change.contextWindowTokens,profileTargetCompactTokens:undefined},
     initialState:run.state,initialCache:{cacheEpoch:run.cache.cacheEpoch+1,epochReason:"model_changed"},
     // Drop prior-provider artifact handles and model-bound history compaction.
-    toolOutputStore:undefined,summarizeForProfile:undefined,disclosureSessionKey:undefined,
+    toolOutputStore:prior.toolOutputStore?.forNextModel?.(),summarizeForProfile:undefined,disclosureSessionKey:undefined,
     validateSessionModelSend:change.validateCurrent};
   if(change.memoryRun && change.transcriptSink)input.transcriptSink=change.memoryRun.bindSink(change.transcriptSink);
   const fresh=createRun(input);

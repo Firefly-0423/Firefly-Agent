@@ -391,7 +391,7 @@ function limitWorkRead(run: AgentLoopRun, call: ToolCall, result: ToolDispatchRe
   const context = run.toolDispatchContext.toolContext;
   if (budget === undefined || call.name !== "read_file" || result.outcome !== "success" || !context?.conversationId || !context.runId
       || result.output === undefined || result.preview === undefined || result.message !== result.preview || result.toolOutputRef) return result;
-  const fullOutputRef = result.retrievalCurrent ? undefined : toolOutputResultRef(toolOutputRecordId(context.conversationId, context.runId, call.id));
+  const fullOutputRef = result.retrievalCurrent ? undefined : toolOutputResultRef(toolOutputRecordId(context.conversationId, run.input.toolOutputStore?.modelSectionRunId ?? context.runId, call.id));
   const fits = (candidate: ToolDispatchResult) =>
     estimateMessageTokens([toolResultMessage(call, { ...candidate, fullOutputRef })]) <= budget;
   if (fits(result)) return result;

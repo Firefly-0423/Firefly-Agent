@@ -20,6 +20,9 @@ export type FindToolOutputResult = { sourceBudgetClass?: "skill"|"other"; matche
 export type ReadArtifactInput = { artifactRef: string; byteOffset: number; length: number; ownerSessionId?: string; conversationId: string; denyScopedRetrieval?:boolean };
 export type ReadArtifactResult = ArtifactTextPage & { sourceBudgetClass?: "skill"|"other"; artifactRef: string };
 export type ToolOutputStore = {
+  /** Host-issued, model-specific results. Original conversation ownership and volatile storage are retained. */
+  readonly modelSectionRunId?: string;
+  forNextModel?(): ToolOutputStore;
   readArtifact?(input: ReadArtifactInput): Promise<ReadArtifactResult | null>;
   findArtifactRef?(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId" | "denyScopedRetrieval">): Promise<string | null>;
   deleteConversation(conversationId: string): Promise<void>;
