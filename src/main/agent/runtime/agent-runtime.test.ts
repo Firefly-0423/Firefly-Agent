@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   effects.root = "";
-  vi.restoreAllMocks(); directories.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
+  vi.restoreAllMocks(); vi.unstubAllEnvs(); directories.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
 });
 
 describe("Runtime completion notifications", () => {
@@ -366,8 +366,12 @@ it("retires the old desktop workspace grant after same-tick clear and rebind, wi
  expect((await runtime.buildOptions(request)).options.localRetrieval!.assertCandidate("search_text",file)).toBe(true);
  owner.dispose();
 });
-it("uses only the current selected A for an ordinary side read, without enabling Main history or granting B", async () => {
-  effects.root=temporary();
+it("uses only the current selected A for ordinary side files, without enabling Main history or granting B", async () => {
+  vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",temporary());
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const storage=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+temporary()],env:{},isPackaged:false,productionAppData:temporary()}));
+  for(const dir of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(dir,{recursive:true});effects.root=storage.dataRoot;
   const {EventEmitter}=await import("node:events");
   const {createActiveChatTargetRegistry}=await import("../../platform/interaction/active-chat-target");
   const {createSideChatOwner}=await import("../../platform/interaction/side-chat-owner");
@@ -389,7 +393,8 @@ it("uses only the current selected A for an ordinary side read, without enabling
     createTemporary:id=>({id:"test-private-side",mode:"chat",temporary:true,modelProfileId:id}),
     acquireModelLease:()=>({signal:doc.signal,release(){}}),onRevoked(){},onParentAuthorityChanged:()=>()=>{}});
   const lease=owner.open(event,parentId,"test-page"),tool=toolRegistry.getById("read_file")!;
-  const write=toolRegistry.getById("write_file")!,nativeTools=[tool,write];
+  const {registerSearchTextTool}=await import("../tools/search-code-tools");registerSearchTextTool({native:"off"});
+  const write=toolRegistry.getById("write_file")!,directory=toolRegistry.getById("list_dir")!,search=toolRegistry.getById("search_text")!,nativeTools=[tool,write,directory,search];
   const deps=dependencies({defaultMemory:{openRun:vi.fn()},toolRegistry:{getEnabledTools:()=>nativeTools,getEnabledToolsForMode:()=>nativeTools}} as never);
   deps.chatsStore.captureWorkspaceBindingForRun=()=>authority;
   const {options}=await createAgentRuntime(deps).buildOptions({sessionId:lease.sessionId,mode:"chat",executionMode:"chat",
@@ -419,8 +424,14 @@ it("uses only the current selected A for an ordinary side read, without enabling
   const action={id:"write",name:"write_file",arguments:JSON.stringify({path:newFile,content:"inside A"})};
   const w=await dispatchToolCall(action,env);expect(w.outcome,w.message).toBe("success");expect(fs.readFileSync(newFile,"utf8")).toBe("inside A");
   expect(await rt.checkPermission!("write_file",{path:outside,content:"out"})).toBe(false);
+  const listing=await dispatchToolCall({id:"list",name:"list_dir",arguments:JSON.stringify({path:root})},env);
+  expect(listing.outcome,listing.message).toBe("success");expect(listing.output).toContain("side-a.txt");expect(listing.retrievalCurrent?.()).toBe(true);
+  const found=await dispatchToolCall({id:"search",name:"search_text",arguments:JSON.stringify({query:"ordinary fixture"})},env);
+  expect(found.outcome,found.message).toBe("success");expect(found.output).toContain("ordinary fixture");expect(found.retrievalCurrent?.()).toBe(true);
+  expect((await dispatchToolCall({id:"mixed",name:"search_text",arguments:JSON.stringify({query:"fixture",paths:[file,outside]})},env)).outcome).not.toBe("success");
+  expect((await dispatchToolCall({id:"list-b",name:"list_dir",arguments:JSON.stringify({path:path.dirname(outside)})},env)).outcome).not.toBe("success");
   await owner.close(event,lease.key,"test-page");
   expect(await rt.checkPermission!("read_file",{path:file})).toBe(false);
-  expect(r.retrievalCurrent?.()).toBe(false);
+  expect(r.retrievalCurrent?.()).toBe(false);expect(listing.retrievalCurrent?.()).toBe(false);expect(found.retrievalCurrent?.()).toBe(false);
   expect(classify(file).ownerWorkspaceRead).toBeUndefined();
 });

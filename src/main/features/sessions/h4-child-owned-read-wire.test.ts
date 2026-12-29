@@ -26,8 +26,13 @@ vi.mock("electron", () => ({
 }));
 
 const cases = (["researcher", "coder"] as const).flatMap(role =>
-  (["stable", "clear", "rebind", "downgrade", "cancel", "parent-selected", "child-taint"] as const).map(change => ({ role, change })));
-it.each(cases)("shares the selected A read with the real $role child: $change", async ({ role, change }) => {
+  ([
+    ...(["stable", "clear", "rebind", "downgrade", "cancel", "parent-selected", "child-taint"] as const).map(change => ({tool:"read_file" as const,change})),
+    ...(["list_dir", "search_text"] as const).flatMap(tool=>(["stable","clear","rebind","downgrade","cancel","parent-selected"] as const).map(change=>({tool,change}))),
+    {tool:"search_text" as const,change:"mixed" as const},
+    {tool:"list_dir" as const,change:"outside-approved" as const},
+  ]).map(value => ({role,...value})));
+it.each(cases)("shares the selected A read with the real $role child: $tool $change", async ({ role, tool, change }) => {
   vi.resetModules();
   edge.handlers.clear();
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-h4-child-wire-"));
@@ -36,6 +41,9 @@ it.each(cases)("shares the selected A read with the real $role child: $change", 
   for (const name of ["desktop", "documents", "downloads"]) fs.mkdirSync(path.join(edge.home, name));
   const file = path.join(root, "note.txt"), marker = "H4-LIVE-CHILD-" + randomUUID();
   const excluded = "H4-UNSELECTED-" + randomUUID();
+  const outside=path.join(folder("B"),"outside.txt");fs.writeFileSync(outside,excluded);
+  if(tool==="list_dir")fs.writeFileSync(path.join(root,marker+".txt"),"directory fixture");
+  if(change==="outside-approved")fs.writeFileSync(path.join(path.dirname(outside),marker+".txt"),excluded);
   const localTaint = change === "child-taint", nextCall = "child-next", cleanCall = "sibling-read";
   const nextFile = path.join(root,"next.txt"); if(localTaint)fs.writeFileSync(nextFile,excluded);
   fs.writeFileSync(file, change === "parent-selected" ? marker+"\n"+excluded : marker);
@@ -60,7 +68,7 @@ it.each(cases)("shares the selected A read with the real $role child: $change", 
       if (childWire.length === 2) await verifyWire();
       const readId = childWire.length===1?call:localTaint&&childWire.length===2?nextCall:localTaint&&childWire.length===4?cleanCall:undefined;
       const delta = readId ? { tool_calls: [{ index: 0, id: readId, type: "function",
-        function: { name: "read_file", arguments: JSON.stringify({ path: readId===call?file:nextFile }) } }] } : { content: "synthetic completion" };
+        function: { name: tool, arguments: JSON.stringify(tool==="list_dir"?{path:change==="outside-approved"?path.dirname(outside):root}:tool==="search_text"?{query:"H4-LIVE-CHILD-",...(change==="mixed"?{paths:[file,outside]}:{})}:{ path: readId===call?file:nextFile }) } }] } : { content: "synthetic completion" };
       const finish_reason = readId ? "tool_calls" : "stop";
       if (body.stream) res.writeHead(200, { "content-type":"text/event-stream" }).end("data: " + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + "\n\ndata: [DONE]\n\n");
       else res.writeHead(200, { "content-type":"application/json" }).end(JSON.stringify({ choices: [{ index: 0, message: {role:"assistant", ...delta}, finish_reason }] }));
@@ -91,7 +99,7 @@ it.each(cases)("shares the selected A read with the real $role child: $change", 
     const { openMemoryRepository }=await import("../../memory/database/repository");
     const repo=openMemoryRepository({databasePath:path.join(base,"memory.sqlite"), key:randomBytes(32), clock:Date.now}); cleanup.push(()=>repo.close());
     const contents=Object.assign(new EventEmitter(),{id:37,mainFrame:{},isDestroyed:()=>false,send:vi.fn((channel:string,payload:any)=>{
-      if(channel===IPC.PERMISSION_APPROVAL_REQUEST){cards.push(payload.toolId);queueMicrotask(()=>invoke(IPC.PERMISSION_APPROVAL_RESOLVE,{id:payload.id,allowed:false}));}
+      if(channel===IPC.PERMISSION_APPROVAL_REQUEST){cards.push(payload.toolId);queueMicrotask(()=>invoke(IPC.PERMISSION_APPROVAL_RESOLVE,{id:payload.id,allowed:change==="outside-approved"}));}
     })}); edge.window={webContents:contents,isDestroyed:()=>false};
     const event={sender:contents,senderFrame:contents.mainFrame};
     const invoke=(key:string,value?:unknown)=>edge.handlers.get(key)!(event,value);
@@ -128,6 +136,7 @@ it.each(cases)("shares the selected A read with the real $role child: $change", 
         endpointFactory:async()=>{throw Error("unexpected native history");},close:async()=>{}})});
     cleanup.push(()=>memory.close());
     const {toolRegistry}=await import("../../tooling/registry/tool-registry"); await import("../../agent/tools/fs-tools");
+    if(tool==="search_text") (await import("../../agent/tools/search-code-tools")).registerSearchTextTool({native:"off"});
     const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
     const host=await import("../../platform/settings/settings-facade");
     const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:host.loadGeneralSettings,loadModelSettings:()=>settings,
@@ -155,9 +164,17 @@ it.each(cases)("shares the selected A read with the real $role child: $change", 
     }
     const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
     const tools=prepareToolRuntime({options:{...options,runId,conversationMode:"work",permissionMode:"normal"},
-      prepared:{threadId:id,runId,systemPrompt:"local parent",vendorConfig:profile,tools:[toolRegistry.getById("read_file")!,toolRegistry.getById("write_file")!],
+      prepared:{threadId:id,runId,systemPrompt:"local parent",vendorConfig:profile,tools:[toolRegistry.getById("read_file")!,toolRegistry.getById("write_file")!,...(tool==="read_file"?[]:[toolRegistry.getById(tool)!])],
         runStore:runs} as Parameters<typeof prepareToolRuntime>[0]["prepared"],signal:controller.signal,sendBaseEvent:()=>{}});
     cleanup.push(()=>tools.quiesceExecution());
+    if(tool==="list_dir"&&change==="stable"){
+      const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");
+      const {ExecutionLedger}=await import("../../agent/loop/execution-ledger");
+      const mainDirectory=await dispatchToolCall({name:"list_dir",id:"main-directory",arguments:JSON.stringify({path:root})},
+        {tools:[toolRegistry.getById("list_dir")!],toolContext:tools.toolContext,checkPermission:tools.checkPermission,executionLedger:new ExecutionLedger(),state:{uncertainEffects:[],todoItems:[]}});
+      expect(mainDirectory.outcome,mainDirectory.message).toBe("success");expect(mainDirectory.output).toContain(marker);
+      expect(mainDirectory.retrievalCurrent?.()).toBe(true);expect(cards).toEqual([]);
+    }
     const {getTaskSessionStore}=await import("../../agent/tasks/task-session-store");
     const sessions=getTaskSessionStore(edge.profile);
     const {currentStoredRetrievalMessage}=await import("../../agent/loop/scoped-retrieval-evidence");
@@ -193,15 +210,15 @@ it.each(cases)("shares the selected A read with the real $role child: $change", 
     expect(child.id).not.toBe(id); expect(child.childRunId).not.toBe(runId);
     expect(child.agent.id).toBe(role==="researcher"?"research":"implementation");
     const receipt=(await transcript.read(child.id)).entries.filter(e=>e.kind==="tool_result"&&e.payload.toolCallId===call);
-    expect(external).toEqual([]); expect(cards).toEqual(change==="parent-selected"||localTaint?["read_file"]:[]);
+    expect(external).toEqual([]); expect(cards).toEqual(tool==="read_file"&&(change==="parent-selected"||localTaint)?["read_file"]:tool==="list_dir"&&(change==="parent-selected"||change==="outside-approved")?["list_dir"]:[]);
     expect(receipt).toHaveLength(1);
     const row = receipt[0];
     if(row.kind!=="tool_result")throw Error("no durable tool result");
     expect(row.runId).toBe(child.childRunId);
-    expect(row.payload.outcome==="success").toBe(change!=="parent-selected");
+    expect(row.payload.outcome==="success").toBe(change!=="parent-selected"&&change!=="mixed"&&change!=="outside-approved");
     expect(childWire.some(w=>w.excluded)).toBe(false);
     expect((await transcript.read(id)).entries.some(e=>e.kind==="tool_result"&&e.payload.toolCallId===call)).toBe(false);
-    expect(childWire[0]?.tools).toContain("read_file");
+    expect(childWire[0]?.tools).toContain(tool);
     if(role==="researcher")expect(childWire[0].tools).not.toContain("write_file");
     if(localTaint){
       expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(childWire).toHaveLength(3);
@@ -218,7 +235,7 @@ it.each(cases)("shares the selected A read with the real $role child: $change", 
       expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(boundToParent).toBe(false);
       expect(childWire.map(w=>w.read)).toEqual([false,true]); expect(childWire.map(w=>w.anywhere)).toEqual([false,true]);
     }else{
-      expect(transitions).toBe(change==="parent-selected"?0:1);expect(childWire.length).toBeGreaterThan(0);expect(childWire.some(w=>w.anywhere)).toBe(false);
+      expect(transitions).toBe(change==="parent-selected"||change==="mixed"||change==="outside-approved"?0:1);expect(childWire.length).toBeGreaterThan(0);expect(childWire.some(w=>w.anywhere)).toBe(false);
     }
   }finally{
     controller.abort();for(const close of cleanup.reverse())await close();
