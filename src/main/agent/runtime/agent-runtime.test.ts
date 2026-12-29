@@ -412,11 +412,15 @@ it("uses only the current selected A for an ordinary side read, without enabling
   const env={tools:nativeTools,toolContext:rt.toolContext,checkPermission:rt.checkPermission,executionLedger:new ExecutionLedger(),state:{uncertainEffects:[],todoItems:[]}};
   const r=await dispatchToolCall({id:"read",name:"read_file",arguments:JSON.stringify({path:file})},env);
   expect(r.outcome,r.message).toBe("success");expect(r.output).toContain("ordinary fixture");
+  expect(r.retrievalCurrent?.()).toBe(true);
+  const {readHistoricalReadProof}=await import("../loop/observe-retrieval");
+  expect(readHistoricalReadProof(r)).toBeUndefined();
   const newFile=path.join(root,"new.txt");
   const action={id:"write",name:"write_file",arguments:JSON.stringify({path:newFile,content:"inside A"})};
   const w=await dispatchToolCall(action,env);expect(w.outcome,w.message).toBe("success");expect(fs.readFileSync(newFile,"utf8")).toBe("inside A");
   expect(await rt.checkPermission!("write_file",{path:outside,content:"out"})).toBe(false);
   await owner.close(event,lease.key,"test-page");
   expect(await rt.checkPermission!("read_file",{path:file})).toBe(false);
+  expect(r.retrievalCurrent?.()).toBe(false);
   expect(classify(file).ownerWorkspaceRead).toBeUndefined();
 });
