@@ -10,6 +10,7 @@ export interface SideSessionControls {
   readonly modelProfileId: string;
   readonly fileAccessLevel: SideFileAccessLevel;
   readonly parentFileAccessLevel: SideFileAccessLevel;
+  readonly roleFileAccessCeiling?: SideFileAccessLevel;
   readonly workspaceBound: boolean;
   readonly pending?: SideControlPatch;
 }

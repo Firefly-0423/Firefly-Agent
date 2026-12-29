@@ -20,6 +20,8 @@ import { isPlanReadOnly } from "../../tools/plan-mode";
 import { contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
 import type { AgentLoopInput } from "../../loop/index";
 import { tryParseToolCallArgs } from "../../loop/types";
+import { minimumLevel } from "../../tasks/live-child-controls";
+import type { SideFileAccessLevel } from "../../../../shared/side-session-controls";
 import { getTaskSessionStore } from "../../tasks/task-session-store";
 import { createAgentExecutor } from "../persistent-agent-runtime";
 import { createSpecialistProfiles } from "../specialist-profiles";
@@ -272,7 +274,18 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     autoAllowSandboxPolicy: { enabled: false },
     autoModeClassifier: createAutoModeClassifier({ enabled: autoModeClassifierEnabled }),
   });
-  const permissionCheck: NonNullable<AgentLoopInput["checkPermission"]> = async (
+  const runFileLevel=fileAccessLevel;
+  // Levels are not a monotonic ordering for every action: per-action may ask on a read that
+  // read-only allows. Use the stricter EXISTING governance verdict, not the lower nominal tier.
+  const boundedLevel=(tool:ToolDefinition,args:Record<string,unknown>,requested?:SideFileAccessLevel)=>{
+    if(!requested || requested===runFileLevel)return {fileAccessLevel:runFileLevel,permissionMode:options.permissionMode};
+    const child={fileAccessLevel:minimumLevel(requested,runFileLevel),permissionMode:requested==="full"?options.permissionMode:"normal" as const};
+    const primary={fileAccessLevel:runFileLevel,permissionMode:options.permissionMode};
+    const rank={deny:4,force_ask:3,soft_reject:2,ask:1,allow:0} as const;
+    const context={tool,args,toolContext,conversationId:threadId,...(toolContext.inboundTaint?{inboundTaint:toolContext.inboundTaint}:{})};
+    return rank[governanceEngine.evaluate({...context,...primary}).verdict]>rank[governanceEngine.evaluate({...context,...child}).verdict]?primary:child;
+  };
+  const checkAtLevel = (childLevel?:SideFileAccessLevel):NonNullable<AgentLoopInput["checkPermission"]> => async (
     toolId: string,
     args: Record<string, unknown>,
     invocationSignal?: AbortSignal,
@@ -284,6 +297,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     const tool = currentTools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
+    const {fileAccessLevel,permissionMode}=boundedLevel(tool,args,childLevel);
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
     if (pilot && !pilot.alive()) return false;
@@ -305,7 +319,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       toolContext,
       conversationId: threadId,
       fileAccessLevel,
-      permissionMode: options.permissionMode,
+      permissionMode,
       ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
     });
     if (evaluation.verdict === "deny") {
@@ -335,7 +349,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       toolContext,
       conversationId: threadId,
       fileAccessLevel,
-      permissionMode: options.permissionMode,
+      permissionMode,
       ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
       ...(approvalTarget ? { approvalTarget } : {}),
       runId,
@@ -367,9 +381,10 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     return true;
   };
 
+  const permissionCheck=checkAtLevel();
   const executionCoordinator = !march7Requested && options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
-  const revalidateToolPermission: NonNullable<ToolContext["revalidateToolPermission"]> = (toolId, args, approvalRequired, governedAutoAllow) => {
+  const revalidateAtLevel = (childLevel?:SideFileAccessLevel):NonNullable<ToolContext["revalidateToolPermission"]> => (toolId, args, approvalRequired, governedAutoAllow) => {
     if (march7Requested && toolId !== desktopToolId) return false;
     if (pilot && (!pilot.alive() || (toolId === "write_file" && (!approvalRequired || !matchesPilotApproval(args))))) return false;
     if (toolId === desktopToolId) return desktopAccess.valid() && policyForTool(getCurrentLevel(), { risk: "input-control" }) !== "deny";
@@ -378,13 +393,14 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     const tool = currentTools.find(candidate => candidate.id === toolId) ?? (options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool) return false;
+    const {fileAccessLevel,permissionMode}=boundedLevel(tool,args,childLevel);
     if (options.channelToolsOnly && governanceEngine.evaluate({
       tool,
       args,
       toolContext,
       conversationId: threadId,
       fileAccessLevel,
-      permissionMode: options.permissionMode,
+      permissionMode,
       ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
     }).verdict !== "allow") return false;
     const allowed = governanceEngine.revalidate({
@@ -393,7 +409,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       toolContext,
       conversationId: threadId,
       fileAccessLevel,
-      permissionMode: options.permissionMode,
+      permissionMode,
       ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
       approvalRequired,
       ...(governedAutoAllow ? { governedAutoAllow } : {}),
@@ -411,6 +427,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     return true;
   };
+  const revalidateToolPermission=revalidateAtLevel();
   const conversationId = options.conversationId ?? "default";
   const toolContext: ToolContext = {
     userQuery: march7Requested ? desktopGoal : extractLastUserQuery(options.messages), conversationId, runId, caller: "firefly", contextRefs: contextRefRegistry,
@@ -470,6 +487,14 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
         resolvedWorkspaceRoot: options.resolvedWorkspaceRoot, signal, checkPermission: permissionCheck,
         includeInteractiveTools: options.interactiveTools, permissionMode: options.permissionMode,
         fileAccessLevel, toolOutputStore, workReadScopes: options.workReadScopes, executionCoordinator, revalidateToolPermission,
+        ...(!options.usagePluginId && !options.channelToolsOnly && options.workspaceAuthority?.binding.bindingId && options.isDesktopApprovalCurrent ? {
+          liveChild: {
+            workspace: options.workspaceAuthority,
+            knowsModel: (id:string)=>loadModelSettings().modelProfiles?.filter(profile=>profile.id===id).length===1,
+            check: (level,...args)=>checkAtLevel(level)(...args),
+            revalidate: (level,...args)=>revalidateAtLevel(level)(...args),
+          },
+        }:{}),
       },
       store: getTaskSessionStore(app.getPath("userData")),
       runStore: prepared.runStore,

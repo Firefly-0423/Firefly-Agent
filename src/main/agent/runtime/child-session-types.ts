@@ -31,6 +31,13 @@ interface ParentRunContext {
 }
 
 interface ParentAccessContext {
+  /** Host-provided child policy routes use the same governance engine and cannot raise the parent's ceiling. */
+  liveChild?: {
+    workspace: import("../../tooling/registry/tool-context").WorkspaceRunAuthority;
+    knowsModel(id:string): boolean;
+    check: (level: import("../../../shared/side-session-controls").SideFileAccessLevel, ...args: Parameters<NonNullable<AgentLoopInput["checkPermission"]>>) => ReturnType<NonNullable<AgentLoopInput["checkPermission"]>>;
+    revalidate: (level: import("../../../shared/side-session-controls").SideFileAccessLevel,...args: Parameters<NonNullable<import("../../tooling/registry/tool-context").ToolContext["revalidateToolPermission"]>>) => boolean;
+  };
   capabilities?: RunCapabilities;
   resolvedWorkspaceRoot?: string;
   signal?: AbortSignal;

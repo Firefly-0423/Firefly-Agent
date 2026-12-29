@@ -1,3 +1,4 @@
+import { getLiveChildControls } from "../tasks/live-child-controls";
 import { getStorageContext } from "../../base/storage/storage-context";
 import { createHash, randomUUID } from "node:crypto";
 import { createBackgroundMemoryIngressIssuer, type BackgroundMemoryPreparedRun } from "../memory-runtime/background-memory-ingress";
@@ -6,7 +7,7 @@ import { getAgentRunStore, type AgentRunStore } from "../loop/run-store";
 import type { TranscriptSink } from "../loop/transcript-sink";
 import { DEFAULT_AGENT_LOOP_CONFIG } from "../loop/types";
 import { DELEGATED_BUILTINS } from "../loop/delegation-contract";
-import type { TaskSession, TaskDelegationPresentation, TaskTranscriptMessage } from "../../../shared/task-session";
+import type { TaskSession, TaskSessionStatus, TaskDelegationPresentation, TaskTranscriptMessage } from "../../../shared/task-session";
 import type { TaskSessionStore } from "../tasks/task-session-store";
 import type { TaskCharacterLease } from "../tasks/task-character-pool";
 import type { ChildSessionResult, ChildSessionParent, DelegationScope } from "./child-session-types";
@@ -108,6 +109,17 @@ async function runChildSessionInner(input: {
     invocationId: session.childRunId, taskId: session.id, description: input.description,
     nickname: lease.nickname, assetFileName: lease.assetFileName,
   } : null;
+  const liveScope=parent.liveChild?.workspace;
+  const live=parent.liveChild && liveScope?.binding.bindingId && liveScope.directoryCurrent()
+    && liveScope.binding.workspaceRoot===parent.resolvedWorkspaceRoot && parent.fileAccessLevel
+    ? getLiveChildControls(store).start({
+      taskId:session.id,childRunId:session.childRunId,parentSessionId:parent.parentConversationId,
+      workspaceRoot:liveScope.binding.workspaceRoot,bindingId:liveScope.binding.bindingId,current:liveScope.directoryCurrent,
+      parentFileAccessLevel:parent.fileAccessLevel,fileAccessLevel:parent.fileAccessLevel,
+      ...(session.agent.id==="research"?{roleFileAccessCeiling:"read-only" as const}:{}),
+      description:input.description,agentId:session.agent.id,modelProfileId:session.agent.savedModelProfileId,
+    },parent.liveChild.knowsModel):undefined;
+  let liveStatus:Exclude<TaskSessionStatus,"running">="failed";
   let prepared: BackgroundMemoryPreparedRun | undefined, memoryRun: MainMemoryRun | undefined, sink: TranscriptSink | undefined;
   let runStore: AgentRunStore | undefined, active = true, executionQuiesced = false;
   const appendWrites = (writes: TaskWriteEvidence[]): void => {
@@ -189,18 +201,27 @@ async function runChildSessionInner(input: {
       messages: parent.backgroundMemory ? [{ role: "user", content: input.prompt }] : session.messages as ChatMessage[], tools: input.tools, vendorConfig: parent.vendorConfig,
       config: { ...input.config, contextWindowTokens }, initialState: { todoItems: session.todoItems, uncertainEffects: session.uncertainEffects ?? [] },
       quiesceExecution: () => { executionQuiesced = true; controller.abort(); },
-      signal: prepared?.signal ?? signal, toolContext: { ...toolContext, signal: prepared?.signal ?? signal }, toolOutputStore: parent.toolOutputStore,
+      signal: prepared?.signal ?? signal, toolContext: { ...toolContext, signal: prepared?.signal ?? signal,
+        get fileAccessLevel(){return live?.level() ?? parent.fileAccessLevel;},
+        get permissionMode(){return !live || live.level()==="full" ? parent.permissionMode : "normal" as const;},
+        ...(live && parent.liveChild?{
+          revalidateToolPermission:(...args:Parameters<NonNullable<ToolContext["revalidateToolPermission"]>>)=>
+            liveScope!.directoryCurrent() && parent.liveChild!.revalidate(live.level(),...args),
+        }:{}) }, toolOutputStore: parent.toolOutputStore,
       ...(memoryRun ? { memoryRun, transcriptSink: sink } : {}),
       onToolsPlanned: events => runStore?.recordTools(session.childRunId, events.map(event => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }))),
       onToolLifecycle: event => runStore?.recordTool(session.childRunId, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }),
       onCompactionLifecycle: event => runStore?.recordCompaction(session.childRunId, event),
-      checkPermission: parent.checkPermission && ((toolId, args, signal, origin) => parent.checkPermission!(
-        toolId, args, signal, { ...origin, agentId: session.agent.id, ...(lease?.nickname ? { agentName: lease.nickname } : {}), childRunId: session.childRunId },
-      )), includeInteractiveTools: parent.includeInteractiveTools,
+      checkPermission: parent.checkPermission && (async (toolId,args,signal,origin)=>{
+        const actor={...origin,agentId:session.agent.id,...(lease?.nickname?{agentName:lease.nickname}:{}),childRunId:session.childRunId};
+        if(live && parent.liveChild)return liveScope!.directoryCurrent() && await parent.liveChild.check(live.level(),toolId,args,signal,actor);
+        return parent.checkPermission!(toolId,args,signal,actor);
+      }), includeInteractiveTools: parent.includeInteractiveTools,
       allowedBuiltinToolIds: new Set(DELEGATED_BUILTINS),
       onEvent: event => {
         const trace = projectTaskTraceEvent(event);
-        if (trace) traceBuffer.add(trace);
+        if (trace) { traceBuffer.add(trace); live?.observe(trace); }
+        if (event.type==="todo_update") live?.todos(event.items);
       },
       onCheckpoint: checkpoint => {
         runStore?.checkpoint(session.childRunId, { messages: checkpoint.messages, state: checkpoint.state, toolOutputs: checkpoint.toolOutputs, rounds: checkpoint.rounds, cache: checkpoint.cache });
@@ -225,6 +246,7 @@ async function runChildSessionInner(input: {
       status: mapped.status, resultText: result.finalAnswer, todoItems: result.finalState.todoItems,
       uncertainEffects: result.finalState.uncertainEffects, ...(mapped.error ? { error: mapped.error } : {}), completedAt: Date.now(),
     });
+    liveStatus=mapped.status;
     if (presentation) input.onLifecycle?.({ ...presentation, status: mapped.status });
     return { taskId: session.id, status: mapped.status, text: result.finalAnswer, ...evidence, ...(mapped.error ? { error: mapped.error } : {}) };
   } catch (error) {
@@ -239,6 +261,7 @@ async function runChildSessionInner(input: {
     if (runStore?.get(session.childRunId)) runStore.markTerminal(session.childRunId, status);
     flushTrace();
     store.checkpoint(session.id, { status, error: taskError, completedAt: Date.now() });
+    liveStatus=status;
     if (presentation) input.onLifecycle?.({ ...presentation, status });
     return { taskId: session.id, status, text: taskError.message, error: taskError, ...evidence };
   } finally {
@@ -246,7 +269,7 @@ async function runChildSessionInner(input: {
     try { await coordinator?.whenChildSettled(session.childRunId); await memoryRun?.close(); }
     finally {
       try { await prepared?.close(); }
-      finally { active = false; unsubscribeWrites?.(); unsubscribeConflict?.(); unsubscribeModel?.(); lease?.release(); }
+      finally { live?.finish(liveStatus); active = false; unsubscribeWrites?.(); unsubscribeConflict?.(); unsubscribeModel?.(); lease?.release(); }
     }
   }
 }
