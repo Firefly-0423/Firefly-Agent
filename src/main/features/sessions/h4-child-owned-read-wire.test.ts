@@ -38,7 +38,7 @@ const namedCases = [
   ...["knowledge", "documents-data", "strategy-planning", "coordination-debug"].map(partnerId => ({ role:"researcher" as const, partnerId })),
   ...["architecture", "tooling-skills", "ops-release"].map(partnerId => ({ role:"coder" as const, partnerId })),
 ].flatMap(value => (["stable", "rebind"] as const).map(change => ({ ...value, tool:"read_file" as const, change })));
-it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined})), ...namedCases])("shares the selected A read with the real $role/$partnerId child: $tool $change", async ({ role, partnerId, tool, change }) => {
+it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined})), ...namedCases, { role:"researcher" as const, partnerId:"knowledge", tool:"read_file" as const, change:"profile-switch" as const }])("shares the selected A read with the real $role/$partnerId child: $tool $change", async ({ role, partnerId, tool, change }) => {
   vi.resetModules();
   edge.handlers.clear();
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-h4-child-wire-"));
@@ -50,6 +50,7 @@ it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined}))
   const outside=path.join(folder("B"),"outside.txt");fs.writeFileSync(outside,excluded);
   if(tool==="list_dir")fs.writeFileSync(path.join(root,marker+".txt"),"directory fixture");
   if(change==="outside-approved")fs.writeFileSync(path.join(path.dirname(outside),marker+".txt"),excluded);
+  const switching=change==="profile-switch";
   const localTaint = change === "child-taint", nextCall = "child-next", cleanCall = "sibling-read";
   const nextFile = path.join(root,"next.txt"); if(localTaint)fs.writeFileSync(nextFile,excluded);
   fs.writeFileSync(file, change === "parent-selected" ? marker+"\n"+excluded : marker);
@@ -58,6 +59,7 @@ it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined}))
   const objective = "Inspect the selected workspace note and report completion.";
   const call = "child-read-note", external: string[] = [], cards: string[] = [];
   const childWire: Array<{ read: boolean; anywhere: boolean; excluded: boolean; tools: string[] }> = [];
+  const received: {model:string;authorization:string;body:string}[]=[];
   const cleanup: Array<() => void | Promise<void>> = [];
   const controller = new AbortController(); let validChildProof = false, boundToParent = false;
   let verifyWire = async () => {};
@@ -69,8 +71,9 @@ it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined}))
       const tools = (body.tools ?? []).map((t: {function: {name: string}}) => t.function.name);
       const msg = body.messages.find((m: {role:string;tool_call_id?:string}) => m.role === "tool" && m.tool_call_id === call);
       const requestText = JSON.stringify(body);
+      received.push({model:body.model,authorization:req.headers.authorization??"",body:requestText});
       childWire.push({ read: typeof msg?.content === "string" && msg.content.includes(marker), anywhere: requestText.includes(marker), excluded: requestText.includes(excluded), tools });
-      if (childWire.length > (localTaint?5:2)) throw Error("unexpected child request");
+      if (childWire.length > (localTaint?5:switching?3:2)) throw Error("unexpected child request");
       if (childWire.length === 2) await verifyWire();
       const readId = childWire.length===1?call:localTaint&&childWire.length===2?nextCall:localTaint&&childWire.length===4?cleanCall:undefined;
       const delta = readId ? { tool_calls: [{ index: 0, id: readId, type: "function",
@@ -158,6 +161,8 @@ it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined}))
     const attachmentGrant=change==="parent-selected"?attachmentOwner.issue({sessionId:id,userTurnId:"fixture-user",userRevision:1,userText:query,
       attachments:[document],signal:controller.signal,assertCurrent(){if(!scope.directoryCurrent()||store.getWorkspaceBinding(id)?.bindingId!==binding)
         throw Error("selection no longer current");}}):undefined;
+    const secondProfile={...profile,id:"offline-h4-second",model:"offline-fixture-second",apiKey:"synthetic-second-only"};
+    if(switching)settings.modelProfiles.push(secondProfile);
     const {options}=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"fixture-user",messages:[{role:"user",content:query}]},
       {workspaceAuthority:scope,...(attachmentGrant?{attachmentGrant}:{})});
     if(localTaint){
@@ -187,7 +192,7 @@ it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined}))
     const {currentStoredRetrievalMessage}=await import("../../agent/loop/scoped-retrieval-evidence");
     verifyWire=async()=>{
       const [child]=sessions.listForParent(id); if(!child) throw Error("missing child session");
-      if(partnerId && change==="stable"){
+      if(partnerId && (change==="stable"||switching)){
         const {getLiveChildControls}=await import("../../agent/tasks/live-child-controls");
         const live=getLiveChildControls(sessions), target={taskId:child.id,childRunId:child.childRunId};
         const owner={parentSessionId:id,workspaceRoot:root,parentFileAccessLevel:"per-action" as const,bindingId:binding};
@@ -208,7 +213,7 @@ it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined}))
     // Observe the actual durable append. No receipt or guard result is synthesized.
     vi.spyOn(transcript,"append").mockImplementation(async(...args)=>{
       const row=await append(...args);
-      if(row.kind==="tool_result"&&row.payload.toolCallId===call&&row.payload.outcome==="success"&&change!=="stable"&&!localTaint){
+      if(row.kind==="tool_result"&&row.payload.toolCallId===call&&row.payload.outcome==="success"&&change!=="stable"&&!switching&&!localTaint){
         transitions++;
         if(change==="clear"||change==="rebind")expect(store.clearWorkspaceBinding(id)).toBeTruthy();
         if(change==="rebind")expect(await select()).not.toBe(binding);
@@ -249,9 +254,36 @@ it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined}))
         agentId:partner,prompt:objective,intent:{capability:partner,objective,done_when:"Report completion",toolCallId:"clean-sibling"}}));
       expect(sibling.status).toBe("completed");expect(sibling.sessionId).not.toBe(child.id);expect(childWire).toHaveLength(5);
       expect(childWire[4].excluded).toBe(true);expect(cards).toEqual(["read_file"]);
-    }else if(change==="stable"){
+    }else if(change==="stable"||switching){
       expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(boundToParent).toBe(false);
       expect(childWire.map(w=>w.read)).toEqual([false,true]); expect(childWire.map(w=>w.anywhere)).toEqual([false,true]);
+      if(switching){
+        const oldState=sessions.get(child.id), oldTranscript=await transcript.read(child.id);
+        const {updateAgentRouting}=await import("../../model/config/agent-model-routing");
+        Object.assign(settings,updateAgentRouting(settings,{kind:"agent",id:partnerId,profileId:secondProfile.id}));
+        const nextRun=randomUUID(), nextObjective="New separate inspection";
+        const fresh=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"fixture-user-second",messages:[{role:"user",content:query}]},{workspaceAuthority:scope});
+        const next=prepareToolRuntime({options:{...fresh.options,runId:nextRun,conversationMode:"work",permissionMode:"normal",isDesktopApprovalCurrent:()=>!controller.signal.aborted&&scope.directoryCurrent()},
+          prepared:{threadId:id,runId:nextRun,systemPrompt:"local parent",vendorConfig:profile,tools:[toolRegistry.getById("read_file")!],
+            runStore:runs} as Parameters<typeof prepareToolRuntime>[0]["prepared"],signal:controller.signal,sendBaseEvent:()=>{}});
+        cleanup.push(()=>next.quiesceExecution());
+        runs.create({conversationId:id,runId:nextRun,messages:[],request:{provider:profile.provider,model:profile.model,contextWindowTokens:profile.contextWindowTokens,
+          promptFingerprint:"fixture",toolSchemaFingerprint:"fixture",mode:"work"}});
+        const switched=await runInTaskModelBudget(openTaskModelBudget(runs,nextRun,id,profile.contextWindowTokens),()=>next.agentExecutor!({
+          agentId:role,prompt:nextObjective,intent:{capability:role,partnerId,objective:nextObjective,done_when:"Report completion",toolCallId:"parent-delegate-second"}}));
+        expect(switched.status).toBe("completed");
+        const other=sessions.get(switched.sessionId)!;
+        expect(other.id).not.toBe(child.id);expect(other.childRunId).not.toBe(child.childRunId);
+        expect(other.agent).toMatchObject({id:partnerId,savedModelProfileId:secondProfile.id});
+        expect(other.resolvedWorkspaceRoot).toBe(root);expect(other.parentConversationId).toBe(id);
+        expect(sessions.get(child.id)).toEqual(oldState);expect(await transcript.read(child.id)).toEqual(oldTranscript);
+        expect(sessions.listForParent(id).map(s=>s.id).sort()).toEqual([child.id,other.id].sort());
+        expect(received.map(r=>r.model)).toEqual([profile.model,profile.model,secondProfile.model]);
+        expect(received[2].authorization).toBe("Bearer "+secondProfile.apiKey);
+        expect(received[2].body).not.toContain(marker);expect(received[2].body).not.toContain(objective);
+        expect(received[2].body).not.toContain(profile.apiKey);expect(received[2].body).not.toContain("synthetic completion");
+        expect(external).toEqual([]);expect(cards).toEqual([]);
+      }
     }else{
       expect(transitions).toBe(change==="parent-selected"||change==="mixed"||change==="outside-approved"?0:1);expect(childWire.length).toBeGreaterThan(0);expect(childWire.some(w=>w.anywhere)).toBe(false);
     }
