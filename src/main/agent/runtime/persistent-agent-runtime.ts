@@ -1,3 +1,5 @@
+import { sharedResearchInstructions } from "./specialist-profiles";
+import { ordinaryCapability } from "./companion-capability";
 import {resolveChildModelSection} from "../loop/child-model-section";
 import type { AgentExecuteRequest, AgentExecuteResult } from "../loop/run-ports";
 export type { AgentExecuteRequest, AgentExecuteResult };
@@ -25,9 +27,6 @@ import { toolOutputRecordId, toolOutputResultRef } from "../loop/tool-output/fil
 import { buildDelegationContract, DELEGATED_BUILTINS, describeDelegationContract, MAX_RESEARCH_ROUTES } from "../loop/delegation-contract";
 import { resolveHarnessTier } from "../loop/turn-meter";
 
-// Presentation only. Every lane uses the same admitted Researcher capability,
-// regardless of the skin, matching the existing scheduler's three-partner pool.
-const researchPortraits = ["大黑塔", "丹恒", "知更鸟"] as const;
 
 export function createAgentExecutor(input: {
   parent: ChildSessionParent;
@@ -63,8 +62,7 @@ export function createAgentExecutor(input: {
     if (request.intent) {
       const { intent } = request;
       const ownMode = input.parent.mode;
-      const isSupported = (intent.capability === "researcher" && profile.id === "research")
-        || (intent.capability === "coder" && profile.id === "implementation");
+      const isSupported = ordinaryCapability(profile.id) === intent.capability && (!intent.partnerId || intent.partnerId === profile.id);
       const budget = taskBudget ? "shared-parent" : input.admittedPluginPartners ? "plugin-run-policy" : undefined;
       if (!isSupported || (ownMode !== "work" && ownMode !== "code") || !budget ||
         !input.parent.toolOutputStore || !intent.toolCallId) throw new Error("AGENT_CONTRACT_UNAVAILABLE");
@@ -75,6 +73,7 @@ export function createAgentExecutor(input: {
         resultRef: toolOutputResultRef(recordId), budget, effort: resolveHarnessTier(model, model.harnessTier),
       });
       prompt = describeDelegationContract(contract);
+      if (route !== undefined) prompt += `\n本次伙伴：${profile.nickname}（${profile.role}）。${profile.description}`;
     }
     // Restore only factual interruption state from the real prior run. A new run
     // receives fresh source capabilities; this audit projection authorizes no send.
@@ -112,7 +111,7 @@ export function createAgentExecutor(input: {
         });
       }
     }
-    const nickname = route === undefined ? profile.nickname : researchPortraits[route % researchPortraits.length]!;
+    const nickname = profile.nickname;
     const lease = (input.characterPool ?? taskCharacterLeasePool).acquire(input.parent.parentConversationId, nickname);
     let session;
     try {
@@ -124,7 +123,7 @@ export function createAgentExecutor(input: {
     const result = await runChildSession({
       ...input, session, lease, delegationScope, recoverRunId, prompt, description: request.intent?.objective ?? request.prompt,
       publicRolePrompt:profile.systemPrompt,
-      systemPrompt: profile.systemPrompt,
+      systemPrompt: route === undefined ? profile.systemPrompt : sharedResearchInstructions,
       tools: [...capabilities.tools],
       config: { totalTimeoutMs: profile.timeoutMs, ...(model.contextWindowTokens ? { contextWindowTokens: model.contextWindowTokens } : {}) },
       parent: {

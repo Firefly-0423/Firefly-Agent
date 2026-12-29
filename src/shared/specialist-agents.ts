@@ -21,6 +21,13 @@ export interface AgentRoutingUpdate {
   profileId: string | null;
 }
 
+/** These dedicated execution owners do not consume the ordinary global companion model binding. */
+export function specialistModelOwner(id: string): "desktopOperator" | "localReview" | undefined {
+  if (id === "ui-visual") return "desktopOperator";
+  if (id === "review") return "localReview";
+  return undefined;
+}
+
 export const GOVERNANCE_GUARDIAN = {
   id: "security-governance",
   nickname: "星期日",

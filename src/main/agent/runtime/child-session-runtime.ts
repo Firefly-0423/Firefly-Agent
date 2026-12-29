@@ -1,3 +1,4 @@
+import { ordinaryCapability } from "./companion-capability";
 import {childSectionSessionId} from "../loop/child-model-section";
 import { getLiveChildControls } from "../tasks/live-child-controls";
 import { getStorageContext } from "../../base/storage/storage-context";
@@ -38,6 +39,8 @@ export function buildChildPromptLayers(parent: ChildSessionParent, profilePrompt
 }
 
 function resolveChildPrimitive(agentId: string): ExecutionPrimitive {
+  const ordinary = ordinaryCapability(agentId);
+  if (ordinary) return ordinary;
   const normalized = agentId.toLowerCase();
   if (normalized.includes("research")) return "researcher";
   if (normalized.includes("review")) return "independent_reviewer";
@@ -119,7 +122,7 @@ async function runChildSessionInner(input: {
       taskId:session.id,childRunId:session.childRunId,parentSessionId:parent.parentConversationId,mode:parent.mode,
       workspaceRoot:liveScope.binding.workspaceRoot,bindingId:liveScope.binding.bindingId,current:liveScope.directoryCurrent,
       parentFileAccessLevel:parent.fileAccessLevel,fileAccessLevel:parent.fileAccessLevel,parentLevel:parent.liveChild.parentLevel,
-      ...(session.agent.id==="research"?{roleFileAccessCeiling:"read-only" as const}:{}),
+      ...(ordinaryCapability(session.agent.id)==="researcher"?{roleFileAccessCeiling:"read-only" as const}:{}),
       description:input.description,agentId:session.agent.id,modelProfileId:session.agent.savedModelProfileId,
     },parent.liveChild.knowsModel):undefined;
   let liveStatus:Exclude<TaskSessionStatus,"running">="failed";

@@ -1,4 +1,4 @@
-import type { AgentRoutingView, AgentRoutingUpdate } from "../../../shared/specialist-agents";
+import { specialistModelOwner, type AgentRoutingView, type AgentRoutingUpdate } from "../../../shared/specialist-agents";
 import { t } from "../i18n";
 import { getCharacterAvatar } from "../../react/character-avatars";
 
@@ -61,7 +61,11 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
       const routeBound = !agent.overrideProfileId && view.routes.some(route => route.id === agent.modelProfile && route.profileId);
       state.dataset.routingState = agent.error ? "error" : agent.overrideProfileId ? "independent" : routeBound ? "route" : "inherited";
       state.id = `routing-state-${agent.id}`;
-      if (agent.error) {
+      const dedicated = specialistModelOwner(agent.id);
+      if (dedicated) {
+        state.dataset.routingState = dedicated;
+        state.textContent = t(`settings.agentRouting.${dedicated}`);
+      } else if (agent.error) {
         // 原始错误码只用于逻辑判断与悬停提示；界面展示友好文案。
         state.textContent = agent.error === UNCONFIGURED_ROUTE_ERROR ? t("settings.agentRouting.unconfiguredRefused") : agent.error;
         state.title = agent.error;
@@ -76,6 +80,14 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
       intro.className = "agent-routing-intro";
       intro.textContent = agent.intro ?? "";
       identity.append(title, ...(agent.intro ? [intro] : []), state);
+      const who = document.createElement("div");
+      who.className = "agent-routing-who";
+      who.append(avatar, identity);
+      if (dedicated) {
+        label.append(who);
+        list.append(label);
+        continue;
+      }
       const select = document.createElement("select");
       select.dataset.routingKind = "agent";
       select.dataset.routingId = agent.id;
@@ -132,9 +144,6 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
           root.setAttribute("aria-busy", "false");
         }
       });
-      const who = document.createElement("div");
-      who.className = "agent-routing-who";
-      who.append(avatar, identity);
       label.append(who, select, source);
       list.append(label);
       if (restoreFocus && agent.id === savedId && !root.closest('[hidden], .is-hidden, [inert]')) select.focus();

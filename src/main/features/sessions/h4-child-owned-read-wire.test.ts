@@ -33,7 +33,13 @@ const cases = (["researcher", "coder"] as const).flatMap(role =>
     {tool:"list_dir" as const,change:"outside-approved" as const},
     {tool:"read_file" as const,change:"switch-denied" as const},
   ]).map(value => ({role,...value})));
-it.each(cases)("shares the selected A read with the real $role child: $tool $change", async ({ role, tool, change }) => {
+// Keep the original representative matrix and prove every newly-available
+// identity uses its own selected-workspace grant and child ID on the SDK wire.
+const namedCases = [
+  ...["knowledge", "documents-data", "strategy-planning", "coordination-debug"].map(partnerId => ({ role:"researcher" as const, partnerId })),
+  ...["architecture", "tooling-skills", "ops-release"].map(partnerId => ({ role:"coder" as const, partnerId })),
+].flatMap(value => (["stable", "rebind"] as const).map(change => ({ ...value, tool:"read_file" as const, change })));
+it.each([...cases.map(c => ({...c, partnerId: undefined as string | undefined})), ...namedCases, { role:"researcher" as const, partnerId:"knowledge", tool:"read_file" as const, change:"profile-switch" as const }])("shares the selected A read with the real $role/$partnerId child: $tool $change", async ({ role, partnerId, tool, change }) => {
   vi.resetModules();
   edge.handlers.clear();
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-h4-child-wire-"));
@@ -45,6 +51,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
   const outside=path.join(folder("B"),"outside.txt");fs.writeFileSync(outside,excluded);
   if(tool==="list_dir")fs.writeFileSync(path.join(root,marker+".txt"),"directory fixture");
   if(change==="outside-approved")fs.writeFileSync(path.join(path.dirname(outside),marker+".txt"),excluded);
+  const switching=change==="profile-switch";
   const localTaint = change === "child-taint", nextCall = "child-next", cleanCall = "sibling-read";
   const nextFile = path.join(root,"next.txt"); if(localTaint)fs.writeFileSync(nextFile,excluded);
   const modelSwitch=change==="switch-denied",selected=change==="parent-selected"||modelSwitch;
@@ -55,6 +62,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
   const objective = "Inspect the selected workspace note and report completion.";
   const call = "child-read-note", external: string[] = [], cards: string[] = [];
   const childWire: Array<{ read: boolean; anywhere: boolean; denied:boolean; excluded: boolean; tools: string[] }> = [];
+  const received: {model:string;authorization:string;body:string}[]=[];
   const cleanup: Array<() => void | Promise<void>> = [];
   const controller = new AbortController(); let validChildProof = false, boundToParent = false, ownedDenial = false;
   let verifyWire = async () => {};let switchProfile = () => {};
@@ -66,6 +74,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
       const tools = (body.tools ?? []).map((t: {function: {name: string}}) => t.function.name);
       const msg = body.messages.find((m: {role:string;tool_call_id?:string}) => m.role === "tool" && m.tool_call_id === call);
       const requestText = JSON.stringify(body);
+      received.push({model:body.model,authorization:req.headers.authorization??"",body:requestText});
       childWire.push({ denied:msg?.content==="[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]", read: typeof msg?.content === "string" && msg.content.includes(marker), anywhere: requestText.includes(marker), excluded: requestText.includes(excluded), tools });
       if(modelSwitch){
         expect(body.model).toBe(childWire.length===1?"offline-fixture":"offline-second");
@@ -75,7 +84,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
           if(childWire.length===2)expect(requestText).not.toContain("[PERMISSION_DENIED:");
         }
       }
-      if (childWire.length > (localTaint?5:modelSwitch?3:2)) throw Error("unexpected child request");
+      if (childWire.length > (localTaint?5:(modelSwitch||switching)?3:2)) throw Error("unexpected child request");
       if (childWire.length === (modelSwitch?3:2)) await verifyWire();
       const readId = modelSwitch?(childWire.length===1?"old-model-call":childWire.length===2?call:undefined):childWire.length===1?call:localTaint&&childWire.length===2?nextCall:localTaint&&childWire.length===4?cleanCall:undefined;
       const delta = readId ? { tool_calls: [{ index: 0, id: readId, type: "function",
@@ -163,6 +172,8 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     const attachmentGrant=selected?attachmentOwner.issue({sessionId:id,userTurnId:"fixture-user",userRevision:1,userText:query,
       attachments:[document],signal:controller.signal,assertCurrent(){if(!scope.directoryCurrent()||store.getWorkspaceBinding(id)?.bindingId!==binding)
         throw Error("selection no longer current");}}):undefined;
+    const secondProfile={...profile,id:"offline-h4-second",model:"offline-fixture-second",apiKey:"synthetic-second-only"};
+    if(switching)settings.modelProfiles.push(secondProfile);
     const {options}=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"fixture-user",messages:[{role:"user",content:query}]},
       {workspaceAuthority:scope,...(attachmentGrant?{attachmentGrant}:{})});
     if(localTaint){
@@ -175,7 +186,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     }
     const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
     const tools=prepareToolRuntime({options:{...options,runId,conversationMode:"work",permissionMode:"normal",
-      ...(modelSwitch?{isDesktopApprovalCurrent:(sender?:number)=>!controller.signal.aborted && scope.directoryCurrent() &&
+      ...((modelSwitch||partnerId)?{isDesktopApprovalCurrent:(sender?:number)=>!controller.signal.aborted && scope.directoryCurrent() &&
         targets.getActive()?.sessionId===id && (sender===undefined || sender===contents.id)}:{})},
       prepared:{threadId:id,runId,systemPrompt:"local parent",vendorConfig:profile,tools:[toolRegistry.getById("read_file")!,toolRegistry.getById("write_file")!,...(tool==="read_file"?[]:[toolRegistry.getById(tool)!])],
         runStore:runs} as Parameters<typeof prepareToolRuntime>[0]["prepared"],signal:controller.signal,sendBaseEvent:()=>{}});
@@ -201,6 +212,16 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     const {currentStoredRetrievalMessage,currentStoredRetrievalDenial}=await import("../../agent/loop/scoped-retrieval-evidence");
     verifyWire=async()=>{
       const [child]=sessions.listForParent(id); if(!child) throw Error("missing child session");
+      if(partnerId && (change==="stable"||switching)){
+        const live=getLiveChildControls(sessions), target={taskId:child.id,childRunId:child.childRunId};
+        const owner={parentSessionId:id,workspaceRoot:root,parentFileAccessLevel:"per-action" as const,bindingId:binding};
+        const view=live.status(owner,target);
+        expect(view).toMatchObject({...target,agentId:partnerId,status:"running",controls:{
+          modelProfileId:child.agent.savedModelProfileId,fileAccessLevel:role==="researcher"?"read-only":"per-action",workspaceBound:true}});
+        expect(view.progress.tools).toBeGreaterThan(0);
+        expect(()=>live.status({...owner,parentSessionId:runId},target)).toThrow("SIDE_TASK_UNAVAILABLE");
+        expect(()=>live.configure(owner,target,{fileAccessLevel:role==="researcher"?"per-action":"full"})).toThrow("SIDE_TASK_UNAVAILABLE");
+      }
       const section=modelSwitch?resolveChildModelSection(runs.session(child.childRunId)!,key=>runs.session(key)):undefined;
       if(modelSwitch)expect(section?.runId).not.toBe(child.childRunId);
       const transcriptId=section?.conversationId??child.id, transcriptRun=section?.runId??child.childRunId;
@@ -226,7 +247,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     // Observe the actual durable append. No receipt or guard result is synthesized.
     vi.spyOn(transcript,"append").mockImplementation(async(...args)=>{
       const row=await append(...args);
-      if(row.kind==="tool_result"&&row.payload.toolCallId===call&&row.payload.outcome==="success"&&change!=="stable"&&!localTaint){
+      if(row.kind==="tool_result"&&row.payload.toolCallId===call&&row.payload.outcome==="success"&&change!=="stable"&&!switching&&!localTaint){
         transitions++;
         if(change==="clear"||change==="rebind")expect(store.clearWorkspaceBinding(id)).toBeTruthy();
         if(change==="rebind")expect(await select()).not.toBe(binding);
@@ -241,10 +262,10 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
       promptFingerprint:"fixture",toolSchemaFingerprint:"fixture",mode:"work"}});
     expect(tools.agentExecutor).toBeTypeOf("function");
     const result=await runInTaskModelBudget(openTaskModelBudget(runs,runId,id,profile.contextWindowTokens),()=>tools.agentExecutor!({
-      agentId:role,prompt:objective,intent:{capability:role,objective,done_when:"Report completion",toolCallId:"parent-delegate"}}));
+      agentId:role,prompt:objective,intent:{capability:role, ...(partnerId ? {partnerId} : {}),objective,done_when:"Report completion",toolCallId:"parent-delegate"}}));
     const child=sessions.get(result.sessionId)!;
     expect(child.id).not.toBe(id); expect(child.childRunId).not.toBe(runId);
-    expect(child.agent.id).toBe(role==="researcher"?"research":"implementation");
+    expect(child.agent.id).toBe(partnerId ?? (role==="researcher"?"research":"implementation"));
     if(modelSwitch){
       expect(external).toEqual([]);expect(cards).toEqual(["read_file","read_file"]);expect(result.status).toBe("completed");
       expect(childWire.map(w=>w.denied)).toEqual([false,false,true]);expect(ownedDenial).toBe(true);expect(validChildProof).toBe(false);
@@ -278,9 +299,36 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
         agentId:partner,prompt:objective,intent:{capability:partner,objective,done_when:"Report completion",toolCallId:"clean-sibling"}}));
       expect(sibling.status).toBe("completed");expect(sibling.sessionId).not.toBe(child.id);expect(childWire).toHaveLength(5);
       expect(childWire[4].excluded).toBe(true);expect(cards).toEqual(["read_file"]);
-    }else if(change==="stable"){
+    }else if(change==="stable"||switching){
       expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(boundToParent).toBe(false);
       expect(childWire.map(w=>w.read)).toEqual([false,true]); expect(childWire.map(w=>w.anywhere)).toEqual([false,true]);
+      if(switching){
+        const oldState=sessions.get(child.id), oldTranscript=await transcript.read(child.id);
+        const {updateAgentRouting}=await import("../../model/config/agent-model-routing");
+        Object.assign(settings,updateAgentRouting(settings,{kind:"agent",id:partnerId,profileId:secondProfile.id}));
+        const nextRun=randomUUID(), nextObjective="New separate inspection";
+        const fresh=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"fixture-user-second",messages:[{role:"user",content:query}]},{workspaceAuthority:scope});
+        const next=prepareToolRuntime({options:{...fresh.options,runId:nextRun,conversationMode:"work",permissionMode:"normal",isDesktopApprovalCurrent:()=>!controller.signal.aborted&&scope.directoryCurrent()},
+          prepared:{threadId:id,runId:nextRun,systemPrompt:"local parent",vendorConfig:profile,tools:[toolRegistry.getById("read_file")!],
+            runStore:runs} as Parameters<typeof prepareToolRuntime>[0]["prepared"],signal:controller.signal,sendBaseEvent:()=>{}});
+        cleanup.push(()=>next.quiesceExecution());
+        runs.create({conversationId:id,runId:nextRun,messages:[],request:{provider:profile.provider,model:profile.model,contextWindowTokens:profile.contextWindowTokens,
+          promptFingerprint:"fixture",toolSchemaFingerprint:"fixture",mode:"work"}});
+        const switched=await runInTaskModelBudget(openTaskModelBudget(runs,nextRun,id,profile.contextWindowTokens),()=>next.agentExecutor!({
+          agentId:role,prompt:nextObjective,intent:{capability:role,partnerId,objective:nextObjective,done_when:"Report completion",toolCallId:"parent-delegate-second"}}));
+        expect(switched.status).toBe("completed");
+        const other=sessions.get(switched.sessionId)!;
+        expect(other.id).not.toBe(child.id);expect(other.childRunId).not.toBe(child.childRunId);
+        expect(other.agent).toMatchObject({id:partnerId,savedModelProfileId:secondProfile.id});
+        expect(other.resolvedWorkspaceRoot).toBe(root);expect(other.parentConversationId).toBe(id);
+        expect(sessions.get(child.id)).toEqual(oldState);expect(await transcript.read(child.id)).toEqual(oldTranscript);
+        expect(sessions.listForParent(id).map(s=>s.id).sort()).toEqual([child.id,other.id].sort());
+        expect(received.map(r=>r.model)).toEqual([profile.model,profile.model,secondProfile.model]);
+        expect(received[2].authorization).toBe("Bearer "+secondProfile.apiKey);
+        expect(received[2].body).not.toContain(marker);expect(received[2].body).not.toContain(objective);
+        expect(received[2].body).not.toContain(profile.apiKey);expect(received[2].body).not.toContain("synthetic completion");
+        expect(external).toEqual([]);expect(cards).toEqual([]);
+      }
     }else{
       expect(transitions).toBe(change==="parent-selected"||change==="mixed"||change==="outside-approved"?0:1);expect(childWire.length).toBeGreaterThan(0);expect(childWire.some(w=>w.anywhere)).toBe(false);
     }

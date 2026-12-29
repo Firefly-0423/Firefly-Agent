@@ -21,12 +21,14 @@ export const delegateAgentToolSpec = {
   }, required: ["agent_id", "prompt"], additionalProperties: false },
 } satisfies ToolSpec;
 function capabilityDelegateToolSpec(capabilities: readonly DelegationCapability[]): ToolSpec {
+  const partners = capabilities.flatMap(c => c.partners ?? []);
   return {
     name: DELEGATE_AGENT_TOOL_ID,
     description: "复杂任务确实需要协作才委派。权限与工具不因委派而扩大；等待结果后由主代理继续。"
-      + capabilities.map(({ id, description }) => `\n${id}: ${description}`).join(""),
+      + capabilities.map(({ id, description, partners }) => `\n${id}: ${description}${partners?.length ? " " + partners.map(p => p.id + "（" + p.label + "）").join("、") : ""}`).join(""),
     parameters: { type: "object", properties: {
       capability: { type: "string", enum: capabilities.map(role => role.id) },
+      ...(partners.length ? { partner_id: { type: "string", enum: partners.map(p => p.id), description: "可选；仅选择对应能力下的伙伴。" } } : {}),
       objective: { type: "string", description: "授权范围内的完整子任务目标" },
       done_when: { type: "string", description: "可验证的完成条件" },
     }, required: ["capability", "objective", "done_when"], additionalProperties: false },

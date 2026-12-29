@@ -17,6 +17,10 @@
 
 `src/main/layers.json` 规定了本层子模块的顺序（低 → 高）：`services` / `tasks` / `sandbox` / `mcp` → `review` / `tools` → `loop` → `memory-runtime` / `runtime`。低的模块不能引用高的模块，同一组内可以互相引用；由 `src/main/layering.test.ts` 检查。
 
+## 伙伴身份
+
+普通委派的真实角色、权限上限和两个独立入口见[伙伴身份与执行](../../../docs/superpowers/plans/h4-companion-identities.md)。不要用同一个执行身份配上多个显示名。
+
 ## 模块
 
 | 目录 | 职责 |

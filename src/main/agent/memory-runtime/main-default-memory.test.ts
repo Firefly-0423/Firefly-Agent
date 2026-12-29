@@ -316,7 +316,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
     memory=makeMemory();await registerTrusted();
   }
-  return { ...f, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
+  return { ...f, getSession, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
@@ -3259,8 +3259,12 @@ it("includes one current same-tier Effort and Plan fact after JSON recovery on t
 });
 
 
-it("routes four local Researcher windows through desktop Code and one SMH budget without sharing sibling results", async () => {
-  const f = await fixture("code",{trustedHistory:true});
+it.each([
+  {mode:"work",parallel:3,named:false,ids:["research","knowledge","documents-data"]},
+  {mode:"code",parallel:2,named:false,ids:["research","knowledge"]},
+  {mode:"code",parallel:3,named:true,ids:["research","knowledge","strategy-planning","coordination-debug"]},
+] as const)("routes four local Researcher windows through desktop $mode (named=$named) and one SMH budget without sharing sibling results", async ({mode,parallel,named,ids}) => {
+  const f = await fixture(mode,{trustedHistory:true});
   isolatedAgentApp.userData = f.root;
   const modelSettings = await import("../../model/config/model-settings");
   const { toolRegistry } = await import("../../tooling/registry/tool-registry");
@@ -3272,24 +3276,38 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
   // ask Electron's real credential store to persist any key in this fixture.
   const saved = vi.spyOn(modelSettings, "loadModelSettings").mockReturnValue(f.settings);
   cleanups.push(async () => { saved.mockRestore(); isolatedAgentApp.userData = ""; });
-  const id = f.createTrusted("code"), runId = "parallel-calendar-research";
+  const id = f.createTrusted(mode), runId = "parallel-calendar-research";
   const current = "Compare the four local calendar draft notes before reporting their differences.";
-  const ref = f.createTrusted("work"), workspace = path.join(f.root, "workspace");
+  const ref = f.createTrusted("work"), workspace = fs.mkdtempSync(path.join(os.tmpdir(),"ff-role-calendar-"));
+  // The selected workspace is distinct from the synthetic app-data owner.
+  cleanups.push(async()=>{ if(path.dirname(workspace)===path.resolve(os.tmpdir())&&path.basename(workspace).startsWith("ff-role-calendar-"))
+    fs.rmSync(workspace,{recursive:true,force:true}); });
   await f.bindTrusted(ref,"work",workspace);
   f.select(ref);
   await f.user(ref, "Calendar project earlier record: use the COMET_WORKWEEK timetable.", "calendar-prior");
   await f.store.checkpoint(ref);
   await primeHistory(f, ref);
-  await f.bindTrusted(id,"code",workspace);f.select(id);
+  const scope=await f.bindTrusted(id,mode,workspace);f.select(id);
   await f.user(id, current, "calendar-question", 2000);
   await f.store.checkpoint(id);
   const routes = [1, 2, 3, 4].map(index => ({
-    id: "calendar-review-" + index, objective: "Read calendar draft " + index + " in the calendar project.",
+    id: "calendar-review-" + index, objective: (named && index===3 ? "Plan the calendar change using draft " : named && index===4 ? "Coordinate the calendar review using draft " : "Read calendar draft ") + index + " in the calendar project.",
+    ...(named ? {partnerId:ids[index-1]} : {}),
     path: "draft-" + index + ".md", evidence: "CALENDAR_DRAFT_VALUE_" + index,
   }));
   for (const route of routes) fs.writeFileSync(path.join(workspace, route.path), route.evidence + "\n");
+  const {createRunLocalRetrieval}=await import("../runtime/run-local-retrieval");
+  const {getCurrentLevel,setCurrentLevel}=await import("../../platform/permission/permission");
+  const previousLevel=getCurrentLevel();setCurrentLevel("per-action");
+  // Restore before the fixture removes its test profile.
+  cleanups.unshift(async()=>{setCurrentLevel(previousLevel);});
+  const localRetrieval=createRunLocalRetrieval({session:id,mode,currentMode:()=>f.getSession(id)?.mode,
+    workspaceAuthority:scope,workspaceCurrent:()=>scope.directoryCurrent(),observeLocalReads:true,available:id=>id==="read_file"});
+  const {isIssuedOrdinaryWorkspaceRead}=await import("../../tooling/registry/tool-context");
+  expect(localRetrieval.current("read_file")).toBe(true);
+  expect(isIssuedOrdinaryWorkspaceRead(localRetrieval,{workspace:scope,session:id,mode,file:path.join(workspace,routes[0].path),toolId:"read_file"})).toBe(true);
   const requestOptions: FireflyRunOptions = {
-    ...f.input(id, runId), resolvedWorkspaceRoot: workspace, executionMode: "work", backgroundMemory: f.memory,
+    ...f.input(id, runId), workspaceAuthority:scope, localRetrieval, resolvedWorkspaceRoot: workspace, executionMode: "work", backgroundMemory: f.memory,
     messages: [{ role: "user", content: current }], permissionMode: "normal", interactiveTools: false,
     tools: [toolRegistry.getById("read_file")!], soulSystemBaseContent: "Stable calendar comparison fixture.",
   };
@@ -3313,14 +3331,14 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
     tools: { function: { name: string } }[] };
   let parentFirst: Wire | undefined, parentLast: Wire | undefined;
   const childFirst = new Map<string, Wire>(), childLast = new Map<string, Wire>();
-  const threeEntered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const slotsEntered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const journal = getAgentRunStore(f.root);
   const reservedAtWire: number[] = [];
   let earlyParentReceipts: string[] | undefined;
   f.respond(async request => {
     expect(new URL(request!.url).hostname).toBe(fixtureHost);
     const body: Wire = await request!.json();
-    const isChild = body.messages.some(message => message.role === "system" && message.content?.includes("你是大黑塔"));
+    const isChild = body.messages.some(message => message.role === "user" && message.content?.startsWith("[DELEGATION_CONTRACT]\n"));
     const output = (text: string) => response(body.stream, { text });
     const calls = (items: WireCall[]) => response(body.stream, { calls: items });
     reservedAtWire.push(journal.get(runId)?.taskModelBudget?.attempts ?? 0);
@@ -3328,7 +3346,7 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
       if (!parentFirst) {
         parentFirst = body;
         return calls(routes.map(route => ({ id: route.id, name: "delegate_agent",
-          args: { capability: "researcher", objective: route.objective, done_when: "Read just the named draft and give its written calendar value." } })));
+          args: { capability: "researcher", ...(route.partnerId ? {partner_id:route.partnerId} : {}), objective: route.objective, done_when: "Read just the named draft and give its written calendar value." } })));
       }
       parentLast = body;
       return output("Four drafts compared.");
@@ -3342,7 +3360,7 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
         earlyParentReceipts = snapshot.entries.filter(entry => entry.kind === "tool_result").map(entry => entry.id);
       }
       childFirst.set(route.id, body);
-      if (childFirst.size === 3) threeEntered.resolve();
+      if (childFirst.size === parallel) slotsEntered.resolve();
       await release.promise;
       return calls([{ id: route.id + "-file", name: "read_file", args: { path: path.join(workspace, route.path) } }]);
     }
@@ -3355,10 +3373,10 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
   const pending = runAgentLoopWithAdapter({ ...requestOptions, memoryRun: owner }, abort.signal, vi.fn());
   const fallback = setTimeout(() => release.resolve(), 5000);
   try {
-    const overlap = await Promise.race([threeEntered.promise.then(() => childFirst.size), pending.then(() => -1)]);
+    const overlap = await Promise.race([slotsEntered.promise.then(() => childFirst.size), pending.then(() => -1)]);
     release.resolve();
     const result = await pending;
-    expect(overlap).toBe(3);
+    expect(overlap).toBe(parallel);
     expect(result).toMatchObject({ reply: "Four drafts compared.", terminal: { status: "success" } });
     expect(childFirst.size).toBe(4);
     expect(childLast.size).toBe(4);
@@ -3370,6 +3388,7 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
       const first = childFirst.get(route.id)!, last = childLast.get(route.id)!;
       // Reuse the parent's verified historical read set, not other workers' windows.
       expect(JSON.stringify(first.messages)).toContain("COMET_WORKWEEK");
+      expect(JSON.stringify(first.messages)).toMatch(/本次伙伴：(大黑塔|丹恒|知更鸟|艾利欧|卡芙卡)/);
       expect(JSON.stringify(last.messages)).toContain(route.evidence);
       expect(prefix(first)).toBe(workerPrefix);
       expect(prefix(last)).toBe(workerPrefix);
@@ -3384,6 +3403,7 @@ it("routes four local Researcher windows through desktop Code and one SMH budget
     const children = getTaskSessionStore(f.root).listForParent(id);
     expect(children.map(session => session.status)).toEqual(["completed", "completed", "completed", "completed"]);
     expect(new Set(children.map(session => session.id)).size).toBe(4);
+    expect(new Set(children.map(session => session.agent.id))).toEqual(new Set(ids));
     expect(new Set(children.map(session => session.childRunId)).size).toBe(4);
     expect(reservedAtWire).toHaveLength(10);
     expect(Math.min(...reservedAtWire)).toBe(1);

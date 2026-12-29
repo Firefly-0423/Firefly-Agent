@@ -13,14 +13,27 @@ describe("agent model routing", () => {
     const view = getAgentRoutingView(settings);
     expect(view.agents).toHaveLength(11);
     expect(JSON.stringify(view)).not.toMatch(/private-fixture|baseUrl|apiKey/);
-    const patch = updateAgentRouting(settings, { kind: "agent", id: "review", profileId: "local-code" });
-    expect(patch.specialistModelProfiles).toEqual({ review: "local-code" });
-    expect(resolveSpecialistModelProfile({ ...settings, ...patch }, "review", "reasoning").id).toBe("local-code");
+    const patch = updateAgentRouting(settings, { kind: "agent", id: "strategy-planning", profileId: "local-code" });
+    expect(patch.specialistModelProfiles).toEqual({ "strategy-planning": "local-code" });
+    expect(resolveSpecialistModelProfile({ ...settings, ...patch }, "strategy-planning", "reasoning").id).toBe("local-code");
     expect(resolveSpecialistModelProfile({ ...settings, ...patch }, "architecture", "reasoning").id).toBe("local-default");
     expect(() => updateAgentRouting(settings, { kind: "agent", id: "fake", profileId: "local-code" })).toThrow();
     expect(() => updateAgentRouting(settings, { kind: "route", id: "reasoning", profileId: "missing" })).toThrow();
-    expect(() => updateAgentRouting(settings, { kind: "agent", id: "review", profileId: "local-code", apiKey: "forged" })).toThrow();
-    expect(updateAgentRouting({ ...settings, ...patch }, { kind: "agent", id: "review", profileId: null }).specialistModelProfiles).toEqual({});
+    expect(() => updateAgentRouting(settings, { kind: "agent", id: "strategy-planning", profileId: "local-code", apiKey: "forged" })).toThrow();
+    expect(updateAgentRouting({ ...settings, ...patch }, { kind: "agent", id: "strategy-planning", profileId: null }).specialistModelProfiles).toEqual({});
+  });
+  it("does not present special local owners as effective configured model routes", () => {
+    const settings={modelProfiles:profiles,defaultModelProfileId:"local-default",
+      specialistModelProfiles:{review:"local-code","ui-visual":"local-code"}};
+    const view=getAgentRoutingView(settings);
+    for (const id of ["review","ui-visual"]) {
+      const agent=view.agents.find(a=>a.id===id)!;
+      expect(agent.effectiveProfileId).toBeUndefined();
+      expect(agent.overrideProfileId).toBeUndefined();
+      expect(agent.error).toBeUndefined();
+      expect(()=>updateAgentRouting(settings,{kind:"agent",id,profileId:"local-default"})).toThrow("SPECIALIST_MODEL_OWNED_ELSEWHERE");
+    }
+    expect(settings.specialistModelProfiles).toEqual({review:"local-code","ui-visual":"local-code"});
   });
   it("keeps per-agent overrides separate from abstract routes and fails on stale overrides", () => {
     const settings = { modelProfiles: profiles, agentModelProfiles: { research: "local-default" },
@@ -29,7 +42,7 @@ describe("agent model routing", () => {
     expect(resolveSpecialistModelProfile(settings, "knowledge", "research").id).toBe("local-default");
     expect(() => resolveSpecialistModelProfile({ ...settings, specialistModelProfiles: { research: "removed" } }, "research", "research"))
       .toThrow("AGENT_MODEL_PROFILE_NOT_FOUND");
-    expect(() => resolveSpecialistModelProfile({ modelProfiles: profiles }, "review", "reasoning"))
+    expect(() => resolveSpecialistModelProfile({ modelProfiles: profiles }, "strategy-planning", "reasoning"))
       .toThrow("AGENT_MODEL_ROUTE_UNCONFIGURED");
   });
   it("binds the explicit route to a saved profile without using the first model or another route", () => {
@@ -43,11 +56,11 @@ describe("agent model routing", () => {
   });
 
   it("lets every specialist follow the default model until one is given its own", () => {
-    const settings = { modelProfiles: profiles, defaultModelProfileId: "local-default", specialistModelProfiles: { review: "local-code" } };
+    const settings = { modelProfiles: profiles, defaultModelProfileId: "local-default", specialistModelProfiles: { "strategy-planning": "local-code" } };
     const view = getAgentRoutingView(settings);
     expect(view.agents.filter(agent => agent.error)).toEqual([]);
-    expect(view.agents.find(agent => agent.id === "review")?.effectiveProfileId).toBe("local-code");
-    expect(view.agents.filter(agent => agent.id !== "review").every(agent => agent.effectiveProfileId === "local-default")).toBe(true);
+    expect(view.agents.find(agent => agent.id === "strategy-planning")?.effectiveProfileId).toBe("local-code");
+    expect(view.agents.filter(agent => !["strategy-planning","review","ui-visual"].includes(agent.id)).every(agent => agent.effectiveProfileId === "local-default")).toBe(true);
     // The default moving moves every specialist that follows it.
     expect(resolveSpecialistModelProfile({ ...settings, defaultModelProfileId: "local-code" }, "architecture", "reasoning").id).toBe("local-code");
     // A default that no longer exists is reported, not replaced by some other profile.

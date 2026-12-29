@@ -191,7 +191,9 @@
     },
     "agentRouting": {
       "loading": "Loading role configuration…",
-      "notice": "Every role follows the default model; pick another model in a role's list when that role should use something else. Changing the bound profile ID does not migrate existing Agent sessions; editing a profile affects sessions using it.",
+      "notice": "Ordinary companions follow the default model unless you choose another. Changing a profile binding starts a fresh task session on the next dispatch after the preceding task is complete; existing records are retained. Dedicated owners use their own entry points.",
+      "desktopOperator": "Dedicated desktop entry · uses the current session's selected model (development build only)",
+      "localReview": "Dedicated Code review · local rules by default; local model chosen when confirming review",
       "saved": "Role configuration saved",
       "saving": "Saving…",
       "independent": "Own model",
