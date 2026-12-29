@@ -747,11 +747,11 @@ export function registerAgUiIpc(
         if (abortSource.signal.aborted || !isLiveSideChatLease(side.lease) || options.privateSide !== side.lease || !options.openMemoryRun
             || preparation.boundRunWorkspace || options.resolvedWorkspaceRoot || options.workspaceAuthority
             || options.controlledResponses || options.memoryRun || options.backgroundMemory || options.imageCaptionFallback
-            || options.localRetrieval || options.availableSkills?.length || options.socialContext
+            || options.localRetrieval || options.socialContext
             || options.collectTurnPluginContext || options.currentScopedExternalTools || options.refreshScopedExternalTools
             || options.desktopOperatorRequest || options.codeWritePilot || options.workspaceAutoPermit
             || !Array.isArray(options.tools) || options.tools.length || options.capabilities?.tools.length
-            || options.capabilities?.skills.length || options.capabilities?.toolIds.size || options.capabilities?.skillIds.size
+            || options.capabilities?.toolIds.size
             || options.allowedBuiltinToolIds?.size) throw Error("SIDE_CHAT_UNAVAILABLE");
         // Host-owned identity cannot be changed by generic options preparation.
         options.conversationId = conversationId;

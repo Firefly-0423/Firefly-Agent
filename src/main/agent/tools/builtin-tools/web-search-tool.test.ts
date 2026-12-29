@@ -163,7 +163,7 @@ it("retains provider-specific Chat consent across a live switch and before a cac
   const registry = new ToolRegistry();
   registry.register(webSearchTool);
   const issued = resolveRunCapabilities({ mode: "chat", activeSearchBackend: "bocha", ...settings(), toolRegistry: registry,
-    skillRegistry: { getEnabledForMode: () => [] } }).tools.find(t => t.id === "web_search");
+    }).tools.find(t => t.id === "web_search");
   expect(issued).toBeDefined();
   const invoke = () => issued!.execute({ query: "live provider fixture" }, { mode: "chat", userQuery: "fixture" });
   await invoke();

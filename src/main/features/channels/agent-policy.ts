@@ -50,13 +50,11 @@ export function enforceChannelAgentPolicy(options: FireflyRunOptions, policy: Ch
   options.allowDelegation = false;
   options.allowedBuiltinToolIds = new Set();
   options.toolSystemContent = "";
-  options.skillLayerContent = "";
-  options.availableSkills = [];
   delete options.workspaceAutoPermit;
   delete options.requestUserClarification;
   delete options.collectTurnPluginContext;
   delete options.workReadScopes;
   delete options.resolvedWorkspaceRoot;
   const capabilities = options.capabilities;
-  if (capabilities) options.capabilities = { ...capabilities, tools, toolIds: new Set(tools.map(t => t.id)), skills: [], skillIds: new Set() };
+  if (capabilities) options.capabilities = { mode:capabilities.mode, tools, toolIds: new Set(tools.map(t => t.id)) };
 }

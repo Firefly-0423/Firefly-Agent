@@ -284,8 +284,7 @@ async function runDesktopInput(mode: "work" | "code", userText: string,
     normalizeChatMessages, toolRegistry: { getEnabled: () => modelTools, getEnabledToolsForMode: () => modelTools },
     buildEnvironmentContext: () => "", buildToolSystemPrompt: () => "", buildSoulSystemBasePrompt: () => "Offline Firefly.",
     buildAlwaysOnContext: async () => "", buildRelationshipContext: async () => "",
-    buildToneInjection: () => "", resolveSlashActivation: () => "", buildAutoInjectedSkillContext: () => "", buildSkillCatalog: () => "",
-    skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null }, chatRequestTimeoutMs: 3_000,
+    buildToneInjection: () => "", chatRequestTimeoutMs: 3_000,
   });
   const result = await runAgentLoopWithAdapter({
     ...built.options, conversationMode: mode, runId: "p21-run-" + sequence,

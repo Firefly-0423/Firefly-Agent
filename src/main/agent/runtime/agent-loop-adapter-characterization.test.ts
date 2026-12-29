@@ -347,8 +347,7 @@ it.each(["paired","unpaired"] as const)("fresh run blocks %s uncertain gateway a
  const messages=[{role:"user" as const,content:"next synthetic request"}];
  const assembled=await buildAgentRunOptions({sessionId:conversationId,userTurnId:"next-turn",messages,mode:"chat",executionMode:"chat",useTranscriptContext:true}, {
    loadModelSettings:()=>({provider:"custom",model:"audit-model",baseUrl:"https://fixture.invalid",apiKey:"",contextWindowTokens:96000}),
-   loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",
-   skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",
+   loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildEnvironmentContext:()=>"",buildToneInjection:()=>"",
    buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"Synthetic host",
    toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as never,chatRequestTimeoutMs:900,
    buildModelContext:async key=>{expect(key).toBe(conversationId);return {...built,messages:[...built.messages,...messages]};}

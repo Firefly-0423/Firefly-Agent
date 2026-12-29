@@ -20,13 +20,12 @@ it.each(["qq", "qqbot"] as const)("removes tools and their model-visible catalog
     permissionMode: "normal", includeInteractiveTools: false, exposeTools: false, executionMode: "chat",
   });
   const run = {
-    tools: [{ id: "filesystem_read" }], toolSystemContent: "Available operations", skillLayerContent: "Available workflows",
-    capabilities: { mode: "chat", tools: [{ id: "filesystem_read" }], toolIds: new Set(["filesystem_read"]), skills: [], skillIds: new Set<string>() },
+    tools: [{ id: "filesystem_read" }], toolSystemContent: "Available operations",
+    capabilities: { mode: "chat", tools: [{ id: "filesystem_read" }], toolIds: new Set(["filesystem_read"]) },
   } as unknown as FireflyRunOptions;
   enforceChannelAgentPolicy(run, restriction);
   expect(run.tools).toStrictEqual([]);
   expect(run.toolSystemContent).toEqual("");
-  expect(run.skillLayerContent).toEqual("");
   expect(run.capabilities?.tools).toStrictEqual([]);
   expect(run.capabilities?.toolIds.size).toEqual(0);
   expect(run.permissionMode).toEqual("normal");
@@ -51,13 +50,13 @@ it.each([["qq", "off"], ["qqbot", "off"]] as const)("%s group with tools %s stay
 });
 
 it("never inherits desktop capabilities, extra tool catalogs or unattended approval grants", () => {
-  const run = { tools: [{id:"read_file",risk:"fs-read",effectKind:"read"}], availableSkills:[{}],
-    toolSystemContent:"desktop",skillLayerContent:"desktop",workspaceAutoPermit:{},allowDelegation:true,
-    collectTurnPluginContext:()=>{},requestUserClarification:()=>{},capabilities:{tools:[{id:"shell"}],skills:[{}]} } as unknown as FireflyRunOptions;
+  const run = { tools: [{id:"read_file",risk:"fs-read",effectKind:"read"}],
+    toolSystemContent:"desktop",workspaceAutoPermit:{},allowDelegation:true,
+    collectTurnPluginContext:()=>{},requestUserClarification:()=>{},capabilities:{tools:[{id:"shell"}]} } as unknown as FireflyRunOptions;
   enforceChannelAgentPolicy(run, resolveChannelAgentPolicy("all"));
-  expect(run).toMatchObject({tools:[],approvals:"refuse",allowDelegation:false,availableSkills:[],toolSystemContent:"",skillLayerContent:""});
+  expect(run).toMatchObject({tools:[],approvals:"refuse",allowDelegation:false,toolSystemContent:""});
   expect(run.allowedBuiltinToolIds).toEqual(new Set());
-  expect(run.capabilities).toMatchObject({tools:[],skills:[],toolIds:new Set(),skillIds:new Set()});
+  expect(run.capabilities).toMatchObject({tools:[],toolIds:new Set()});
   expect(run.workspaceAutoPermit).toBeUndefined();
   expect(run.collectTurnPluginContext).toBeUndefined();
   expect(run.requestUserClarification).toBeUndefined();
