@@ -3924,13 +3924,19 @@ it.each([false,true,"outside","revoked"] as const)("private side follows the aut
     expect(built.options.tools?.some(tool=>tool.id==="run_shell"||tool.pluginMeta)).toBe(false);
     f.respond(async(request)=>{
       const n=++rounds,body=await request!.json();
-      if(n>2)throw Error("Unexpected extra request");
+      if(n>(switchModel?3:2))throw Error("Unexpected extra request");
       expect(body.model).toBe(n===1||!switchModel?initialProfile.model:"side-alternate-model");
       if(n===1&&switchModel)owner.queue(lease,{modelProfileId:"side-alt"});
       if(n===1&&scenario==="revoked")doc.abort();
-      const message=n===1?{role:"assistant",tool_calls:[{index:0,id:"side-read",type:"function",function:{name:"read_file",arguments:JSON.stringify({path:scenario==="outside"?outside:file})}}]}
+      if(n===2&&switchModel){
+        expect(JSON.stringify(body)).not.toContain("SIDE_SCOPED_CONTENT");
+        expect(JSON.stringify(body)).not.toContain("side-read");
+        expect(JSON.stringify(body)).toContain(text);
+      }
+      const shouldRead=n===1||(n===2&&switchModel);
+      const message=shouldRead?{role:"assistant",tool_calls:[{index:0,id:n===1?"side-read":"fresh-provider-read",type:"function",function:{name:"read_file",arguments:JSON.stringify({path:scenario==="outside"?outside:file})}}]}
         :{role:"assistant",content:"Read complete"};
-      const reason=n===1?"tool_calls":"stop";
+      const reason=shouldRead?"tool_calls":"stop";
       if(!body.stream)return Response.json({choices:[{index:0,message,finish_reason:reason}]});
       return new Response([{choices:[{index:0,delta:message,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:reason}]}]
         .map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
@@ -3949,9 +3955,10 @@ it.each([false,true,"outside","revoked"] as const)("private side follows the aut
     }
     await execution;
     expect(agent.lastResult?.terminal).toMatchObject({status:"success"});
-    expect(rounds).toBe(2);
+    expect(rounds).toBe(switchModel?3:2);
     if(switchModel){
-      expect(f.sent.at(-1)).not.toContain("SIDE_SCOPED_CONTENT");
+      expect(f.sent.at(-1)).toContain("SIDE_SCOPED_CONTENT");
+      expect(f.sent.at(-1)).toContain("fresh-provider-read");
       expect(f.sent.at(-1)).not.toContain("side-read");
       expect(f.sent.at(-1)).toContain(text);
       expect(lease.modelProfileId).toBe("side-alt");
