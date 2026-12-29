@@ -74,7 +74,7 @@ export async function initSandbox(): Promise<void> {
     windowsRuntime = runtime.resolveSrtWin({ path: executablePath });
     const status = await runtime.checkWindowsSandboxStatusAsync({ srtWin: windowsRuntime });
     logger.info(LogTag.Runtime, `[Sandbox] status: user.provisioned=${status.user.provisioned} wfp.state=${status.wfp.state}`);
-    if (!status.user.provisioned) { logger.info(LogTag.Runtime, "[Sandbox] not provisioned, will lazy-install on first workspace_mutation command"); return; }
+    if (!status.user.provisioned) { logger.info(LogTag.Runtime, "[Sandbox] not provisioned; user must complete official setup before running restricted commands"); return; }
     logger.info(LogTag.Runtime, "[Sandbox] provisioned; will initialize ACL for the active workspace on first sandboxed command");
   } catch (failure) {
     const detail = failure instanceof Error ? failure.message : String(failure);
@@ -83,22 +83,13 @@ export async function initSandbox(): Promise<void> {
 }
 export function isSandboxReady(): boolean { return !!runtime && !disabled; }
 
-// Workspaces run on separate queues, so several callers can see "not provisioned" at once; they must share one install
-// (it rotates the sandbox account password and may raise UAC) and all stand down together if it is cancelled.
-let installInFlight: Promise<boolean> | null = null;
-function installSandboxOnce(): Promise<boolean> {
-  if (!installInFlight) {
-    installInFlight = (async () => {
-      const installation = await runtime.installWindowsSandboxAsync({ srtWin: windowsRuntime });
-      if (installation.cancelled) { logger.warn(LogTag.Runtime, "[Sandbox] install cancelled (UAC dismissed)"); return false; }
-      logger.info(LogTag.Runtime, `[Sandbox] install completed: user.provisioned=${installation.user?.provisioned} wfp.state=${installation.wfp?.state}`);
-      return true;
-    })().finally(() => { installInFlight = null; });
-  }
-  return installInFlight;
+type SandboxSetupRequirement = "not_provisioned" | "reinstall_required";
+function setupRequirementFromError(failure: unknown): SandboxSetupRequirement | undefined {
+  if (!(failure instanceof Error) || !("code" in failure)) return undefined;
+  return failure.code === "not_provisioned" || failure.code === "reinstall_required" ? failure.code : undefined;
 }
 
-export async function ensureSandboxReady(cwd: string = process.cwd(), level: AgentFileAccessLevel = getCurrentLevel(), trustedWorkspaceRoot?: string): Promise<boolean> {
+async function prepareSandbox(cwd: string, level: AgentFileAccessLevel, trustedWorkspaceRoot?: string): Promise<boolean | SandboxSetupRequirement> {
   if (disabled || !isWindows()) {
     logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: skip (sandboxDisabled=${disabled} isWindows=${isWindows()})`);
     return false;
@@ -123,10 +114,15 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), level: Age
     logger.info(LogTag.Runtime, "[Sandbox] ensureSandboxReady: checking status...");
     const status = await runtime.checkWindowsSandboxStatusAsync({ srtWin: windowsRuntime });
     logger.info(LogTag.Runtime, `[Sandbox] ensureSandboxReady: status user.provisioned=${status.user.provisioned} cred=${status.user.credPresent} wfp.state=${status.wfp.state}`);
-    // A half-provisioned machine (user exists, credential missing) can never initialize; the install is idempotent and rewrites the credential.
+    // Setup is deliberately user-managed; an AI command must never trigger machine-wide installation or UAC.
     if (!status.user.provisioned || status.user.credPresent === false) {
-      logger.info(LogTag.Runtime, `[Sandbox] ${status.user.provisioned ? "credential missing, repairing" : "not provisioned"}: attempting install (UAC may prompt)`);
-      if (!await installSandboxOnce()) return false;
+      logger.info(LogTag.Runtime, "[Sandbox] not provisioned; waiting for user-managed setup");
+      return "not_provisioned";
+    }
+    // These are the vendor's version markers, not the application version.
+    if (status.user.setupVersion !== undefined && status.user.markerVersion !== status.user.setupVersion) {
+      logger.info(LogTag.Runtime, "[Sandbox] setup version mismatch; waiting for user-managed migration");
+      return "reinstall_required";
     }
     if (ready) { await runtime.SandboxManager.reset(); ready = false; activeSession = null; }
     await initSandboxManager(level, root);
@@ -136,6 +132,12 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), level: Age
     logger.info(LogTag.Runtime, "[Sandbox] ready (lazy init)");
     return true;
   } catch (failure) {
+    const setupRequired = setupRequirementFromError(failure);
+    if (setupRequired) {
+      // A fresh status check after the user's manual action can recover even after multiple requests.
+      logger.warn(LogTag.Runtime, `[Sandbox] ${setupRequired}; waiting for user-managed setup`);
+      return setupRequired;
+    }
     const detail = failure instanceof Error ? failure.message : String(failure);
     failureCount += 1;
     failedSession = identity;
@@ -143,8 +145,12 @@ export async function ensureSandboxReady(cwd: string = process.cwd(), level: Age
     return false;
   }
 }
+export async function ensureSandboxReady(cwd: string = process.cwd(), level: AgentFileAccessLevel = getCurrentLevel(), trustedWorkspaceRoot?: string): Promise<boolean> {
+  return (await prepareSandbox(cwd, level, trustedWorkspaceRoot)) === true;
+}
+
 export type SandboxWrapOutcome = { ok: true; argv: string[]; env: NodeJS.ProcessEnv }
-  | { ok: false; reason: "disabled" | "not_ready" | "wrap_failed"; detail?: string };
+  | { ok: false; reason: "disabled" | "not_ready" | "wrap_failed"; detail?: string; setupRequired?: SandboxSetupRequirement };
 
 export async function wrapWithSandbox(command: string, cwd?: string, binShell?: string, level: AgentFileAccessLevel = getCurrentLevel(), trustedWorkspaceRoot?: string): Promise<SandboxWrapOutcome> {
   logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: command="${command}" cwd=${cwd || "(undefined)"} level=${level}`);
@@ -157,10 +163,11 @@ export async function wrapWithSandbox(command: string, cwd?: string, binShell?: 
     return { ok: false, reason: "disabled", detail: "full level" };
   }
   const directory = cwd || process.cwd();
-  const available = await ensureSandboxReady(directory, level, trustedWorkspaceRoot);
-  if (!available || !runtime) {
-    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: sandbox not ready (ready=${available} srtModule=${!!runtime}), returning not_ready`);
-    return { ok: false, reason: "not_ready", detail: `ready=${available} srtModule=${!!runtime}` };
+  const available = await prepareSandbox(directory, level, trustedWorkspaceRoot);
+  if (available !== true || !runtime) {
+    logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: sandbox not ready (ready=${available === true} srtModule=${!!runtime}), returning not_ready`);
+    return { ok: false, reason: "not_ready", detail: `ready=${available === true} srtModule=${!!runtime}`,
+      ...(typeof available === "string" ? { setupRequired: available } : {}) };
   }
   try {
     logger.info(LogTag.Runtime, `[Sandbox] wrapWithSandbox: command="${command}" resolvedCwd=${directory}`);

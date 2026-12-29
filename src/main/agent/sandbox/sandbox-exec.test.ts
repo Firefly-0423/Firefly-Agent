@@ -153,65 +153,59 @@ describe("Fail-closed wrapping and retry budgets", () => {
     expect(host.status).toHaveBeenCalledTimes(5); expect(host.initialize).toHaveBeenCalledTimes(1);
   });
 
-  it.each([1, 3])("allows installation after %s UAC cancellations without consuming the error budget", async (cancellations) => {
+  it.each([1, 4])("waits for user-managed installation after %s requests without consuming the error budget", async (requests) => {
     host.status.mockResolvedValue({ user: { provisioned: false }, wfp: { state: "absent" } }); await sandbox.initSandbox();
     const root = workspace();
-    for (let attempt = 0; attempt < cancellations; attempt++) {
-      host.install.mockResolvedValueOnce({ cancelled: true });
-      expect(await sandbox.wrapWithSandbox("echo install", root)).toMatchObject({ ok: false, reason: "not_ready" });
-      expect(host.install).toHaveBeenCalledTimes(attempt + 1);
+    for (let attempt = 0; attempt < requests; attempt++) {
+      expect(await sandbox.wrapWithSandbox("echo install", root)).toMatchObject({ ok: false, reason: "not_ready", setupRequired: "not_provisioned" });
     }
-    host.install.mockResolvedValueOnce(healthy);
+    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
+    // The next status reflects installation completed externally by the user.
+    host.status.mockResolvedValue(healthy);
     expect((await sandbox.wrapWithSandbox("echo installed", root)).ok).toEqual(true);
-    expect(host.install).toHaveBeenCalledTimes(cancellations + 1); expect(host.initialize).toHaveBeenCalledTimes(1);
+    expect(host.install).not.toHaveBeenCalled(); expect(host.initialize).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    { name: "a missing credential is repaired by reinstalling", credPresent: false, installs: 1 },
-    { name: "a present credential does not reinstall", credPresent: true, installs: 0 },
-  ])("$name before initializing", async ({ credPresent, installs }) => {
+  it("asks for manual repair if the sandbox account exists but credentials are absent", async () => {
     await sandbox.initSandbox();
-    host.status.mockResolvedValue({ user: { provisioned: true, credPresent, sid: "S-1-5-21-84" }, wfp: { state: "active" } });
-    expect((await sandbox.wrapWithSandbox("echo repaired", workspace())).ok).toEqual(true);
-    expect(host.install).toHaveBeenCalledTimes(installs); expect(host.initialize).toHaveBeenCalledTimes(1);
+    host.status.mockResolvedValue({ user: { provisioned: true, credPresent: false, sid: "S-1-5-21-84" }, wfp: { state: "active" } });
+    expect(await sandbox.wrapWithSandbox("echo repair", workspace())).toMatchObject({ ok: false, reason: "not_ready", setupRequired: "not_provisioned" });
+    expect(host.install).not.toHaveBeenCalled(); expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
   });
 
-  it("leaves a half-provisioned sandbox not ready when the repair prompt is cancelled", async () => {
+  it.each([2, 4, undefined])("leaves setup marker %s mismatching the required release for manual resolution", async markerVersion => {
     await sandbox.initSandbox();
-    host.status.mockResolvedValue({ user: { provisioned: true, credPresent: false }, wfp: { state: "active" } });
-    host.install.mockResolvedValueOnce({ cancelled: true });
-    expect(await sandbox.wrapWithSandbox("echo repair", workspace())).toMatchObject({ ok: false, reason: "not_ready" });
-    expect(host.initialize).not.toHaveBeenCalled();
+    host.status.mockResolvedValue({ user: { ...healthy.user, credPresent: true, setupVersion: 3, markerVersion }, wfp: healthy.wfp });
+    const root = workspace();
+    expect(await sandbox.wrapWithSandbox("echo migration", root)).toMatchObject({ ok: false, reason: "not_ready", setupRequired: "reinstall_required" });
+    expect(host.initialize).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
+    host.status.mockResolvedValue({ user: { ...healthy.user, credPresent: true, setupVersion: 3, markerVersion: 3 }, wfp: healthy.wfp });
+    expect((await sandbox.wrapWithSandbox("echo user migrated", root)).ok).toEqual(true);
+    expect(host.install).not.toHaveBeenCalled();
   });
 
-  it("shares one repair between two workspaces that both see a missing credential", async () => {
+  it.each(["reinstall_required", "not_provisioned"] as const)("reports the vendor's typed %s if status changes during initialize, then permits a fresh attempt after manual setup", async (code) => {
     await sandbox.initSandbox();
-    host.status.mockResolvedValue({ user: { provisioned: true, credPresent: false }, wfp: { state: "active" } });
-    let finish!: (value: unknown) => void;
-    host.install.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-    const first = sandbox.wrapWithSandbox("echo one", workspace());
-    const second = sandbox.wrapWithSandbox("echo two", workspace());
-    await vi.waitFor(() => expect(host.status).toHaveBeenCalledTimes(3));
-    expect(host.install).toHaveBeenCalledTimes(1);
-    finish(healthy);
-    expect((await Promise.all([first, second])).map((outcome) => outcome.ok)).toEqual([true, true]);
-    expect(host.install).toHaveBeenCalledTimes(1);
+    const root = workspace();
+    for (let n = 0; n < 4; n++) {
+      host.initialize.mockRejectedValueOnce(Object.assign(new Error("synthetic vendor failure"), { code }));
+      expect(await sandbox.wrapWithSandbox("echo migration", root)).toMatchObject({ ok: false, reason: "not_ready", setupRequired: code });
+    }
+    expect(host.install).not.toHaveBeenCalled(); expect(host.wrap).not.toHaveBeenCalled();
+    expect((await sandbox.wrapWithSandbox("echo user resolved", root)).ok).toEqual(true);
+    expect(host.initialize).toHaveBeenCalledTimes(5);
   });
 
-  it("returns not-ready to every waiter and initializes nothing when the shared repair is cancelled", async () => {
+  it("returns not-ready to each workspace while waiting for user-managed installation", async () => {
     await sandbox.initSandbox();
     host.status.mockResolvedValue({ user: { provisioned: false }, wfp: { state: "active" } });
-    let finish!: (value: unknown) => void;
-    host.install.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     const first = sandbox.wrapWithSandbox("echo one", workspace());
     const second = sandbox.wrapWithSandbox("echo two", workspace());
-    await vi.waitFor(() => expect(host.status).toHaveBeenCalledTimes(3));
-    finish({ cancelled: true });
     expect(await Promise.all([first, second])).toEqual([
-      expect.objectContaining({ ok: false, reason: "not_ready" }),
-      expect.objectContaining({ ok: false, reason: "not_ready" }),
+      expect.objectContaining({ ok: false, reason: "not_ready", setupRequired: "not_provisioned" }),
+      expect.objectContaining({ ok: false, reason: "not_ready", setupRequired: "not_provisioned" }),
     ]);
-    expect(host.install).toHaveBeenCalledTimes(1);
+    expect(host.install).not.toHaveBeenCalled();
     expect(host.initialize).not.toHaveBeenCalled();
     expect(host.wrap).not.toHaveBeenCalled();
   });
