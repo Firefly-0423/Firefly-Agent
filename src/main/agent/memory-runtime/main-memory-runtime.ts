@@ -99,6 +99,7 @@ export interface MainMemoryRuntimeOptions {
 }
 /** Trusted Main observer allocation. No IDs or callbacks are accepted from model/IPC call DTOs. */
 export interface MainMemoryRunOptions {
+  guardWorkspaceFileResults?:boolean;
   historyAffiliation?:(entry:import("../../conversation/transcript/conversation-transcript-types").TranscriptEntry)=>import("../../memory/history/history-origins").HistoryAffiliation|undefined;
   evidenceEpoch?:import("./desktop-evidence-epoch").DesktopEvidenceEpoch;
   prepareRunEvidence?:import("./run-evidence-source").PrepareRunEvidence;

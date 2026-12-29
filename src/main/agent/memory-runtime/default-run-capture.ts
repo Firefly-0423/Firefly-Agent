@@ -37,7 +37,7 @@ export interface DefaultRunCaptureOptions {
   conversationId: string;
   runId: string;
   assistantTurnId: string;
-  scopedRetrieval?:boolean;
+  scopedRetrieval?:boolean|"workspace-files";
   /** Main-only authorized attachment projection provider. */
   attachmentProjection?: object;
   /** Share the canonical adapter's observer so native invalidation precedes each write. */

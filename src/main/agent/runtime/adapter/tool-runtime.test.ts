@@ -330,16 +330,13 @@ describe("harness tool runtime", () => {
     expect(getCurrentLevel).toHaveBeenCalledTimes(1);
   });
 
-  it("forwards the tool call and sub-agent origin into the approval request", async () => {
+  it("rejects a supplied partner label on the unbound main permission path", async () => {
     getCurrentLevel.mockReturnValue("per-action");
     const runtime = prepareRuntime();
     getById.mockReturnValue({ id: "write_file", risk: "fs-write", name: "Write", description: "fixture" });
 
-    await runtime.checkPermission("write_file", {}, undefined, { toolCallId: "call-1", agentId: "reviewer", childRunId: "child-1" });
-
-    expect(checkPermission).toHaveBeenCalledWith(expect.objectContaining({
-      origin: { toolCallId: "call-1", agentId: "reviewer", childRunId: "child-1" },
-    }));
+    expect(await runtime.checkPermission("write_file", {}, undefined, { toolCallId: "call-1", agentId: "reviewer", childRunId: "child-1" })).toBe(false);
+    expect(checkPermission).not.toHaveBeenCalled();
   });
 
   it("passes the session snapshot into normal permission checks after global permission changes", async () => {

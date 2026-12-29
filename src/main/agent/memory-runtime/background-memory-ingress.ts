@@ -36,6 +36,8 @@ export interface BackgroundMemoryHost {
     signal?: AbortSignal;
     /** Only the host's own private live-run mapping may recognize this capability. */
     readParentGrant?: MainMemoryRun;
+    /** Host-selected child workspace scope. This requires a receipt; it cannot authorize a read. */
+    guardWorkspaceFileResults?:boolean;
     /** Trusted observer factory, separate from the wire instruction and source/read grant. */
     createModelExecutionObserver?: MainMemoryRunOptions["createModelExecutionObserver"];
   }): Promise<BackgroundMemoryPreparedRun>;

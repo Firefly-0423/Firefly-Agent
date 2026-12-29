@@ -133,6 +133,17 @@ async function runChildSessionInner(input: {
     if(current.aborted)stop();
   }
   let runStore: AgentRunStore | undefined, active = true, executionQuiesced = false;
+  // The decision and the executor use the same live child identity, role and selected directory.
+  const currentLevel=()=>live?.level() ?? parent.fileAccessLevel;
+  Object.defineProperty(toolContext,"fileAccessLevel",{get:currentLevel,enumerable:true});
+  Object.defineProperty(toolContext,"permissionMode",{get:()=>!live||live.level()==="full"?parent.permissionMode:"normal",enumerable:true});
+  const permissions=parent.bindChildPermissions?.(toolContext,input.tools,
+    ()=>active&&!signal.aborted&&!prepared?.signal.aborted&&(!live||liveScope!.directoryCurrent()),currentLevel);
+  if(permissions)Object.assign(toolContext,{workspaceAuthority:permissions.workspaceAuthority,delegatedFileRead:permissions.delegatedFileRead,
+    guardWorkspaceFileResults:permissions.guardWorkspaceFileResults,revalidateToolPermission:permissions.revalidateToolPermission,
+    ownerWorkspaceWriteEligible:permissions.ownerWorkspaceWriteEligible});
+  if(!permissions&&live&&parent.liveChild)toolContext.revalidateToolPermission=(...args)=>
+    liveScope!.directoryCurrent()&&parent.liveChild!.revalidate(live.level(),...args);
   const appendWrites = (writes: TaskWriteEvidence[]): void => {
     const current = store.get(session.id);
     if (!current || current.childRunId !== session.childRunId) return;
@@ -182,7 +193,7 @@ async function runChildSessionInner(input: {
     if (input.recoverRunId && !parent.backgroundMemory) store.checkpoint(session.id, { recoveryRunId: null });
     if (parent.backgroundMemory) {
       const ingress = issuer.capture({ source, sessionId: session.id, sourceKey: session.id, instructionText: input.prompt, signal });
-      prepared = await parent.backgroundMemory.prepareBackgroundRun({ ingress, modelProfileId: session.agent.savedModelProfileId,
+      prepared = await parent.backgroundMemory.prepareBackgroundRun({ ingress, guardWorkspaceFileResults:permissions?.guardWorkspaceFileResults, modelProfileId: session.agent.savedModelProfileId,
         runId: session.childRunId, userTurnId: `${session.childRunId}-instruction`, assistantTurnId: `${session.childRunId}-assistant`,
         instructionText: input.prompt, signal, ...(input.recoverRunId ? { recoverRunId: input.recoverRunId } : {}), ...(parent.memoryRun ? { readParentGrant: parent.memoryRun } : {}),
         ...(parent.modelExecutionRecorder ? { createModelExecutionObserver: () => parent.modelExecutionRecorder!.observe({
@@ -237,7 +248,7 @@ async function runChildSessionInner(input: {
         const section=randomUUID(), segmentSession=childSectionSessionId(originalLedgerId,section);
         const ingress=issuer.capture({source,sessionId:segmentSession,sourceKey:session.id,instructionText:seed,signal});
         // A new source/model pair cannot inherit the old provider's canonical transcript or parent read grant.
-        prepared=await parent.backgroundMemory.prepareBackgroundRun({ingress,modelProfileId:id,runId:section,
+        prepared=await parent.backgroundMemory.prepareBackgroundRun({ingress,guardWorkspaceFileResults:permissions?.guardWorkspaceFileResults,modelProfileId:id,runId:section,
           userTurnId:section+"-instruction",assistantTurnId:section+"-assistant",instructionText:seed,signal,
           ...(parent.modelExecutionRecorder?{createModelExecutionObserver:()=>parent.modelExecutionRecorder!.observe({
             agentId:session.agent.id,parentRunId:parent.parentRunId,childRunId:session.childRunId,executionId:randomUUID()})}:{})});
@@ -265,6 +276,8 @@ async function runChildSessionInner(input: {
     };
     if (presentation) input.onLifecycle?.({ ...presentation, status: "running" });
     const promptLayers = buildChildPromptLayers(parent, input.systemPrompt);
+    // Governance and the tool loop must share the child’s live state, including newly observed evidence.
+    toolContext.signal = signal;
     const result = await (input.runLoop ?? runAgentLoop)({
       runId: session.childRunId, systemPrompt: promptLayers.stablePrefix, promptLayers,
       messages: parent.backgroundMemory ? [{ role: "user", content: input.prompt }] : session.messages as ChatMessage[], tools: input.tools, vendorConfig: parent.vendorConfig,
@@ -272,19 +285,14 @@ async function runChildSessionInner(input: {
       quiesceExecution: () => { executionQuiesced = true; controller.abort(); },
       ...(live ? {prepareSessionModelChange:(round:number)=>{const id=live.requestedModel();return id ? changeModel(id,round):undefined;},
         validateSessionModelSend:()=>{if(!liveScope?.directoryCurrent() || live.currentModel()!==effectiveProfile)throw Error("SIDE_MODEL_UNAVAILABLE");}}:{}),
-      signal, toolContext: { ...toolContext, signal,
-        get fileAccessLevel(){return live?.level() ?? parent.fileAccessLevel;},
-        get permissionMode(){return !live || live.level()==="full" ? parent.permissionMode : "normal" as const;},
-        ...(live && parent.liveChild?{
-          revalidateToolPermission:(...args:Parameters<NonNullable<ToolContext["revalidateToolPermission"]>>)=>
-            liveScope!.directoryCurrent() && parent.liveChild!.revalidate(live.level(),...args),
-        }:{}) }, toolOutputStore: parent.toolOutputStore,
+      signal, toolContext, toolOutputStore: parent.toolOutputStore,
       ...(memoryRun ? { memoryRun, transcriptSink: sink } : {}),
       onToolsPlanned: events => runStore?.recordTools(ledgerId, events.map(event => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }))),
       onToolLifecycle: event => runStore?.recordTool(ledgerId, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }),
       onCompactionLifecycle: event => runStore?.recordCompaction(ledgerId, event),
       checkPermission: parent.checkPermission && (async (toolId,args,signal,origin)=>{
         const actor={...origin,agentId:session.agent.id,...(lease?.nickname?{agentName:lease.nickname}:{}),childRunId:session.childRunId};
+        if(permissions?.checkPermission)return permissions.checkPermission(toolId,args,signal,actor);
         if(live && parent.liveChild)return liveScope!.directoryCurrent() && await parent.liveChild.check(live.level(),toolId,args,signal,actor);
         return parent.checkPermission!(toolId,args,signal,actor);
       }), includeInteractiveTools: parent.includeInteractiveTools,

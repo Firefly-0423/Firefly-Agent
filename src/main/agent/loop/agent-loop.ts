@@ -505,7 +505,8 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
   // Only an explicitly opted-in opaque window can be compacted natively. Never send live tool groups to it.
   const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length&&canUseOpaqueReceiptCompaction({model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],tools:run.allToolSpecs});
   if(!mayUseNative&&hasResponsesCompaction(run.messages))return {after:budget,failed:false};
-  if(host.toolContext?.localRetrieval)view=projectRetrievalMessages(view,false).messages;
+  if(host.toolContext?.localRetrieval||host.toolContext?.guardWorkspaceFileResults)
+    view=projectRetrievalMessages(view,false,undefined,host.toolContext.guardWorkspaceFileResults).messages;
   const messageCount=run.messages.length;
   const signal=limits.modelRequestTimeoutMs>0?AbortSignal.any([...(host.signal?[host.signal]:[]),AbortSignal.timeout(limits.modelRequestTimeoutMs)]):host.signal;
   let failed=false;
@@ -604,8 +605,8 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
     const { runId, toolContext } = run.input;
     const scope = runId && toolContext?.conversationId ? { runId, sessionId: toolContext.conversationId } : undefined;
     const expanded = window?.take(view, scope) ?? view;
-    const frame=!run.input.memoryRun && run.input.toolContext?.localRetrieval ? createSearchSendFrame(Object.freeze({})) : undefined;
-    const scoped = frame ? projectRetrievalMessages(expanded,true,{run,frame}):undefined;
+    const frame=!run.input.memoryRun && (toolContext?.localRetrieval||toolContext?.guardWorkspaceFileResults) ? createSearchSendFrame(Object.freeze({})) : undefined;
+    const scoped = frame ? projectRetrievalMessages(expanded,true,{run,frame},toolContext?.guardWorkspaceFileResults):undefined;
     const projected=scoped?.messages??expanded;
     const modelMessages = observation ? [...projected, observation] : projected;
     const validateRetrieval=scoped?.checks.length?()=>{

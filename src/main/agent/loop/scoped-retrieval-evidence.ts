@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {historicalReadOutputDigest,isHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
 import type {ContextMessage} from "../../model/context/context-contracts";
 import type { AgentLoopRun } from "./agent-loop";
-import type {SearchDisclosureBudget} from "../../tooling/registry/tool-context";
+import {delegatedFileReadFor,type SearchDisclosureBudget} from "../../tooling/registry/tool-context";
 import { searchSource, searchTool, type SearchSendFrame } from "./search-observation";
 import { canonicalJson } from "../../base/utils/canonical-json";
 import { maskContextSecrets } from "../../memory/core/source-secret-screen";
@@ -10,7 +10,7 @@ import type { ConversationTranscriptStore } from "../../conversation/transcript/
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
 import type { ChatMessage } from "../../model/providers/types";
 import { contextFail } from "../../model/context/context-contracts";
-import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { isLocalRetrievalId, isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 
 export const RETRIEVAL_RESULT_UNAVAILABLE = "[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
 
@@ -62,10 +62,11 @@ function bind(current: Current): Current {
 export function bindLiveRetrievalMessage(message: ChatMessage, current: Current, run?:AgentLoopRun): void {
   let binding: DirectBinding|undefined;
   const name=message.name,call=message.toolCallId,scope=run?.input.toolContext;
-  if(run && scope?.localRetrieval && scope.conversationId && run.input.runId && call && name && (searchTool(name)||name==="read_file"&&searchSource(current)?.fileRead) && typeof message.content==="string"){
+  const lease=scope?.localRetrieval??(name&&isOrdinaryWorkspaceReadId(name)?delegatedFileReadFor(scope):undefined);
+  if(run && lease && scope?.conversationId && run.input.runId && call && name && (searchTool(name)||name==="read_file"&&searchSource(current)?.fileRead) && typeof message.content==="string"){
     const parent=lastNonTool(run.messages);
     const declared=parent?.role==="assistant" ? parent.toolCalls?.filter(c=>c.id===call) : undefined;
-    if(parent && declared?.length===1 && declared[0]!.name===name)binding={run,lease:scope.localRetrieval,round:run.rounds,
+    if(parent && declared?.length===1 && declared[0]!.name===name)binding={run,lease,round:run.rounds,
       session:scope.conversationId,runId:run.input.runId,parent,name,call,args:declared[0]!.arguments,body:message.content};
   }
   liveMessages.set(message,{current:bind(current),original:current,binding});
@@ -124,11 +125,11 @@ export function historicalReadOriginDigest(check:StoredRetrievalCheck,entry:Tran
  }catch{return undefined;}
 }
 
-export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true, direct?:{run:AgentLoopRun;frame:SearchSendFrame}): { messages: ChatMessage[]; checks: Current[] } {
+export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true, direct?:{run:AgentLoopRun;frame:SearchSendFrame},workspaceFilesOnly=false): { messages: ChatMessage[]; checks: Current[] } {
   const checks: Current[] = [];
   const parent=direct ? lastNonTool(messages) : undefined;
   const projected=messages.map(message=>{
-    if (message.role !== "tool" || !isLocalRetrievalId(message.name ?? "")) return message;
+    if (message.role !== "tool" || (workspaceFilesOnly?!isOrdinaryWorkspaceReadId(message.name??""):!isLocalRetrievalId(message.name ?? ""))) return message;
     const witness = liveMessages.get(message);
     if(searchTool(message.name)||message.name==="read_file"&&witness&&searchSource(witness.original)?.fileRead){
       const bound=witness?.binding;
@@ -140,7 +141,7 @@ export function projectRetrievalMessages(messages: ChatMessage[], retainLive = t
         const current:Current=b=>{
           const {input,rounds}=direct.run,declared=bound.parent.toolCalls?.filter(c=>c.id===bound.call);
           return !input.signal?.aborted && input.runId===bound.runId && rounds===bound.round+1 &&
-            input.toolContext?.conversationId===bound.session && input.toolContext?.localRetrieval===bound.lease &&
+            input.toolContext?.conversationId===bound.session && (input.toolContext?.localRetrieval??delegatedFileReadFor(input.toolContext))===bound.lease &&
             message.role==="tool" && message.name===bound.name && message.toolCallId===bound.call && message.content===bound.body &&
             declared?.length===1 && declared[0]!.name===bound.name && declared[0]!.arguments===bound.args && selected(b);
         };

@@ -1,7 +1,7 @@
 import { isContinuationOrigin } from "../../model/providers/native-continuation";
 import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
 import { type StoredRetrievalCheck, projectStoredSearch, hasStoredFileObservation, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
-import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { isLocalRetrievalId, isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
 import type {MainActorAuthority} from "../../memory/core/main-actor-authority";
@@ -20,7 +20,7 @@ import type {RunAdjustmentMessage} from "../loop/types";
 
 interface AdapterOptions {
  enabled?:boolean;
- scopedRetrieval?:boolean;
+ scopedRetrieval?:boolean|"workspace-files";
  /** Main's default capture owns one run; later provider recounts must not infer this from a locator. */
  scopedRetrievalRunId?:string;
  /** Detached summary proofs never reserve a running adapter's transcript or view heads. */
@@ -53,7 +53,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
  const projectionEpochs=new Map<string,number>(),turnVersions=new Map<string,{physicalThroughSeq:number;userRevision:number;projectionEpoch:number;projection:string;version:number}>();
  type RunBinding={incarnation:string;userTurnId:string;userRevision:number;throughSeq:number};
  const runs=new Map<string,RunBinding>();
- const scopedRunId=options.scopedRetrieval===true&&!options.checkpointCapture?options.scopedRetrievalRunId:undefined;
+ const scopedRunId=options.scopedRetrieval&&!options.checkpointCapture?options.scopedRetrievalRunId:undefined;
  /** One in-flight insertion per run: its boundary, the progress it has proven, and its committed history. */
  type Attempt={previous?:RunBinding;turnId:string;text:string;throughSeq:number;proof:{revision:number;epoch:number};input:TranscriptAppendInput;ticket?:object;observed?:{revision:number;epoch:number};history?:RunAdjustmentMessage};
  const adjustments=new Map<string,Attempt>();
@@ -94,7 +94,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
  let leased:CanonicalTranscript[]|null=null;
  let searchFrame:SearchSendFrame|undefined;
  const turns=(snapshot:TranscriptSnapshot,attachmentChecks?:Set<()=>void>,runId?:string,retrievalSequences?:Set<number>)=>{
-  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture,options.scopedRetrieval===true,runId?(entry,modelSearchProjection)=>{
+  const whole=canonical(snapshot,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,attachmentChecks,options.runReader,options.checkpointCapture,options.scopedRetrieval,runId?(entry,modelSearchProjection)=>{
    const proof=currentStoredRetrievalMessage(options.store,actor.sessionId,runId,entry,modelSearchProjection);
    if(proof)retrievalSequences?.add(entry.seq);
    return proof;
@@ -132,7 +132,7 @@ export function createConversationTranscriptAdapter(options:AdapterOptions) {
     const raw=await read(),owner=scopedRunId?runs.get(scopedRunId):undefined;
     const recheckRun=owner&&owner.incarnation===incarnation&&!raw.entries.some(entry=>
      entry.kind==="interruption"&&entry.runId===scopedRunId||entry.kind==="turn_rewind"&&entry.seq>owner.throughSeq)?scopedRunId:undefined;
-    const snapshot=id===LOCATOR?canonical(raw,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,undefined,options.runReader,false,options.scopedRetrieval===true):select(id,turns(raw,undefined,recheckRun));
+    const snapshot=id===LOCATOR?canonical(raw,actor.sessionId,incarnation,revision,eventEpochs,options.attachmentProjection,undefined,options.runReader,false,options.scopedRetrieval):select(id,turns(raw,undefined,recheckRun));
     return run(async()=>{assertOpen();return structuredClone(snapshot)});
    });
   }
@@ -293,7 +293,7 @@ function canonicalUserText(entry:TranscriptEntry):string {
  const payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
  if(!payload||typeof payload.text!=="string")contextFail("MEMORY_CONTEXT_TRANSCRIPT_FORMAT_UNSUPPORTED");return payload.text;
 }
-function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
+function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval:boolean|"workspace-files"=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
  let sequence=0;
  const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry,{state:"live"|"withheld";historical?:{check:StoredRetrievalCheck;parent:TranscriptEntry}}>();
  for(const entry of snapshot.entries){
@@ -330,7 +330,8 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   const priorCall=entry.kind==="tool_result"?snapshot.entries.find(e=>e.kind==="assistant"&&e.id===entry.payload.assistantEntryId):undefined;
   const priorName=priorCall?.kind==="assistant"?priorCall.payload.toolCalls?.find(call=>call.id===message.toolCallId)?.name:undefined;
   let observedText:string|undefined;
-  if(message.role==="tool"&&entry.kind==="tool_result"&&scopedRetrieval&&isLocalRetrievalId(priorName??message.name??"")){
+  const sourceTool=priorName??message.name??"";
+  if(message.role==="tool"&&entry.kind==="tool_result"&&(scopedRetrieval===true?isLocalRetrievalId(sourceTool):scopedRetrieval==="workspace-files"&&isOrdinaryWorkspaceReadId(sourceTool))){
    const adjacentSearch=!!searchFrame && priorName===message.name && (searchTool(priorName)||priorName==="read_file") && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
    let proof=retrievalProof?.(entry,adjacentSearch||!!searchFrame&&priorName==="read_file");
    if(searchFrame && (searchTool(priorName??message.name)||hasStoredFileObservation(proof))){
