@@ -27,7 +27,8 @@ function TaskDelegationDisclosure({ delegation }: { delegation: TaskDelegationDi
   // https://react.dev/reference/react/useId
   const detailsId = useId();
   // Inside the chat the row opens the result in the right-hand panel; elsewhere it unfolds the public description in place.
-  const { openDelegation } = useChatInspectorActions();
+  const actions = useChatInspectorActions();
+  const openDelegation = delegation.status === "running" ? actions.openLiveTask ?? actions.openDelegation : actions.openDelegation;
   useEffect(() => {
     const node = detailsRef.current;
     if (!node || openDelegation) return undefined;
@@ -40,8 +41,8 @@ function TaskDelegationDisclosure({ delegation }: { delegation: TaskDelegationDi
   return (
     <div className={`ff-task-delegation is-${delegation.status}`}>
       <button type="button" className="ff-task-delegation__summary"
-        {...(openDelegation ? { title: t("taskDelegation.openResult") } : { "aria-expanded": expanded, "aria-controls": detailsId })}
-        onClick={() => { if (openDelegation) openDelegation(delegation.taskId); else setExpanded(value => !value); }}
+        {...(openDelegation ? { title: t(delegation.status === "running" ? "sideChat.openChild" : "taskDelegation.openResult") } : { "aria-expanded": expanded, "aria-controls": detailsId })}
+        onClick={() => { if (openDelegation) openDelegation(delegation.taskId, delegation.invocationId); else setExpanded(value => !value); }}
         onKeyDown={event => {
           if (openDelegation || event.key !== "Escape" || !expanded) return;
           event.stopPropagation(); setExpanded(false); event.currentTarget.focus();

@@ -189,7 +189,7 @@ export interface SessionOverviewPanelProps {
   outputs: readonly WorkspaceRunOutput[];
   environment?: OverviewEnvironment;
   onOpenChange?: (output: WorkspaceRunOutput, file: WorkspaceChangedFile) => void;
-  onOpenTask?: (output: WorkspaceRunOutput, taskId: string) => void;
+  onOpenTask?: (output: WorkspaceRunOutput, taskId: string, childRunId: string) => void;
   /** Opens the project (file panel) or lets the user pick one. */
   onOpenEnvironment?: () => void;
   /** Opens the connector (MCP) settings page. */
@@ -293,7 +293,7 @@ export function SessionOverviewPanel({ usage, outputs, environment, onOpenChange
               {tasks.running.map(({ task, output }) => (
                 <li key={task.invocationId}>
                   <button type="button" className="ff-overview-list__row" disabled={!onOpenTask}
-                    onClick={() => onOpenTask?.(output, task.taskId)} title={task.description}>
+                    onClick={() => onOpenTask?.(output, task.taskId, task.invocationId)} title={task.description}>
                     <TaskPartner assetFileName={task.assetFileName} />
                     <span className="ff-overview-list__name">{task.description || task.nickname}</span>
                     <span className="ff-overview-list__meta">{task.nickname}</span>

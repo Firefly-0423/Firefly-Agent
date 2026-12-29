@@ -8,7 +8,7 @@ import { OUTPUT_FILE_ICONS } from "./output-file-icons";
 import { useTranslation } from "../../../i18n";
 import { getCharacterPortraitByAssetFileName } from "../../../character-portraits";
 import { MarkdownContent } from "../components/ChatMessageList";
-import { ChatInspectorActionsContext } from "../components/inspector-actions";
+import { ChatInspectorActionsContext, useChatInspectorActions } from "../components/inspector-actions";
 import { TaskDelegationRow } from "../components/TaskDelegationRow";
 import { workspaceRelativePath, type WorkspaceChangedFile, type WorkspaceRunOutput } from "./workspace-artifacts";
 import { CodeDiff } from "./CodeDiff";
@@ -225,6 +225,7 @@ export function WorkspaceRunResults({ output, workspaceRoot, focusTask, onOpenFi
 }) {
   const { t } = useTranslation();
   const root = useRef<HTMLElement>(null);
+  const {openLiveTask} = useChatInspectorActions();
   useEffect(() => {
     if (!focusTask) return;
     const target = [...(root.current?.querySelectorAll<HTMLElement>("[data-task-id]") ?? [])].find(node => node.dataset.taskId === focusTask.taskId);
@@ -232,8 +233,8 @@ export function WorkspaceRunResults({ output, workspaceRoot, focusTask, onOpenFi
   }, [focusTask?.taskId, focusTask?.seq]);
   const groups = groupTools(output.tools);
   return <section ref={root} className="ff-workspace-run-results" aria-label={t("workspace.results")} data-source-session={output.sessionId} data-source-run={output.runId}>
-    {/* Inside the panel the rows stay informational: they unfold in place instead of reopening this panel. */}
-    <ChatInspectorActionsContext.Provider value={{}}>
+    {/* Finished rows unfold in place; only an in-progress invocation opens the live inspector. */}
+    <ChatInspectorActionsContext.Provider value={{openLiveTask}}>
       {output.tasks.map(task => <TaskDelegationRow key={task.invocationId} delegation={task} />)}
     </ChatInspectorActionsContext.Provider>
     {groups.length > 0 && <div className="ff-run-list">{groups.map(group => {

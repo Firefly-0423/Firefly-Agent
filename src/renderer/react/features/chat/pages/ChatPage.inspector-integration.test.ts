@@ -340,6 +340,31 @@ it("keeps user terminal and side-chat pane instances over hide/tab changes, but 
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("opens the exact live child from a real task row without confusing a repeated task id with its earlier run", async () => {
+  await act(async()=>root.unmount());
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const first={id:"inspector-fixture",mode:"work",title:"Work fixtures",identityId:null,createdAt:1,updatedAt:2,messageCount:2,
+    messages:[["old","completed"],["new","running"]].map(([id,status],i)=>({
+      role:"model",id:"turn-"+id,content:"done",createdAt:i+1,timestamp:i+1,
+      runSnapshot:{runId:"parent-"+id,updatedAt:2,status:status==="running"?"running":"terminal"},
+      taskDelegations:[{invocationId:"child-"+id,taskId:"task-repeat",description:"Visible "+id,nickname:"流萤",assetFileName:"流萤.png",roundId:"round-"+id,status}]
+    }))};
+  window.chatStore={...window.chatStore,list:async o=>o?.mode==="work"?[first]:[],get:async()=>first} as unknown as ChatStoreApi;
+  const controls={modelProfileId:"p1",fileAccessLevel:"read-only",parentFileAccessLevel:"per-action",workspaceBound:true};
+  const status={sideId:"side-issued",generation:3,seq:0,messages:[],phase:"idle",controls};
+  const taskStatus=vi.fn(async()=>({taskId:"task-repeat",childRunId:"child-new",description:"Confirmed live",agentId:"worker",status:"running",progress:{rounds:2,tools:1,completedTodos:0,totalTodos:1},controls}));
+  vi.stubGlobal("sideChat",{open:async()=>status,close:async()=>({ok:true}),onEvent:()=>()=>{},taskStatus});
+  root=createRoot(host);
+  await act(async()=>root.render(React.createElement(FeedbackProvider,null,React.createElement(ChatPage))));
+  await click(host.querySelector<HTMLElement>('.ff-mode-switch [data-mode="work"]')!);
+  const row=host.querySelector<HTMLButtonElement>('[data-inspector-pane="tasks"] button.ff-task-delegation__summary');expect(row).not.toBeNull();await click(row!);
+  expect(taskStatus).toHaveBeenCalledWith({sideId:"side-issued",generation:3,taskId:"task-repeat",childRunId:"child-new"});
+  expect(host.querySelector("[data-live-task]")?.textContent).toContain("Confirmed live");
+  expect(host.querySelector('[data-inspector-pane="sidechat"]')?.hasAttribute("hidden")).toBe(false);
+  expect(taskStatus).not.toHaveBeenCalledWith(expect.objectContaining({childRunId:"child-old"}));
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("does not reuse a side-chat or terminal pane when selecting another chat and then returning", async () => {
   await act(async () => root.unmount());
   const first = { id: "inspector-fixture", mode: "chat", title: "Inspector integration", identityId: null,
