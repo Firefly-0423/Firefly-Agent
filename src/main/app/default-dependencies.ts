@@ -1001,6 +1001,12 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     const created = createManualBrowserWorkspace({
       tools: toolsHub,
       isRunActive: isActiveConversationRun,
+      captureTaskForeground: (owner,run) => {
+        const target=activeChatTargetRegistry.getActive();
+        if (!target || target.mode==="chat" || target.sessionId!==run.conversationId || target.webContentsId!==owner.host.webContents.id || !isActiveConversationRun(run.conversationId,run.runId)) return;
+        return activeChatTargetRegistry.captureActiveSignal();
+      },
+      onTaskEntryChanged: owner => sendToBrowserWindow(MANUAL_BROWSER_WORKSPACE_IPC.taskEntryChanged, null, owner.host),
       createService: (onChanged) =>
         createStartupBrowserService({
           profile: getStorageContext().profile,

@@ -37,15 +37,19 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
   const scopeRef = useRef<object | null>(null), agentRef = useRef<ManualBrowserTabHandle>(null);
   const api = typeof window === "undefined" ? undefined : window.manualBrowserWorkspace;
   function adopt(next: BrowserWorkspaceStateDto) { current.current = next; setState(next); }
+  const readGeneration = useRef(0);
   function refreshTabs() {
     const scope = scopeRef.current;
     if (!api || !scope) return;
+    const generation = ++readGeneration.current;
     void api.getTabs().then(reply => {
-      if (scopeRef.current === scope && reply.ok) { adopt(reply.value); setError(null); }
-    }).catch(() => {});
+      if (scopeRef.current !== scope || readGeneration.current !== generation) return;
+      if (reply.ok) { adopt(reply.value); setError(null); } else setError(reply.code);
+    }).catch(() => { if (scopeRef.current === scope && readGeneration.current === generation) setError("network_unavailable"); });
   }
   useEffect(() => {
     const scope = {}; scopeRef.current = scope;
+    const offEntry=api?.onTaskEntryChanged?.(refreshTabs);
     const off = api?.onChanged(page => {
       const value = current.current;
       if (scopeRef.current !== scope || !value || page.workspaceId !== value.workspaceId) return;
@@ -53,12 +57,9 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
       if (!found || (found.page && found.page.browserId === page.browserId && found.page.requestId > page.requestId)) return;
       adopt({ ...value, tabs: value.tabs.map(tab => tab === found ? { ...tab, page } : tab) });
     });
-    void api?.getTabs().then(reply => {
-      if (scopeRef.current !== scope) return;
-      if (reply.ok) { adopt(reply.value); setError(null); } else setError(reply.code);
-    }).catch(() => { if (scopeRef.current === scope) setError("network_unavailable"); });
+    refreshTabs();
     if (!api) setError("network_unavailable");
-    return () => { off?.(); if (scopeRef.current === scope) scopeRef.current = null; };
+    return () => { offEntry?.(); off?.(); if (scopeRef.current === scope) scopeRef.current = null; };
   }, [api]);
   useEffect(() => {
     const value = current.current;
@@ -146,6 +147,8 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
       return <div key={tab.tabId} hidden={state.activeTabId !== tab.tabId} className="ff-browser-window__page">
         <ManualBrowserTab workspaceId={state.workspaceId} tabId={tab.tabId} active={active && state.activeTabId === tab.tabId}
           isAgentTab={isAgentTab} onAgentControlChanged={refreshTabs}
+          taskEntry={active && boundSessionId && state.activeTabId === tab.tabId && state.taskEntry?.sessionId === boundSessionId && state.taskEntry.runId === focusRequest ? state.taskEntry : undefined}
+          onTaskEntry={api.respondTaskEntry ? (id,allow)=>{void api.respondTaskEntry!(id,tab.tabId,allow).then(refreshTabs,refreshTabs);} : undefined}
           onClose={() => closeTab(tab.tabId)} />
       </div>;
     })}

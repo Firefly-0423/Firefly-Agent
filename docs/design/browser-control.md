@@ -9,6 +9,12 @@
 ## 解决的问题
 让 Work / Code 在用户授权的网页上观察、操作并复查；新增滚动、有限按键、网页视口截图仍是设计目标。
 
+## 2026-12-29：共享标签页任务入口（当前候选）
+
+前台 Work / Code 会话真正需要操作网页时，沿用 `browser_workspace`。普通搜索不走这里。首次 `open`（显示目标站点）或 `observe`（查看当前页）若尚未接管，只在当前共享标签页显示确认。确认之前不请求目标网址、不截图、不读取网页正文。用户同意后，原调用从原标签继续一次；切换会话或标签、撤回、拒绝、关闭窗口或过期都不继续。已接管的标签仍走原有控制、手动接管、交还与停止流程；未增加模型、浏览器引擎或权限档位。
+
+本次不删除既有 IPC / 单会话兼容路径、不动用户数据。移除旧路径前须完成共享浏览器的人工操作与流萤交替实机验收，再一并核对旧 preload 导出、主进程注册与 owner 回退、渲染器无多标签桥时的回退及专属夹具；仅在生产调用已迁移后移除，不把权限、隔离或下载保护当作旧逻辑。
+
 ## 当前实现
 - 工具入口：`src/main/agent/tools/browser-workspace-tool.ts` 的 `createBrowserWorkspaceTool` 注册 `browser_workspace`，仅面向 Work / Code。
 - 运行归属：`src/main/agent/tools/browser-workspace-executor.ts` 的 `createBrowserWorkspaceExecutor` 核对可信 owner、会话、runId 和 signal；不接受手动工作区 DTO 作为代理权限。

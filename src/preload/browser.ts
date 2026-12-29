@@ -62,6 +62,12 @@ export function createManualBrowserWorkspaceApi(ipcRenderer: BrowserIpcRenderer)
         revokePermission: (workspaceId, tabId) => {
             return ipcRenderer.invoke(MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "revoke", workspaceId, ...withTab(tabId) });
         },
+        respondTaskEntry: (id,tabId,allow) => browserWorkspaceCommand({kind:"task-entry",id,tabId,allow}),
+        onTaskEntryChanged: (receive) => {
+            const refresh=()=>receive();
+            ipcRenderer.on(MANUAL_BROWSER_WORKSPACE_IPC.taskEntryChanged,refresh);
+            return ()=>{ipcRenderer.removeListener(MANUAL_BROWSER_WORKSPACE_IPC.taskEntryChanged,refresh);};
+        },
         getTabs: () => {
             return browserWorkspaceCommand({ kind: "tabs" });
         },
