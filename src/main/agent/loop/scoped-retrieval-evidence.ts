@@ -1,3 +1,4 @@
+import {readTranscriptSinkBinding,type TranscriptSink} from "./transcript-sink";
 import {retrievalDenialOrigin,type ToolDispatchResult} from "./tool-dispatcher";
 import {createHash} from "node:crypto";
 import {historicalReadOutputDigest,isHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
@@ -45,7 +46,7 @@ function projectSearch(owner:Current|undefined,frame:SearchSendFrame|undefined,c
   return frame.project(call,body,current,source);
 }
 type DirectBinding={run:AgentLoopRun; lease:object; round:number; session:string; runId:string; parent:ChatMessage; name:string; call:string; args:string; body:string};
-const liveMessages = new WeakMap<ChatMessage,{denied?:{run:AgentLoopRun;parent:ChatMessage;session:string;runId:string;args:string};current:Current;original:Current;binding?:DirectBinding}>();
+const liveMessages = new WeakMap<ChatMessage,{denied?:{run:AgentLoopRun;parent:ChatMessage;sink?:TranscriptSink;runId:string;args:string};current:Current;original:Current;binding?:DirectBinding}>();
 const byStore = new WeakMap<ConversationTranscriptStore, Map<string, Map<string, Map<string, Witness>>>>();
 
 function lastNonTool(messages:readonly ChatMessage[]):ChatMessage|undefined {
@@ -79,26 +80,34 @@ export function bindRetrievalDenial(run:AgentLoopRun,message:ChatMessage,
     result:ToolDispatchResult):Current|undefined {
   const origin=retrievalDenialOrigin(result);if(!origin)return;
   const {name,call,args,runId,session,lease}=origin, round=run.rounds, input=run.input;
-  const epoch=run.cache.cacheEpoch, generation=input.memoryRun?.getAcceptedCompactionGeneration?.();
+  const epoch=run.cache.cacheEpoch, generation=input.memoryRun?.getAcceptedCompactionGeneration?.(), sink=input.transcriptSink;
   const parent=lastNonTool(run.messages), expected=receiptBody(message);
   if(!parent || parent.role!=="assistant" || !expected || message.name!==name || message.toolCallId!==call)return;
   const parentIndex=run.messages.lastIndexOf(parent), resultIndex=run.messages.lastIndexOf(message);
   const current=()=>{
     const ctx=run.input.toolContext, declared=parent.toolCalls?.filter(c=>c.id===call);
-    return run.input===input && !input.signal?.aborted && !ctx?.signal?.aborted && input.runId===runId &&
+    return run.input===input && input.transcriptSink===sink && !input.signal?.aborted && !ctx?.signal?.aborted && input.runId===runId &&
       run.cache.cacheEpoch===epoch && input.memoryRun?.getAcceptedCompactionGeneration?.()===generation &&
       ctx?.conversationId===session && (ctx.localRetrieval??delegatedFileReadFor(ctx))===lease &&
       run.rounds>round && parentIndex>=0 && resultIndex>parentIndex &&
       run.messages[parentIndex]===parent && run.messages[resultIndex]===message && declared?.length===1 &&
       declared[0]!.name===name && declared[0]!.arguments===args && receiptBody(message)===expected;
   };
-  liveMessages.set(message,{denied:{run,parent,session,runId,args},current,original:current});
+  liveMessages.set(message,{denied:{run,parent,sink,runId,args},current,original:current});
   return current;
 }
 export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, message: ChatMessage, current: () => boolean, parent?:string,historicalRead?:HistoricalReadProof): void {
   if (!message.toolCallId || !isLocalRetrievalId(message.name ?? "")) return;
   const bound=liveMessages.get(message),denied=bound?.denied;
-  if(denied && (!parent || bound?.original!==current || denied.session!==conversation || denied.runId!==run))return;
+  if(denied){
+    if(!parent || bound?.original!==current || !denied.sink || denied.runId!==run)return;
+    // A child uses its parent's workspace authority but owns its private transcript. Match the
+    // transcript to the original host sink, not to the workspace owner's conversation ID.
+    try {
+      const owner=readTranscriptSinkBinding(denied.sink,store);
+      if(owner.conversationId!==conversation || owner.runId!==run)return;
+    } catch { return; }
+  }
   const expected = receiptBody(message);
   if (expected === undefined) return;
   const conversations = byStore.get(store) ?? new Map();

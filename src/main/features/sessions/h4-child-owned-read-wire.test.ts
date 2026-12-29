@@ -53,7 +53,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
   const call = "child-read-note", external: string[] = [], cards: string[] = [];
   const childWire: Array<{ read: boolean; anywhere: boolean; denied:boolean; excluded: boolean; tools: string[] }> = [];
   const cleanup: Array<() => void | Promise<void>> = [];
-  const controller = new AbortController(); let validChildProof = false, boundToParent = false;
+  const controller = new AbortController(); let validChildProof = false, boundToParent = false, ownedDenial = false;
   let verifyWire = async () => {};
   const server = http.createServer(async (req, res) => {
     if (req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
@@ -177,13 +177,21 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     }
     const {getTaskSessionStore}=await import("../../agent/tasks/task-session-store");
     const sessions=getTaskSessionStore(edge.profile);
-    const {currentStoredRetrievalMessage}=await import("../../agent/loop/scoped-retrieval-evidence");
+    const {currentStoredRetrievalMessage,currentStoredRetrievalDenial}=await import("../../agent/loop/scoped-retrieval-evidence");
     verifyWire=async()=>{
       const [child]=sessions.listForParent(id); if(!child) throw Error("missing child session");
-      const entry=(await transcript.read(child.id)).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId===call);
+      const {entries}=await transcript.read(child.id);
+      const entry=entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId===call);
       if(!entry)return;
       validChildProof=!!currentStoredRetrievalMessage(transcript,child.id,child.childRunId,entry);
       boundToParent=!!currentStoredRetrievalMessage(transcript,id,runId,entry);
+      if(change==="parent-selected" && (tool==="read_file"||tool==="list_dir") && entry.kind==="tool_result"){
+        const parent=entries.find(e=>e.id===entry.payload.assistantEntryId)!;
+        ownedDenial=!!currentStoredRetrievalDenial(transcript,child.id,child.childRunId,entry,parent);
+        expect(currentStoredRetrievalDenial(transcript,id,child.childRunId,entry,parent)).toBeUndefined();
+        expect(currentStoredRetrievalDenial(transcript,`${child.id}-sibling`,child.childRunId,entry,parent)).toBeUndefined();
+        expect(currentStoredRetrievalDenial(transcript,child.id,runId,entry,parent)).toBeUndefined();
+      }
     };
     let transitions=0;
     const append=transcript.append.bind(transcript);
@@ -222,7 +230,7 @@ it.each(cases)("shares the selected A read with the real $role child: $tool $cha
     if(role==="researcher")expect(childWire[0].tools).not.toContain("write_file");
     if(change==="parent-selected" && (tool==="read_file"||tool==="list_dir")){
       expect(childWire.map(w=>w.denied)).toEqual([false,true]);
-      expect(validChildProof).toBe(false);
+      expect(ownedDenial).toBe(true);expect(validChildProof).toBe(false);
     }
     if(localTaint){
       expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(childWire).toHaveLength(3);
