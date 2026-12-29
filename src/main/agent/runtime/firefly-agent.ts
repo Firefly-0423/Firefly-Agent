@@ -1,6 +1,8 @@
 import type { RunEvent, RunModelSettings } from "../loop/run-ports";
 export type { RunEvent, RunModelSettings };
 import type { BackgroundMemoryHost } from "../memory-runtime/background-memory-ingress";
+import { randomUUID } from "node:crypto";
+import { createPrivateSideTranscriptSection } from "../loop/transcript-sink";
 import { AbstractAgent, type RunAgentInput } from "@ag-ui/client";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
@@ -8,6 +10,7 @@ import { AgentExecutionError, type RunPhase } from "./run-execution-status";
 import { Observable } from "rxjs";
 import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
+import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { getAdapterForConfig, type ChatMessage } from "../../model/providers";
 import { runChatLoop } from "./chat-loop";
 import type { RunCapabilities } from "./run-capabilities";
@@ -49,6 +52,9 @@ export type RunResult = {
 export type FireflyRunOptions = {
   /** Main-only private F0 admission. A structured clone cannot represent the original lease. */
   privateSide?: SideChatLease;
+  // Main-only ordinary side options. Never serializable, and only applied at the shared round boundary.
+  loadPrivateSideModelSettings?: () => Promise<FireflyRunOptions["settings"]>;
+  prepareSessionModelChange?: import("../loop/types").AgentLoopInput["prepareSessionModelChange"];
   prepareRunEvidence?:import("../memory-runtime/run-evidence-source").PrepareRunEvidence;
   /** Host-only soft compaction override, never a physical provider cap. */
   targetCompactWindowTokens?: number;
@@ -273,7 +279,40 @@ export class FireflyAgent extends AbstractAgent {
             current.memoryRun = owned;
             if (cancellation.signal.aborted) throw new Error("MEMORY_CONTEXT_CANCELLED");
           }
-          if (current.memoryRun && current.transcriptSink) current.transcriptSink = current.memoryRun.bindSink(current.transcriptSink);
+          const baseSink=current.transcriptSink;
+          if (current.memoryRun && baseSink) current.transcriptSink = current.memoryRun.bindSink(baseSink);
+          if(side && side.mode !== "chat" && current.loadPrivateSideModelSettings && current.openMemoryRun && baseSink){
+            current.prepareSessionModelChange=()=>{
+              const patch=side.pending;
+              if(!patch)return undefined;
+              // A permission-only change uses the existing dynamic dispatcher. No provider reopen.
+              if(!patch.modelProfileId||patch.modelProfileId===side.modelProfileId){side.applyPending();return undefined;}
+              return (async()=>{
+                const original=owned;
+                await current.transcriptSink?.checkpoint();
+                await original?.close();
+                owned=undefined;current.memoryRun=undefined;
+                side.applyPending();
+                const settings=await current.loadPrivateSideModelSettings!();
+                const profileId=settings.profileId;
+                const validateCurrent=()=>{
+                  if(!isLiveSideChatLease(side)||cancellation.signal.aborted||!side.workspaceCurrent()
+                      ||!profileId||profileId!==side.modelProfileId)throw Error("SIDE_CHAT_UNAVAILABLE");
+                };
+                validateCurrent();
+                // The temporary capture owner projects the old provider history at its
+                // canonical cutoff, then establishes a fresh grant for this exact profile.
+                const section="side-run-"+randomUUID(),sectionSink=createPrivateSideTranscriptSection(baseSink,side,section);
+                owned=await current.openMemoryRun!({...current,runId:section,settings,signal:cancellation.signal,transcriptSink:sectionSink});
+                if(!owned)throw Error("SIDE_CHAT_UNAVAILABLE");
+                current.settings=settings;current.memoryRun=owned;
+                return {vendorConfig:vendorConfigFromSettings(settings),contextWindowTokens:settings.contextWindowTokens!,messages:[],
+                  memoryRun:owned,transcriptSink:sectionSink,validateCurrent,activate:()=>{
+                    validateCurrent();current.transcriptSink=owned!.bindSink(sectionSink);
+                  }};
+              })();
+            };
+          }
           observer.next({ type: EventType.RUN_STARTED, threadId: thread, runId: run });
           const timing = perf.begin("get_adapter");
           const vendor = getAdapterForConfig(options.settings);

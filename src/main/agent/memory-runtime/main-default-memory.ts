@@ -233,7 +233,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   type SessionRecord = { actor: object; access: object; entry: "desktop" | "channel" | "scheduler" | "proactive" | "child"; native: ReturnType<typeof createNativeHistoryProvider>; eventEpochs: Map<string, number>; compaction?: { key: string; fuse: AutoCompactionFuse }; releaseObserver?: () => void; active: boolean };
   const records = new Map<string, SessionRecord>();
   /** Temporary sessions hold only an in-memory actor: no native history provider, no stored state. */
-  const temporaryRecords = new Map<string, { actor: object; active: boolean }>();
+  const temporaryRecords = new Map<string, { actor: object; active: boolean; sideProfile?:string; priorProviderThroughSeq?:number }>();
   const coverage = new Map<string, DefaultMemoryHistoryCoverage>();
   const opening = new Set<Promise<MainMemoryRun>>();
   const captureTargets = new Map<object, { conversationId: string; runId: string; assistantTurnId: string }>();
@@ -408,6 +408,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const id = run.identity.sessionId, state = temporaryRecords.get(id), target = captureTargets.get(run);
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
           return createTemporaryRunCapture({ ...target, scopedRetrieval:true, store: options.store, runReader: options.runReader,
+            ...(state.priorProviderThroughSeq!==undefined?{priorProviderThroughSeq:state.priorProviderThroughSeq}:{}),
             onClose: () => { state.active = false; captureTargets.delete(run); grantsByContext.delete(run); } });
         },
         createCapture: ({ context, run, modelBudget, policy, runOptions, verifyContinuation }) => {
@@ -722,6 +723,18 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     state.active = true;
     let grant: ReturnType<typeof core.runAuthority.issue> | undefined, run: ReturnType<typeof core.runAuthority.require> | undefined;
     try {
+      if(input.privateSide){
+        // Same volatile session, distinct destination. No existing capture/adapter token
+        // or old model's tool continuation is reused after the owner chooses a new profile.
+        if(!isLiveSideChatLease(input.privateSide)||input.privateSide.modelProfileId!==profileId) return fail("MEMORY_RUN_PROFILE_DENIED");
+        if(state.sideProfile!==undefined&&state.sideProfile!==profileId){
+          const cutoff=await options.store.withReadLease(id,async read=>(await read()).throughSeq);
+          requireAdmission(id);
+          if(!isLiveSideChatLease(input.privateSide)||input.privateSide.modelProfileId!==profileId)return fail("MEMORY_RUN_PROFILE_DENIED");
+          state.priorProviderThroughSeq=Math.max(state.priorProviderThroughSeq??0,cutoff);
+        }
+        state.sideProfile=profileId;
+      }
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId!, modelProfileId: profileId, sessionMode: "temporary" },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens: [], signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);

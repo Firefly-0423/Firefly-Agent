@@ -7,6 +7,7 @@ import type { IpcScope } from "../base/ipc/ipc-scope";
 import type { InteractiveExecutionLease } from "../base/lifecycle/interactive-execution-exclusion";
 import { onPermissionGenerationChange, readPermissionGeneration } from "../base/status/observed-permission-generation";
 import { getStorageContext, installedStorageContext } from "../base/storage/storage-context";
+import { isPlanReadOnly } from "../agent/tools/plan-mode";
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { FileToolOutputStore } from "../agent/loop/tool-output/file-tool-output-store";
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
@@ -139,7 +140,7 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
         return !!profile?.model.trim() && !!profile.baseUrl.trim();
       },
       inspectTask: inspectLiveChildTask, configureTask: configureLiveChildTask,
-      parentFileAccessLevel: getCurrentLevel,
+      parentFileAccessLevel: id => isPlanReadOnly(id) ? "read-only" : getCurrentLevel(),
       readParentWorkspace: (id,mode) => {
         const scope = chatsStore.captureWorkspaceBindingForRun(id,mode);
         if (!scope?.binding.bindingId) return undefined;

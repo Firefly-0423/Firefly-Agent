@@ -38,6 +38,8 @@ export interface SideChatLease {
   readonly workspaceRoot?: string;
   readonly mode: ConversationMode;
   workspaceCurrent(): boolean;
+  readonly pending?: SideControlPatch;
+  applyPending(): void;
   readonly webContentsId: number;
   readonly signal: AbortSignal;
   current(): boolean;
@@ -50,7 +52,7 @@ export interface SideChatOwnerOptions {
   readParent(id: string): ParentAuthority | null | undefined;
   isSelectableProfile?(profileId: string): boolean;
   acquireModelLease(profileId: string): ModelLease | undefined;
-  parentFileAccessLevel?(): SideFileAccessLevel;
+  parentFileAccessLevel?(parentSessionId: string): SideFileAccessLevel;
   readParentWorkspace?(parentSessionId: string, mode: ConversationMode): ParentWorkspace | undefined;
   onParentWorkspaceChanged?(listener: (sessionId: string) => void): () => void;
   saveSideModel?(privateSessionId: string, profileId: string): boolean;
@@ -71,6 +73,7 @@ interface LiveRecord {
   pageTargetKey: string;
   model: ModelLease;
   profileId: string;
+  pending?: SideControlPatch;
   level: SideFileAccessLevel;
   stop: AbortController;
   invalidate(): void;
@@ -100,12 +103,12 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
   let cleanupFailed = false;
 
   const levels: readonly SideFileAccessLevel[] = ["read-only", "per-action", "full"];
-  function ceiling(): SideFileAccessLevel {
-    const level = options.parentFileAccessLevel?.();
+  function ceiling(parentSessionId:string): SideFileAccessLevel {
+    const level = options.parentFileAccessLevel?.(parentSessionId);
     return level && levels.includes(level) ? level : "read-only";
   }
   function clamp(record: LiveRecord): SideFileAccessLevel {
-    const limit = ceiling();
+    const limit = ceiling(record.parent.id);
     if (levels.indexOf(record.level) > levels.indexOf(limit)) record.level = limit;
     return record.level;
   }
@@ -193,9 +196,42 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
     const record = live;
     if (!record || record.lease !== lease || !current(record)) return unavailable();
     const level = patch.fileAccessLevel, id = patch.modelProfileId;
-    if (level !== undefined && (!levels.includes(level) || levels.indexOf(level) > levels.indexOf(ceiling()))
+    if (level !== undefined && (!levels.includes(level) || levels.indexOf(level) > levels.indexOf(ceiling(record.parent.id)))
         || id !== undefined && (!validId(id) || options.isSelectableProfile?.(id) === false)) return unavailable();
     return record;
+  }
+  function validate(lease: SideChatLease, patch: SideControlPatch): void {
+      const record = checkedControls(lease,patch), id = patch.modelProfileId;
+      if (!id || id === record.profileId) return;
+      const test = options.acquireModelLease(id);
+      if (!test) return unavailable();
+      try { if (test.signal.aborted) return unavailable(); } finally { test.release(); }
+    }
+  function configure(lease: SideChatLease, patch: SideControlPatch): void {
+      const record = checkedControls(lease,patch);
+      const level = patch.fileAccessLevel, id = patch.modelProfileId;
+      if (id !== undefined && id !== record.profileId) {
+        if (!validId(id) || !options.saveSideModel) return unavailable();
+        const next = options.acquireModelLease(id);
+        if (!next) return unavailable();
+        let installed = false;
+        try {
+          if (next.signal.aborted || !current(record) || !options.saveSideModel(lease.sessionId, id)) return unavailable();
+          if (next.signal.aborted || !current(record)) { void retire(record); return unavailable(); }
+          const previous = record.model;
+          previous.signal.removeEventListener("abort", record.invalidate);
+          record.model = next; record.profileId = id; installed = true;
+          next.signal.addEventListener("abort", record.invalidate, { once: true });
+          previous.release();
+        } finally { if (!installed) next.release(); }
+      }
+      if (level !== undefined) record.level = level;
+    }
+  function applyPending(lease:SideChatLease): void {
+    const record=checkedControls(lease,{});
+    if(!record.pending)return;
+    configure(lease,record.pending);
+    record.pending=undefined;
   }
   return Object.freeze({
     open(caller: Caller, parentSessionId: string, pageTargetKey: string): SideChatLease {
@@ -227,14 +263,20 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
         const lease: SideChatLease = Object.freeze({
           key, sessionId: session.id, parentSessionId, parentMode: parent.mode,
           mode: workspace ? parent.mode : "chat", workspaceBindingId: workspace?.bindingId, workspaceRoot: workspace?.root,
-          workspaceCurrent: () => !!workspace && !stop.signal.aborted && workspace.current(),
+          workspaceCurrent: () => {
+            if(!workspace||stop.signal.aborted)return false;
+            if(workspace.current())return true;
+            if(record)void retire(record);
+            return false;
+          },
           get modelProfileId() { return record?.profileId ?? parent.modelProfileId; },
+          get pending(){return record?.pending;}, applyPending:()=>applyPending(lease),
           get fileAccessLevel() { return record ? clamp(record) : "read-only"; },
-          get parentFileAccessLevel() { return ceiling(); },
+          get parentFileAccessLevel() { return ceiling(parentSessionId); },
           webContentsId: caller.sender.id, signal: stop.signal, current: () => !!record && current(record),
         });
         record = { lease, sender: caller.sender, frame, target: Object.freeze({ ...target }), parent, foreground,
-          document, pageTargetKey, model, profileId: parent.modelProfileId, level: ceiling(), stop, invalidate: () => { if (record) void retire(record); } };
+          document, pageTargetKey, model, profileId: parent.modelProfileId, level: ceiling(parentSessionId), stop, invalidate: () => { if (record) void retire(record); } };
         live = record;
         const admitted = record;
         issuedSideLeases.set(lease, (invocation, key) => (!invocation || sameCaller(admitted, invocation, key)) && current(admitted));
@@ -254,33 +296,15 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
       if (!record || !sameKey(record, key) || !sameCaller(record, caller, pageTargetKey) || !current(record)) return unavailable();
       return record.lease;
     },
-    validate(lease: SideChatLease, patch: SideControlPatch): void {
-      const record = checkedControls(lease,patch), id = patch.modelProfileId;
-      if (!id || id === record.profileId) return;
-      const test = options.acquireModelLease(id);
-      if (!test) return unavailable();
-      try { if (test.signal.aborted) return unavailable(); } finally { test.release(); }
+    configure,
+    queue(lease:SideChatLease,patch:SideControlPatch):void {
+      const record=checkedControls(lease,patch), pending=Object.freeze({...record.pending,...patch});
+      validate(lease,pending);
+      // Withdrawal of an existing grant must govern a tool even before the next model request.
+      if (patch.fileAccessLevel!==undefined && levels.indexOf(patch.fileAccessLevel)<levels.indexOf(record.level)) record.level=patch.fileAccessLevel;
+      record.pending=pending;
     },
-    configure(lease: SideChatLease, patch: SideControlPatch): void {
-      const record = checkedControls(lease,patch);
-      const level = patch.fileAccessLevel, id = patch.modelProfileId;
-      if (id !== undefined && id !== record.profileId) {
-        if (!validId(id) || !options.saveSideModel) return unavailable();
-        const next = options.acquireModelLease(id);
-        if (!next) return unavailable();
-        let installed = false;
-        try {
-          if (next.signal.aborted || !current(record) || !options.saveSideModel(lease.sessionId, id)) return unavailable();
-          if (next.signal.aborted || !current(record)) { void retire(record); return unavailable(); }
-          const previous = record.model;
-          previous.signal.removeEventListener("abort", record.invalidate);
-          record.model = next; record.profileId = id; installed = true;
-          next.signal.addEventListener("abort", record.invalidate, { once: true });
-          previous.release();
-        } finally { if (!installed) next.release(); }
-      }
-      if (level !== undefined) record.level = level;
-    },
+    applyPending,
     close(caller: Caller, key: SideChatKey, pageTargetKey: string): Promise<boolean> {
       const record = live;
       if (record && sameKey(record, key) && sameOriginalCaller(record, caller, pageTargetKey)) return retire(record);

@@ -272,21 +272,26 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       currentMode:()=>isLiveSideChatLease(side)?side.mode:undefined,
       workspaceAuthority, available:id=>toolIds.has(id)&&available().some(tool=>tool.id===id),
     });
-    const model = resolveModelSettingsProfile(rawDeps.loadModelSettings(), side.modelProfileId);
-    // The generic resolver falls back to top-level settings for an absent profile. Side must not.
-    if (model.profileId !== side.modelProfileId || !model.baseUrl || !model.model) throw Error("SIDE_CHAT_UNAVAILABLE");
-    const capacity = await resolveRunContextCapacity(model);
-    if (!isLiveSideChatLease(side)) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const loadSideModel = async () => {
+      const id=side.modelProfileId;
+      const model=resolveModelSettingsProfile(rawDeps.loadModelSettings(),id);
+      // The generic resolver falls back to top-level settings for an absent profile. Side must not.
+      if(model.profileId!==id||!model.baseUrl||!model.model)throw Error("SIDE_CHAT_UNAVAILABLE");
+      const capacity=await resolveRunContextCapacity(model);
+      if(!isLiveSideChatLease(side)||side.modelProfileId!==id)throw Error("SIDE_CHAT_UNAVAILABLE");
+      const settings:FireflyRunOptions["settings"]={...vendorConfigFromSettings(model),profileId:id,contextWindowTokens:capacity.tokens,
+        profileTargetCompactTokens:model.profileTargetCompactTokens,globalTargetCompactTokens:model.targetCompactWindowTokens,
+        ...(capacity.source!=="legacy-policy"?{ollamaRunCapacity:capacity}:{}),
+        ...(model.harnessTier?{harnessTier:model.harnessTier}:{}),...(model.meterRates?{meterRates:model.meterRates}:{})};
+      return {model,settings};
+    };
+    const {model,settings}=await loadSideModel();
     const options: FireflyRunOptions = {
       privateSide: side, conversationId: side.sessionId, conversationMode: mode, executionMode: mode === "chat" ? "chat" : "work",
       ...(workspaceAuthority ? {resolvedWorkspaceRoot:workspaceAuthority.binding.workspaceRoot,workspaceAuthority,localRetrieval,
         runtimeEnvironmentContext:buildEnvironmentContext({provider:model.provider,model:model.model,multimodal:model.multimodal},{},
           {mode,tools,workspaceAuthority})} : {}),
-      settings: { ...vendorConfigFromSettings(model), profileId: model.profileId, contextWindowTokens: capacity.tokens,
-        profileTargetCompactTokens: model.profileTargetCompactTokens, globalTargetCompactTokens: model.targetCompactWindowTokens,
-        ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
-        ...(model.harnessTier ? { harnessTier: model.harnessTier } : {}),
-        ...(model.meterRates ? { meterRates: model.meterRates } : {}) },
+      settings, loadPrivateSideModelSettings:async()=>(await loadSideModel()).settings,
       // The actual F0 run always materializes the canonical in-memory transcript. Renderer
       // messages are never authority and this branch does not even copy them into the prompt.
       messages: [], soulSystemBaseContent: buildModePrompt(mode), toolSystemContent: mode === "chat" ? "" : buildToolSystemPrompt(mode,tools),

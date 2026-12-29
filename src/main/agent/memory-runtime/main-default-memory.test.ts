@@ -3857,7 +3857,8 @@ it("private side selected runtime uses the actual text-only F0 model loop, no ge
   } finally { owner.dispose(); primary.release(); await shutdownTelemetry(); }
 });
 
-it("private side follows the authorized Work/Code execution lane and reads a real fixture through the production agent loop", async () => {
+it.each([false,true,"outside","revoked"] as const)("private side follows the authorized Work/Code execution lane, scenario=%s", async (scenario) => {
+  const switchModel=scenario===true;
   const f = await fixture("code");
   const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
   const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
@@ -3869,13 +3870,24 @@ it("private side follows the authorized Work/Code execution lane and reads a rea
   const workspace=path.join(f.root,"authorized-side-workspace");
   fs.mkdirSync(workspace); const file=path.join(workspace,"value.txt");
   fs.writeFileSync(file,"SIDE_SCOPED_CONTENT");
+  const outside=path.join(f.root,"untargeted-value.txt");
+  fs.writeFileSync(outside,"SIDE_OUTSIDE_SECRET");
+  const sibling={id:"sibling",mode:"chat",modelProfileId:"luna",messages:[{id:"sibling-u",role:"user",content:"SIDE_SIBLING_SECRET",at:1}]};
+  f.sessions.set(sibling.id,sibling);
   const id = "private-work-" + randomBytes(6).toString("hex");
+  const initialProfile=f.settings.modelProfiles![0];
+  if(switchModel)f.settings.modelProfiles!.push({...initialProfile,id:"side-alt",model:"side-alternate-model"});
   const doc = new AbortController(), scope = {};
   const binding = {workspaceRoot:workspace,bindingId:"authorized",displayName:"workspace",boundAt:1};
   const owner=createSideChatOwner({
     targets:f.targets,getChatWindow:()=>({webContents:f.sender as never,isDestroyed:()=>false}),
     readParent:()=>({id:"session-a",mode:"code",modelProfileId:"luna",scope,selectionRevision:0}),
     readParentWorkspace:()=>({bindingId:binding.bindingId,root:workspace,current:()=>!doc.signal.aborted}),
+    saveSideModel:(sideId,profileId)=>{
+      if(sideId!==id||!f.sessions.get(id))return false;
+      f.sessions.get(id).modelProfileId=profileId;
+      return true;
+    },
     parentFileAccessLevel:()=>"read-only",getDocumentSignal:(_caller,key)=>key==="page-key"?doc.signal:undefined,
     createTemporary:modelProfileId=>{
       ephemeralConversations.mark(id);marked.push(id);
@@ -3913,7 +3925,10 @@ it("private side follows the authorized Work/Code execution lane and reads a rea
     f.respond(async(request)=>{
       const n=++rounds,body=await request!.json();
       if(n>2)throw Error("Unexpected extra request");
-      const message=n===1?{role:"assistant",tool_calls:[{index:0,id:"side-read",type:"function",function:{name:"read_file",arguments:JSON.stringify({path:file})}}]}
+      expect(body.model).toBe(n===1||!switchModel?initialProfile.model:"side-alternate-model");
+      if(n===1&&switchModel)owner.queue(lease,{modelProfileId:"side-alt"});
+      if(n===1&&scenario==="revoked")doc.abort();
+      const message=n===1?{role:"assistant",tool_calls:[{index:0,id:"side-read",type:"function",function:{name:"read_file",arguments:JSON.stringify({path:scenario==="outside"?outside:file})}}]}
         :{role:"assistant",content:"Read complete"};
       const reason=n===1?"tool_calls":"stop";
       if(!body.stream)return Response.json({choices:[{index:0,message,finish_reason:reason}]});
@@ -3921,12 +3936,31 @@ it("private side follows the authorized Work/Code execution lane and reads a rea
         .map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
     });
     const agent=new FireflyAgent({threadId:id,description:"synthetic workspace side"});
-    await new Promise<void>((resolve,reject)=>agent.runWithEvents({...built.options,runId,signal:grant.signal,
+    const execution = new Promise<void>((resolve,reject)=>agent.runWithEvents({...built.options,runId,signal:grant.signal,
       transcriptSink:createTranscriptSink({store:f.store,conversationId:id,runId,assistantTurnId})
     }).subscribe({error:reject,complete:resolve}));
+    if(scenario==="revoked"){
+      await execution.catch(()=>undefined);
+      expect(rounds).toBe(1);expect(lease.current()).toBe(false);
+      expect(JSON.stringify(f.sent)).not.toContain("SIDE_SCOPED_CONTENT");
+      expect(JSON.stringify(f.sent)).not.toContain("SIDE_SIBLING_SECRET");
+      expect(f.sessions.get("session-a").messages).toEqual([]);
+      return;
+    }
+    await execution;
+    expect(agent.lastResult?.terminal).toMatchObject({status:"success"});
     expect(rounds).toBe(2);
-    expect(agent.lastResult?.terminal?.status).toBe("success");
-    expect(f.sent.at(-1)).toContain("SIDE_SCOPED_CONTENT");
+    if(switchModel){
+      expect(f.sent.at(-1)).not.toContain("SIDE_SCOPED_CONTENT");
+      expect(f.sent.at(-1)).not.toContain("side-read");
+      expect(f.sent.at(-1)).toContain(text);
+      expect(lease.modelProfileId).toBe("side-alt");
+      expect(lease.pending).toBeUndefined();
+    }else if(scenario==="outside") expect(f.sent.at(-1)).not.toContain("SIDE_OUTSIDE_SECRET");
+    else expect(f.sent.at(-1)).toContain("SIDE_SCOPED_CONTENT");
+    expect(JSON.stringify(f.sent)).not.toContain("SIDE_SIBLING_SECRET");
+    expect(f.sessions.get(sibling.id)).toEqual(sibling);
+    expect(f.sessions.get("session-a").modelProfileId).toBe("luna");
     expect(f.sessions.get("session-a").messages).toEqual([]);
     expect(f.targets.getActive()?.sessionId).toBe("session-a");
   }finally{

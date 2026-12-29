@@ -90,7 +90,6 @@ interface RecordState {
   active?: Flight;
   last?: Flight;
   truncated: boolean;
-  pending?: SideControlPatch;
 }
 type SideIpcOptions = Omit<SideChatOwnerOptions, "targets" | "createTemporary" | "onRevoked"> & {
   targets: SideChatOwnerOptions["targets"] & Pick<ActiveChatTargetRegistry, "notifySessionDeleted">;
@@ -194,12 +193,13 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     if (!live(state)) return unavailable();
     const projected = projection(state);
     const turn = state.active ?? state.last;
+    const workspaceBound=state.lease.workspaceCurrent();
     if (!live(state)) return unavailable();
     return {
       ...state.lease.key, seq: state.seq, messages: projected.messages,
       controls: { mode:state.lease.mode, modelProfileId:state.lease.modelProfileId, fileAccessLevel:state.lease.fileAccessLevel,
-        parentFileAccessLevel:state.lease.parentFileAccessLevel, workspaceBound:state.lease.workspaceCurrent(),
-        ...(state.pending ? {pending:{...state.pending}} : {}) },
+        parentFileAccessLevel:state.lease.parentFileAccessLevel, workspaceBound,
+        ...(state.lease.pending ? {pending:{...state.lease.pending}} : {}) },
       phase: state.active ? "running" : !turn ? "idle" : turn.saved ? "terminal" : "unavailable",
       ...(state.nextIntentId ? { nextIntentId: state.nextIntentId } : {}),
       ...(turn ? { intentId: turn.intentId, assistantTurnId: turn.assistantTurnId,
@@ -273,11 +273,7 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     const previous = state.intents.get(intent.intentId);
     if (previous) return previous.text === text ? previous.ack : unavailable();
     if (state.active || intent.intentId !== state.nextIntentId || !availableNext(state)) return unavailable();
-    if (state.pending) {
-      // Re-admit the selected configuration at dispatch; an absent profile / reduced parent cap must not silently fall back.
-      owner.configure(state.lease,state.pending);
-      state.pending = undefined;
-    }
+    owner.applyPending(state.lease);
     let resolveAck!: (identity: SideRunIdentity) => void, rejectAck!: (error: Error) => void, settleDone!: () => void;
     const ack = new Promise<SideRunIdentity>((resolve, reject) => { resolveAck = resolve; rejectAck = reject; });
     const done = new Promise<void>(resolve => { settleDone = resolve; });
@@ -338,14 +334,8 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     routes.handle(IPC.SIDE_CHAT_CONFIGURE, guard((event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
       const value = plain(payload, ["sideId","generation","modelProfileId","fileAccessLevel"]);
       const state = requireRecord(event,pageKey,keyFrom(value));
-      const change = { ...state.pending, ...patchFrom(value) };
-      if (state.active) {
-        owner.validate(state.lease,change);
-        state.pending = change;
-      } else {
-        owner.configure(state.lease,change);
-        state.pending = undefined;
-      }
+      owner.queue(state.lease,patchFrom(value));
+      if(!state.active)owner.applyPending(state.lease);
       state.seq++;
       return snapshot(state);
     }));

@@ -1,6 +1,7 @@
 import { createSearchSendFrame } from "../loop/search-observation";
 import { currentStoredRetrievalMessage } from "../loop/scoped-retrieval-evidence";
 import type { TranscriptRunReader } from "../loop/conversation-transcript-context";
+import type { TranscriptEntry, TranscriptSnapshot } from "../../conversation/transcript/conversation-transcript-types";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { requireTranscriptSinkBinding, wrapTranscriptSink, type TranscriptSink } from "../loop/transcript-sink";
 import { contextFail } from "../../model/context/context-contracts";
@@ -10,12 +11,36 @@ import type { MainMemoryRunLifecycle, MainMemoryTemporaryCapture } from "./main-
 export interface TemporaryRunCaptureOptions {
   store: ConversationTranscriptStore;
   scopedRetrieval?:boolean;
+  /** Main-owned cutoff captured on explicit side-model changes. Never renderer-supplied. */
+  priorProviderThroughSeq?:number;
   runReader?: TranscriptRunReader;
   conversationId: string;
   runId: string;
   assistantTurnId: string;
   /** Called once when the run's capture closes. */
   onClose?: () => void;
+}
+
+/** Project, never rewrite, old provider history. Preserve direct user text and completed
+ * plain text Chat replies; a tool-bearing run may contain private contents even in its
+ * public assistant answer, so none of its model text/results crosses to the new model. */
+export function projectTemporaryProviderContext(snapshot:TranscriptSnapshot,cutoff:number):TranscriptSnapshot {
+  const toolRuns=new Set(snapshot.entries.filter(row=>row.seq<=cutoff&&
+    (row.kind==="tool_result"||row.kind==="assistant"&&!!row.payload.toolCalls?.length)).map(row=>row.runId));
+  const entries:TranscriptEntry[]=[];
+  for(const row of snapshot.entries){
+    if(row.seq>cutoff){entries.push(row);continue;}
+    if(row.kind==="user"){
+      const {text}=row.payload;entries.push({...row,payload:{text}});continue;
+    }
+    if(row.kind==="assistant"&&!toolRuns.has(row.runId)&&!row.payload.internal&&row.payload.visibility!=="internal"
+        &&typeof row.payload.content==="string"&&row.payload.content.trim()){
+      // Discard every old transport-specific field, including reasoning and citations.
+      const {sSettlement:_oldSettlement,...visible}=row;
+      entries.push({...visible,payload:{role:"assistant",content:row.payload.content}});
+    }
+  }
+  return {...snapshot,entries};
 }
 
 /**
@@ -46,7 +71,8 @@ export function createTemporaryRunCapture(options: TemporaryRunCaptureOptions): 
       check(signal);
       const checks=new Set<()=>void>();
       const searchFrame=options.scopedRetrieval?createSearchSendFrame(logical):undefined;
-      const units = canonicalTurnUnits(snapshot, conversationId, options.runReader, options.scopedRetrieval?{
+      const projected = options.priorProviderThroughSeq===undefined?snapshot:projectTemporaryProviderContext(snapshot,options.priorProviderThroughSeq);
+      const units = canonicalTurnUnits(projected, conversationId, options.runReader, options.scopedRetrieval?{
         scopedRetrieval:true,checks,frame:searchFrame,proof:(entry,projection)=>currentStoredRetrievalMessage(store,conversationId,runId,entry,projection)
       }:undefined);
       if (!units.length) contextFail("MEMORY_CONTEXT_RECENT_INCOMPLETE");
