@@ -35,6 +35,18 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
   const [exiting, setExiting] = useState<string | null>(null);
   const current = useRef<BrowserWorkspaceStateDto | null>(null), busy = useRef(false);
   const cleanupFailed = useRef(false);
+  const failedTabs = useRef(new Set<string>());
+  const hasCleanupFailure = () => cleanupFailed.current || failedTabs.current.size > 0;
+  function noteError(code: string | null, closingTab?: string) {
+    if (code === "cleanup_failed") {
+      if (closingTab) failedTabs.current.add(closingTab);
+      else {
+        cleanupFailed.current = true;
+        for (const tab of current.current?.tabs ?? []) failedTabs.current.add(tab.tabId);
+      }
+      setError(code);
+    } else if (!hasCleanupFailure()) setError(code);
+  }
   const scopeRef = useRef<object | null>(null);
   const api = typeof window === "undefined" ? undefined : window.manualBrowserWorkspace;
   function adopt(next: BrowserWorkspaceStateDto) { current.current = next; setState(next); }
@@ -45,8 +57,8 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     const generation = ++readGeneration.current;
     void api.getTabs().then(reply => {
       if (scopeRef.current !== scope || readGeneration.current !== generation) return;
-      if (reply.ok) { adopt(reply.value); if (!cleanupFailed.current) setError(null); } else if (!cleanupFailed.current) setError(reply.code);
-    }).catch(() => { if (scopeRef.current === scope && readGeneration.current === generation && !cleanupFailed.current) setError("network_unavailable"); });
+      if (reply.ok) { adopt(reply.value); noteError(null); } else noteError(reply.code);
+    }).catch(() => { if (scopeRef.current === scope && readGeneration.current === generation) noteError("network_unavailable"); });
   }
   useEffect(() => {
     const scope = {}; scopeRef.current = scope;
@@ -59,7 +71,7 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
       adopt({ ...value, tabs: value.tabs.map(tab => tab === found ? { ...tab, page } : tab) });
     });
     refreshTabs();
-    if (!api) setError("network_unavailable");
+    if (!api) noteError("network_unavailable");
     return () => { offEntry?.(); off?.(); if (scopeRef.current === scope) scopeRef.current = null; };
   }, [api]);
   useEffect(() => {
@@ -68,40 +80,42 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     void mutate(() => api.selectTab(value.agentTabId!));
   }, [api, focusRequest]);
   /** Resolves with the adopted state, or null when nothing changed (refused, superseded or failed). */
-  async function mutate(action: () => Promise<BrowserReply<BrowserWorkspaceStateDto>>): Promise<BrowserWorkspaceStateDto | null> {
+  async function mutate(action: () => Promise<BrowserReply<BrowserWorkspaceStateDto>>, closingTab?: string): Promise<BrowserWorkspaceStateDto | null> {
     if (busy.current || !scopeRef.current) return null;
     const scope = scopeRef.current; busy.current = true; setPending(true);
     try {
       const reply = await action(); if (scopeRef.current !== scope) return null;
-      if (reply.ok) { adopt(reply.value); setError(null); return reply.value; }
-      setError(reply.code);
-    } catch { if (scopeRef.current === scope) setError("network_unavailable"); }
+      if (reply.ok) { adopt(reply.value); noteError(null); return reply.value; }
+      noteError(reply.code, closingTab);
+    } catch { if (scopeRef.current === scope) noteError("network_unavailable"); }
     finally { busy.current = false; if (scopeRef.current === scope) setPending(false); }
     return null;
   }
   async function close(): Promise<boolean> {
+    if (hasCleanupFailure()) return false;
     if (!api) { if (current.current) return false; onClose(); return true; }
     if (!current.current) { onClose(); return true; }
-    if (cleanupFailed.current || busy.current || !scopeRef.current) return false;
+    if (busy.current || !scopeRef.current) return false;
     const scope = scopeRef.current;
     busy.current = true; setPending(true);
     try {
       const reply = await api.revokePermission(current.current.workspaceId);
       if (scopeRef.current !== scope) return false;
-      if (!reply.ok) { if (reply.code === "cleanup_failed") cleanupFailed.current = true; setError(reply.code); return false; }
+      if (!reply.ok) { noteError(reply.code); return false; }
       adopt({ ...current.current, activeTabId: null, agentTabId: null, tabs: [] });
       onClose(); return true;
-    } catch { if (scopeRef.current === scope) { cleanupFailed.current = true; setError("cleanup_failed"); } return false; }
+    } catch { if (scopeRef.current === scope) noteError("cleanup_failed"); return false; }
     finally { busy.current = false; if (scopeRef.current) setPending(false); }
   }
   /** Closing plays the tab's exit first and only then asks Main. A refused close brings the tab back.
    * Closing the last tab closes the browser pane too, so no empty pane is left holding the width. */
   function closeTab(tabId: string) {
     const target = api;
-    if (!target || exiting) return;
+    if (!target || exiting || failedTabs.current.has(tabId)) return;
     setExiting(tabId);
     window.setTimeout(() => {
-      void mutate(() => target.closeTab(tabId))
+      if (failedTabs.current.has(tabId)) { setExiting(now => now === tabId ? null : now); return; }
+      void mutate(() => target.closeTab(tabId), tabId)
         .then(next => { if (next && next.tabs.length === 0) return close(); })
         .finally(() => setExiting(now => now === tabId ? null : now));
     }, TAB_EXIT_MS);
@@ -122,14 +136,14 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
               {isAgentTab ? <img className="ff-browser-window__tab-avatar" src={RUN_AVATAR_URLS.working} alt="" aria-hidden="true" draggable={false} /> : <Globe size={14} aria-hidden="true" />}
               <span className="ff-browser-window__tab-title">{tab.page?.url ? new URL(tab.page.url).hostname : index === 0 && state.tabs.length === 1 ? t("browserWorkspace.newTabTitle") : `${t("browserWorkspace.newTabTitle")} ${index + 1}`}</span>
             </button>
-            <button type="button" aria-label={t("browserWorkspace.closeTab")} disabled={pending || exiting !== null} data-browser-close-tab={tab.tabId}
+            <button type="button" aria-label={t("browserWorkspace.closeTab")} disabled={pending || exiting !== null || failedTabs.current.has(tab.tabId)} data-browser-close-tab={tab.tabId}
               onClick={() => closeTab(tab.tabId)}><X size={13} aria-hidden="true" /></button>
           </div>;
         })}
       </div>
       <button type="button" aria-label={t("browserWorkspace.newTab")} title={t("browserWorkspace.newTab")} data-browser-new-tab disabled={pending || !api || !state || state.tabs.length >= 8}
         onClick={() => api && void mutate(() => api.newTab())}><Plus size={15} aria-hidden="true" /></button>
-      {paneClose && <button type="button" aria-label={t("browserWorkspace.closePanel")} title={t("browserWorkspace.closePanel")} data-browser-close-pane disabled={pending}
+      {paneClose && <button type="button" aria-label={t("browserWorkspace.closePanel")} title={t("browserWorkspace.closePanel")} data-browser-close-pane disabled={pending || hasCleanupFailure()}
         onClick={() => void close()}><X size={15} aria-hidden="true" /></button>}
     </div>
     {!api && ownerNotice}
