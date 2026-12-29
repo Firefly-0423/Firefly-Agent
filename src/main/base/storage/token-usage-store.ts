@@ -58,7 +58,6 @@ export type TokenUsageSessionStats = {
 
 export type TokenUsageActivity = {
   plugins: Record<string, number>;
-  skills: Record<string, number>;
   messages: number;
 };
 
@@ -109,7 +108,7 @@ function usageStore(): AtomicJsonStore<Partial<TokenUsageStore>> {
       if (value === undefined) return true;
       if (!value || typeof value !== "object" || Array.isArray(value)) return false;
       const activity = value as Record<string, unknown>;
-      return validCounts(activity.messages) && validRecord(activity.skills ?? {}, validCounts) && validRecord(activity.plugins ?? {}, validCounts);
+      return validCounts(activity.messages) && validRecord(activity.plugins ?? {}, validCounts);
     };
     return Object.values(candidate.days).every((day) => validCounters(day) && validRecord(day.models, validCounters)
       && validRecord(day.features, validCounters) && validRecord(day.sessions, validSession) && validActivity(day.activity)
@@ -350,8 +349,7 @@ function dayFor(store: TokenUsageStore): TokenUsageDay {
 }
 
 function activityFor(day: TokenUsageDay): TokenUsageActivity {
-  day.activity = day.activity ?? { messages: 0, skills: {}, plugins: {} };
-  day.activity.skills = day.activity.skills ?? {};
+  day.activity = day.activity ?? { messages: 0, plugins: {} };
   day.activity.plugins = day.activity.plugins ?? {};
   return day.activity;
 }
@@ -372,17 +370,6 @@ export function recordMessage(): void {
     scheduleFlush();
   });
   updateSessionStats(stats => { stats.rounds += 1; });
-}
-
-/** 记录一次技能调用（invoke_skill）。 */
-export function recordSkillUse(skillId: string): void {
-  const id = skillId.trim();
-  if (!id || UNSAFE_KEYS.has(id)) return;
-  bestEffort("skill call", () => {
-    const skills = activityFor(dayFor(ensureLoaded())).skills;
-    skills[id] = (Object.prototype.hasOwnProperty.call(skills, id) ? skills[id]! : 0) + 1;
-    scheduleFlush();
-  });
 }
 
 /** 记录一次插件调用（插件代理运行，或插件发起的模型请求）。 */
@@ -513,7 +500,6 @@ export function getUsageHistory(days: number): UsageHistory {
   const models = new Map<string, { tokens: number; requests: number }>();
   const features = new Map<string, { tokens: number; requests: number }>();
   const sessions = new Map<string, { feature: string; tokens: number; requests: number }>();
-  const skills = new Map<string, number>();
   const plugins = new Map<string, number>();
   const result: UsageHistoryDay[] = [];
   const add = <K>(target: Map<K, { tokens: number; requests: number }>, key: K, tokens: number, requests: number) => {
@@ -534,7 +520,6 @@ export function getUsageHistory(days: number): UsageHistory {
       byModel: {},
       byFeature: {},
       messages: day?.activity?.messages ?? 0,
-      skillCalls: 0,
       pluginCalls: 0,
     };
     if (day) {
@@ -555,10 +540,6 @@ export function getUsageHistory(days: number): UsageHistory {
         current.tokens += (value.input ?? 0) + (value.output ?? 0);
         current.requests += value.requests ?? 0;
         sessions.set(id, current);
-      }
-      for (const [id, count] of Object.entries(day.activity?.skills ?? {})) {
-        skills.set(id, (skills.get(id) ?? 0) + count);
-        entry.skillCalls += count;
       }
       for (const [id, count] of Object.entries(day.activity?.plugins ?? {})) {
         plugins.set(id, (plugins.get(id) ?? 0) + count);
@@ -581,7 +562,6 @@ export function getUsageHistory(days: number): UsageHistory {
       .filter(item => item.tokens > 0)
       .sort((left, right) => right.tokens - left.tokens)
       .slice(0, MAX_RANKED_SESSIONS),
-    skills: counted(skills),
     plugins: counted(plugins),
   };
 }
