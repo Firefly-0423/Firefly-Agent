@@ -13,12 +13,12 @@ export type PutToolOutputInput = {
   requiresSourceLease?:boolean;
 };
 export type ReadToolOutputInput = { length: number; offset: number; resultRef: string; ownerSessionId?: string; conversationId: string; forModel?: boolean; denyScopedRetrieval?:boolean };
-export type ReadToolOutputResult = { sourceBudgetClass?: "skill"|"other"; resultRef: string; totalCodePoints: number; offset: number; content: string };
+export type ReadToolOutputResult = { sourceBudgetClass?: "unverified"|"other"; resultRef: string; totalCodePoints: number; offset: number; content: string };
 export type FindToolOutputInput = { query: string; resultRef: string; ownerSessionId?: string; conversationId: string; forModel?: boolean; denyScopedRetrieval?:boolean };
 export type FindToolOutputMatch = { preview: string; offset: number };
-export type FindToolOutputResult = { sourceBudgetClass?: "skill"|"other"; matches: FindToolOutputMatch[]; totalCodePoints: number; resultRef: string };
+export type FindToolOutputResult = { sourceBudgetClass?: "unverified"|"other"; matches: FindToolOutputMatch[]; totalCodePoints: number; resultRef: string };
 export type ReadArtifactInput = { artifactRef: string; byteOffset: number; length: number; ownerSessionId?: string; conversationId: string; denyScopedRetrieval?:boolean };
-export type ReadArtifactResult = ArtifactTextPage & { sourceBudgetClass?: "skill"|"other"; artifactRef: string };
+export type ReadArtifactResult = ArtifactTextPage & { sourceBudgetClass?: "unverified"|"other"; artifactRef: string };
 export type ToolOutputStore = {
   readArtifact?(input: ReadArtifactInput): Promise<ReadArtifactResult | null>;
   findArtifactRef?(input: Pick<ReadToolOutputInput, "resultRef" | "conversationId" | "ownerSessionId" | "denyScopedRetrieval">): Promise<string | null>;

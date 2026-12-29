@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {skillTokens} from "../../model/prompt/skill-budget";
+import {countLocalTokens} from "../../model/prompt/local-token-count";
 import {createEvidenceProjector,formatUntrustedMemory,type PreparedEvidenceV1,type EvidenceRefV1} from "../../../shared/evidence/untrusted-memory";
 import {createVerificationResolver} from "../../../shared/evidence/verification-receipt";
 import type {ProjectJournal,JournalEntry,ProjectEpochRequest,ProjectEpochSnapshot} from "../../memory/recall/project-journal";
@@ -238,7 +238,7 @@ export function createProjectLessons(o:Options){
    const witnesses=await currentSourceWitnesses(files,rows);
    if(!witnesses||!rows.length||!valid())return [];
    const text=section(rows),framed=formatUntrustedMemory("project-lesson",text);
-   if(!framed)return [];const localTokens=skillTokens(framed);if(localTokens>2000)return [];
+   if(!framed)return [];const localTokens=countLocalTokens(framed);if(localTokens>2000)return [];
    const entries=new Set(rows.filter(e=>isRepairLessonKind(e.lessonKind)).map(e=>e.lessonKind)).size;
    const remains=()=>valid()&&files.ruleStamp()===stamp&&[...witnesses].every(([f,v])=>files.sourceStamp(f)===v);
    const ref:EvidenceRefV1={v:1,source:"project-lesson",sourceId:s.project,revision:String(j.fileRevision),sourceGeneration:j.fileRevision,grantEpoch:j.epoch,scope:{kind:"project",accountKey:s.account,actorKey:s.actor,projectKey:s.project,sessionKey:null}};

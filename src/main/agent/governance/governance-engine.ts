@@ -123,30 +123,10 @@ function buildPolicyTarget(tool: Pick<ToolDefinition, "risk" | "risks" | "plugin
  * 确定性 L7 治理策略求值：严格遵循 `deny > force_ask > soft_reject > ask > allow`。
  * 硬拒绝（受保护路径、只读档位写入、计划只读模式、灾难性命令）永不降级为弹窗或软拒绝。
  */
-function effectiveSkillTool(input:GovernanceToolInput):GovernanceToolInput["tool"] {
-  const {tool,args,toolContext}=input;
-  // Only the two reserved host definitions may classify a Skill. Interface text,
-  // plugin declarations and model arguments are never a source of a verdict.
-  if(tool.pluginMeta || (tool.id!=="invoke_skill"&&tool.id!=="read_skill_reference"))return tool;
-  let effect:ToolDefinition["effectKind"]="unknown";
-  const id=args.skill_id;
-  const validReference=tool.id!=="read_skill_reference" || (typeof args.ref==="string"&&args.ref.length>0&&!args.ref.includes("/")&&!args.ref.includes("\\")&&!args.ref.includes("..")
-    && (args.source===undefined||args.source==="reference"||args.source==="body"&&args.ref==="SKILL.md")
-    && (args.offset===undefined||Number.isSafeInteger(args.offset)&&Number(args.offset)>=0));
-  if(typeof id==="string"&&toolContext?.allowedSkillIds?.has(id)&&!toolContext.signal?.aborted&&validReference){
-    try{const candidate=tool.effectResolver?.(args);
-      if(candidate==="read"||candidate==="verification"||candidate==="mutation"||candidate==="external_side_effect")effect=candidate;
-    }catch{/* Unknown classification cannot become a lower-risk operation. */}
-  }
-  return {...tool,effectKind:effect};
-}
-function needsSkillApproval(tool:GovernanceToolInput["tool"]):boolean{
-  return !tool.pluginMeta && (tool.id==="invoke_skill"||tool.id==="read_skill_reference")
-    && tool.effectKind!=="read"&&tool.effectKind!=="verification";
-}
 export function evaluateGovernancePolicy(input: GovernanceToolInput): GovernanceEvaluation {
   const { args, toolContext } = input;
-  const tool=effectiveSkillTool(input);
+  const tool = input.tool;
+  if (!tool.pluginMeta && ["invoke_skill", "read_skill_reference"].includes(tool.id)) return { verdict: "deny", reason: "retired_host_tool" };
   const conversationId = input.conversationId ?? toolContext?.conversationId;
   const permissionMode = input.permissionMode ?? toolContext?.permissionMode ?? "normal";
   const globalLevel = (input.getCurrentLevel ?? getCurrentLevel)();
@@ -207,7 +187,6 @@ export function evaluateGovernancePolicy(input: GovernanceToolInput): Governance
     };
   }
 
-  if(needsSkillApproval(tool))return {verdict:"ask",reason:"skill_effect_requires_human_approval"};
 
   // 6. ask: standard per-action approval
   if (permissionMode !== "allow_all" && (sessionVerdict === "ask" || globalVerdict === "ask")) {
@@ -411,10 +390,9 @@ export function createGovernanceEngine(defaults?: {
     if (input.signal?.aborted) throw createAbortError();
     let evaluation = evaluate(input);
     const { args, runId, origin, signal } = input;
-    const tool=effectiveSkillTool(input);
+    const tool = input.tool;
     const risk: ToolRiskLevel = tool.risk ?? "safe";
-    const skillRequiredApproval=needsSkillApproval(tool);
-    let classifierRequiredApproval = skillRequiredApproval;
+    let classifierRequiredApproval = false;
 
     if (
       autoModeClassifier.enabled === true &&
@@ -556,7 +534,6 @@ export function createGovernanceEngine(defaults?: {
           ...origin,
         }, signal, input.desktopStop);
       } else {
-        if(skillRequiredApproval)return {allowed:false,verdict:"deny",reason:"skill_approval_unavailable"};
         // 仅在单元测试局部 mock 了 permission.ts 且未提供 requestApproval 时回退到 checkPermission
         const fallbackCheck = input.checkPermissionFn ?? defaults?.checkPermissionFn ?? checkPermission;
         if (typeof fallbackCheck === "function") {

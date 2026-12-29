@@ -11,7 +11,6 @@ export interface UsageHistoryDay {
   /** 当天各功能的 token；记录功能维度之前的用量不在其中。 */
   byFeature: Record<string, number>;
   messages: number;
-  skillCalls: number;
   pluginCalls: number;
 }
 
@@ -22,7 +21,6 @@ export interface UsageHistory {
   features: Array<{ name: string; tokens: number; requests: number }>;
   /** 区间内用量最大的会话（含所属功能），最多 10 个。 */
   sessions: Array<{ id: string; feature: string; tokens: number; requests: number }>;
-  skills: Array<{ id: string; count: number }>;
   plugins: Array<{ id: string; count: number }>;
 }
 

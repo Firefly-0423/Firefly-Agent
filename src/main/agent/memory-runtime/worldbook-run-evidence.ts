@@ -1,7 +1,7 @@
 import {maskContextSecrets} from "../../memory/core/source-secret-screen";
 import fs from "node:fs";import path from "node:path";import {createHash} from "node:crypto";
 import {createEvidenceProjector,formatUntrustedMemory} from "../../../shared/evidence/untrusted-memory";
-import {skillTokens} from "../../model/prompt/skill-budget";
+import {countLocalTokens} from "../../model/prompt/local-token-count";
 import {WorldbookManager} from "../../knowledge/rag/worldbook";
 import {findPromptPath} from "../../base/storage/external-content-paths";
 import type {PrepareRunEvidence} from "./run-evidence-source";
@@ -42,13 +42,13 @@ export function worldbookRunEvidence(resolve:()=>string|null,query:string,mode:W
       const title=entry.id.replace(/^wb_[^_]+_/,"").replace(/_/g," ");
       const candidate=[...parts,"【"+title+"】\n"+entry.content];
       const framed=formatUntrustedMemory("worldbook",render(candidate,omitted||index<entries.length-1));
-      let fits=false;try{fits=framed!==null&&skillTokens(framed)<=limit}catch{/* Oversized or uncountable complete entry is omitted. */}
+      let fits=false;try{fits=framed!==null&&countLocalTokens(framed)<=limit}catch{/* Oversized or uncountable complete entry is omitted. */}
       if(fits)parts.push(candidate.at(-1)!);else omitted=true;
     }
     if(!entries.length)return null;
     const text=render(parts,omitted),framed=formatUntrustedMemory("worldbook",text);
     if(!framed)return null;
-    const localTokens=skillTokens(framed);
+    const localTokens=countLocalTokens(framed);
     return localTokens<=limit?{ref,text,details:{entries:parts.length,localTokens,status:omitted?"partial":"complete"}}:null;
   }});
   const prepared=await projector.projectUntrustedMemory(ref,signal);

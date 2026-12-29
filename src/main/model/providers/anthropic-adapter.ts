@@ -1,5 +1,5 @@
 import { nativeContinuationAuthorized } from "./native-continuation";
-import { projectSkillRequest } from "../prompt/skill-budget";
+import { projectReceiptRequest } from "../prompt/tool-receipt-budget";
 import { isDynamicRequestTail } from "../prompt/dynamic-request-tail";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
@@ -145,7 +145,7 @@ export class AnthropicAdapter implements ChatVendorAdapter {
   constructor(public readonly id: string, public capability: ProviderCapability) {}
 
   buildRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest {
-    req=projectSkillRequest(req,"anthropic");
+    req=projectReceiptRequest(req,"anthropic");
     const cacheMessages = this.capability.cacheStrategy === "cache_control" && supportsMessageCacheBreakpoint(this.id, req.model);
     const endpoint = resolveApiEndpoint(cfg.baseUrl, this.transport).url;
     const url = new URL(endpoint);

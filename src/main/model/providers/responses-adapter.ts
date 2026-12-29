@@ -1,5 +1,5 @@
 import { authorizeDetachedContinuations, nativeContinuationAuthorized } from "./native-continuation";
-import { canUseOpaqueSkillCompaction,projectSkillRequest,sealEmptySkillWindow,skillWindowClass } from "../prompt/skill-budget";
+import { canUseOpaqueReceiptCompaction,projectReceiptRequest,sealEmptyReceiptWindow,receiptWindowClass } from "../prompt/tool-receipt-budget";
 import { isOfficialOpenAIEndpoint, isNativeResponsesCompactionEndpoint } from "../../../shared/responses-native-options";
 import { createHash } from "node:crypto";
 import type {
@@ -158,8 +158,8 @@ export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: V
     throw new Error("RESPONSES_COMPACTION_UNSUPPORTED");
   const endpoint = new URL(resolveApiEndpoint(cfg.baseUrl, "responses").url);
   endpoint.pathname += "/compact";
-  if(!canUseOpaqueSkillCompaction(request))throw Error("E_SKILL_BUDGET_UNPROVABLE");
-  const skillSource=skillWindowClass(request);
+  if(!canUseOpaqueReceiptCompaction(request))throw Error("E_RECEIPT_BUDGET_UNPROVABLE");
+  const receiptSource=receiptWindowClass(request);
   const history=structuredClone(request.messages);
   authorizeDetachedContinuations(history, verifyContinuation);
   const { input, instructions } = toWireInput(history, true, scopeFor(cfg));
@@ -193,7 +193,7 @@ export async function compactResponsesHistory(adapter: ChatVendorAdapter, cfg: V
     onUsage?.(undefined);
   }
   const window: NativeCompactionWindow = { kind: "responses-compaction-v1", scope: scopeFor(cfg), items: decoded.output };
-  return [{ role: "assistant", content: "", rawAssistant: skillSource==="proved-empty"?sealEmptySkillWindow(window):window }];
+  return [{ role: "assistant", content: "", rawAssistant: receiptSource==="proved-empty"?sealEmptyReceiptWindow(window):window }];
 }
 
 export function responsesPromptCacheKey(cfg: VendorConfig, cap: ProviderCapability): string | undefined {
@@ -204,7 +204,7 @@ export class ResponsesAdapter implements ChatVendorAdapter {
   readonly transport = "responses" as const;
   constructor(public readonly id: string, public capability: ProviderCapability) {}
   buildRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest {
-    req=projectSkillRequest(req,"responses");
+    req=projectReceiptRequest(req,"responses");
     const encrypted = shouldIncludeEncryptedReasoning(cfg, this.capability);
     const converted = toWireInput(req.messages, encrypted, scopeFor(cfg));
     const payload: Record<string, unknown> = { model: req.model, input: converted.input, store: false, stream: req.stream ?? false };

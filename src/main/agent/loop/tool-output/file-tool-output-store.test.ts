@@ -20,6 +20,13 @@ const recordPath = (root: string, recordId: string, file: string) => path.join(r
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(temporaryRoots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
 describe("Opaque durable tool output", () => {
+  it.each(["invoke_skill","read_skill_reference"])("keeps stored %s history intact but excludes it from model readback", async toolName=>{
+    const {store}=await openStore();
+    const {resultRef}=await store.put({...invocation("archived instructions"),toolName});
+    await expect(store.read(range(resultRef))).resolves.toMatchObject({content:"archived instructions"});
+    await expect(store.read({...range(resultRef),forModel:true})).resolves.toBeNull();
+    await expect(store.find({...range(resultRef),query:"archived",forModel:true})).resolves.toBeNull();
+  });
   it("hashes the complete invocation identity with zero-byte separators", () => {
     const id = toolOutputRecordId("dialog-silver", "run-silver", "lookup-silver");
     expect(id).toEqual(digest("dialog-silver\0run-silver\0lookup-silver"));

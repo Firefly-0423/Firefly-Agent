@@ -61,7 +61,6 @@ export type ToolDispatchContext = {
   artifactWindow?: ArtifactTurnWindow;
   truncation?: TruncationConfig;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
-  recommendedPluginTools?: ToolContext["recommendedPluginTools"];
   isExternalAdmitted?: (tool:ToolDefinition)=>boolean;
   externalSchemaRef?: string;
   checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<ToolPermissionDecision>;
@@ -219,8 +218,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     message: beforeApproval.output, retryDecision: "no_retry", rawResult: beforeApproval };
   if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
   const governance = evaluateToolDispatchGovernance({ tool: definition, args: parsed, toolContext: ctx.toolContext });
-  if(!ctx.checkPermission && !definition.pluginMeta && (definition.id==="invoke_skill"||definition.id==="read_skill_reference") && governance.verdict!=="allow")
-    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"Skill 需要当前运行的审批服务；未执行。",retryDecision:"no_retry"};
+  if (governance.verdict === "deny" && governance.reason === "retired_host_tool")
+    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"This host tool is retired.",retryDecision:"no_retry"};
   if (governance.errorCode === "E_SHELL_REJECTED" || (!ctx.checkPermission && governance.errorCode === "E_PLAN_READ_ONLY")) {
     return {
       outcome: "not_executed",
@@ -309,7 +308,6 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if(afterApproval)return afterApproval;
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(retrieval ? {localRetrieval:retrieval.access} : {}),
-      ...(ctx.recommendedPluginTools ? {recommendedPluginTools:ctx.recommendedPluginTools}:{}),
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
       authorizedToolCall: ctx.checkPermission

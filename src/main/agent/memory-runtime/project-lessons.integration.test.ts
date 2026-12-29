@@ -1,4 +1,4 @@
-import {skillTokens} from "../../model/prompt/skill-budget";
+import {countLocalTokens} from "../../model/prompt/local-token-count";
 import fs from "node:fs";import os from "node:os";import path from "node:path";
 import {expect,it,vi} from "vitest";
 const projectionPause=vi.hoisted(()=>({afterRead:undefined as (()=>Promise<void>)|undefined}));
@@ -153,7 +153,7 @@ it.runIf(process.platform==="win32")("real Windows source edit + tsc exit 2→0 
   expect(await lessons.prepare({...target,sessionId:sid,runId:run,evidenceEpoch:{kind:"new",originRunId:run}},signal)).toEqual([]);
   const sameSession={...target,sessionId:sid,runId:"same-session-new",evidenceEpoch:{kind:"new" as const,originRunId:"same-session-new"}};
   expect((await lessons.prepare(sameSession,signal))[0]?.atSend()?.content).toContain("typecheck");
-  const [p]=await lessons.prepare(target,signal);expect(p.atSend()?.role).toBe("user");expect(p.atSend()?.content).toContain("typecheck");expect(skillTokens(p.atSend()!.content)).toBeLessThanOrEqual(2000);expect(await lessons.prepare({...target,accountKey:"other"},signal)).toEqual([]);
+  const [p]=await lessons.prepare(target,signal);expect(p.atSend()?.role).toBe("user");expect(p.atSend()?.content).toContain("typecheck");expect(countLocalTokens(p.atSend()!.content)).toBeLessThanOrEqual(2000);expect(await lessons.prepare({...target,accountKey:"other"},signal)).toEqual([]);
   lessons.close();f.reopen();
   lessons=createProjectLessons({...port,session:id=>sessions.get(id)??null,hint:()=>{},ownsSink:()=>false});
   const [restored]=await lessons.prepare(resume,signal);expect(restored.atSend()?.content).toContain("typecheck");

@@ -9,7 +9,7 @@ export function asRecord(text: unknown): Row | undefined {
 
 /** Fit only eligible payload fields. Preserve the host's outcome, trust label,
  * reference and coordinates. Page content must always be an exact source prefix. */
-export function skillToolEnvelope(raw: string) {
+export function toolReceiptEnvelope(raw: string) {
   const parsed = asRecord(raw);
   if (!parsed || typeof parsed.outcome !== "string" || typeof parsed.tool !== "string") return;
   const row: Row = parsed;
@@ -23,7 +23,7 @@ export function skillToolEnvelope(raw: string) {
       if (track) size += chars.length;
       if (remaining >= chars.length) { remaining -= chars.length; return text; }
       const kept = remaining; remaining = 0;
-      return kept ? chars.slice(0, kept).join("") + (inlineNotice ? "[skill tail omitted]" : "") : "";
+      return kept ? chars.slice(0, kept).join("") + (inlineNotice ? "[tool output omitted]" : "") : "";
     }
     function page(source: Row): Row {
       const out = {...source};
@@ -35,15 +35,15 @@ export function skillToolEnvelope(raw: string) {
             out.nextByteOffset = source.byteOffset + Buffer.byteLength(visible, "utf8");
           } else if (typeof source.offset === "number" && Number.isSafeInteger(source.offset)) {
             out.nextOffset = source.offset + Array.from(visible).length;
-          } else { throw Error("E_SKILL_BUDGET_UNPROVABLE"); }
-          out.skillBudgetTruncated = true;
+          } else { throw Error("E_RECEIPT_BUDGET_UNPROVABLE"); }
+          out.receiptBudgetTruncated = true;
         }
       }
       if (Array.isArray(source.matches)) {
         out.matches = source.matches.map(match => {
           if (typeof match?.preview !== "string") return match;
           const preview = take(match.preview, false);
-          if (preview !== match.preview) out.skillBudgetTruncated = true;
+          if (preview !== match.preview) out.receiptBudgetTruncated = true;
           return { ...match, preview };
         });
       }

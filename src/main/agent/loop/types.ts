@@ -170,7 +170,7 @@ export type AgentLoopInput = {
   initialInternalContext?: { content: string; kind: "run_start" | "recovery" };
   runId?: string;
   messages: ChatMessage[];
-  usageParts?: { skillLayerContent?: string; toolLayerContent: string; personaContent: string };
+  usageParts?: { toolLayerContent: string; personaContent: string };
   promptLayers?: import("../../model/prompt/prompt-layers").PromptLayers;
   collectTurnPluginContext?: (input: { round: number; signal?: AbortSignal }) => Promise<string | undefined>;
   systemPrompt: string;
