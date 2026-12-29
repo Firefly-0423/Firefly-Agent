@@ -360,6 +360,22 @@ describe("harness tool runtime", () => {
     expect(checkPermission).not.toHaveBeenCalled();
   });
 
+  it("keeps the original parent prompt on reads while a live read-only child cannot write or grant access to other tools", async () => {
+    getCurrentLevel.mockReturnValue("per-action");
+    const options = {conversationId:"side-actual",conversationMode:"work",permissionMode:"normal",messages:[{role:"user",content:"Read note"}],
+      workspaceAuthority:{binding:{bindingId:"A",workspaceRoot:"A",displayName:"A",boundAt:1},directoryCurrent:()=>true,observedDirectoryKey:()=>true},
+      isDesktopApprovalCurrent:()=>true,settings:{}};
+    const runtime=prepareToolRuntime({options:options as never,prepared:{threadId:options.conversationId,runId:"run-A",systemPrompt:"",vendorConfig:{},tools:[testRead,testWrite],runStore:{}} as never,signal:new AbortController().signal,sendBaseEvent:vi.fn()});
+    const child=createAgentExecutor.mock.calls[0][0].parent.liveChild!;
+    getCurrentLevel.mockReturnValue("full");
+    expect(await child.check("read-only","read_file",{})).toBe(true);
+    expect(checkPermission).toHaveBeenCalledWith(expect.objectContaining({level:"per-action"}));
+    expect(await child.check("read-only","write_file",{})).toBe(false);
+    expect(await child.check("read-only","write_file",{path:"B"})).toBe(false);
+    expect(checkPermission).toHaveBeenCalledTimes(1);
+    expect(runtime.toolContext.fileAccessLevel).toBe("per-action");
+  });
+
   it("uses one signal for context, permission, and task execution", async () => {
     const controller = new AbortController();
     const clarify = vi.fn(async () => ({ answers: [] }));

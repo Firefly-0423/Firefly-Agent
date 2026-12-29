@@ -220,7 +220,11 @@ async function runChildSessionInner(input: {
       allowedBuiltinToolIds: new Set(DELEGATED_BUILTINS),
       onEvent: event => {
         const trace = projectTaskTraceEvent(event);
-        if (trace) { traceBuffer.add(trace); live?.observe(trace); }
+        if (trace) {
+          traceBuffer.add(trace);
+          live?.observe({...trace,...(event.type==="tool_start"?{toolCallId:event.toolCallId,toolName:event.toolName}:
+            event.type==="tool_end"?{toolCallId:event.toolCallId}:{})});
+        }
         if (event.type==="todo_update") live?.todos(event.items);
       },
       onCheckpoint: checkpoint => {

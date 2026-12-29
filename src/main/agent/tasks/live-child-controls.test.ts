@@ -10,11 +10,13 @@ describe("live child control surface", () => {
     const controls = new LiveChildControls();
     expect(() => controls.status(parent,key)).toThrow();
     const entry = controls.start(info,profileKnown);
-    entry.observe({kind:"round",phase:"start"});entry.observe({kind:"tool",phase:"start"});
+    entry.observe({kind:"round",phase:"start"});entry.observe({kind:"tool",phase:"start",toolName:"read_file",toolCallId:"r"});
     entry.todos([{status:"completed"},{status:"pending"}]);
-    expect(controls.status(parent,key)).toMatchObject({taskId:"task",childRunId:"run",status:"running",progress:{rounds:1,tools:1,completedTodos:1,totalTodos:2}});
+    expect(controls.status(parent,key)).toMatchObject({taskId:"task",childRunId:"run",status:"running",progress:{rounds:1,tools:1,completedTodos:1,totalTodos:2,stage:"tools",activeTools:["read_file"]}});
     expect(() => controls.status({...parent,parentSessionId:"sibling"},key)).toThrow();
     expect(() => controls.status({...parent,workspaceRoot:"B"},key)).toThrow();
+    entry.observe({kind:"tool",phase:"end",toolCallId:"r"});
+    expect(controls.status(parent,key).progress).toMatchObject({stage:"model",activeTools:[]});
     entry.finish("completed");
     expect(controls.status(parent,key).status).toBe("completed");
     expect(() => controls.configure(parent,key,{modelProfileId:"n"})).toThrow();

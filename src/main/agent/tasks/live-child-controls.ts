@@ -11,7 +11,7 @@ interface Source extends TaskParentScope, Target {
 }
 interface LiveRecord {
   source: Source; status: TaskSessionStatus; pending: SideControlPatch;
-  model: string; level: Level; known: (id:string)=>boolean;
+  model: string; level: Level; activeTools:Map<string,string>; known: (id:string)=>boolean;
   progress: { rounds:number;tools:number;completedTodos:number;totalTodos:number };
 }
 const unavailable = (): never => { throw new Error("SIDE_TASK_UNAVAILABLE"); };
@@ -32,13 +32,17 @@ export class LiveChildControls {
   start(source: Source, known: (id:string)=>boolean) {
     const key=recKey(source);
     if(this.records.has(key)) return unavailable();
-    const r:LiveRecord={source,known,status:"running",pending:{},model:source.modelProfileId,
+    const r:LiveRecord={source,known,activeTools:new Map(),status:"running",pending:{},model:source.modelProfileId,
       level:minimumLevel(minimumLevel(source.fileAccessLevel,source.parentFileAccessLevel),source.roleFileAccessCeiling ?? "full"), progress:{rounds:0,tools:0,completedTodos:0,totalTodos:0}};
     this.records.set(key,r);
     return {
-      observe: (event:{kind:string;phase?:string})=>{
+      observe: (event:{kind:string;phase?:string;toolCallId?:string;toolName?:string})=>{
         if(event.phase==="start" && event.kind==="round") r.progress.rounds++;
-        if(event.phase==="start" && event.kind==="tool") r.progress.tools++;
+        if(event.kind==="tool" && event.phase==="start"){
+          r.progress.tools++;
+          if(event.toolCallId && event.toolName && /^[\w.:-]{1,128}$/u.test(event.toolName))r.activeTools.set(event.toolCallId,event.toolName);
+        }
+        if(event.kind==="tool" && event.phase==="end" && event.toolCallId)r.activeTools.delete(event.toolCallId);
       },
       todos: (items:readonly {status:string}[])=>{
         r.progress.completedTodos=items.filter(i=>i.status==="completed").length;
@@ -46,7 +50,7 @@ export class LiveChildControls {
       },
       level: ()=>r.level,
       finish: (status:Exclude<TaskSessionStatus,"running">)=>{
-        r.status=status;
+        r.status=status;r.activeTools.clear();
         const ended=[...this.records].filter(([,entry])=>entry.status!=="running");
         for(const [id] of ended.slice(0,Math.max(0,ended.length-32))) this.records.delete(id);
       },
@@ -60,7 +64,7 @@ export class LiveChildControls {
   }
   status(scope: TaskParentScope,key:Target): LiveTaskView {
     const r=this.resolve(scope,key), cap=minimumLevel(r.source.parentFileAccessLevel,scope.parentFileAccessLevel);
-    return {...key,agentId:r.source.agentId,description:r.source.description,status:r.status,progress:{...r.progress},
+    return {...key,agentId:r.source.agentId,description:r.source.description,status:r.status,progress:{...r.progress,stage:r.status!=="running"?"done":r.activeTools.size?"tools":"model",activeTools:[...new Set(r.activeTools.values())]},
       controls:{modelProfileId:r.model,fileAccessLevel:minimumLevel(r.level,cap),parentFileAccessLevel:cap,
         ...(r.source.roleFileAccessCeiling?{roleFileAccessCeiling:r.source.roleFileAccessCeiling}:{}),workspaceBound:true,...(Object.keys(r.pending).length?{pending:{...r.pending}}:{})}};
   }

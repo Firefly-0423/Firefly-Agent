@@ -20,6 +20,6 @@ export interface LiveTaskView {
   readonly agentId: string;
   readonly description: string;
   readonly status: TaskSessionStatus;
-  readonly progress: { rounds: number; tools: number; completedTodos: number; totalTodos: number };
+  readonly progress: { rounds: number; tools: number; completedTodos: number; totalTodos: number; stage?: "model" | "tools" | "done"; activeTools?: readonly string[] };
   readonly controls: SideSessionControls;
 }
