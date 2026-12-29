@@ -1,4 +1,3 @@
-import {scopedSkillSections} from "../../model/prompt/skill-context";
 import {createAttachmentDocumentMaterializer} from "../../memory/context/attachment-document-materializer";
 import type {BackgroundMemoryHost} from "../memory-runtime/background-memory-ingress";
 import type {MainMemoryRun} from "../memory-runtime/main-memory-runtime";
@@ -30,13 +29,6 @@ import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
 import { buildRelationshipContext, recordRelationshipTurn } from "../../knowledge/relationship/relationship-log";
 import { compileSocialContextBlock } from "../../knowledge/social/context";
 import { rankSocialAtoms } from "../../knowledge/social/retrieval";
-import {
-  buildSkillCatalog,
-  buildAutoInjectedSkillContext,
-  buildAutoInjectedSoulContext,
-  skillRegistry,
-} from "../../knowledge/skills";
-import { resolveSlashActivation } from "../../knowledge/skills/slash-activation";
 import type { SocialAtom, SocialExtractionInput } from "../../knowledge/social/types";
 import type { ToolDefinition, ToolModeOverrides } from "../../tooling/registry/tool-registry";
 import { RETIRED_MEMORY_TOOL_IDS } from "../../tooling/registry/retired-memory-tools";
@@ -79,7 +71,6 @@ export type AgentRuntimeDeps = {
   socialContextScheduler: { schedule: (input: SocialExtractionInput) => void };
   getEmbeddingProvider: () => unknown;
   getStickerEmbeddingIndex: () => unknown;
-  skillRegistry: typeof skillRegistry;
   toolRegistry: { getEnabledTools: () => ToolDefinition[]; getEnabledToolsForMode: (mode: ConversationMode, overrides?: ToolModeOverrides) => ToolDefinition[]; };
   loadUserProfile: () => UserProfile;
   loadGeneralSettings: () => GeneralSettings;
@@ -179,23 +170,14 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       loadGeneralSettings: () => rawDeps.loadGeneralSettings(),
       loadUserProfile: () => rawDeps.loadUserProfile(),
       buildEnvironmentContext,
-      buildSkillCatalog: ((entries) => buildSkillCatalog(entries as Parameters<typeof buildSkillCatalog>[0])) as BuildOptionsDeps["buildSkillCatalog"],
-      buildAutoInjectedSkillContext: ((entries) => buildAutoInjectedSkillContext(entries as Parameters<typeof buildAutoInjectedSkillContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSkillContext"],
-      buildAutoInjectedSoulContext: ((entries) => buildAutoInjectedSoulContext(entries as Parameters<typeof buildAutoInjectedSoulContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSoulContext"],
-      skillRegistry: {
-        getEnabled: () => rawDeps.skillRegistry.getEnabled() as unknown[],
-        getEnabledForMode: (mode, overrides) => rawDeps.skillRegistry.getEnabledForMode(mode, overrides) as unknown[],
-        getBody: (key) => rawDeps.skillRegistry.getBody(key),
-      },
-      resolveSlashActivation: ((history, mode, overrides) => resolveSlashActivation(history as Parameters<typeof resolveSlashActivation>[0], mode, overrides)) as BuildOptionsDeps["resolveSlashActivation"],
       buildToneInjection: (() => buildToneInjection()) as BuildOptionsDeps["buildToneInjection"],
       buildAlwaysOnContext: ((query, history) => rawDeps.defaultMemory?Promise.resolve(""):buildAlwaysOnContext(query, history as Parameters<typeof buildAlwaysOnContext>[1])) as BuildOptionsDeps["buildAlwaysOnContext"],
       buildRelationshipContext,
       buildModePrompt,
       buildToolSystemPrompt: ((mode, definitions) => buildToolSystemPrompt(mode, definitions as ToolDefinition[])) as BuildOptionsDeps["buildToolSystemPrompt"],
       buildSoulSystemBasePrompt,
-      resolveRunCapabilities: ({ mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled }) => resolveRunCapabilities({
-        mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled, toolRegistry: registry, skillRegistry: rawDeps.skillRegistry,
+      resolveRunCapabilities: ({ mode, activeSearchBackend, toolModeOverrides, chatToolsEnabled }) => resolveRunCapabilities({
+        mode, activeSearchBackend, toolModeOverrides, chatToolsEnabled, toolRegistry: registry,
       }),
       toolRegistry: {
         getEnabled: () => registry.getEnabledTools() as unknown[],
@@ -245,7 +227,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
   const toolFinished = rawDeps.publishToolFinished ? (event: AgentLoopToolFinishedEvent) => rawDeps.publishToolFinished!(event) : undefined;
 
   // Never invoke the ordinary options assembly for this ingress: it can consult workspace,
-  // F1/F2, plugin/skill/social/relationship context, and the optional controlled Responses route.
+  // F1/F2, plugin/social/relationship context, and the optional controlled Responses route.
   async function buildSideOptions(input: AguiRunInput, side: SideChatLease) {
     if (!isLiveSideChatLease(side) || !rawDeps.defaultMemory || input.sessionId !== side.sessionId
         || input.modelProfileId !== side.modelProfileId || input.mode !== "chat" || input.executionMode !== "chat"
@@ -270,7 +252,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       // messages are never authority and this branch does not even copy them into the prompt.
       messages: [], soulSystemBaseContent: buildModePrompt("chat"), toolSystemContent: "",
       timeoutMs: getTimeoutSettings().chatRequestTimeout,
-      tools: [], capabilities: { mode: "chat", tools: [], toolIds: new Set(), skills: [], skillIds: new Set() },
+      tools: [], capabilities: { mode: "chat", tools: [], toolIds: new Set() },
       allowedBuiltinToolIds: new Set(), allowDelegation: false, interactiveTools: false, approvals: "refuse",
       openMemoryRun: current => {
         if (!isLiveSideChatLease(side) || current.privateSide !== side || current.conversationId !== side.sessionId
@@ -375,10 +357,8 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       if (rawDeps.defaultMemory && !modelProfile) throw Error("MEMORY_RUN_PROFILE_DENIED");
       const configuration = resolveModelSettingsProfile(saved, modelProfile?.id);
       const profile = rawDeps.loadUserProfile();
-      const general = rawDeps.loadGeneralSettings();
       const mode = task.mode ?? "work";
       const history = [{ role: "user" as const, content: task.prompt }];
-      const skills = strict || mode === "chat" ? [] : rawDeps.skillRegistry.getEnabledForMode(mode, general.skillModeOverrides);
       const v2Context = !strict && rawDeps.collectTurnPluginContext
         ? await rawDeps.collectTurnPluginContext({ source: "schedule", mode, sessionId: `scheduler-${task.id}` }).catch(() => "")
         : "";
@@ -389,7 +369,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const runtimeEnvironmentContext = buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal },
         { nickname: profile.nickname, callPreference: profile.callPreference, timezone: profile.timezone },
         { mode, tools: options?.effectiveTools ?? [], includeCurrentTime: needsCurrentClock(task.prompt) });
-      const toolSystemContent = strict ? "" : scopedSkillSections(buildSkillCatalog(skills));
+      const toolSystemContent = "";
       const soulRuntimeContext = [pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {

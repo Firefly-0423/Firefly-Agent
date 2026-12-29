@@ -96,7 +96,7 @@ async function runChildSessionInner(input: {
     ownerSessionId: session.id,
     caller: { partnerId: session.agent.id, partnerName },
     signal, resolvedWorkspaceRoot: parent.resolvedWorkspaceRoot, mode: parent.mode,
-    allowedSkillIds: parent.capabilities?.skillIds, permissionMode: parent.permissionMode,
+    permissionMode: parent.permissionMode,
     fileAccessLevel: parent.fileAccessLevel,
     workReadScopes: parent.workReadScopes,
     revalidateToolPermission: parent.revalidateToolPermission,

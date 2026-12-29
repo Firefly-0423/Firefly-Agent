@@ -10,14 +10,12 @@ describe("Capabilities admitted to a conversation", () => {
     ];
     return resolveRunCapabilities({ mode, chatToolsEnabled, activeSearchBackend, toolModeOverrides: overrides,
       toolRegistry: { getEnabledToolsForMode: (target, settings) => inventory.filter((entry) => settings?.[entry.id]?.[target] ?? (!entry.modes || entry.modes.includes(target))) as any },
-      skillRegistry: { getEnabledForMode: (target) => (target === "work" ? [{ id: "calendar" }, { id: "documents" }] : [{ id: "review" }]) as any },
     });
   }
 
   it.each([false, true])("keeps ordinary tools opt-in even with enhancement set to %s", (enhancement) => {
     const capabilities = request("chat", {}, enhancement);
     expect(Array.from(capabilities.toolIds)).toEqual(["persona_read", "persona_write"]);
-    expect(capabilities.skills).toStrictEqual([]);
   });
 
   it("changing a provider's public tool ID never overrides a prior refusal or opts Chat in", () => {
@@ -44,7 +42,6 @@ describe("Capabilities admitted to a conversation", () => {
     const opted = request("chat", { persona_read: { chat: true }, weather: { chat: true }, read_file: { chat: false } }, true);
     expect([...opted.toolIds]).toEqual(["persona_read", "persona_write", "weather"]);
     expect(opted.tools.filter(({ id }) => id === "persona_read")).toHaveLength(1);
-    expect(opted.skills).toEqual([]);
     expect([...request("chat", { persona_write: { chat: false } }).toolIds]).toEqual(["persona_read"]);
   });
 
@@ -53,7 +50,14 @@ describe("Capabilities admitted to a conversation", () => {
     expect(work.toolIds).not.toContain("git_commit");
     expect(work.toolIds).not.toContain("persona_read");
     expect(request("code").toolIds).toContain("git_commit");
-    expect(work.skillIds).toEqual(new Set(["calendar", "documents"]));
     expect(() => request("unsupported" as Mode)).toThrow("INVALID_CONVERSATION_MODE");
   });
+});
+
+it("does not consult a legacy Skills registry when building a work run", () => {
+  const input = { mode: "work" as const, activeSearchBackend: "off" as const,
+    toolRegistry: { getEnabledToolsForMode: () => [] },
+    get skillRegistry(): never { throw Error("retired registry was read"); }
+  };
+  expect(resolveRunCapabilities(input)).toEqual({mode:"work",tools:[],toolIds:new Set()});
 });

@@ -1,4 +1,3 @@
-import {scopedSkillSections} from "../../model/prompt/skill-context";
 import type { AgentExecuteRequest, AgentExecuteResult } from "../loop/run-ports";
 export type { AgentExecuteRequest, AgentExecuteResult };
 import type { AcquireAgentSessionInput } from "../tasks/agent-session-registry";
@@ -14,8 +13,6 @@ import { AgentSessionRegistry } from "../tasks/agent-session-registry";
 import { taskCharacterLeasePool, type TaskCharacterLeasePool } from "../tasks/task-character-pool";
 import type { TaskSessionStore } from "../tasks/task-session-store";
 import { resolveSpecialistModelProfile, type AgentModelRoutingSettings } from "../../model/config/agent-model-routing";
-import { buildSkillCatalog, buildAutoInjectedSkillContext } from "../../knowledge/skills/skill-catalog";
-import { skillRegistry } from "../../knowledge/skills/skill-registry";
 import { resolveAgentCapabilities } from "./agent-capabilities";
 import { runChildSession } from "./child-session-runtime";
 import type { ChildSessionParent, DelegationScope } from "./child-session-types";
@@ -59,15 +56,7 @@ export function createAgentExecutor(input: {
       || input.admittedPluginPartners || !taskBudget || !input.parent.resolvedWorkspaceRoot || !input.parent.executionCoordinator)) {
       throw new Error("AGENT_RESEARCH_ROUTE_UNAVAILABLE");
     }
-    const capabilities = resolveAgentCapabilities(profile, input.parent.mode, input.parent.tools, input.parent.capabilities?.skills ?? []);
-    const skillBodies = new Map<string, string>();
-    for (const skill of capabilities.skills) {
-      if (!skill.enabled || skill.manifest?.autoInject !== true) continue;
-      const body = skillRegistry.getBody(skill.id);
-      if (!body?.trim()) throw new Error("AGENT_SKILL_BODY_UNAVAILABLE");
-      skillBodies.set(skill.id, body);
-    }
-    const skillContext = buildAutoInjectedSkillContext([...capabilities.skills], id => skillBodies.get(id) ?? null);
+    const capabilities = resolveAgentCapabilities(profile, input.parent.mode, input.parent.tools);
     const model = resolveSpecialistModelProfile(input.modelSettings, profile.id, profile.modelProfile);
     let prompt = request.prompt;
     if (request.intent) {
@@ -132,7 +121,7 @@ export function createAgentExecutor(input: {
     }
     const result = await runChildSession({
       ...input, session, lease, delegationScope, recoverRunId, prompt, description: profile.role,
-      systemPrompt: [profile.systemPrompt, scopedSkillSections(buildSkillCatalog([...capabilities.skills]), skillContext)].filter(Boolean).join("\n\n"),
+      systemPrompt: profile.systemPrompt,
       tools: [...capabilities.tools],
       config: { totalTimeoutMs: profile.timeoutMs, ...(model.contextWindowTokens ? { contextWindowTokens: model.contextWindowTokens } : {}) },
       parent: {
