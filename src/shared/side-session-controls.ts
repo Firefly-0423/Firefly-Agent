@@ -7,6 +7,7 @@ export interface SideControlPatch {
   readonly fileAccessLevel?: SideFileAccessLevel;
 }
 export interface SideSessionControls {
+  readonly mode?: "chat" | "work" | "code";
   readonly modelProfileId: string;
   readonly fileAccessLevel: SideFileAccessLevel;
   readonly parentFileAccessLevel: SideFileAccessLevel;

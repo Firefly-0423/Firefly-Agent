@@ -122,7 +122,19 @@ export type RunAdjustmentPoll = {
   blocked?: { messageId: string; reason: string; retryable: boolean };
 };
 export type AgentLoopToolSpec = ToolSpec & { harnessBuiltin?: boolean };
+/** Main-owned boundary between dispatched provider requests; never accepted from IPC or a model. */
+export interface SessionModelChange {
+  vendorConfig: import("../../model/providers/types").VendorConfig;
+  contextWindowTokens:number;
+  messages:ChatMessage[];
+  memoryRun?:import("./run-ports").MainMemoryRun;
+  transcriptSink?:import("./transcript-sink").TranscriptSink;
+  validateCurrent:()=>void;
+  activate:()=>void;
+}
 export type AgentLoopInput = {
+  prepareSessionModelChange?:(round:number)=>Promise<SessionModelChange>|undefined;
+  validateSessionModelSend?:()=>void;
   /** Restricted runs keep their existing directly governed tool table. */
   disableExternalDisclosure?: boolean;
   currentScopedExternalTools?:()=>readonly ToolDefinition[];
