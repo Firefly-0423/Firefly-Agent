@@ -30,6 +30,7 @@ describe("MANUAL_BROWSER_WORKSPACE_IPC", () => {
     expect(MANUAL_BROWSER_WORKSPACE_IPC).toEqual({
       availability: "browser:workspace:availability",
       permission: "browser:workspace:permission",
+      taskEntryChanged: "browser:workspace:task-entry-changed",
       command: "browser:workspace:command",
       changed: "browser:workspace:changed",
       toolsChanged: "browser:workspace:tools-changed",

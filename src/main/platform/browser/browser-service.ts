@@ -639,7 +639,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
               if (pendingCancel.signal.aborted) stop();
             }),
           ]);
-          if (approved !== true || !currentPage(owner) || owner.retired || owner.value.generation !== generation || owner.agentPending !== pending || pendingCancel.signal.aborted || localGrant(owner) || (owner.grant && (owner.grant.mode !== "manual" || owner.grant.web !== true))) {
+          if (approved !== true || (awaitGuard && !awaitGuard.stillCurrent()) || !currentPage(owner) || owner.retired || owner.value.generation !== generation || owner.agentPending !== pending || pendingCancel.signal.aborted || localGrant(owner) || (owner.grant && (owner.grant.mode !== "manual" || owner.grant.web !== true))) {
             return fail("cancelled");
           }
           if (!owner.grant) {
@@ -847,8 +847,8 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     }
     return { ok: true, value: host.current! };
   }
-  async function dispatch(event: BrowserInvokeEvent, input: unknown): Promise<BrowserReply<BrowserPageDto | null>> {
-    const resolved = await resolveOwner(event); return resolved.ok ? execute(resolved.value.value, input) : resolved;
+  async function dispatch(event: BrowserInvokeEvent, input: unknown, consentCurrent?: () => boolean): Promise<BrowserReply<BrowserPageDto | null>> {
+    const resolved = await resolveOwner(event); return resolved.ok ? execute(resolved.value.value, input, consentCurrent ? {stillCurrent:consentCurrent, samePresentation:consentCurrent} : undefined) : resolved;
   }
   /** Runs a window-browser tool against this service's page. Only an ordinary-browsing manual page qualifies: a
    * host-limited, private-network or Agent grant gets `permission_denied`. */

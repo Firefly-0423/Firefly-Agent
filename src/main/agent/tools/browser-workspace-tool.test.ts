@@ -3,6 +3,10 @@ import { createBrowserWorkspaceTool, registerBrowserWorkspaceTool } from "./brow
 import { createBrowserWorkspaceExecutor } from "./browser-workspace-executor";
 const context = () => ({ userQuery: "Browse", conversationId: "conversation", runId: "run", signal: new AbortController().signal, mode: "work" as const });
 describe("browser_workspace registered Main boundary", () => {
+  it("reports an unanswered or declined entry as not applied, not a possibly executed navigation", async () => {
+    const tool=createBrowserWorkspaceTool(vi.fn().mockResolvedValue({ok:false,code:"entry_not_started"}));
+    await expect(tool.execute({operation:"open",url:"https://example.com/"},context())).rejects.toMatchObject({code:"BROWSER_ENTRY_NOT_STARTED",category:"permission_denied",effectState:"not_applied",retryable:false});
+  });
   it("registers a context-dependent uncached tool with no approval or JavaScript capability", () => {
     const registered: any[] = []; registerBrowserWorkspaceTool(vi.fn(), { register: tool => registered.push(tool) });
     expect(registered).toHaveLength(1);

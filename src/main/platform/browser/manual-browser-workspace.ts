@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { createBrowserTaskEntry } from "./browser-task-entry";
+import { validatePublicBrowserUrl } from "./browser-service";
+import { isAccountPath } from "../../../shared/browser-account-policy";
 import type { createBrowserService, BrowserHostPort, BrowserInvokeEvent, BrowserRunLease, BrowserToolTarget, TrustedBrowserOwner, TrustedBrowserRun } from "./browser-service";
 import { parseBrowserToolRequest, type BrowserToolErrorCode, type BrowserToolReply, type BrowserToolRequest } from "../../../shared/browser-tools";
 import type { BrowserObservation, BrowserOwnedPageDto, BrowserReply, BrowserWorkspacePageDto, BrowserWorkspacePermissionDto, BrowserWorkspaceStateDto } from "../../../shared/manual-browser";
 
 type Service = ReturnType<typeof createBrowserService<object>>;
 interface Tab { id: string; owner: TrustedBrowserOwner; cancel: AbortController; service: Service; off(): void }
-interface Host { host: BrowserHostPort; resolve(event: BrowserInvokeEvent): TrustedBrowserOwner | null; owner?: TrustedBrowserOwner; tabs: Map<string, Tab>; active: string | null; agentTabId: string | null; transition: boolean }
+interface Host { entry: ReturnType<typeof createBrowserTaskEntry>; seen: Map<string,string>; host: BrowserHostPort; resolve(event: BrowserInvokeEvent): TrustedBrowserOwner | null; owner?: TrustedBrowserOwner; tabs: Map<string, Tab>; active: string | null; agentTabId: string | null; transition: boolean }
 interface RunLeaseEntry { lease: BrowserRunLease; abort: AbortController; host: Host; tab: Tab; conversationId: string; runId: string }
-const fail = (code: "owner_mismatch" | "closed" | "tab_limit" | "cleanup_failed" | "permission_denied" | "cancelled"): BrowserReply<never> => ({ ok: false, code });
+const fail = (code: "owner_mismatch" | "closed" | "tab_limit" | "cleanup_failed" | "permission_denied" | "entry_not_started" | "cancelled"): BrowserReply<never> => ({ ok: false, code });
 const toolFail = (code: BrowserToolErrorCode): BrowserToolReply<never> => ({ ok: false, code });
 /** Main composition of the window-browser tools (see browser-tools-hub). The workspace only routes and authorises. */
 export interface BrowserToolsPort {
@@ -21,6 +24,9 @@ export function createManualBrowserWorkspace(options: {
   createService(onChanged: (owner: TrustedBrowserOwner, page: BrowserOwnedPageDto) => void): Service;
   onChanged(owner: TrustedBrowserOwner, page: BrowserWorkspacePageDto): void;
   tools?: BrowserToolsPort;
+  /** Fresh UI epoch for an actual foreground Work/Code run. No grant implied. */
+  captureTaskForeground?(owner: TrustedBrowserOwner, run: TrustedBrowserRun): AbortSignal | undefined;
+  onTaskEntryChanged?(owner: TrustedBrowserOwner): void;
   isRunActive?(conversationId: string, runId: string): boolean;
 }) {
   const hosts = new Map<BrowserHostPort, Host>(), services = new Set<Service>();
@@ -45,12 +51,14 @@ export function createManualBrowserWorkspace(options: {
     const entry = tabsByOwner.get(owner);
     if (!entry || stopping || entry.host.owner?.signal.aborted || entry.host.tabs.get(entry.tab.id) !== entry.tab
       || page.conversationId !== null || page.workspaceId !== entry.host.owner?.workspaceId) return;
+    entry.host.entry.checkPage(entry.tab.id,pageWitness(page));
     browserTabs.set(page.browserId, entry.tab);
     options.onChanged(entry.host.owner, { ...page, tabId: entry.tab.id });
   };
   let spare: Service | undefined = options.createService(publish); services.add(spare);
   const available = spare.isEnabled();
   async function closeTab(host: Host, tab: Tab): Promise<BrowserReply<null>> {
+    host.entry.cancel();
     releaseTabLeases(tab);
     if (host.agentTabId === tab.id) host.agentTabId = null;
     tab.cancel.abort(); tab.service.revoke(tab.owner);
@@ -106,6 +114,17 @@ export function createManualBrowserWorkspace(options: {
   const workspacePage = (host: Host, tab: Tab, page: BrowserOwnedPageDto): BrowserReply<BrowserWorkspacePageDto> =>
     page.conversationId === null && page.workspaceId === host.owner?.workspaceId
       ? { ok: true, value: { ...page, tabId: tab.id } } : fail("owner_mismatch");
+  function pageWitness(page: BrowserOwnedPageDto | null) {
+    return JSON.stringify(page ? [page.browserId,page.requestId,page.url,page.pendingUrl,page.closed] : []);
+  }
+  function safeOrigin(url: unknown): string | undefined {
+    const valid = validatePublicBrowserUrl(url);
+    if (!valid) return;
+    try {const parsed=new URL(valid); if(!isAccountPath(decodeURIComponent(parsed.pathname))) return parsed.origin;} catch { /* invalid URL */ }
+  }
+  function interactive(host: BrowserHostPort) {
+    return !host.isDestroyed() && !host.webContents.isDestroyed() && host.isVisible() && !host.isMinimized?.() && host.isFocused();
+  }
   async function state(host: Host, event: BrowserInvokeEvent): Promise<BrowserReply<BrowserWorkspaceStateDto>> {
     const tabs: BrowserWorkspaceStateDto["tabs"][number][] = [];
     for (const tab of host.tabs.values()) {
@@ -117,7 +136,17 @@ export function createManualBrowserWorkspace(options: {
     }
     if (stopping || host.owner?.signal.aborted || host.resolve(event) !== host.owner) return fail("owner_mismatch");
     if (host.agentTabId && !host.tabs.get(host.agentTabId)?.service.isAgentControlled()) host.agentTabId = null;
-    return { ok: true, value: { workspaceId: host.owner!.workspaceId!, activeTabId: host.active, agentTabId: host.agentTabId, tabs } };
+    const active = tabs.find(t => t.tabId === host.active);
+    let taskEntry = active && !host.agentTabId ? host.entry.present(active.tabId, pageWitness(active.page)) : null;
+    if (active && taskEntry) {
+      const scope=await host.tabs.get(active.tabId)?.service.dispatchPermission(event,{kind:"get"});
+      const grant=scope?.ok ? scope.value : undefined;
+      if(!grant || grant.status==="denied" || grant.status==="pending" || (grant.status==="granted" && (grant.scope.mode!=="manual" || grant.scope.web!==true))
+        || active.page?.loading || active.page?.pausedByUser || (active.page?.url && !safeOrigin(active.page.url)) || (!taskEntry.origin && !active.page?.url)) {
+        host.entry.cancel(); taskEntry=null;
+      }
+    }
+    return { ok: true, value: { workspaceId: host.owner!.workspaceId!, activeTabId: host.active, agentTabId: host.agentTabId, tabs, ...(taskEntry ? { taskEntry } : {}) } };
   }
   async function dispatch(event: BrowserInvokeEvent, input: unknown): Promise<BrowserReply<BrowserWorkspacePageDto | null>> {
     const resolved = await resolve(event); if (!resolved.ok) return resolved;
@@ -129,6 +158,7 @@ export function createManualBrowserWorkspace(options: {
     if (typeof command.browserId === "string" && browserTabs.has(command.browserId) && browserTabs.get(command.browserId) !== tab) return fail("owner_mismatch");
     if (command.kind === "layout" && command.bounds !== null && host.active !== tab.id) return fail("owner_mismatch");
     if (command.kind === "enable-agent") {
+      host.entry.cancel();
       const reply = await tab.service.dispatch(event, { kind: "enable-agent" });
       if (!reply.ok) return reply;
       if (host.agentTabId && host.agentTabId !== tab.id) {
@@ -139,6 +169,7 @@ export function createManualBrowserWorkspace(options: {
       return reply.value === null ? { ok: true, value: null } : workspacePage(host, tab, reply.value);
     }
     if (command.kind === "disable-agent") {
+      host.entry.cancel();
       releaseTabLeases(tab);
       const reply = await tab.service.dispatch(event, { kind: "disable-agent" });
       if (host.agentTabId === tab.id) host.agentTabId = null;
@@ -171,11 +202,31 @@ export function createManualBrowserWorkspace(options: {
   async function dispatchWorkspace(event: BrowserInvokeEvent, input: unknown): Promise<BrowserReply<BrowserWorkspaceStateDto | BrowserWorkspacePageDto | null> | BrowserToolReply<unknown>> {
     if (!input || typeof input !== "object" || Array.isArray(input)) return fail("permission_denied");
     const command = input as Record<string, unknown>;
+    if (command.kind === "task-entry") {
+      if (Object.keys(command).some(k => !["kind","id","tabId","allow"].includes(k)) || typeof command.id !== "string" || typeof command.tabId !== "string" || typeof command.allow !== "boolean") return fail("permission_denied");
+      const resolved = await resolve(event); if(!resolved.ok) return resolved;
+      const host=resolved.value, tab=host.tabs.get(command.tabId);
+      if(!tab || host.active!==tab.id || host.agentTabId || !interactive(host.host)) return fail("cancelled");
+      const page=await tab.service.dispatch(event,{kind:"get"});
+      if (!page.ok) return page;
+      const witness=pageWitness(page.value);
+      const ok=await host.entry.respond(command.id,tab.id,witness,command.allow,async stillWaiting => {
+        const stillCurrent=()=>stillWaiting() && host.active===tab.id && !host.agentTabId && interactive(host.host) && !tab.owner.signal.aborted;
+        if(!stillCurrent()) return false;
+        const reply=await tab.service.dispatch(event,{kind:"enable-agent"},stillCurrent);
+        if(!reply.ok || !stillCurrent()) return false;
+        host.agentTabId=tab.id;
+        return true;
+      });
+      if(!ok) return fail("cancelled");
+      return state(host,event);
+    }
     if (command.kind === "tool") return dispatchTool(event, command);
     if (!["tabs", "new-tab", "select-tab", "close-tab"].includes(String(command.kind))) return dispatch(event, input);
     if (Object.keys(command).some(key => key !== "kind" && key !== "tabId")) return fail("permission_denied");
     const resolved = await resolve(event); if (!resolved.ok) return resolved;
     const host = resolved.value;
+    if(command.kind !== "tabs" && !(command.kind === "select-tab" && command.tabId === host.active)) host.entry.cancel();
     if (command.kind === "tabs") { if (!host.tabs.size) { const added = addTab(host); if (!added.ok) return added; } }
     else if (command.kind === "new-tab") {
       const added = addTab(host); if (!added.ok) return added;
@@ -205,6 +256,7 @@ export function createManualBrowserWorkspace(options: {
     const { tabId, workspaceId, ...command } = input as Record<string, unknown>;
     if ("conversationId" in command || (workspaceId !== undefined && workspaceId !== host.owner?.workspaceId)) return fail("owner_mismatch");
     if (Object.keys(command).some(key => key !== "kind" && key !== "scope")) return fail("permission_denied");
+    if (command.kind === "revoke") host.entry.cancel();
     if (command.kind === "revoke" && tabId === undefined) {
       const closed = await closeTabs(host); if (!closed.ok) return closed;
       return { ok: true, value: { conversationId: null, workspaceId: host.owner!.workspaceId!, status: "required", scope: { mode: "manual", hosts: [], resourceHosts: [], actions: ["navigate"] }, requestId: null } };
@@ -226,8 +278,27 @@ export function createManualBrowserWorkspace(options: {
   ): Promise<BrowserReply<BrowserWorkspacePageDto | BrowserObservation | null>> {
     if (!authority || !run || stopping) return fail("owner_mismatch");
     const host = hosts.get(authority.host);
-    if (!host || !host.owner || host.owner.signal.aborted) return fail("owner_mismatch");
-    if (!host.agentTabId) return fail("permission_denied");
+    if (!host || authority.signal.aborted || host.owner?.signal.aborted || !run.isCurrent()) return fail("owner_mismatch");
+    const firstInRun=host.seen.get(run.conversationId)!==run.runId;
+    for(const [sid,rid] of host.seen) if(options.isRunActive && !options.isRunActive(sid,rid)) host.seen.delete(sid);
+    host.seen.set(run.conversationId,run.runId);
+    if (!host.agentTabId) {
+      if (!firstInRun || "kind" in authority || !interactive(host.host) || !authority.workspaceId) return fail("permission_denied");
+      const fg=options.captureTaskForeground?.(authority,run);
+      if(!fg || fg.aborted || !input || typeof input !== "object" || Array.isArray(input)) return fail("permission_denied");
+      const c=input as Record<string,unknown>;
+      const emptyObserve=c.operation==="observe" && Object.keys(c).length===1;
+      const origin=c.operation==="open" && Object.keys(c).length===2 ? safeOrigin(c.url) : undefined;
+      if(!origin && !emptyObserve) return fail("permission_denied");
+      const entryHost=host;
+      const loseFocus=()=>entryHost.entry.cancel();
+      entryHost.host.on("blur",loseFocus);
+      let approved:string|null;
+      try { approved=await host.entry.request({sessionId:run.conversationId,runId:run.runId,origin:origin??null,signals:[fg,run.signal,authority.signal]}); }
+      finally {entryHost.host.removeListener("blur",loseFocus);}
+      if(!approved || host.agentTabId!==approved || host.active!==approved || !interactive(host.host) || fg.aborted || !run.isCurrent()) return fail("entry_not_started");
+    }
+    if (!host.owner || host.owner.signal.aborted) return fail("owner_mismatch");
     const tab = host.tabs.get(host.agentTabId);
     if (!tab || !tab.service.isAgentControlled()) {
       if (tab) releaseTabLeases(tab);
@@ -282,6 +353,7 @@ export function createManualBrowserWorkspace(options: {
     return entry.lease.isCurrent() ? entry.lease : null;
   }
   function revokeConversation(conversationId: string): void {
+    for (const host of hosts.values()) host.entry.cancel(conversationId);
     for (const [key, entry] of [...runLeases.entries()]) {
       if (entry.conversationId === conversationId) releaseRunLease(key);
     }
@@ -289,9 +361,10 @@ export function createManualBrowserWorkspace(options: {
   function revoke(owner: TrustedBrowserOwner): void {
     for (const host of hosts.values()) if (host.owner === owner) for (const tab of host.tabs.values()) { tab.cancel.abort(); tab.service.revoke(tab.owner); }
   }
-  const revokeAll = () => { stopping = true; for (const service of services) service.revokeAll(); };
+  const revokeAll = () => { stopping = true; for (const host of hosts.values()) host.entry.cancel(); for (const service of services) service.revokeAll(); };
   async function closeHost(host: BrowserHostPort): Promise<BrowserReply<null>> {
     const entry = hosts.get(host); if (!entry) return { ok: true, value: null };
+    entry.entry.cancel();
     if (entry.owner) revoke(entry.owner); hosts.delete(host);
     return closeTabs(entry);
   }
@@ -304,7 +377,8 @@ export function createManualBrowserWorkspace(options: {
   return Object.freeze({ dispatch, dispatchWorkspace, dispatchPermission, executeAgent, getRunLease, revokeConversation, revoke, revokeAll, closeHost, dispose,
     registerHost(host: BrowserHostPort, resolveOwner: Host["resolve"]) {
       if (stopping || hosts.has(host) || host.isDestroyed()) throw Error("browser host unavailable");
-      hosts.set(host, { host, resolve: resolveOwner, tabs: new Map(), active: null, agentTabId: null, transition: false });
+      const entry=createBrowserTaskEntry(()=>{const owner=hosts.get(host)?.owner; if(owner) options.onTaskEntryChanged?.(owner);});
+      hosts.set(host, { entry, seen:new Map(), host, resolve: resolveOwner, tabs: new Map(), active: null, agentTabId: null, transition: false });
       return () => { void closeHost(host); };
     },
     execute: async (_owner: TrustedBrowserOwner, _command: unknown): Promise<BrowserReply<BrowserOwnedPageDto | null>> => fail("permission_denied"),
