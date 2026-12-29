@@ -32,7 +32,7 @@ export type TokenUsageDay = {
   features?: Record<string, TokenUsageModel>;
   /** 按会话聚合，供“聊天用量排行”使用；每天只保留用量最大的若干个会话。 */
   sessions?: Record<string, TokenUsageSession>;
-  /** 当天的使用次数：消息、技能调用、插件调用。 */
+  /** 当天的使用次数：消息、插件调用。 */
   activity?: TokenUsageActivity;
   /** 按会话累计的运行统计；和 sessions 分开存放，不受排行数量上限的影响。 */
   sessionStats?: Record<string, TokenUsageSessionStats>;
@@ -218,7 +218,7 @@ const FALLBACK_FEATURE: UsageFeature = "other";
 const MAX_SESSIONS_PER_DAY = 60;
 /** 每天最多保留的会话运行统计数量，超出时删掉步数最少的。它只是防止文件无限增长，所以上限远大于排行的上限。 */
 const MAX_SESSION_STATS_PER_DAY = 500;
-/** 技能 / 插件 id 会被当作记录的键，这些名字会污染原型链，必须挡掉。 */
+/** 插件 id 会被当作记录的键，这些名字会污染原型链，必须挡掉。 */
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function emptyCounters(): TokenUsageModel {
@@ -492,7 +492,7 @@ export function getUsageReport(days: number): TokenUsageReport {
 
 const MAX_RANKED_SESSIONS = 10;
 
-/** 最近 N 天的“用量历史”：按模型、按功能的逐日堆叠数据，会话排行，以及消息 / 技能 / 插件的使用次数。 */
+/** 最近 N 天的“用量历史”：按模型、按功能的逐日堆叠数据，会话排行，以及消息 / 插件的使用次数。 */
 export function getUsageHistory(days: number): UsageHistory {
   const store = ensureLoaded();
   const span = Math.max(1, Math.min(90, Math.round(days) || 7));

@@ -15,7 +15,6 @@ export const runtimeProfile = resolveRuntimeProfile({
 });
 const productionMigration=runtimeProfile.kind==="production"&&app.isPackaged&&usesV13DataDirectory(applicationVersion)
   ?prepareProductionMigration({appData:runtimeProfile.appData,appVersion:applicationVersion!,resourcesPath:process.resourcesPath,
-    // Load the read-only market verifier only in the actual cold materialization.
   }):undefined;
 /** Invoked only after actual Main Global ownership and Electron ready. */
 export function finishProductionMigrationCredentials(review:Parameters<ReturnType<typeof prepareProductionMigration>["reviewCredentials"]>[0]){
