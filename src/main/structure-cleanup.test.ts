@@ -94,9 +94,8 @@ it("keeps maintenance tools at their current paths and excludes unused installer
   for (const file of ["loading.png", "icons/mimi.png", "icons/sticker-picker.png", "context-usage/alert.png", "feeling/开心.png"]) {
     expect(fs.existsSync(path.join(root, "src/renderer/public", file)), file).toBe(false);
   }
-  for (const file of ["scripts/packaging/upstream-skills/fetch_skills.py", "scripts/packaging/upstream-skills/sources.json", "scripts/verify/sandbox-runtime/check-status.mjs"]) {
-    expect(fs.existsSync(path.join(root, file)), file).toBe(true);
-  }
+  expect(fs.existsSync(path.join(root, "scripts/verify/sandbox-runtime/check-status.mjs"))).toBe(true);
+  expect(fs.existsSync(path.join(root, "scripts/packaging/upstream-skills"))).toBe(false);
   for (const file of ["README.md", "README.en.md", "docs/contributing/development.md", "scripts/README.md", "resources/README.md", "examples/README.md"]) {
     expect(read(file), file).not.toMatch(/docs\/refactor\/|docs\/migration\/|docs\/internal-issue\/|poc\/srt|tools\/firefly-upstream-fetch/);
   }

@@ -50,10 +50,10 @@ describe("log severity routing", () => {
 
 it("formats a padded level and tag with no time prefix", () => {
   setLogLevel("info");
-  logger.info(LogTag.Skills, "Workflow loaded");
+  logger.info(LogTag.Plugins, "Workflow loaded");
   expect(captured.stdout).not.toMatch(/^\d{2}:\d{2}:\d{2}\.\d{3} /);
   expect(captured.stdout).toMatch(/^INFO\s+/);
-  expect(captured.stdout).toMatch(/Skills\s+/);
+  expect(captured.stdout).toMatch(/Plugins\s+/);
   expect(captured.stdout).toContain("Workflow loaded");
 });
 
