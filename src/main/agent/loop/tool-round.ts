@@ -187,6 +187,14 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
   const buffered = run.streamController.flushProgressBufferAsProgress();
   if (buffered) host.onEvent?.({ type: "progress_text", content: buffered });
   const readBudget = workReadBudget(run, ordinary);
+  // Named jobs keep their identity. If named and automatic workers could compete
+  // for the same lease, queue them; never substitute a different requested role.
+  const namedReads = researchSlots ? ordinary.flatMap(call => {
+    const args = tryParseToolCallArgs(call);
+    return typeof args?.partner_id === "string" ? [args.partner_id] : [];
+  }) : [];
+  const sharedIdentity = namedReads.length > 0 && (namedReads.length !== ordinary.length || new Set(namedReads).size !== namedReads.length);
+  const researchLimit = sharedIdentity ? 1 : namedReads.length || host.delegationRouting?.researchConcurrency || run.config.maxParallelToolCalls;
   let scheduled: ToolCallScheduleResult;
   try {
     scheduled = await scheduleToolCalls({
@@ -194,7 +202,7 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
       // Only a verified, pure read batch can use the existing delegation pool.
       // Mixed rounds and writers retain the serial coordinator path.
       maxParallel: !researchSlots && host.delegationRouting && ordinary.some(call => call.name === DELEGATE_AGENT_TOOL_ID)
-        ? 1 : run.config.maxParallelToolCalls,
+        ? 1 : researchSlots ? Math.min(run.config.maxParallelToolCalls, researchLimit) : run.config.maxParallelToolCalls,
       ...(researchSlots ? { deferGroupCommit: true } : {}),
       onFailure: (cause) => { run.toolExecutionFailure ??= { error: cause }; host.quiesceExecution?.(); },
       classify: (call) => {

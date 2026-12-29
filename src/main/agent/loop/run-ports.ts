@@ -58,11 +58,12 @@ export interface MainMemoryRun {
   getEvidenceUse?():import("../../../shared/context-usage").EvidenceDeliveryReceipt|undefined;
   close(): Promise<void>;
 }
-export interface DelegationCapability { id: DelegationCapabilityId; description: string }
+export interface DelegationCapability { id: DelegationCapabilityId; description: string; partners?: ReadonlyArray<{ id: string; label: string }> }
 export interface DelegationRouting {
   readonly capabilities: readonly DelegationCapability[];
   /** Main-only opt-in for a normal, workspace-bound desktop task. */
   readonly localResearchBatch?: true;
+  readonly researchConcurrency?: number;
   available(): boolean;
   observeTools(calls: readonly import("../../model/providers/types").ToolCall[]): void;
   userScopeChanged(): void;

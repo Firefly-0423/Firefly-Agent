@@ -20,6 +20,7 @@ import { prepareToolRuntime } from "./adapter/tool-runtime";
 import { saveModelSettings } from "../../model/config/model-settings";
 import { getTaskSessionStore, TaskSessionStore } from "../tasks/task-session-store";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
+import { parseDelegationIntent } from "../loop/delegation-contract";
 import { getAgentLoopBuiltinToolSpecs } from "../loop/builtin-tools";
 import { getAgentRunStore } from "../loop/run-store";
 import { openTaskModelBudget } from "./task-model-budget-owner";
@@ -30,7 +31,14 @@ afterEach(() => { if (fixture.root) fs.rmSync(fixture.root, { recursive: true, f
 it("uses Main's real factory, shared store and child Harness for capability dispatch and persistent resume", async () => {
   await import("../tools/fs-tools");
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-specialist-main-"));
-  saveModelSettings({ modelProfiles: [{ id: "fixture-saved", provider: "fixture", baseUrl: "https://synthetic.invalid/v1", model: "offline-fixture", apiKey: "" }],
+  const ordinary = {
+    researcher: ["research", "knowledge", "documents-data", "strategy-planning", "coordination-debug"],
+    coder: ["implementation", "architecture", "tooling-skills", "ops-release"],
+  } as const;
+  const ids = [...ordinary.researcher, ...ordinary.coder];
+  saveModelSettings({ specialistModelProfiles: Object.fromEntries(ids.map(id => [id, "saved-" + id])),
+    modelProfiles: [...ids.map(id => ({ id: "saved-" + id, provider: "fixture", baseUrl: "https://synthetic.invalid/v1",
+      model: "offline-" + id, apiKey: "" })), { id: "fixture-saved", provider: "fixture", baseUrl: "https://synthetic.invalid/v1", model: "offline-fixture", apiKey: "" }],
     agentModelProfiles: { reasoning: "fixture-saved", coding: "fixture-saved", document: "fixture-saved", research: "fixture-saved", vision: "fixture-saved", fast: "fixture-saved" } });
   const parentStore = getAgentRunStore(fixture.root);
   parentStore.create({ conversationId: "public-conversation", runId: "public-run", messages: [],
@@ -48,31 +56,44 @@ it("uses Main's real factory, shared store and child Harness for capability disp
   const spec = getAgentLoopBuiltinToolSpecs({ includeAgent: true, delegationCapabilities: runtime.delegationRouting?.capabilities });
   expect(spec.find(tool => tool.name === "delegate_agent")?.parameters?.properties?.capability).toMatchObject({ enum: ["researcher", "coder"] });
   expect(() => runtime.agentExecutor!({ agentId: "security-governance", prompt: "Not a capability" })).toThrow("AGENT_CAPABILITY_UNAVAILABLE");
-  const dispatch = (capability: "researcher" | "coder", objective: string, toolCallId: string) =>
-    runInTaskModelBudget(budget, () => runtime.agentExecutor!({ agentId: capability, prompt: objective,
-      intent: { capability, objective, done_when: "Return a brief result.", toolCallId } }));
-  const sessions = new Map<string, string>();
-  for (const id of ["researcher", "coder"] as const) {
-    const result = await dispatch(id, `Public ${id} fixture`, "first-" + id);
-    expect(result.status).toBe("completed");
-    sessions.set(id, result.sessionId);
+  const offered = runtime.delegationRouting!.capabilities;
+  expect(new Set(spec.find(tool => tool.name === "delegate_agent")?.parameters?.properties?.partner_id?.enum)).toEqual(new Set(ids));
+  const invoke = (capability: "researcher" | "coder", objective: string, toolCallId: string, partner_id?: string) => {
+    const intent = parseDelegationIntent({ capability, objective, done_when: "Return a brief result.", ...(partner_id ? { partner_id } : {}) }, offered, toolCallId);
+    if (!intent) throw new Error("not offered");
+    return runInTaskModelBudget(budget, () => runtime.agentExecutor!({ agentId: capability, prompt: objective, intent }));
+  };
+  for (const id of ["security-governance", "review", "ui-visual", "research"]) {
+    expect(() => invoke("coder", "Wrong capability", "denied", id)).toThrow("not offered");
   }
-  expect(new Set(sessions.values()).size).toBe(2);
-  const again = await dispatch("researcher", "Public follow-up", "fresh-researcher");
-  expect(again.sessionId).toBe(sessions.get("researcher"));
+  const sessions = new Map<string, string>();
+  for (const capability of ["researcher", "coder"] as const) {
+    for (const id of ordinary[capability]) {
+      const result = await invoke(capability, `Public ${id} fixture`, "first-" + id, id);
+      expect(result.status).toBe("completed");
+      expect(result.agentId).toBe(id);
+      expect(fixture.requests.at(-1)?.config.model).toBe("offline-" + id);
+      expect(new TaskSessionStore(fixture.root).get(result.sessionId)?.agent).toMatchObject({id, savedModelProfileId:"saved-" + id});
+      if (capability === "researcher") expect(fixture.requests.at(-1)?.request.tools?.some(t => t.name === "write_file")).toBe(false);
+      sessions.set(id, result.sessionId);
+    }
+  }
+  expect(new Set(sessions.values()).size).toBe(9);
+  const again = await invoke("researcher", "Public follow-up", "fresh-researcher");
+  expect(again.sessionId).toBe(sessions.get("research"));
   const store = getTaskSessionStore(fixture.root);
   const userTurns = store.get(again.sessionId)?.messages.filter(message => message.role === "user").map(message => message.content);
   expect(userTurns?.map(message => typeof message === "string" && JSON.parse(message.split("\n")[1]).objective))
-    .toEqual(["Public researcher fixture", "Public follow-up"]);
+    .toEqual(["Public research fixture", "Public follow-up"]);
   expect(fixture.requests.at(-1)?.request.messages[0]?.content).not.toContain(fixture.root);
   expect(fixture.requests.at(-1)?.request.messages.at(-1)).toMatchObject({
     role: "user", content: expect.stringMatching(/<runtime_context>[\s\S]*会话模式：work[\s\S]*<\/runtime_context>/u),
   });
   const restored = new TaskSessionStore(fixture.root);
-  expect(restored.get(again.sessionId)?.agent?.savedModelProfileId).toBe("fixture-saved");
+  expect(restored.get(again.sessionId)?.agent?.savedModelProfileId).toBe("saved-research");
   expect(restored.get(again.sessionId)?.agent?.id).toBe("research");
   for (const { request, config } of fixture.requests) {
-    expect(config.model).toBe("offline-fixture");
+    expect(ids.some(id => config.model === "offline-" + id)).toBe(true);
     expect(request.tools?.map(tool => tool.name)).not.toEqual(expect.arrayContaining(["delegate_agent"]));
     for (const blocked of ["task", "delegate_agent", "ask_user", "confirm_uncertain_effect", "enter_plan_mode"]) {
       expect(request.tools?.some(tool => tool.name === blocked)).toBe(false);

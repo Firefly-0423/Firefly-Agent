@@ -1,3 +1,5 @@
+import { taskCharacterLeasePool } from "../../tasks/task-character-pool";
+import { ordinaryCapability, researchPool } from "../companion-capability";
 import { isOrdinaryFileReadSource } from "../../tools/file-read-source";
 import path from "node:path";
 import { desktopWindowObservation } from "../../../model/prompt/desktop-observation";
@@ -464,7 +466,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     return !options.usagePluginId&&!options.channelToolsOnly&&!strictPolicy&&!pilot
       && !!workspace?.binding.bindingId&&ctx.workspaceAuthority===workspace&&ctx.conversationId===threadId
       && (ctx.mode==="work"||ctx.mode==="code")&&!!ctx.resolvedWorkspaceRoot&&pathKey(ctx.resolvedWorkspaceRoot)===pathKey(workspace.binding.workspaceRoot)
-      && (caller==="firefly"||typeof caller==="object"&&caller.partnerId==="implementation")
+      && (caller==="firefly"||typeof caller==="object"&&ordinaryCapability(caller.partnerId)==="coder")
       && !signal.aborted&&!ctx.signal?.aborted&&ctx.fileAccessLevel==="per-action"&&getCurrentLevel()===initialGlobalLevel&&getCurrentLevel()!=="read-only"
       && !isPlanReadOnly(threadId)&&permits(toolId)&&workspace.directoryCurrent()
       && files.length>0&&files.every(file=>!isOriginalRetrievalSelection(options.localRetrieval,file)
@@ -513,14 +515,15 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const eligible = !side && !march7Requested && !strictPolicy && !pilot && (options.usagePluginId ? admittedPluginPartners : options.allowDelegation !== false)
     && (mode === "work" || mode === "code");
   const delegableTools = isPlanReadOnly(threadId) ? tools.filter(tool => tool.risk !== "fs-write") : tools;
-  const routes = eligible ? selectCapabilityProfiles(createSpecialistProfiles(mode, tools), delegableTools, Boolean(!options.usagePluginId&&!options.channelToolsOnly&&options.workspaceAuthority?.binding.bindingId&&options.localRetrieval)) : undefined;
+  const routes = eligible ? selectCapabilityProfiles(createSpecialistProfiles(mode, tools), delegableTools, Boolean(!options.usagePluginId&&!options.channelToolsOnly&&options.workspaceAuthority?.binding.bindingId&&options.localRetrieval), !options.usagePluginId && !options.channelToolsOnly) : undefined;
   const delegationRouting = routes?.capabilities.length ? createDelegationRouting({
     // Main already retains the normalized user turn without its model-only timestamp.
     // Do not strip markup from user text or alter the messages sent to the model.
     message: (options.cleanMessages ?? options.messages).at(-1), workspaceRoot: options.resolvedWorkspaceRoot,
     needsFullPlan: !!options.resumeFromRunId || !!prepared.planState && prepared.planState !== "NORMAL",
     tools, capabilities: routes.capabilities,
-    ...(!options.usagePluginId && !options.channelToolsOnly && executionCoordinator ? { localResearchBatch: true as const } : {}),
+    ...(!options.usagePluginId && !options.channelToolsOnly && executionCoordinator ? { localResearchBatch: true as const,
+      researchConcurrency: researchPool.filter(id => routes.profiles.some(p => p.id === id)).length } : {}),
   }) : undefined;
   const execute = eligible && routes?.capabilities.length
     ? createAgentExecutor({
@@ -554,7 +557,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
           const access=toolContext.localRetrieval, workspace=toolContext.workspaceAuthority;
           const current=()=>alive()&&!signal.aborted&&getCurrentLevel()===initialGlobalLevel;
           const guardWorkspaceFileResults=!options.usagePluginId&&!options.channelToolsOnly&&child.conversationId===threadId
-            &&typeof child.caller==="object"&&["research","implementation"].includes(child.caller.partnerId);
+            &&typeof child.caller==="object"&&ordinaryCapability(child.caller.partnerId)!==undefined;
           const delegatedFileRead=guardWorkspaceFileResults&&["read_file","list_dir","search_text"].some(permits)&&workspace&&access
             ? createDelegatedFileRead(access,workspace,threadId,mode,child,current,permits):undefined;
           // Keep the directory's existing human approval entry outside A; the
@@ -576,11 +579,12 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     : undefined;
   const agentExecutor: PreparedToolRuntime["agentExecutor"] = routes && execute
     ? (request, scope) => {
-      const representative = routes.representativeByCapability.get(request.agentId);
-      if (!representative || !delegationRouting?.available() || request.intent?.capability !== request.agentId)
+      const partner = routes.resolvePartner(request.agentId, request.intent?.partnerId, scope?.researchRoute,
+        nickname => taskCharacterLeasePool.isBusy(threadId, nickname));
+      if (!partner || !delegationRouting?.available() || request.intent?.capability !== request.agentId)
         throw new Error("AGENT_CAPABILITY_UNAVAILABLE");
       if (request.intent.capability === "coder" && isPlanReadOnly(threadId)) throw new Error("AGENT_PLAN_READ_ONLY");
-      return execute({ ...request, agentId: representative }, scope);
+      return execute({ ...request, agentId: partner }, scope);
     }
     : undefined;
 

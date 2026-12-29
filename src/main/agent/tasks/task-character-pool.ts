@@ -8,6 +8,10 @@ export function getTaskCompanionNames(): readonly string[] {
 export class TaskCharacterLeasePool {
   private readonly conversationLeases = new Map<string, Set<string>>();
 
+  isBusy(conversationKey: string, nickname: string): boolean {
+    return this.conversationLeases.get(conversationKey)?.has(nickname) ?? false;
+  }
+
   acquire(conversationKey: string, requestedName: string): TaskCharacterLease {
     const reserved = this.conversationLeases.get(conversationKey) ?? new Set<string>();
     const portrait = TASK_CHARACTERS.find((candidate) => candidate.nickname === requestedName);
