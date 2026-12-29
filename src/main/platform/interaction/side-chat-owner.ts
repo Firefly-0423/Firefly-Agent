@@ -40,6 +40,8 @@ export interface SideChatLease {
   workspaceCurrent(): boolean;
   readonly pending?: SideControlPatch;
   applyPending(): void;
+  /** Main runtime only: assert the installed provider is actually active for this outer run. */
+  notifyModelActivated(runId:string,profileId:string):void;
   readonly webContentsId: number;
   readonly signal: AbortSignal;
   current(): boolean;
@@ -59,6 +61,7 @@ export interface SideChatOwnerOptions {
   createTemporary(profileId: string): TemporarySession;
   /** Revoke first, then cancel/settle and purge the existing volatile stores. */
   onRevoked(lease: SideChatLease): void | Promise<void>;
+  onModelActivated?(lease:SideChatLease,runId:string,profileId:string):void;
   onParentAuthorityChanged(listener: () => void): () => void;
 }
 
@@ -287,6 +290,10 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
           },
           get modelProfileId() { return record?.profileId ?? parent.modelProfileId; },
           get pending(){return record?.pending;}, applyPending:()=>applyPending(lease),
+          notifyModelActivated(runId:string,profileId:string){
+            if(!record||!current(record)||record.profileId!==profileId)return;
+            try{options.onModelActivated?.(lease,runId,profileId);}catch{/* Display only: never change the real execution. */}
+          },
           get fileAccessLevel() { return record ? clamp(record) : "read-only"; },
           get parentFileAccessLevel() { return ceiling(parentSessionId); },
           webContentsId: caller.sender.id, signal: stop.signal, current: () => !!record && current(record),

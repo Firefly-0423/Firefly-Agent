@@ -49,9 +49,10 @@ function sideEvent(value:unknown):SideEvent|null {
   if(type==="revoked") return {sideId,generation,seq,type};
   const {intentId,runId,assistantTurnId,text,terminal,safeCode}=notice;
   if(!sideIntent(intentId)||!id(runId)||!id(assistantTurnId)||
-      (type!=="started"&&type!=="text-delta"&&type!=="finished"&&type!=="error")||
+      (type!=="started"&&type!=="text-delta"&&type!=="finished"&&type!=="error"&&type!=="controls")||
       (type==="text-delta"&&(typeof text!=="string" || text.length>16*1024 || new TextEncoder().encode(text).byteLength>16*1024))||
       (terminal!==undefined&&!sideTerminal(terminal)))return null;
+  if(type==="controls")return {sideId,generation,intentId,runId,assistantTurnId,seq,type};
   return {sideId,generation,intentId,runId,assistantTurnId,seq,type,
     ...(type==="text-delta"&&typeof text==="string"?{text}:{}),
     ...(terminal!==undefined?{terminal}:{}),...(safeSideCode(safeCode)?{safeCode}:{})};

@@ -60,6 +60,7 @@ function intentFrom(value: Record<string, unknown>): SideIntent {
 
 interface Flight {
   intentId: string;
+  effectiveModelProfileId:string;
   text: string;
   userTurnId: string;
   assistantTurnId: string;
@@ -91,7 +92,7 @@ interface RecordState {
   last?: Flight;
   truncated: boolean;
 }
-type SideIpcOptions = Omit<SideChatOwnerOptions, "targets" | "createTemporary" | "onRevoked"> & {
+type SideIpcOptions = Omit<SideChatOwnerOptions, "targets" | "createTemporary" | "onRevoked" | "onModelActivated"> & {
   targets: SideChatOwnerOptions["targets"] & Pick<ActiveChatTargetRegistry, "notifySessionDeleted">;
   inspectTask?(lease: SideChatLease, target: ChildTarget): LiveTaskView;
   configureTask?(lease: SideChatLease, target: ChildTarget, patch: SideControlPatch): LiveTaskView;
@@ -114,6 +115,13 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     saveSideModel: (id, model) => isPrivateSideSession(id) && ephemeralConversations.has(id)
       && chatsStore.setSessionModelProfile(id, model)?.modelProfileId === model,
     createTemporary: modelProfileId => chatsStore.createSession({ mode: "chat", temporary: true, modelProfileId }),
+    onModelActivated(lease,runId,profileId){
+      const state=record,turn=state?.active;
+      if(!state||state.lease!==lease||!turn||turn.runId!==runId||!live(state)||turn.terminal
+          ||turn.controller.signal.aborted||turn.effectiveModelProfileId===profileId)return;
+      turn.effectiveModelProfileId=profileId;
+      publish(state,turn,{type:"controls"});
+    },
     async onRevoked(lease) {
       const retired = record?.lease === lease ? record : undefined;
       if (retired) {
@@ -194,12 +202,19 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     const projected = projection(state);
     const turn = state.active ?? state.last;
     const workspaceBound=state.lease.workspaceCurrent();
+    // A profile can be saved before its new memory/transport has finished opening.
+    // Only the real runner's activation signal changes a running turn's public model.
+    const selectedModel=state.lease.modelProfileId;
+    const modelProfileId=state.active?.effectiveModelProfileId??selectedModel;
+    const pending=state.lease.pending;
+    const pendingControls=state.active&&selectedModel!==modelProfileId
+      ?{modelProfileId:selectedModel,...pending}:pending;
     if (!live(state)) return unavailable();
     return {
       ...state.lease.key, seq: state.seq, messages: projected.messages,
-      controls: { mode:state.lease.mode, modelProfileId:state.lease.modelProfileId, fileAccessLevel:state.lease.fileAccessLevel,
+      controls: { mode:state.lease.mode, modelProfileId, fileAccessLevel:state.lease.fileAccessLevel,
         parentFileAccessLevel:state.lease.parentFileAccessLevel, workspaceBound,
-        ...(state.lease.pending ? {pending:{...state.lease.pending}} : {}) },
+        ...(pendingControls ? {pending:{...pendingControls}} : {}) },
       phase: state.active ? "running" : !turn ? "idle" : turn.saved ? "terminal" : "unavailable",
       ...(state.nextIntentId ? { nextIntentId: state.nextIntentId } : {}),
       ...(turn ? { intentId: turn.intentId, assistantTurnId: turn.assistantTurnId,
@@ -278,7 +293,7 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     const ack = new Promise<SideRunIdentity>((resolve, reject) => { resolveAck = resolve; rejectAck = reject; });
     const done = new Promise<void>(resolve => { settleDone = resolve; });
     const turn: Flight = {
-      intentId: intent.intentId, text, userTurnId: "side-user-" + randomUUID(), assistantTurnId: "side-answer-" + randomUUID(),
+      intentId: intent.intentId, effectiveModelProfileId:state.lease.modelProfileId,text, userTurnId: "side-user-" + randomUUID(), assistantTurnId: "side-answer-" + randomUUID(),
       rendered: "", renderedBytes: 0, controller: new AbortController(), ack, done, settleDone,
       acknowledged: false, started: false, preAckEvents: 0, preAckBytes: 0,
     };

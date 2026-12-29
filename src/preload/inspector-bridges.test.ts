@@ -73,6 +73,8 @@ it("does not relay raw IPC sender or extra terminal contents/side reasoning fiel
   const {text:_discard, ...sideIdentity}=sideNotice;
   const safeError={...sideIdentity,type:"error",terminal:"runtime_error",seq:3};
   ipc.event(IPC.SIDE_CHAT_EVENT,{...safeError,safeCode:"RAW_PROVIDER_SECRET",text:"RAW_PROVIDER_SECRET"});
+  const controlsNotice={...sideIdentity,type:"controls",seq:4};
+  ipc.event(IPC.SIDE_CHAT_EVENT,{...controlsNotice,text:"PRIVATE",reasoning:"PRIVATE",safeCode:"SIDE_CHAT_FAILED",terminal:"success",profileId:"not-relayed"});
   ipc.event(IPC.SIDE_CHAT_EVENT,{...revokedNotice,seq:-1});
   ipc.event(IPC.SIDE_CHAT_EVENT,{...revokedNotice,sideId:"44444444-4444-4444-8444-444444444444"});
   ipc.event(IPC.SIDE_CHAT_EVENT,{...sideNotice,generation:0});
@@ -84,11 +86,11 @@ it("does not relay raw IPC sender or extra terminal contents/side reasoning fiel
   ipc.event(IPC.SIDE_CHAT_EVENT,null);
   ipc.event(IPC.USER_TERMINAL_CHANGED,null);
   expect(terminalNotices).toStrictEqual([terminalNotice]);
-  expect(sideNotices).toStrictEqual([sideNotice,revokedNotice,safeError]);
+  expect(sideNotices).toStrictEqual([sideNotice,revokedNotice,safeError,controlsNotice]);
   offTerminal();offTerminal();offSide();
   expect(ipc.listeners(IPC.USER_TERMINAL_CHANGED)).toBe(0);
   expect(ipc.listeners(IPC.SIDE_CHAT_EVENT)).toBe(0);
   ipc.event(IPC.USER_TERMINAL_CHANGED,terminalNotice);ipc.event(IPC.SIDE_CHAT_EVENT,sideNotice);
   expect(terminalNotices).toHaveLength(1);
-  expect(sideNotices).toHaveLength(3);
+  expect(sideNotices).toHaveLength(4);
 });

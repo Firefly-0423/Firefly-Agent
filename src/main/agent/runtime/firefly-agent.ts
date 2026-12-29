@@ -295,9 +295,13 @@ export class FireflyAgent extends AbstractAgent {
                 side.applyPending();
                 const settings=await current.loadPrivateSideModelSettings!();
                 const profileId=settings.profileId;
+                let activated=false,notified=false;
                 const validateCurrent=()=>{
                   if(!isLiveSideChatLease(side)||cancellation.signal.aborted||!side.workspaceCurrent()
                       ||!profileId||profileId!==side.modelProfileId)throw Error("SIDE_CHAT_UNAVAILABLE");
+                  // Called again by the shared runner after committing the new section.
+                  // Do not report the saved selection while its provider is still opening.
+                  if(activated&&!notified){notified=true;side.notifyModelActivated(run,profileId);}
                 };
                 validateCurrent();
                 // The temporary capture owner projects the old provider history at its
@@ -308,7 +312,7 @@ export class FireflyAgent extends AbstractAgent {
                 current.settings=settings;current.memoryRun=owned;
                 return {vendorConfig:vendorConfigFromSettings(settings),contextWindowTokens:settings.contextWindowTokens!,messages:[],
                   memoryRun:owned,transcriptSink:sectionSink,validateCurrent,activate:()=>{
-                    validateCurrent();current.transcriptSink=owned!.bindSink(sectionSink);
+                    validateCurrent();current.transcriptSink=owned!.bindSink(sectionSink);activated=true;
                   }};
               })();
             };

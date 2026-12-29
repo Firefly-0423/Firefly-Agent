@@ -83,6 +83,28 @@ describe("side session settings and live tasks",()=>{
     expect(host.querySelector("[data-pending-model]")?.textContent).toContain("Model B");
     expect(host.querySelector<HTMLOptionElement>('option[value="full"]')?.disabled).toBe(true);
   });
+  it("refreshes the active model on the real controls frame before the ongoing answer finishes",async()=>{
+    const running:SideSnapshot={...empty("side-one",1),phase:"running",seq:4,nextIntentId:undefined,
+      intentId:"side-intent-side-one",runId:"side-run-1",assistantTurnId:"answer-1",
+      messages:[{id:"question-1",role:"user",text:"work request"},{id:"answer-1",role:"assistant",text:"old segment"}],
+      controls:{...controls,pending:{modelProfileId:"p2"}}};
+    const f=apiFixture(running);profileOptions();await render();
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="sideChat.model"]')?.value).toBe("p1");
+    expect(host.querySelector("[data-pending-model]")?.textContent).toContain("Model B");
+    f.status({...running,seq:5,controls:{...controls,modelProfileId:"p2"}});
+    const notice={sideId:running.sideId,generation:running.generation,intentId:running.intentId!,runId:running.runId!,
+      assistantTurnId:running.assistantTurnId!,seq:5,type:"controls" as const};
+    await React.act(async()=>f.event({...notice,generation:9}));
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="sideChat.model"]')?.value).toBe("p1");
+    await React.act(async()=>f.event(notice));
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="sideChat.model"]')?.value).toBe("p2");
+    expect(host.querySelector("[data-pending-model]")).toBeNull();
+    expect(host.querySelector('button[aria-label="sideChat.stop"]')).not.toBeNull();
+    await React.act(async()=>f.event({...notice,type:"text-delta",seq:6,text:" new segment"}));
+    expect(host.textContent).toContain("old segment new segment");
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="sideChat.model"]')?.value).toBe("p2");
+    expect(f.api.send).not.toHaveBeenCalled();
+  });
   it("inspects actual task identity, shows typed progress only, and sends edits to the child, not to the side chat",async()=>{
     const side={...empty("side-one",1),controls}; const f=apiFixture(side);profileOptions();
     f.api.taskStatus.mockResolvedValue({...task,progress:{...task.progress,stage:"tools",activeTools:["read_file"]}, privateTrace:"PRIVATE TRACE"} as LiveTaskView);

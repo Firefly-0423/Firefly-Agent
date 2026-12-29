@@ -3887,7 +3887,9 @@ it.each([false,true,"outside","revoked"] as const)("private side follows the aut
   if(switchModel)f.settings.modelProfiles!.push({...initialProfile,id:"side-alt",model:"side-alternate-model"});
   const doc = new AbortController(), scope = {};
   const binding = {workspaceRoot:workspace,bindingId:"authorized",displayName:"workspace",boundAt:1};
+  const activation=vi.fn();
   const owner=createSideChatOwner({
+    onModelActivated:activation,
     targets:f.targets,getChatWindow:()=>({webContents:f.sender as never,isDestroyed:()=>false}),
     readParent:()=>({id:"session-a",mode:"code",modelProfileId:"luna",scope,selectionRevision:0}),
     readParentWorkspace:()=>({bindingId:binding.bindingId,root:workspace,current:()=>!doc.signal.aborted}),
@@ -3934,7 +3936,11 @@ it.each([false,true,"outside","revoked"] as const)("private side follows the aut
       const n=++rounds,body=await request!.json();
       if(n>(switchModel?3:2))throw Error("Unexpected extra request");
       expect(body.model).toBe(n===1||!switchModel?initialProfile.model:"side-alternate-model");
-      if(n===1&&switchModel)owner.queue(lease,{modelProfileId:"side-alt"});
+      if(n===1){
+        expect(activation).not.toHaveBeenCalled();
+        if(switchModel)owner.queue(lease,{modelProfileId:"side-alt"});
+      }else if(switchModel)expect(activation).toHaveBeenCalledExactlyOnceWith(lease,runId,"side-alt");
+      else expect(activation).not.toHaveBeenCalled();
       if(n===1&&scenario==="revoked")doc.abort();
       if(n===2&&switchModel){
         expect(JSON.stringify(body)).not.toContain("SIDE_SCOPED_CONTENT");

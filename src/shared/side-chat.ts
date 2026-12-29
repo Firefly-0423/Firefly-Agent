@@ -13,7 +13,7 @@ export interface SideRunIdentity extends SideIntent {
 export type SideTerminal = "success" | "cancelled" | "timeout" | "runtime_error";
 export interface SideRunEvent extends SideRunIdentity {
   readonly seq: number;
-  readonly type: "started" | "text-delta" | "finished" | "error";
+  readonly type: "started" | "text-delta" | "finished" | "error" | "controls";
   readonly text?: string;
   readonly terminal?: SideTerminal;
   readonly safeCode?: string;

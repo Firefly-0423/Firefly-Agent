@@ -107,6 +107,39 @@ describe("Main-owned side chat IPC", () => {
       await f.finish(1,"success","second");
     } finally { await f.controller.dispose(); f.routes.dispose(); f.targets.dispose(); }
   });
+  it("reports a pending provider until the true active-round rebind, then emits one content-free controls notification", async () => {
+    const f = await fixture();let completed=false;
+    try {
+      const opened=await f.open(),key=f.keyOf(opened);
+      const identity=await f.invoke(IPC.SIDE_CHAT_SEND,{...key,intentId:opened.nextIntentId,text:"work"});
+      const lease=f.runs[0].request.lease;
+      const patch={modelProfileId:"second"};
+      expect((await f.invoke(IPC.SIDE_CHAT_CONFIGURE,{...key,...patch})).controls)
+        .toMatchObject({modelProfileId:"saved-model",pending:patch});
+      lease.applyPending(); // configuration saved, but new memory/transport is still being prepared
+      expect((await f.invoke(IPC.SIDE_CHAT_STATUS,key)).controls)
+        .toMatchObject({modelProfileId:"saved-model",pending:patch});
+      expect(f.sent.filter(x=>x.event.type==="controls")).toHaveLength(0);
+      lease.notifyModelActivated("side-run-wrong","second");
+      lease.notifyModelActivated(identity.runId,"wrong-model");
+      expect(f.sent.filter(x=>x.event.type==="controls")).toHaveLength(0);
+      lease.notifyModelActivated(identity.runId,"second");
+      lease.notifyModelActivated(identity.runId,"second");
+      const notifications=f.sent.filter(x=>x.event.type==="controls");
+      expect(notifications).toEqual([{channel:IPC.SIDE_CHAT_EVENT,event:{...identity,seq:expect.any(Number),type:"controls"}}]);
+      const running=await f.invoke(IPC.SIDE_CHAT_STATUS,key);
+      expect(running.phase).toBe("running");
+      expect(running.controls.modelProfileId).toBe("second");expect(running.controls.pending).toBeUndefined();
+      f.emit(0,"visible new model answer");
+      expect(notifications[0].event.seq).toBeLessThan(f.sent.at(-1).event.seq);
+      await f.finish(0,"success","visible new model answer");completed=true;
+      lease.notifyModelActivated(identity.runId,"second");
+      expect(f.sent.filter(x=>x.event.type==="controls")).toHaveLength(1);
+    }finally{
+      if(!completed&&f.runs.length)await f.finish(0,"cancelled","");
+      await f.controller.dispose();f.routes.dispose();f.targets.dispose();
+    }
+  });
   it("admits task controls only through the original document and the exact real task pair", async () => {
     const f = await fixture();
     try {
