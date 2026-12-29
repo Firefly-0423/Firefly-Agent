@@ -413,14 +413,30 @@ describe("prepared dispatch boundary", () => {
   });
 
   it.each([true, false])("preserves runtime timeout errors (stream=%s)", async stream => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const f = fixture("openai"); f.request.stream = stream;
-    vi.stubGlobal("fetch", vi.fn((source: RequestInfo | URL, init?: RequestInit) => {
-      const outgoing = new Request(source, init);
-      return new Promise<Response>((_resolve, reject) => outgoing.signal.addEventListener("abort", () => reject(outgoing.signal.reason), { once: true }));
-    }));
+    let entered!: () => void;
+    const dispatched = new Promise<void>(resolve => { entered = resolve; });
+    const fetch = vi.fn((source: RequestInfo | URL) => {
+      if (!(source instanceof Request)) throw new Error("Expected the prepared transport Request");
+      // Listen on the actual transport request, not an unretained Request copy.
+      const signal = source.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        signal.throwIfAborted();
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        entered();
+      });
+    });
+    vi.stubGlobal("fetch", fetch);
     const observer = vi.fn();
     const prepared = prepareModelCall(f.adapter, f.request, f.config, f.identity);
-    await expect(dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 15, onModelExecution: observer })).rejects.toMatchObject({ code: "E_MODEL_REQUEST_TIMEOUT" });
+    const failure = expect(dispatchPreparedModelCall({ prepared, config: f.config, timeoutMs: 15, onModelExecution: observer }))
+      .rejects.toMatchObject({ code: "E_MODEL_REQUEST_TIMEOUT" });
+    await dispatched;
+    expect(observer.mock.calls).toEqual([["start", undefined]]);
+    await vi.advanceTimersByTimeAsync(15);
+    await failure;
+    expect(fetch).toHaveBeenCalledOnce();
     expect(observer.mock.calls).toEqual([["start", undefined], ["end", "failed"]]);
   });
 
