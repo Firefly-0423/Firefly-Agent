@@ -39,7 +39,7 @@ function queue(operation: () => Promise<void>): void {
   lifecycle = lifecycle.then(operation, operation).catch(() => undefined);
 }
 
-export function useSideChat(parent: string | undefined, api: SideChatApi | undefined) {
+export function useSideChat(parent: string | undefined, api: SideChatApi | undefined, expectedBinding?: string) {
   const active = useRef<Scope | undefined>(undefined);
   const [view, setView] = useState<View>({ parent, connection: api && parent ? "connecting" : "unavailable" });
   const current = (scope: Scope) => scope.mounted && active.current === scope;
@@ -71,7 +71,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     scope.connection = "connecting";
     publish(scope);
     try {
-      const next = await scope.api.open(scope.parent);
+      const next = await (expectedBinding ? scope.api.open(scope.parent,expectedBinding) : scope.api.open(scope.parent));
       scope.key = keyOf(next);
       if (!current(scope) || scope.blocked) { await close(scope); return; }
       if (scope.revokedKeys.has(keyName(next))) { invalidate(scope); return; }
@@ -172,7 +172,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
       unsubscribe();
       queue(async () => { await close(scope); });
     };
-  }, [api, parent]);
+  }, [api, parent, expectedBinding]);
 
   const visible: View = view.parent === parent ? view : { parent, connection: api && parent ? "connecting" : "unavailable" };
   const send = (text: string): boolean => {

@@ -234,6 +234,22 @@ export function createSideChatOwner(options: SideChatOwnerOptions) {
     record.pending=undefined;
   }
   return Object.freeze({
+    async openForWorkspace(caller: Caller, parentSessionId: string, pageTargetKey: string, expectedBinding: string): Promise<SideChatLease> {
+      if (!validId(expectedBinding)) return unavailable();
+      const parent = selected(caller,parentSessionId);
+      const document = options.getDocumentSignal(caller,pageTargetKey);
+      const binding = options.readParentWorkspace?.(parentSessionId,parent.mode);
+      if (!document || document.aborted || parent.mode==="chat" || binding?.bindingId!==expectedBinding || !binding.current()) return unavailable();
+      // A new, host-selected workspace can open a new conversation only after the previous
+      // private transcript and pending execution are settled. Revocation by itself never opens one.
+      if (closing && (closing.lease.parentSessionId!==parentSessionId || !sameCaller(closing,caller,pageTargetKey) || !await closing.retirement)) return unavailable();
+      if (document.aborted || options.getDocumentSignal(caller,pageTargetKey)!==document ||
+          !sameParent(parent,selected(caller,parentSessionId)) || !binding.current() ||
+          options.readParentWorkspace?.(parentSessionId,parent.mode)?.bindingId!==expectedBinding) return unavailable();
+      const lease=this.open(caller,parentSessionId,pageTargetKey);
+      if (lease.workspaceBindingId!==expectedBinding || !lease.workspaceCurrent()) return unavailable();
+      return lease;
+    },
     open(caller: Caller, parentSessionId: string, pageTargetKey: string): SideChatLease {
       if (disposed || opening || closing || cleanupFailed) return unavailable();
       if (live) {

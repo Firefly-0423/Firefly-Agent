@@ -316,11 +316,14 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     catch { return unavailable(); }
   };
   try {
-    routes.handle(IPC.SIDE_CHAT_OPEN, guard((event: IpcMainInvokeEvent, pageKey: string, parentId: unknown) => {
+    routes.handle(IPC.SIDE_CHAT_OPEN, guard(async (event: IpcMainInvokeEvent, pageKey: string, parentId: unknown, expectedBinding?: unknown) => {
       if (typeof parentId !== "string" || !event.senderFrame) return unavailable();
       const document = options.getDocumentSignal(event, pageKey);
       if (!document || document.aborted) return unavailable();
-      const lease = owner.open(event, parentId, pageKey);
+      if (expectedBinding !== undefined && typeof expectedBinding !== "string") return unavailable();
+      const lease = expectedBinding === undefined ? owner.open(event, parentId, pageKey)
+        : await owner.openForWorkspace(event, parentId, pageKey, expectedBinding);
+      if (!lease.current()) return unavailable();
       if (!record) record = { lease, origin: event.sender, frame: event.senderFrame, document, pageKey,
         seq: 0, intents: new Map(), nextIntentId: nonce(), truncated: false };
       if (record.lease !== lease || record.document !== document || record.frame !== event.senderFrame || record.pageKey !== pageKey)

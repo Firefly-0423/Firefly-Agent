@@ -48,7 +48,7 @@ export interface SideChatApi {
   configure(request: SideChatKey & SideControlPatch): Promise<SideSnapshot>;
   taskStatus(request: SideChatKey & SideTaskIdentity): Promise<LiveTaskView>;
   configureTask(request: SideChatKey & SideTaskIdentity & SideControlPatch): Promise<LiveTaskView>;
-  open(parentSessionId: string): Promise<SideSnapshot>;
+  open(parentSessionId: string, expectedWorkspaceBindingId?: string): Promise<SideSnapshot>;
   send(request: SideIntent & { text: string }): Promise<SideRunIdentity>;
   status(request: SideChatKey): Promise<SideSnapshot>;
   cancel(request: SideIntent & { runId?: string }): Promise<{ ok: boolean }>;

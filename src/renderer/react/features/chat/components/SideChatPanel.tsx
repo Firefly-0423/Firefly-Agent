@@ -19,24 +19,35 @@ export interface SideChatPanelProps {
   /** Display-only: a selected main conversation can exist before host acknowledgement. */
   hasMainSession?: boolean;
   mainSessionPending?: boolean;
+  workspaceBindingKey?: string;
   task?: SideTaskIdentity;
   onBackToChat?: () => void;
 }
-export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSessionPending = false, task, onBackToChat }: SideChatPanelProps) {
+export function SideChatPanel(props: SideChatPanelProps) {
+  const { workspaceBindingKey } = props;
+  // The parent keeps this component keyed to its own conversation/mode. An explicit new
+  // binding gets a fresh view; losing its last grant does not silently fall back to a new Chat.
+  const [hadBinding, setHadBinding] = useState(Boolean(workspaceBindingKey));
+  if (workspaceBindingKey && !hadBinding) setHadBinding(true);
+  const withdrawn = hadBinding && !workspaceBindingKey;
+  return <SideChatContents key={workspaceBindingKey ?? ""} {...props} withdrawn={withdrawn}
+    sessionId={withdrawn ? undefined : props.sessionId}/>;
+}
+function SideChatContents({ sessionId, hasMainSession = !!sessionId, mainSessionPending = false, task, onBackToChat, workspaceBindingKey, withdrawn }: SideChatPanelProps & {withdrawn:boolean}) {
   const { t } = useTranslation();
   const visible = useContext(InspectorPaneVisible);
   const [draftState, setDraftState] = useState({ sessionId, text: "" });
   const draft = draftState.sessionId === sessionId ? draftState.text : "";
   const setDraft = (text: string) => setDraftState({ sessionId, text });
   const bridge = sideChatBridge();
-  const { view, send, cancel, clear, configure } = useSideChat(sessionId, bridge);
+  const { view, send, cancel, clear, configure } = useSideChat(sessionId, bridge, workspaceBindingKey);
   useEffect(() => setDraftState({ sessionId, text: "" }), [sessionId]);
   const snapshot = view.snapshot;
   const messages = snapshot?.messages ?? [];
   const connected = view.connection === "ready";
   const sending = Boolean(view.pendingIntent || snapshot?.phase === "running");
   const canSend = connected && !!snapshot?.nextIntentId && !sending && !!draft.trim();
-  const emptyHint = !bridge ? "sideChat.backendPending"
+  const emptyHint = withdrawn ? "sideChat.unavailable" : !bridge ? "sideChat.backendPending"
     : !hasMainSession ? "sideChat.selectParent"
     : !sessionId ? mainSessionPending ? "sideChat.connecting" : "sideChat.openFailed"
     : view.connection === "connecting" ? "sideChat.connecting"

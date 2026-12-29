@@ -62,6 +62,18 @@ const profileOptions = () => vi.stubGlobal("settings", {listModelProfiles:async(
 const choose = async (label:string, value:string) => { const el=host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
   await React.act(async()=>{el.value=value;el.dispatchEvent(new Event("change",{bubbles:true}));}); };
 describe("side session settings and live tasks",()=>{
+  it("opens a blank side only for a newly selected workspace on the same main chat, never on withdrawal",async()=>{
+    const first={...empty("side-a",1),messages:[{id:"old",role:"user" as const,text:"A only"}]};
+    const f=apiFixture(first);
+    await renderPanel({sessionId:"parent",workspaceBindingKey:"A"});
+    expect(host.textContent).toContain("A only");await type("unsent A");
+    f.event({type:"revoked",sideId:"side-a",generation:1,seq:1});await tick();
+    await renderPanel({sessionId:"parent"});expect(f.api.open).toHaveBeenCalledTimes(1);
+    f.status(empty("side-b",2));await renderPanel({sessionId:"parent",workspaceBindingKey:"B"});
+    expect(f.api.open.mock.calls).toEqual([["parent","A"],["parent","B"]]);
+    expect(host.textContent).not.toContain("A only");expect(host.querySelector("textarea")?.value).toBe("");
+    expect(f.api.send).not.toHaveBeenCalled();
+  });
   it("sends only the local patch, keeps the confirmed model on screen and labels pending changes separately",async()=>{
     const side={...empty("side-one",1),controls}; const f=apiFixture(side); profileOptions();
     f.api.configure.mockImplementation(async()=>{const next={...side,controls:{...controls,pending:{modelProfileId:"p2"}}};f.status(next);return next;});

@@ -36,12 +36,12 @@ function fixture(cleanup?: () => Promise<void>) {
   const onParentAuthorityChanged = (callback: () => void) => { changes.add(callback); return () => changes.delete(callback); };
   let ceiling: "read-only" | "per-action" | "full" = "per-action";
   const saveSideModel = vi.fn(() => true);
-  let workspaceBound=false, workspaceAlive=true;
+  let workspaceBound=false, workspaceAlive=true, bindingId="A";
   const listeners=new Set<(sessionId:string)=>void>();
   const rawOwner = createSideChatOwner({ targets, getChatWindow: () => window, readParent,
     getDocumentSignal: (_caller, key) => key === documentKey ? document.signal : undefined,
     acquireModelLease, createTemporary, onRevoked: revoked, onParentAuthorityChanged,
-    readParentWorkspace:()=>workspaceBound?{bindingId:"A",root:"fixture",current:()=>workspaceAlive}:undefined,
+    readParentWorkspace:()=>workspaceBound?{bindingId,root:bindingId==="A"?"fixture":"fixture-"+bindingId,current:()=>workspaceAlive}:undefined,
     onParentWorkspaceChanged:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);},
     parentFileAccessLevel: () => ceiling, isSelectableProfile: id => id !== "incomplete", saveSideModel });
   const owner = { ...rawOwner,
@@ -49,12 +49,27 @@ function fixture(cleanup?: () => Promise<void>) {
     require: (caller: Parameters<typeof rawOwner.require>[0], key: Parameters<typeof rawOwner.require>[1]) => rawOwner.require(caller, key, documentKey),
     close: (caller: Parameters<typeof rawOwner.close>[0], key: Parameters<typeof rawOwner.close>[1]) => rawOwner.close(caller, key, documentKey),
   };
-  return { owner, rawOwner, saveSideModel, bindWorkspace(){workspaceBound=true}, revokeWorkspace(){workspaceAlive=false;for(const fn of listeners)fn("parent")}, setCeiling: (level: typeof ceiling) => { ceiling = level; }, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
+  return { owner, rawOwner, saveSideModel, selectBinding(id:string){workspaceBound=true;workspaceAlive=true;bindingId=id;for(const fn of listeners)fn("parent")}, bindWorkspace(){workspaceBound=true}, revokeWorkspace(){workspaceAlive=false;for(const fn of listeners)fn("parent")}, setCeiling: (level: typeof ceiling) => { ceiling = level; }, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
     documentAbort: () => document.abort(), replaceDocument: () => { document = new AbortController(); documentKey = "next-page-key"; },
     profile, mutateParent: (patch: Partial<typeof parent>) => { parent = { ...parent, ...patch }; },
     notifyParentChange: () => { for (const change of [...changes]) change(); },
     replaceWindow: () => { window = { webContents: other.contents(), isDestroyed: () => false }; } };
 }
+it("settles an old side before admitting only the newly selected workspace on the same main session", async()=>{
+  const gate=Promise.withResolvers<void>(), f=fixture(()=>gate.promise);
+  f.bindWorkspace();
+  const old=f.owner.open(f.page.invocation(),"parent");
+  f.selectBinding("B");expect(old.signal.aborted).toBe(true);
+  const next=f.rawOwner.openForWorkspace(f.page.invocation(),"parent","current-page-key","B");
+  expect(f.createTemporary).toHaveBeenCalledTimes(1);
+  gate.resolve();const fresh=await next;
+  expect(fresh.key).not.toEqual(old.key);expect(fresh.sessionId).not.toBe(old.sessionId);
+  expect(fresh.workspaceBindingId).toBe("B");expect(fresh.current()).toBe(true);
+  await expect(f.rawOwner.openForWorkspace(f.page.invocation(),"parent","current-page-key","A")).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+  f.revokeWorkspace();
+  await expect(f.rawOwner.openForWorkspace(f.page.invocation(),"parent","current-page-key","B")).rejects.toThrow("SIDE_CHAT_UNAVAILABLE");
+  expect(f.createTemporary).toHaveBeenCalledTimes(2);await f.rawOwner.dispose();
+});
 describe("independent side-chat identity", () => {
   it("creates one private temporary session for the real active parent without changing foreground scope", () => {
     const f = fixture(), originalTarget = f.targets.getActive(), foreground = f.targets.captureActiveSignal();
