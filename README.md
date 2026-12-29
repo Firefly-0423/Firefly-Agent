@@ -27,7 +27,7 @@
 ## <img src="./readme-assets/icons/layout-grid.svg" width="20" height="20" alt=""> 速览
 
 - <img src="./readme-assets/icons/messages-square.svg" width="16" height="16" alt=""> **三种模式**：Chat 陪你聊天，Work 处理文档和日常任务，Code 看代码、改代码、跑命令。
-- <img src="./readme-assets/icons/building.svg" width="16" height="16" alt=""> **像一个小团队**：遇到复杂任务，流萤把合适的部分分给 12 位伙伴并行处理，等大家回来再统一核对。
+- <img src="./readme-assets/icons/building.svg" width="16" height="16" alt=""> **像一个小团队**：流萤统一派单和核对。9 位普通伙伴按分工提供建议、检索或修改；三月七的独立桌控（开发版）和瓦尔特的本地审查走各自入口。星期日仅做治理，不执行任务。
 - <img src="./readme-assets/icons/star.svg" width="16" height="16" alt=""> **住在桌面上**：Live2D 形象常驻桌面，会随着工作进度换表情，也能按你设的节奏主动搭话。
 - <img src="./readme-assets/icons/brain.svg" width="16" height="16" alt=""> **记在你自己的电脑里**：聊天记录和长期记忆都留在本地，可以查看、编辑，也可以让她忘掉。
 - <img src="./readme-assets/icons/scale.svg" width="16" height="16" alt=""> **先问，再动手**：文件访问分“只读 / 请求审批 / 完全访问”三档，高风险操作先弹出审批。
