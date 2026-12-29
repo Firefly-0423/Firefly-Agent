@@ -1,6 +1,6 @@
 import { IPC } from "../../shared/ipc-channels";
 
-/** window.settings 的贴纸、嵌入与重排、工具、外部技能、技能与 MCP 方法。 */
+/** window.settings 的贴纸、嵌入与重排、工具与 MCP 方法。 */
 export function createSettingsExtensionMethods(ipcRenderer: Electron.IpcRenderer) {
     return {
         openStickerManager: () => {

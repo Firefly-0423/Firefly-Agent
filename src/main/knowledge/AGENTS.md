@@ -4,7 +4,7 @@
 
 ## 职责
 
-- **负责**：文档索引与检索、知识工作区、技能安装与市场、社交上下文与关系记录。
+- **负责**：文档索引与检索、知识工作区、社交上下文与关系记录。
 - **不负责**：运行循环、记忆库。
 
 ## 引用规则
@@ -36,4 +36,4 @@
 - 施工计划与进度：`docs/superpowers/plans/main-process-layering.md` 及同名 `-progress.md`
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
 
-- 旧预设退役、保留本地与外部技能：[施工计划](../../../docs/superpowers/plans/local-extension-intake.md)。
+- Skills 产品入口已退役，旧用户资料仅作冷存档：[数据迁移说明](../../../docs/design/data-directory-migration-1.3.md)。
