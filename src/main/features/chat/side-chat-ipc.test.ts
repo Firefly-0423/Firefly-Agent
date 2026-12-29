@@ -48,7 +48,7 @@ async function fixture() {
     getDocumentSignal: (_invocation: unknown, key: string) => key === "page-key" ? doc.signal : undefined,
     readParent: (id: string) => id === primary.id ? { id, mode: "code", modelProfileId: "saved-model", scope, selectionRevision: 0 } : null,
     acquireModelLease: () => ({ signal: model.signal, release() {} }), onParentAuthorityChanged: () => () => {},
-    parentFileAccessLevel: () => "per-action", readParentWorkspace: () => "selected-workspace",
+    parentFileAccessLevel: () => "per-action", readParentWorkspace: () => ({bindingId:"selected-workspace",root:profile.root,current:()=>true}),
     inspectTask: vi.fn((lease, target) => {
       if (lease.parentSessionId !== primary.id || target.taskId !== "task-live" || target.childRunId !== "run-live") throw Error("TASK_UNAVAILABLE");
       return { taskId: target.taskId, childRunId: target.childRunId } as never;

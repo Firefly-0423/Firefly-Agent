@@ -24,7 +24,8 @@ import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext, needsCurrentClock } from "./environment";
 import { buildToneInjection } from "./tone-injector";
-import {workspaceBindingEpochReader,type BoundWorkspace,type WorkspaceRunAuthority} from "./run-local-retrieval";
+import {isSideWorkspaceTool} from "./side-workspace-tools";
+import {createRunLocalRetrieval,workspaceBindingEpochReader,type BoundWorkspace,type WorkspaceRunAuthority} from "./run-local-retrieval";
 import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
 import { buildRelationshipContext, recordRelationshipTurn } from "../../knowledge/relationship/relationship-log";
@@ -254,13 +255,33 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         || input.workCodeTurnEdit || input.transcriptRewind || input.resumeFromRunId || input.takeoverFromRunId
         || input.recoveryContext || input.attachments?.length || input.workDocuments?.length || input.imageAttachments?.length)
       throw Error("SIDE_CHAT_UNAVAILABLE");
+    const mode = side.mode;
+    // The private storage conversation remains temporary Chat; only this host-owned
+    // execution lane may use the original parent selection. No renderer root/id is admitted.
+    const scope = mode === "chat" ? undefined : chatsStore.captureWorkspaceBindingForRun?.(side.parentSessionId,side.parentMode);
+    if (mode !== "chat" && (!scope || !side.workspaceCurrent() || scope.binding.bindingId !== side.workspaceBindingId
+        || scope.binding.workspaceRoot !== side.workspaceRoot || !scope.directoryCurrent())) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const workspaceAuthority = scope ? Object.freeze({
+      binding:scope.binding, observedDirectoryKey:(key:string|undefined)=>isLiveSideChatLease(side)&&scope.observedDirectoryKey(key),
+      directoryCurrent:()=>isLiveSideChatLease(side)&&side.workspaceCurrent()&&scope.directoryCurrent(),
+    }) : undefined;
+    const available = () => mode === "chat" ? [] : registry.getEnabledToolsForMode(mode,rawDeps.loadGeneralSettings().toolModeOverrides)
+      .filter(isSideWorkspaceTool);
+    const tools = available(), toolIds = new Set(tools.map(tool=>tool.id));
+    const localRetrieval = workspaceAuthority && createRunLocalRetrieval({mode,session:side.sessionId,
+      currentMode:()=>isLiveSideChatLease(side)?side.mode:undefined,
+      workspaceAuthority, available:id=>toolIds.has(id)&&available().some(tool=>tool.id===id),
+    });
     const model = resolveModelSettingsProfile(rawDeps.loadModelSettings(), side.modelProfileId);
     // The generic resolver falls back to top-level settings for an absent profile. Side must not.
     if (model.profileId !== side.modelProfileId || !model.baseUrl || !model.model) throw Error("SIDE_CHAT_UNAVAILABLE");
     const capacity = await resolveRunContextCapacity(model);
     if (!isLiveSideChatLease(side)) throw Error("SIDE_CHAT_UNAVAILABLE");
     const options: FireflyRunOptions = {
-      privateSide: side, conversationId: side.sessionId, conversationMode: "chat", executionMode: "chat",
+      privateSide: side, conversationId: side.sessionId, conversationMode: mode, executionMode: mode === "chat" ? "chat" : "work",
+      ...(workspaceAuthority ? {resolvedWorkspaceRoot:workspaceAuthority.binding.workspaceRoot,workspaceAuthority,localRetrieval,
+        runtimeEnvironmentContext:buildEnvironmentContext({provider:model.provider,model:model.model,multimodal:model.multimodal},{},
+          {mode,tools,workspaceAuthority})} : {}),
       settings: { ...vendorConfigFromSettings(model), profileId: model.profileId, contextWindowTokens: capacity.tokens,
         profileTargetCompactTokens: model.profileTargetCompactTokens, globalTargetCompactTokens: model.targetCompactWindowTokens,
         ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
@@ -268,10 +289,11 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         ...(model.meterRates ? { meterRates: model.meterRates } : {}) },
       // The actual F0 run always materializes the canonical in-memory transcript. Renderer
       // messages are never authority and this branch does not even copy them into the prompt.
-      messages: [], soulSystemBaseContent: buildModePrompt("chat"), toolSystemContent: "",
+      messages: [], soulSystemBaseContent: buildModePrompt(mode), toolSystemContent: mode === "chat" ? "" : buildToolSystemPrompt(mode,tools),
       timeoutMs: getTimeoutSettings().chatRequestTimeout,
-      tools: [], capabilities: { mode: "chat", tools: [], toolIds: new Set(), skills: [], skillIds: new Set() },
-      allowedBuiltinToolIds: new Set(), allowDelegation: false, interactiveTools: false, approvals: "refuse",
+      tools, capabilities: { mode, tools, toolIds, skills: [], skillIds: new Set() },
+      allowedBuiltinToolIds: new Set(mode==="chat"?[]:["update_todo","read_tool_result"]), allowDelegation: false, interactiveTools: false,
+      approvals: mode==="chat"?"refuse":"prompt",
       openMemoryRun: current => {
         if (!isLiveSideChatLease(side) || current.privateSide !== side || current.conversationId !== side.sessionId
             || current.signal?.aborted) return Promise.reject(Error("SIDE_CHAT_UNAVAILABLE"));

@@ -98,6 +98,7 @@ type SideIpcOptions = Omit<SideChatOwnerOptions, "targets" | "createTemporary" |
   configureTask?(lease: SideChatLease, target: ChildTarget, patch: SideControlPatch): LiveTaskView;
   ingress: SideAguiIngress;
   deleteTemporaryTranscript(conversationId: string): Promise<void>;
+  deleteTemporaryExecution?(conversationId: string): void | Promise<void>;
   clearObservedParent?(): void;
 };
 
@@ -128,8 +129,11 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
         await running.done;
       }
       if (!isPrivateSideSession(lease.sessionId) || !ephemeralConversations.has(lease.sessionId)) throw Error("SIDE_CHAT_UNAVAILABLE");
-      // The text-only Chat loop never creates an AgentLoop run-store row or file-tool output.
-      // Do not instantiate a disk-backed run store just to delete nonexistent records.
+      // Work/Code also owns volatile journal/tool outputs. Purge only the private side ID
+      // after genuine terminal settlement, never the parent's persistent audit records.
+      if (lease.mode !== "chat" && (running?.runId || retired?.last?.runId)) {
+        try { await options.deleteTemporaryExecution?.(lease.sessionId); } catch { failed = true; }
+      }
       try { options.targets.notifySessionDeleted(lease.sessionId); } catch { failed = true; }
       try { await options.deleteTemporaryTranscript(lease.sessionId); } catch { failed = true; }
       try {
@@ -193,8 +197,8 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     if (!live(state)) return unavailable();
     return {
       ...state.lease.key, seq: state.seq, messages: projected.messages,
-      controls: { modelProfileId:state.lease.modelProfileId, fileAccessLevel:state.lease.fileAccessLevel,
-        parentFileAccessLevel:state.lease.parentFileAccessLevel, workspaceBound:!!state.lease.workspaceBindingId,
+      controls: { mode:state.lease.mode, modelProfileId:state.lease.modelProfileId, fileAccessLevel:state.lease.fileAccessLevel,
+        parentFileAccessLevel:state.lease.parentFileAccessLevel, workspaceBound:state.lease.workspaceCurrent(),
         ...(state.pending ? {pending:{...state.pending}} : {}) },
       phase: state.active ? "running" : !turn ? "idle" : turn.saved ? "terminal" : "unavailable",
       ...(state.nextIntentId ? { nextIntentId: state.nextIntentId } : {}),

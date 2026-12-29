@@ -29,6 +29,7 @@ import { createLive2dWorkRunTracker } from "./live2d-work-signal";
 import { recordMessage, recordPluginCall } from "../../base/storage/token-usage-store";
 import { runWithUsageAttribution, usageFeatureForMode } from "../../base/storage/usage-attribution";
 import { withSpan, withTelemetrySuppressed } from "../../base/telemetry";
+import { isSideWorkspaceTool } from "./side-workspace-tools";
 import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 
 export type SkillRouteInfo = {
@@ -205,12 +206,17 @@ export class FireflyAgent extends AbstractAgent {
     const side = options.privateSide;
     if ((side !== undefined || isPrivateSideSession(options.conversationId)) &&
         (!isLiveSideChatLease(side) || options.conversationId !== side.sessionId
-          || options.conversationMode !== "chat" || options.executionMode !== "chat"
+          || options.conversationMode !== side.mode || options.executionMode !== (side.mode==="chat"?"chat":"work")
+          || (side.mode==="chat" ? !!options.workspaceAuthority || !!options.resolvedWorkspaceRoot || !!options.localRetrieval
+            || !!options.tools?.length || !!options.allowedBuiltinToolIds?.size
+            : !side.workspaceCurrent() || options.resolvedWorkspaceRoot!==side.workspaceRoot
+              || options.workspaceAuthority?.binding.bindingId!==side.workspaceBindingId || !options.workspaceAuthority?.directoryCurrent()
+              || options.tools?.some(tool=>!isSideWorkspaceTool(tool)) || [...(options.allowedBuiltinToolIds??[])].some(id=>id!=="update_todo"&&id!=="read_tool_result"))
           || !options.runId?.startsWith("side-run-") || !options.openMemoryRun || !options.transcriptSink
-          || options.memoryRun || options.controlledResponses || options.backgroundMemory || options.workspaceAuthority
-          || options.resolvedWorkspaceRoot || options.prepareRunEvidence || options.imageCaptionFallback
-          || options.socialContext || options.collectTurnPluginContext || options.localRetrieval
-          || !Array.isArray(options.tools) || options.tools.length || options.allowedBuiltinToolIds?.size))
+          || options.memoryRun || options.controlledResponses || options.backgroundMemory
+          || options.prepareRunEvidence || options.imageCaptionFallback
+          || options.socialContext || options.collectTurnPluginContext || side.mode!=="chat" && options.allowDelegation !== false
+          || !Array.isArray(options.tools)))
       return new Observable<BaseEvent>(observer => observer.error(Error("SIDE_CHAT_UNAVAILABLE")));
     const thread = this.threadId;
     const run = options.runId ?? createRunId();

@@ -3798,6 +3798,84 @@ it("private side selected runtime uses the actual text-only F0 model loop, no ge
   } finally { owner.dispose(); primary.release(); await shutdownTelemetry(); }
 });
 
+it("private side follows the authorized Work/Code execution lane and reads a real fixture through the production agent loop", async () => {
+  const f = await fixture("code");
+  const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
+  const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+  const { createAgentRuntime } = await import("../runtime/agent-runtime");
+  const { FireflyAgent } = await import("../runtime/firefly-agent");
+  const { toolRegistry } = await import("../../tooling/registry/tool-registry");
+  await import("../tools/fs-tools");
+  const { getAgentRunStore } = await import("../loop/run-store");
+  const workspace=path.join(f.root,"authorized-side-workspace");
+  fs.mkdirSync(workspace); const file=path.join(workspace,"value.txt");
+  fs.writeFileSync(file,"SIDE_SCOPED_CONTENT");
+  const id = "private-work-" + randomBytes(6).toString("hex");
+  const doc = new AbortController(), scope = {};
+  const binding = {workspaceRoot:workspace,bindingId:"authorized",displayName:"workspace",boundAt:1};
+  const owner=createSideChatOwner({
+    targets:f.targets,getChatWindow:()=>({webContents:f.sender as never,isDestroyed:()=>false}),
+    readParent:()=>({id:"session-a",mode:"code",modelProfileId:"luna",scope,selectionRevision:0}),
+    readParentWorkspace:()=>({bindingId:binding.bindingId,root:workspace,current:()=>!doc.signal.aborted}),
+    parentFileAccessLevel:()=>"read-only",getDocumentSignal:(_caller,key)=>key==="page-key"?doc.signal:undefined,
+    createTemporary:modelProfileId=>{
+      ephemeralConversations.mark(id);marked.push(id);
+      const session={id,mode:"chat" as const,temporary:true as const,modelProfileId,messages:[]};
+      f.sessions.set(id,session);return session;
+    },acquireModelLease:()=>({signal:new AbortController().signal,release(){}}),
+    onRevoked(){}, onParentAuthorityChanged:()=>()=>{},
+  });
+  const forbidden=vi.fn(()=>{throw Error("SIDE_MUST_NOT_CONSULT_ORDINARY_CONTEXT")});
+  const runtime=createAgentRuntime({
+    loadModelSettings:()=>f.settings, loadGeneralSettings:()=>({}),loadUserProfile:forbidden,
+    toolRegistry, skillRegistry:{getEnabled:forbidden,getEnabledForMode:forbidden,getBody:forbidden},
+    getStickerEmbeddingIndex:forbidden,getEmbeddingProvider:forbidden,socialContextScheduler:{schedule:forbidden},
+    chatsStore:{getSessionKind:forbidden,getWorkspaceBinding:forbidden,
+      captureWorkspaceBindingForRun:(parent:string,mode:string)=>parent==="session-a"&&mode==="code"?
+        {binding,directoryCurrent:()=>!doc.signal.aborted,observedDirectoryKey:()=>true}:null},
+    socialAtomStore:{listActive:forbidden},buildPluginPromptContext:forbidden,collectTurnPluginContext:forbidden,
+    publishPluginHostEvent:forbidden,publishToolFinished:forbidden,
+    defaultMemory:{openRun:f.memory.openRun,prepareBackgroundRun:forbidden},
+  } as unknown as import("../runtime/agent-runtime").AgentRuntimeDeps);
+  const lease=owner.open(f.event,"session-a","page-key"),runId="side-run-"+randomBytes(8).toString("hex");
+  const userTurnId="side-user",assistantTurnId="side-answer";
+  const text="Read the value in the assigned directory.";
+  f.sessions.get(id).messages.push({id:userTurnId,role:"user",content:text,at:Date.now()});
+  await f.store.append(id,{id:userTurnId,kind:"user",turnId:userTurnId,revision:1,payload:{text}});
+  const grant=f.memory.authorizeSideRun(lease);
+  let rounds=0;
+  try {
+    const built=await runtime.buildOptions({sessionId:id,mode:"chat",executionMode:"chat",modelProfileId:"luna",
+      userTurnId,assistantTurnId,workspaceBindingSessionId:null,useTranscriptContext:true,messages:[]},{sideChat:lease});
+    expect(built.options).toMatchObject({conversationId:id,conversationMode:"code",executionMode:"work",
+      resolvedWorkspaceRoot:workspace,allowDelegation:false,approvals:"prompt"});
+    expect(built.options.tools?.some(tool=>tool.id==="read_file")).toBe(true);
+    expect(built.options.tools?.some(tool=>tool.id==="run_shell"||tool.pluginMeta)).toBe(false);
+    f.respond(async(request)=>{
+      const n=++rounds,body=await request!.json();
+      if(n>2)throw Error("Unexpected extra request");
+      const message=n===1?{role:"assistant",tool_calls:[{index:0,id:"side-read",type:"function",function:{name:"read_file",arguments:JSON.stringify({path:file})}}]}
+        :{role:"assistant",content:"Read complete"};
+      const reason=n===1?"tool_calls":"stop";
+      if(!body.stream)return Response.json({choices:[{index:0,message,finish_reason:reason}]});
+      return new Response([{choices:[{index:0,delta:message,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:reason}]}]
+        .map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
+    });
+    const agent=new FireflyAgent({threadId:id,description:"synthetic workspace side"});
+    await new Promise<void>((resolve,reject)=>agent.runWithEvents({...built.options,runId,signal:grant.signal,
+      transcriptSink:createTranscriptSink({store:f.store,conversationId:id,runId,assistantTurnId})
+    }).subscribe({error:reject,complete:resolve}));
+    expect(rounds).toBe(2);
+    expect(agent.lastResult?.terminal?.status).toBe("success");
+    expect(f.sent.at(-1)).toContain("SIDE_SCOPED_CONTENT");
+    expect(f.sessions.get("session-a").messages).toEqual([]);
+    expect(f.targets.getActive()?.sessionId).toBe("session-a");
+  }finally{
+    grant.release();await owner.dispose();
+    getAgentRunStore(isolatedAgentApp.userData).deleteConversation(id);
+  }
+});
+
 it.each([
  ["chat","quartz",true],
  ["work","@世界书 quartz",true],

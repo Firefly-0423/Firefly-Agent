@@ -6,6 +6,7 @@ import { RunDisplayAccumulator } from "../../../shared/run-display-accumulator";
 import { parseDesktopOperatorRequest } from "../../agent/runtime/desktop-operator-request";
 import type { RunPresentationIdentity } from "../../../shared/run-status";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
+import { isSideWorkspaceTool } from "../../agent/runtime/side-workspace-tools";
 import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 import { randomUUID } from "node:crypto";
 import { ephemeralConversations } from "../../base/storage/ephemeral-conversations";
@@ -745,14 +746,20 @@ export function registerAgUiIpc(
       if (side) {
         const options = preparation.options;
         if (abortSource.signal.aborted || !isLiveSideChatLease(side.lease) || options.privateSide !== side.lease || !options.openMemoryRun
-            || preparation.boundRunWorkspace || options.resolvedWorkspaceRoot || options.workspaceAuthority
+            || preparation.boundRunWorkspace
+            || options.conversationMode !== side.lease.mode || options.executionMode !== (side.lease.mode==="chat"?"chat":"work")
+            || (side.lease.mode==="chat"
+              ? !!options.resolvedWorkspaceRoot || !!options.workspaceAuthority || !!options.localRetrieval || !!options.tools?.length
+                || !!options.capabilities?.tools.length || !!options.capabilities?.toolIds.size || !!options.allowedBuiltinToolIds?.size
+              : !side.lease.workspaceCurrent() || options.resolvedWorkspaceRoot!==side.lease.workspaceRoot
+                || options.workspaceAuthority?.binding.bindingId!==side.lease.workspaceBindingId || !options.workspaceAuthority?.directoryCurrent()
+                || options.tools?.some(tool=>!isSideWorkspaceTool(tool)) || options.allowDelegation!==false
+                || [...(options.allowedBuiltinToolIds??[])].some(id=>id!=="update_todo"&&id!=="read_tool_result"))
             || options.controlledResponses || options.memoryRun || options.backgroundMemory || options.imageCaptionFallback
-            || options.localRetrieval || options.availableSkills?.length || options.socialContext
+            || options.availableSkills?.length || options.socialContext
             || options.collectTurnPluginContext || options.currentScopedExternalTools || options.refreshScopedExternalTools
             || options.desktopOperatorRequest || options.codeWritePilot || options.workspaceAutoPermit
-            || !Array.isArray(options.tools) || options.tools.length || options.capabilities?.tools.length
-            || options.capabilities?.skills.length || options.capabilities?.toolIds.size || options.capabilities?.skillIds.size
-            || options.allowedBuiltinToolIds?.size) throw Error("SIDE_CHAT_UNAVAILABLE");
+            || !Array.isArray(options.tools) || options.capabilities?.skills.length || options.capabilities?.skillIds.size) throw Error("SIDE_CHAT_UNAVAILABLE");
         // Host-owned identity cannot be changed by generic options preparation.
         options.conversationId = conversationId;
       }

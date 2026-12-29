@@ -36,16 +36,20 @@ function fixture(cleanup?: () => Promise<void>) {
   const onParentAuthorityChanged = (callback: () => void) => { changes.add(callback); return () => changes.delete(callback); };
   let ceiling: "read-only" | "per-action" | "full" = "per-action";
   const saveSideModel = vi.fn(() => true);
+  let workspaceBound=false, workspaceAlive=true;
+  const listeners=new Set<(sessionId:string)=>void>();
   const rawOwner = createSideChatOwner({ targets, getChatWindow: () => window, readParent,
     getDocumentSignal: (_caller, key) => key === documentKey ? document.signal : undefined,
     acquireModelLease, createTemporary, onRevoked: revoked, onParentAuthorityChanged,
+    readParentWorkspace:()=>workspaceBound?{bindingId:"A",root:"fixture",current:()=>workspaceAlive}:undefined,
+    onParentWorkspaceChanged:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);},
     parentFileAccessLevel: () => ceiling, isSelectableProfile: id => id !== "incomplete", saveSideModel });
   const owner = { ...rawOwner,
     open: (caller: Parameters<typeof rawOwner.open>[0], parentId: string) => rawOwner.open(caller, parentId, documentKey),
     require: (caller: Parameters<typeof rawOwner.require>[0], key: Parameters<typeof rawOwner.require>[1]) => rawOwner.require(caller, key, documentKey),
     close: (caller: Parameters<typeof rawOwner.close>[0], key: Parameters<typeof rawOwner.close>[1]) => rawOwner.close(caller, key, documentKey),
   };
-  return { owner, rawOwner, saveSideModel, setCeiling: (level: typeof ceiling) => { ceiling = level; }, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
+  return { owner, rawOwner, saveSideModel, bindWorkspace(){workspaceBound=true}, revokeWorkspace(){workspaceAlive=false;for(const fn of listeners)fn("parent")}, setCeiling: (level: typeof ceiling) => { ceiling = level; }, page, other, targets, select, createTemporary, readParent, acquireModelLease, modelRelease, revoked,
     documentAbort: () => document.abort(), replaceDocument: () => { document = new AbortController(); documentKey = "next-page-key"; },
     profile, mutateParent: (patch: Partial<typeof parent>) => { parent = { ...parent, ...patch }; },
     notifyParentChange: () => { for (const change of [...changes]) change(); },
@@ -88,6 +92,15 @@ describe("independent side-chat identity", () => {
         expect(f.readParent).not.toHaveBeenCalled();
       f.owner.dispose();
     });
+  it("inherits the original selected Work/Code workspace but retires on replacement", async ()=>{
+    const f=fixture();
+    f.bindWorkspace();
+    const lease=f.owner.open(f.page.invocation(),"parent");
+    expect(lease.mode).toBe("code");expect(lease.workspaceBindingId).toBe("A");expect(lease.workspaceCurrent()).toBe(true);
+    f.revokeWorkspace();
+    expect(lease.current()).toBe(false);expect(lease.workspaceCurrent()).toBe(false);expect(lease.signal.aborted).toBe(true);
+    await f.owner.dispose();
+  });
   it("changes only the live private profile; parent scope is a ceiling, not a grant", () => {
     const f = fixture(), lease = f.owner.open(f.page.invocation(), "parent");
     const replacement = new AbortController(), releaseReplacement = vi.fn();

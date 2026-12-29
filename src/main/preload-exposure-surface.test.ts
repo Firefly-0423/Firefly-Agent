@@ -340,7 +340,7 @@ describe("preload exposure surface", () => {
       if (!isMainFrame) return;
       const terminal = harness.exposed.get("workspaceTerminal")!, side = harness.exposed.get("sideChat")!;
       expect(Object.keys(terminal).sort()).toEqual(["close","listJobs","onChanged","open","read","resize","stopJob","write"]);
-      expect(Object.keys(side).sort()).toEqual(["cancel","close","onEvent","open","send","status"]);
+      expect(Object.keys(side).sort()).toEqual(["cancel","close","configure","configureTask","onEvent","open","send","status","taskStatus"]);
       const { pageTargetKey } = await import("../preload/index");
       const chat = harness.exposed.get("chatStore")!;
       await (chat.setActiveSession as (id:string,mode:string)=>unknown)("current-chat","work");
