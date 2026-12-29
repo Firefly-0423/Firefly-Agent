@@ -16,7 +16,7 @@ Confirm that you are authorized to use the devices, accounts, data and input mat
 
 ## ④ Tools and authorization risks
 
-Files, commands, browsers, plugins, Skills, MCP and delegated partners may read information, modify files, access networks or call external services. Persistent grants and broad permissions expand the scope of later operations. Check targets, scope and consequences before granting access. Disable tools and revoke grants as needed, and back up important workspaces. Current mode and channel boundaries follow.
+Files, commands, browsers, plugins, MCP and delegated partners may read information, modify files, access networks or call external services. Persistent grants and broad permissions expand the scope of later operations. Check targets, scope and consequences before granting access. Disable tools and revoke grants as needed, and back up important workspaces. Current mode and channel boundaries follow.
 
 | Context | Behavior and risks |
 |---|---|
