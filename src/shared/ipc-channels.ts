@@ -266,6 +266,7 @@ export const IPC = {
   // ---- SIDE_CHAT ----
   SIDE_CHAT_CANCEL: "side-chat:cancel",
   SIDE_CHAT_CLOSE: "side-chat:close",
+  SIDE_CHAT_APPROVAL_RESOLVE: "side-chat:approval:resolve",
   SIDE_CHAT_CONFIGURE: "side-chat:configure",
   SIDE_TASK_STATUS: "side-task:status",
   SIDE_TASK_CONFIGURE: "side-task:configure",

@@ -6,7 +6,7 @@ import type { SideChatApi, SideEvent, SideSnapshot } from "../../../../../shared
 import type { LiveTaskView, SideSessionControls } from "../../../../../shared/side-session-controls";
 import { SideChatPanel } from "./SideChatPanel";
 
-vi.mock("../../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("../../../i18n", () => ({ t: (key: string) => key, useTranslation: () => ({ t: (key: string) => key }) }));
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
@@ -35,6 +35,7 @@ function apiFixture(initial = empty("side-one", 1)) {
   let status = initial;
   const api = {
     configure: vi.fn<SideChatApi["configure"]>(async () => status),
+    resolveApproval: vi.fn<SideChatApi["resolveApproval"]>(async () => ({ok:true})),
     taskStatus: vi.fn<SideChatApi["taskStatus"]>(async () => {throw Error("no live task");}),
     configureTask: vi.fn<SideChatApi["configureTask"]>(async () => {throw Error("no live task");}),
     open: vi.fn(async () => { order.push("open"); return status; }),
@@ -62,6 +63,26 @@ const profileOptions = () => vi.stubGlobal("settings", {listModelProfiles:async(
 const choose = async (label:string, value:string) => { const el=host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
   await React.act(async()=>{el.value=value;el.dispatchEvent(new Event("change",{bubbles:true}));}); };
 describe("side session settings and live tasks",()=>{
+  it("renders the actual owner snapshot approval and sends only its exact current decision; hides it on settlement or revocation",async()=>{
+    const run={...empty("side-one",1),phase:"running" as const,seq:4,nextIntentId:undefined,intentId:"side-intent-active",runId:"side-run-actual",assistantTurnId:"answer-actual",controls,
+      pendingApprovals:[{id:"approval-issued",runId:"side-run-actual",toolId:"read_file",toolName:"Read test note",toolDescription:"Read a note",risk:"fs-read" as const,args:{path:"C:/fixture/note.txt"}}]};
+    const f=apiFixture(run);
+    const resolve=f.api.resolveApproval.mockImplementation(async()=>{f.status({...run,seq:5,pendingApprovals:[]});return {ok:true}});
+    await render();await tick();
+    expect(host.querySelector("[data-side-approval]")?.textContent).toContain("C:/fixture/note.txt");
+    expect(resolve).not.toHaveBeenCalled();
+    const deny=Array.from(host.querySelectorAll<HTMLButtonElement>("[data-side-approval] button")).find(b=>b.textContent==="interaction.deny");
+    expect(deny).toBeDefined();await React.act(async()=>deny!.click());await tick();
+    expect(resolve).toHaveBeenCalledExactlyOnceWith({sideId:run.sideId,generation:run.generation,intentId:run.intentId,runId:run.runId,approvalId:"approval-issued",allowed:false});
+    expect(host.querySelector("[data-side-approval]")).toBeNull();
+    f.status({...run,seq:6});
+    await React.act(async()=>f.event({sideId:run.sideId,generation:run.generation,intentId:run.intentId,runId:run.runId,assistantTurnId:run.assistantTurnId,seq:6,type:"approval"} as SideEvent));
+    expect(host.querySelector("[data-side-approval]")).not.toBeNull();
+    await React.act(async()=>f.event({sideId:run.sideId,generation:run.generation,seq:7,type:"revoked"}));
+    expect(host.querySelector("[data-side-approval]")).toBeNull();
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
   it("opens a blank side only for a newly selected workspace on the same main chat, never on withdrawal",async()=>{
     const first={...empty("side-a",1),messages:[{id:"old",role:"user" as const,text:"A only"}]};
     const f=apiFixture(first);

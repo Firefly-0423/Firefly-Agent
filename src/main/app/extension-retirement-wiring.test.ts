@@ -75,7 +75,10 @@ vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
 vi.mock("../platform/toast/toast-window", () => ({ createToastWindowController: vi.fn() }));
 vi.mock("../platform/toast/toast-service", () => ({ createToastService: vi.fn() }));
-vi.mock("../platform/interaction/toast-events", () => ({ toastEvents: vi.fn() }));
+vi.mock("../platform/interaction/toast-events", async () => {
+  const actual = await vi.importActual<typeof import("../platform/interaction/toast-events")>("../platform/interaction/toast-events");
+  return { ...actual, toastEvents: actual.createToastEventBus() };
+});
 vi.mock("../platform/windows/create-toast-window", () => ({ createToastWindowShell: vi.fn() }));
 vi.mock("../base/storage/token-usage-store", () => ({ flush: vi.fn() }));
 vi.mock("../base/storage/settings-store", () => ({ loadUserProfile: vi.fn() }));

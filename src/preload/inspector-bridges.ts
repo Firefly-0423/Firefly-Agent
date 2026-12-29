@@ -49,10 +49,10 @@ function sideEvent(value:unknown):SideEvent|null {
   if(type==="revoked") return {sideId,generation,seq,type};
   const {intentId,runId,assistantTurnId,text,terminal,safeCode}=notice;
   if(!sideIntent(intentId)||!id(runId)||!id(assistantTurnId)||
-      (type!=="started"&&type!=="text-delta"&&type!=="finished"&&type!=="error"&&type!=="controls")||
+      (type!=="started"&&type!=="text-delta"&&type!=="finished"&&type!=="error"&&type!=="controls"&&type!=="approval")||
       (type==="text-delta"&&(typeof text!=="string" || text.length>16*1024 || new TextEncoder().encode(text).byteLength>16*1024))||
       (terminal!==undefined&&!sideTerminal(terminal)))return null;
-  if(type==="controls")return {sideId,generation,intentId,runId,assistantTurnId,seq,type};
+  if(type==="controls"||type==="approval")return {sideId,generation,intentId,runId,assistantTurnId,seq,type};
   return {sideId,generation,intentId,runId,assistantTurnId,seq,type,
     ...(type==="text-delta"&&typeof text==="string"?{text}:{}),
     ...(terminal!==undefined?{terminal}:{}),...(safeSideCode(safeCode)?{safeCode}:{})};
@@ -82,6 +82,7 @@ export function createWorkspaceTerminalApi(ipcRenderer:InspectorIpcRenderer,page
 export function createSideChatApi(ipcRenderer:InspectorIpcRenderer,pageTargetKey:string):SideChatApi {
   return {
     configure:request=>ipcRenderer.invoke(IPC.SIDE_CHAT_CONFIGURE,pageTargetKey,request),
+    resolveApproval:request=>ipcRenderer.invoke(IPC.SIDE_CHAT_APPROVAL_RESOLVE,pageTargetKey,request),
     taskStatus:request=>ipcRenderer.invoke(IPC.SIDE_TASK_STATUS,pageTargetKey,request),
     configureTask:request=>ipcRenderer.invoke(IPC.SIDE_TASK_CONFIGURE,pageTargetKey,request),
     open:(parentSessionId, expectedWorkspaceBindingId)=>expectedWorkspaceBindingId === undefined

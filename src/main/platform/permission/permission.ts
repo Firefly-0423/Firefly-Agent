@@ -204,6 +204,11 @@ export function getPendingApproval(id: string): ApprovalRequest | undefined {
   return waiters.get(id)?.request;
 }
 
+/** Existing owner is the single source of pending approvals, including isolated private runs. */
+export function listPendingApprovalsForRun(runId: string): readonly ApprovalRequest[] {
+  return [...waiters.values()].filter(waiter => waiter.runId === runId).map(waiter => waiter.request);
+}
+
 /** 回答一次仍在等待的审批；已结算或未知的 id 返回 false，不结算任何东西。 */
 export function answerApproval(id: string, allowed: boolean): boolean {
   if (!waiters.has(id)) return false;

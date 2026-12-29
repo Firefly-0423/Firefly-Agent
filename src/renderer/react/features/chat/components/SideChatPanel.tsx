@@ -5,6 +5,8 @@ import { InspectorPaneVisible } from "./RightInspector";
 import { ArrowUp, MessageSquarePlus, RotateCcw, Square } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { SideSessionSettings } from "./SideSessionSettings";
+import { PermissionPanel } from "./InteractionPanel";
+import { permissionInteraction } from "../pages/chat-page-normalizers";
 import { LiveChildTaskPanel } from "./LiveChildTaskPanel";
 import type { SideChatApi, SideTaskIdentity } from "../../../../../shared/side-chat";
 import { useSideChat } from "./useSideChat";
@@ -40,9 +42,11 @@ function SideChatContents({ sessionId, hasMainSession = !!sessionId, mainSession
   const draft = draftState.sessionId === sessionId ? draftState.text : "";
   const setDraft = (text: string) => setDraftState({ sessionId, text });
   const bridge = sideChatBridge();
-  const { view, send, cancel, clear, configure } = useSideChat(sessionId, bridge, workspaceBindingKey);
+  const { view, send, cancel, clear, configure, resolveApproval } = useSideChat(sessionId, bridge, workspaceBindingKey);
   useEffect(() => setDraftState({ sessionId, text: "" }), [sessionId]);
   const snapshot = view.snapshot;
+  const approval = snapshot?.phase === "running" ? snapshot.pendingApprovals?.find(card=>card.runId===snapshot.runId) : undefined;
+  const approvalCard = approval ? permissionInteraction(approval) : undefined;
   const messages = snapshot?.messages ?? [];
   const connected = view.connection === "ready";
   const sending = Boolean(view.pendingIntent || snapshot?.phase === "running");
@@ -113,6 +117,10 @@ function SideChatContents({ sessionId, hasMainSession = !!sessionId, mainSession
         )}
       </div>
 
+      {approvalCard?.kind==="permission" && <div data-side-approval>
+        <PermissionPanel interaction={approvalCard} disabled={!!view.approvalPending || !!view.stopping}
+          onDecision={allowed=>{if(typeof allowed==="boolean") void resolveApproval(approvalCard.id,allowed);}}/>
+      </div>}
       {notice && <p className="ff-side-chat__notice" role="status">{notice}</p>}
 
       <form

@@ -9,6 +9,9 @@ import type { ActiveChatTargetRegistry } from "../../platform/interaction/active
 import { createSideChatOwner, isLiveSideChatLease, isPrivateSideSession, type SideChatLease, type SideChatOwnerOptions } from "../../platform/interaction/side-chat-owner";
 import * as chatsStore from "../sessions/chats-store";
 import type { SideAguiIngress } from "./agui-bridge";
+import type { ApprovalRequest } from "../../../shared/permission-approval";
+import { answerApproval, getPendingApproval, listPendingApprovalsForRun } from "../../platform/permission/permission";
+import { toastEvents } from "../../platform/interaction/toast-events";
 
 const MAX_TURN_BYTES = 16 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024;
@@ -197,6 +200,27 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     if (!flight.runId) return unavailable();
     return { ...state.lease.key, intentId: flight.intentId, runId: flight.runId, assistantTurnId: flight.assistantTurnId };
   }
+  function approvalRun(state: RecordState): Flight | undefined {
+    const turn = state.active;
+    return live(state) && state.lease.mode !== "chat" && state.lease.workspaceCurrent()
+      && turn?.runId && !turn.terminal && !turn.controller.signal.aborted ? turn : undefined;
+  }
+  function pendingApprovals(state: RecordState): readonly ApprovalRequest[] {
+    const turn = approvalRun(state);
+    if (!turn?.runId) return [];
+    return listPendingApprovalsForRun(turn.runId).filter(card => card.runId===turn.runId && !card.childRunId && !card.agentId).map(card => {
+      // This is the existing card's display projection, not a transfer of the model's raw arguments.
+      const args: Record<string, unknown> = {};
+      for (const key of ["path","filePath"]) if (typeof card.args[key] === "string") args[key] = card.args[key];
+      return {
+        id: card.id, runId: card.runId, toolId: card.toolId, toolName: card.toolName,
+        toolDescription: card.toolDescription, risk: card.risk, args,
+        ...(card.risks ? { risks: [...card.risks] } : {}),
+        ...(card.approvalTarget ? { approvalTarget: card.approvalTarget } : {}),
+        ...(card.toolCallId ? { toolCallId: card.toolCallId } : {}),
+      };
+    });
+  }
   function snapshot(state: RecordState): SideSnapshot {
     if (!live(state)) return unavailable();
     const projected = projection(state);
@@ -209,9 +233,11 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     const pending=state.lease.pending;
     const pendingControls=state.active&&selectedModel!==modelProfileId
       ?{modelProfileId:selectedModel,...pending}:pending;
+    const approvals = pendingApprovals(state);
     if (!live(state)) return unavailable();
     return {
       ...state.lease.key, seq: state.seq, messages: projected.messages,
+      ...(approvals.length ? { pendingApprovals: approvals } : {}),
       controls: { mode:state.lease.mode, modelProfileId, fileAccessLevel:state.lease.fileAccessLevel,
         parentFileAccessLevel:state.lease.parentFileAccessLevel, workspaceBound,
         ...(pendingControls ? {pending:{...pendingControls}} : {}) },
@@ -330,6 +356,16 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     try { if (disposed) return unavailable(); return await handler(...args); }
     catch { return unavailable(); }
   };
+  // Keep the existing permission owner and broadcast. These metadata notices only refresh
+  // the exact private side snapshot; other runs and retired leases receive no side event.
+  const approvalChanged = (event: { runId?: string }) => {
+    const state = record;
+    if (!state || !event.runId) return;
+    const turn = approvalRun(state);
+    if (turn?.runId === event.runId) publish(state,turn,{type:"approval"});
+  };
+  const stopApprovalPending = toastEvents.onApprovalPending(approvalChanged);
+  const stopApprovalSettled = toastEvents.onApprovalSettled(approvalChanged);
   try {
     routes.handle(IPC.SIDE_CHAT_OPEN, guard(async (event: IpcMainInvokeEvent, pageKey: string, parentId: unknown, expectedBinding?: unknown) => {
       if (typeof parentId !== "string" || !event.senderFrame) return unavailable();
@@ -385,19 +421,34 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
       } catch { return { ok: false }; }
     });
     registered.add(IPC.SIDE_CHAT_CANCEL);
+    routes.handle(IPC.SIDE_CHAT_APPROVAL_RESOLVE, (event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
+      try {
+        const value = plain(payload, ["sideId","generation","intentId","runId","approvalId","allowed"]);
+        const state = requireRecord(event,pageKey,intentFrom(value));
+        const turn = approvalRun(state);
+        if (!turn || turn.intentId !== value.intentId || turn.runId !== value.runId
+            || !id(value.approvalId) || typeof value.allowed !== "boolean") return {ok:false};
+        // Answer only the installed permission owner's still-current request. Neither a
+        // renderer-selected run nor a stale card can confer authority over a different turn.
+        const card = getPendingApproval(value.approvalId);
+        if (!card || card.runId !== turn.runId || card.childRunId || card.agentId) return {ok:false};
+        return {ok:answerApproval(card.id,value.allowed)};
+      } catch { return {ok:false}; }
+    });
+    registered.add(IPC.SIDE_CHAT_APPROVAL_RESOLVE);
     routes.handle(IPC.SIDE_CHAT_CLOSE, async (event: IpcMainInvokeEvent, pageKey: string, payload: unknown) => {
       try { return { ok: await owner.close(event, keyFrom(plain(payload, ["sideId", "generation"])), pageKey) }; }
       catch { return { ok: false }; }
     });
     registered.add(IPC.SIDE_CHAT_CLOSE);
   } catch (error) {
-    disposed = true; void owner.dispose();
+    disposed = true; stopApprovalPending(); stopApprovalSettled(); void owner.dispose();
     for (const channel of registered) try { routes.removeHandler(channel); } catch { /* fail closed */ }
     throw error;
   }
   return Object.freeze({
     async dispose(): Promise<void> {
-      disposed = true;
+      disposed = true; stopApprovalPending(); stopApprovalSettled();
       // When plugged into a shared scope, never remove another feature's handlers.
       for (const channel of registered) try { routes.removeHandler(channel); } catch { /* the owning scope may already be closed */ }
       if (!suppliedRoutes) routes.dispose();

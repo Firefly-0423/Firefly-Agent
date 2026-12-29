@@ -7,9 +7,9 @@ import { IPC } from "../../../shared/ipc-channels";
 import type { SideAguiRunRequest } from "./agui-bridge";
 import type { SideSnapshot } from "../../../shared/side-chat";
 
-const profile = vi.hoisted(() => ({ root: "", redirect: undefined as string | undefined }));
-vi.mock("electron", () => ({ app: { getPath: () => profile.redirect ?? profile.root }, shell: { openPath: vi.fn() } }));
-beforeEach(() => { vi.resetModules(); profile.redirect = undefined; profile.root = fs.mkdtempSync(join(tmpdir(), "side-ipc-contract-")); });
+const profile = vi.hoisted(() => ({ root: "", redirect: undefined as string | undefined, windows: [] as any[] }));
+vi.mock("electron", () => ({ app: { getPath: () => profile.redirect ?? profile.root }, shell: { openPath: vi.fn() }, BrowserWindow: { getAllWindows: () => profile.windows } }));
+beforeEach(() => { vi.resetModules(); profile.redirect = undefined; profile.windows = []; profile.root = fs.mkdtempSync(join(tmpdir(), "side-ipc-contract-")); });
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(profile.root, { recursive: true, force: true }); });
 
 async function fixture() {
@@ -24,6 +24,7 @@ async function fixture() {
   const sent: any[] = [];
   const sender = Object.assign(new EventEmitter(), { id: 8, mainFrame: {}, isDestroyed: () => false,
     send: vi.fn((channel: string, event: any) => sent.push({ channel, event })) });
+  profile.windows = [{ webContents: sender }];
   const other = Object.assign(new EventEmitter(), { id: 9, mainFrame: {}, isDestroyed: () => false, send: vi.fn() });
   const caller = { sender: sender as never, senderFrame: sender.mainFrame as never };
   const targets = createActiveChatTargetRegistry();
@@ -77,12 +78,96 @@ async function fixture() {
     holdAck: () => { holdAck = true; }, failAdmission: () => { failAdmission = true; } };
 }
 describe("Main-owned side chat IPC", () => {
-  it("exposes all eight literal handlers to the existing IPC contract scanner", async () => {
+  it("projects only the real pending approval from the current private run and resolves it through that owner", async () => {
+    const f = await fixture();
+    const permission = await import("../../platform/permission/permission");
+    let sideRun: string | undefined, finished = false;
+    try {
+      const opened=await f.open(), key=f.keyOf(opened);
+      f.holdAck();
+      const pendingAck=f.invoke(IPC.SIDE_CHAT_SEND,{...key,intentId:opened.nextIntentId,text:"Read fixture"});
+      await vi.waitFor(()=>expect(f.runs).toHaveLength(1));
+      sideRun=f.runs[0].runId;
+      const request = { risk:"fs-read" as const, toolId:"read_file", toolName:"Read file", toolDescription:"Read a selected file",
+        args:{path:join(profile.root,"fixture.txt"),content:"NONDISPLAY_PRIVATE_BODY"} };
+      const foreign=permission.requestApproval({...request,runId:"main-foreign"});
+      const promised=permission.requestApproval({...request,runId:sideRun},f.runs[0].request.signal);
+      const cards=f.sent.filter(x=>x.channel===IPC.PERMISSION_APPROVAL_REQUEST).map(x=>x.event);
+      const mine=cards.find(x=>x.runId===sideRun), unrelated=cards.find(x=>x.runId==="main-foreign");
+      expect(mine).toBeDefined();expect(unrelated).toBeDefined();
+      const status=await f.invoke(IPC.SIDE_CHAT_STATUS,key) as SideSnapshot & { pendingApprovals?: unknown[] };
+      expect(status.pendingApprovals).toEqual([expect.objectContaining({ id:mine.id, runId:sideRun, toolId:"read_file",
+        args:{path:request.args.path} })]);
+      expect(JSON.stringify(status)).not.toContain("NONDISPLAY_PRIVATE_BODY");
+      expect(JSON.stringify(status)).not.toContain(unrelated.id);
+      // The owner snapshot recovers a genuine pre-ACK approval without inventing a run identity.
+      f.runs[0].finishAck();const ack=await pendingAck;
+      const notice=f.sent.find(x=>x.channel===IPC.SIDE_CHAT_EVENT&&x.event.type==="approval");
+      expect(notice?.event).toMatchObject({...key,intentId:ack.intentId,runId:sideRun,type:"approval"});
+      expect(JSON.stringify(notice?.event)).not.toContain(mine.id);
+      const decision={...key,intentId:ack.intentId,runId:sideRun,approvalId:mine.id,allowed:false};
+      const resolve=IPC.SIDE_CHAT_APPROVAL_RESOLVE;
+      for(const bad of [{...decision,runId:"side-run-other"},{...decision,approvalId:unrelated.id},{...decision,allowed:"true"},{...decision,generation:99}])
+        expect(await f.invoke(resolve,bad)).toEqual({ok:false});
+      expect(await f.invoke(resolve,decision,f.caller,"stale-page")).toEqual({ok:false});
+      expect(await f.invoke(resolve,decision,{sender:f.other as never,senderFrame:f.other.mainFrame as never})).toEqual({ok:false});
+      expect(permission.getPendingApproval(mine.id)).toBeDefined();
+      const { createSideChatApi } = await import("../../../preload/inspector-bridges");
+      const renderer = createSideChatApi({
+        invoke: (channel, pageKey, payload) => {
+          if(typeof pageKey!=="string")throw Error("test requires an actual page key");
+          return f.invoke(channel, payload, f.caller, pageKey);
+        },
+        on: vi.fn(), removeListener: vi.fn(),
+      }, "page-key");
+      expect(await renderer.resolveApproval(decision)).toEqual({ok:true});
+      await expect(promised).resolves.toBe(false);
+      expect((await f.invoke(IPC.SIDE_CHAT_STATUS,key)).pendingApprovals??[]).toEqual([]);
+      expect(await f.invoke(resolve,decision)).toEqual({ok:false});
+      expect(permission.getPendingApproval(unrelated.id)).toBeDefined();
+      permission.answerApproval(unrelated.id,false); await expect(foreign).resolves.toBe(false);
+      const next=permission.requestApproval({...request,runId:sideRun},f.runs[0].request.signal);
+      const approved=(await f.invoke(IPC.SIDE_CHAT_STATUS,key)).pendingApprovals[0];
+      expect(await f.invoke(resolve,{...decision,approvalId:approved.id,allowed:true})).toEqual({ok:true});
+      await expect(next).resolves.toBe(true);
+      await f.finish(0,"success","finished");finished=true;
+      expect((await f.invoke(IPC.SIDE_CHAT_STATUS,key)).pendingApprovals??[]).toEqual([]);
+    } finally {
+      // Resolve any real test waiter left by a failing assertion without granting it.
+      for(const card of f.sent.filter(x=>x.channel===IPC.PERMISSION_APPROVAL_REQUEST))permission.answerApproval(card.event.id,false);
+      if(sideRun){f.runs[0].finishAck();if(!finished)await f.finish(0,"cancelled","");}
+      await f.controller.dispose();f.routes.dispose();f.targets.dispose();
+    }
+  });
+  it.each(["cancel","revoke"] as const)("settles an actual side approval on %s and rejects a stale decision", async action=>{
+    const f=await fixture();
+    const permission=await import("../../platform/permission/permission");
+    let finished=false;
+    try{
+      const opened=await f.open(),key=f.keyOf(opened);
+      const ack=await f.invoke(IPC.SIDE_CHAT_SEND,{...key,intentId:opened.nextIntentId,text:"Read fixture"});
+      const pending=permission.requestApproval({runId:ack.runId,risk:"fs-read",toolId:"read_file",toolName:"Read",toolDescription:"Fixture",args:{path:join(profile.root,"fixture.txt")}},f.runs[0].request.signal).then(value=>({value}),()=>({cancelled:true}));
+      const card=f.sent.find(x=>x.channel===IPC.PERMISSION_APPROVAL_REQUEST&&x.event.runId===ack.runId)!.event;
+      expect((await f.invoke(IPC.SIDE_CHAT_STATUS,key)).pendingApprovals).toEqual([expect.objectContaining({id:card.id})]);
+      if(action==="cancel")await f.invoke(IPC.SIDE_CHAT_CANCEL,{...key,intentId:ack.intentId,runId:ack.runId});
+      else f.doc.abort();
+      await expect(pending).resolves.toEqual({cancelled:true});
+      expect(await f.invoke(IPC.SIDE_CHAT_APPROVAL_RESOLVE,{...key,intentId:ack.intentId,runId:ack.runId,approvalId:card.id,allowed:true})).toEqual({ok:false});
+      expect(permission.getPendingApproval(card.id)).toBeUndefined();
+      await f.finish(0,"cancelled","");finished=true;
+    }finally{
+      for(const card of f.sent.filter(x=>x.channel===IPC.PERMISSION_APPROVAL_REQUEST))permission.answerApproval(card.event.id,false);
+      if(f.runs.length&&!finished)await f.finish(0,"cancelled","");
+      await f.controller.dispose();f.routes.dispose();f.targets.dispose();
+    }
+  });
+
+  it("exposes all nine literal handlers to the existing IPC contract scanner", async () => {
     const { findIpcChannelUses } = await import("../../app/ipc-contract-scanner.test-support");
     const file = "src/main/features/chat/side-chat-ipc.ts";
     const uses = findIpcChannelUses(file, fs.readFileSync(new URL("./side-chat-ipc.ts", import.meta.url), "utf8"));
     expect(uses.filter(use => use.kind === "handle").map(use => use.channel).sort()).toEqual([
-      "SIDE_CHAT_CANCEL", "SIDE_CHAT_CLOSE", "SIDE_CHAT_CONFIGURE", "SIDE_CHAT_OPEN", "SIDE_CHAT_SEND", "SIDE_CHAT_STATUS", "SIDE_TASK_CONFIGURE", "SIDE_TASK_STATUS",
+      "SIDE_CHAT_APPROVAL_RESOLVE", "SIDE_CHAT_CANCEL", "SIDE_CHAT_CLOSE", "SIDE_CHAT_CONFIGURE", "SIDE_CHAT_OPEN", "SIDE_CHAT_SEND", "SIDE_CHAT_STATUS", "SIDE_TASK_CONFIGURE", "SIDE_TASK_STATUS",
     ]);
     // Normal run frames and the metadata-only retirement use the same frozen outbound channel.
     expect(uses.filter(use => use.kind === "outbound").map(use => use.channel)).toEqual(["SIDE_CHAT_EVENT", "SIDE_CHAT_EVENT"]);

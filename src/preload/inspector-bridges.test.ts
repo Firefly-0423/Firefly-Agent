@@ -41,18 +41,19 @@ it("only exposes the seven bounded terminal methods plus its metadata subscripti
 it("only exposes side-scoped chat and task controls plus the text event subscription; uses a separate private page key", async () => {
   const ipc=fixture(), pageKey="main-document-key";
   const api=createSideChatApi(ipc,pageKey);
-  expect(Object.keys(api).sort()).toEqual(["cancel","close","configure","configureTask","onEvent","open","send","status","taskStatus"]);
+  expect(Object.keys(api).sort()).toEqual(["cancel","close","configure","configureTask","onEvent","open","resolveApproval","send","status","taskStatus"]);
   const parent="parent", key={sideId:"side-1",generation:1};
   const send={...key,intentId:"intent",text:"private side-only question"};
   const cancel={...key,intentId:"intent",runId:"run"};
   const patch={...key,modelProfileId:'model-b'};
+  const decision={...cancel,approvalId:"approval-1",allowed:false};
   const task={...key,taskId:'task-1',childRunId:'run-2'};
   await api.configure(patch);await api.taskStatus(task);await api.configureTask({...task,modelProfileId:'model-c'});
-  await api.open(parent);await api.send(send);await api.status(key);await api.cancel(cancel);await api.close(key);
+  await api.open(parent);await api.send(send);await api.status(key);await api.resolveApproval(decision);await api.cancel(cancel);await api.close(key);
   expect(ipc.invoke.mock.calls).toStrictEqual([
     [IPC.SIDE_CHAT_CONFIGURE,pageKey,patch],[IPC.SIDE_TASK_STATUS,pageKey,task],[IPC.SIDE_TASK_CONFIGURE,pageKey,{...task,modelProfileId:'model-c'}],
     [IPC.SIDE_CHAT_OPEN,pageKey,parent],[IPC.SIDE_CHAT_SEND,pageKey,send],
-    [IPC.SIDE_CHAT_STATUS,pageKey,key],[IPC.SIDE_CHAT_CANCEL,pageKey,cancel],[IPC.SIDE_CHAT_CLOSE,pageKey,key],
+    [IPC.SIDE_CHAT_STATUS,pageKey,key],[IPC.SIDE_CHAT_APPROVAL_RESOLVE,pageKey,decision],[IPC.SIDE_CHAT_CANCEL,pageKey,cancel],[IPC.SIDE_CHAT_CLOSE,pageKey,key],
   ]);
 });
 
@@ -75,6 +76,8 @@ it("does not relay raw IPC sender or extra terminal contents/side reasoning fiel
   ipc.event(IPC.SIDE_CHAT_EVENT,{...safeError,safeCode:"RAW_PROVIDER_SECRET",text:"RAW_PROVIDER_SECRET"});
   const controlsNotice={...sideIdentity,type:"controls",seq:4};
   ipc.event(IPC.SIDE_CHAT_EVENT,{...controlsNotice,text:"PRIVATE",reasoning:"PRIVATE",safeCode:"SIDE_CHAT_FAILED",terminal:"success",profileId:"not-relayed"});
+  const approvalNotice={...sideIdentity,type:"approval",seq:5};
+  ipc.event(IPC.SIDE_CHAT_EVENT,{...approvalNotice,text:"PRIVATE",approvalId:"not-relayed",args:{path:"PRIVATE"}});
   ipc.event(IPC.SIDE_CHAT_EVENT,{...revokedNotice,seq:-1});
   ipc.event(IPC.SIDE_CHAT_EVENT,{...revokedNotice,sideId:"44444444-4444-4444-8444-444444444444"});
   ipc.event(IPC.SIDE_CHAT_EVENT,{...sideNotice,generation:0});
@@ -86,11 +89,11 @@ it("does not relay raw IPC sender or extra terminal contents/side reasoning fiel
   ipc.event(IPC.SIDE_CHAT_EVENT,null);
   ipc.event(IPC.USER_TERMINAL_CHANGED,null);
   expect(terminalNotices).toStrictEqual([terminalNotice]);
-  expect(sideNotices).toStrictEqual([sideNotice,revokedNotice,safeError,controlsNotice]);
+  expect(sideNotices).toStrictEqual([sideNotice,revokedNotice,safeError,controlsNotice,approvalNotice]);
   offTerminal();offTerminal();offSide();
   expect(ipc.listeners(IPC.USER_TERMINAL_CHANGED)).toBe(0);
   expect(ipc.listeners(IPC.SIDE_CHAT_EVENT)).toBe(0);
   ipc.event(IPC.USER_TERMINAL_CHANGED,terminalNotice);ipc.event(IPC.SIDE_CHAT_EVENT,sideNotice);
   expect(terminalNotices).toHaveLength(1);
-  expect(sideNotices).toHaveLength(4);
+  expect(sideNotices).toHaveLength(5);
 });

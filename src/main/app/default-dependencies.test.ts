@@ -214,7 +214,10 @@ vi.mock("../platform/toast/toast-window", () => ({
 vi.mock("../platform/toast/toast-service", () => ({
   createToastService: vi.fn(() => ({ registerIpc: vi.fn(), dispose: vi.fn() })),
 }));
-vi.mock("../platform/interaction/toast-events", () => ({ toastEvents: {} }));
+vi.mock("../platform/interaction/toast-events", async () => {
+  const actual = await vi.importActual<typeof import("../platform/interaction/toast-events")>("../platform/interaction/toast-events");
+  return { ...actual, toastEvents: actual.createToastEventBus() };
+});
 vi.mock("../base/identity/create-splash-window", () => ({ createSplashWindow: vi.fn(() => ({})) }));
 vi.mock("../base/identity/startup-window-reveal", () => ({ revealStartupWindows: vi.fn() }));
 vi.mock("./bootstrap-config", () => ({ bootstrapConfigGetters: vi.fn() }));
@@ -1104,7 +1107,7 @@ it("composes exactly the real terminal and private side IPC owners in the deskto
     m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, runtime: m.agentRuntime, services: m.coreResult.services });
     const terminalChannels = [IPC.USER_TERMINAL_OPEN, IPC.USER_TERMINAL_WRITE, IPC.USER_TERMINAL_RESIZE, IPC.USER_TERMINAL_READ,
       IPC.USER_TERMINAL_CLOSE, IPC.USER_TERMINAL_LIST_JOBS, IPC.USER_TERMINAL_STOP_JOB];
-    const sideChannels = [IPC.SIDE_CHAT_OPEN, IPC.SIDE_CHAT_SEND, IPC.SIDE_CHAT_STATUS, IPC.SIDE_CHAT_CANCEL, IPC.SIDE_CHAT_CLOSE, IPC.SIDE_CHAT_CONFIGURE, IPC.SIDE_TASK_STATUS, IPC.SIDE_TASK_CONFIGURE];
+    const sideChannels = [IPC.SIDE_CHAT_OPEN, IPC.SIDE_CHAT_SEND, IPC.SIDE_CHAT_STATUS, IPC.SIDE_CHAT_CANCEL, IPC.SIDE_CHAT_CLOSE, IPC.SIDE_CHAT_CONFIGURE, IPC.SIDE_CHAT_APPROVAL_RESOLVE, IPC.SIDE_TASK_STATUS, IPC.SIDE_TASK_CONFIGURE];
     const calls = m.ipcScope.handle.mock.calls as Array<[string, (...args: unknown[]) => unknown]>;
     for (const channel of [...terminalChannels, ...sideChannels]) expect(calls.filter(([value]) => value === channel), channel).toHaveLength(1);
     expect(calls.some(([channel]) => channel === IPC.USER_TERMINAL_CHANGED || channel === IPC.SIDE_CHAT_EVENT)).toBe(false);
