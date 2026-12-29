@@ -4,6 +4,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import os from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
+import { MANUAL_BROWSER_WORKSPACE_IPC } from "../../shared/manual-browser";
 import type { CoreDependencies } from "./core-bootstrap";
 import type { ShellDependencies } from "./shell-bootstrap";
 const m = vi.hoisted(() => ({ storage: null as any, chat: null as any, core: null as CoreDependencies | null, shell: null as ShellDependencies | null, windowOptions: null as any,
@@ -24,7 +25,7 @@ vi.mock("../platform/windows/window-activation", () => ({ createWindowActivation
 vi.mock("../platform/windows/window-manager", () => ({ createWindowManager: (options: any) => { m.windowOptions = options; return {} } }));
 vi.mock("../agent/memory-runtime/main-default-memory", () => ({ createMainDefaultMemory: () => null }));
 vi.mock("../features/plugins/host/pending-turn-lifecycle", () => ({ createPendingTurnLifecycle: () => ({ disposeAll: vi.fn() }) }));
-vi.mock("../platform/browser/browser-host-owner", () => ({ registerBrowserHostOwner: () => ({ dispose: vi.fn() }), registerManualBrowserHostOwner: () => ({ dispose: vi.fn() }) }));
+vi.mock("../platform/browser/browser-host-owner", () => ({ registerManualBrowserHostOwner: () => ({ dispose: vi.fn() }) }));
 vi.mock("../platform/speech/asr/desktop-asr-ipc", () => ({ registerDesktopAsrIpc: vi.fn(() => ({ dispose: vi.fn() })) }));
 vi.mock("../model/config/model-settings", () => ({ getDefaultModelProfile: vi.fn(), acquireSavedModelProfileLease: vi.fn(), getCachedSavedModelProfile: vi.fn(), listCachedSavedModelProfileIds: vi.fn(), loadModelSettings: () => ({}), saveModelSettings: vi.fn(), onModelConnectionChanged: () => () => {} }));
 vi.mock("../memory/policy/memory-settings-ipc", () => ({ registerMemorySettingsIpc: vi.fn() }));
@@ -66,7 +67,9 @@ vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn() }))
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn() }));
 vi.mock("../platform/browser/electron-browser-service", () => ({ createElectronBrowserService: vi.fn() }));
 vi.mock("../platform/browser/browser-startup-config", () => ({ createStartupBrowserService: vi.fn() }));
-vi.mock("../platform/browser/browser-service-ipc", () => ({ registerBrowserServiceIpc: vi.fn(), registerManualBrowserWorkspaceIpc: vi.fn(), installBrowserServiceLifecycle: vi.fn() }));
+vi.mock("../platform/browser/browser-service-ipc", async load => ({
+  ...await load<typeof import("../platform/browser/browser-service-ipc")>(), installBrowserServiceLifecycle: vi.fn(),
+}));
 vi.mock("../platform/interaction/active-chat-target", async load => {
   const actual = await load<typeof import("../platform/interaction/active-chat-target")>();
   return { ...actual, activeChatTargetRegistry: actual.createActiveChatTargetRegistry() };
@@ -177,9 +180,10 @@ it("keeps browser, voice and workspace binding registration while retiring the l
   expect(m.core).not.toHaveProperty("initSkills");
   expect([...f.handlers.keys()].filter(k => typeof k === "string" && /^(?:external-skills|skill):/.test(k))).toEqual([]);
   expect(m.resources.has("external-skills")).toBe(false);
-  const browser=await import("../platform/browser/browser-service-ipc");
-  expect(browser.registerBrowserServiceIpc).toHaveBeenCalled();
-  expect(browser.registerManualBrowserWorkspaceIpc).toHaveBeenCalled();
+  // The real production registration exposes only the shared workspace bridge.
+  expect([...f.handlers.keys()].filter(k => k.startsWith("browser:")).sort()).toEqual([
+    MANUAL_BROWSER_WORKSPACE_IPC.availability, MANUAL_BROWSER_WORKSPACE_IPC.permission, MANUAL_BROWSER_WORKSPACE_IPC.command,
+  ].sort());
   expect((await import("../platform/speech/asr/desktop-asr-ipc")).registerDesktopAsrIpc).toHaveBeenCalled();
   expect(f.fetch).not.toHaveBeenCalled();
   expect(fs.readFileSync(f.file,"utf8")).toBe("Original synthetic user notes.");
