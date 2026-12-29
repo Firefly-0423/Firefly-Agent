@@ -136,7 +136,6 @@ describe("shared controls", () => {
     expect(controls).toMatch(/\.ff-tabs > button\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg\)/);
     expect(read("../settings/settings-api.css")).toMatch(/#api-form \.provider-tabs\s*\{[^}]*height:\s*var\(--ff-ctl-h-lg/);
     expect(read("../settings/settings-controls.css")).toMatch(/\.appearance-seg\s*\{[^}]*border-radius:\s*var\(--ff-ctl-radius/);
-    expect(read("../react/features/chat/components/ExternalSkillsPanel.tsx")).toContain("external-skills__sources ff-segmented");
   });
 
   it("keeps shared settings switches aligned with antd and does not revive the retired tool panel", () => {

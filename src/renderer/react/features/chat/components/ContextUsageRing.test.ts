@@ -16,7 +16,7 @@ afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); docume
 const usage = (counts: Partial<Record<ContextUsageCategoryKey, number>>, capacity = 256000): ContextUsageSnapshot => ({
   phase: "terminal", contextWindowTokens: capacity, totalTokens: Object.values(counts).reduce((a, b) => a + b, 0),
   messageCount: 7, updatedAt: 54321,
-  categories: (["conversation", "systemPrompt", "skills", "tools", "other", "runtimeAndToolLogs"] as ContextUsageCategoryKey[])
+  categories: (["conversation", "systemPrompt", "tools", "other", "runtimeAndToolLogs"] as ContextUsageCategoryKey[])
     .map(key => ({ key, tokens: counts[key] ?? 0 })),
 });
 const show = (snapshot?: ContextUsageSnapshot, extra: { sessionId?: string; busy?: boolean } = {}) => {
@@ -111,7 +111,7 @@ test("sorts nonzero categories and renders one overall bar plus descending-opaci
   const meta = contextUsageCategoryMeta();
   const names = Array.from(document.querySelectorAll(".ff-context-usage-menu__name"), node => node.textContent);
   expect(names).toStrictEqual([meta.tools.label, meta.conversation.label, meta.systemPrompt.label]);
-  for (const category of ["skills", "runtimeAndToolLogs", "other"] as const) expect(html).not.toContain(meta[category].label);
+  for (const category of ["runtimeAndToolLogs", "other"] as const) expect(html).not.toContain(meta[category].label);
   expect(html).toContain("51.2k");
   expect(Array.from(document.querySelectorAll(".ff-context-usage-menu__share"), node => node.textContent))
     .toStrictEqual(["67%", "17%", "17%"]);

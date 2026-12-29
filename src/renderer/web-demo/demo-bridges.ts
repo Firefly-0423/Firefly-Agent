@@ -27,7 +27,7 @@ export function usageSnapshot(tokens: number, messageCount: number, runId: strin
   return {
     phase: "terminal", runId, updatedAt: Date.now(), messageCount, contextWindowTokens: CONTEXT_WINDOW, totalTokens: tokens,
     categories: [
-      { key: "systemPrompt", tokens: share(0.18) }, { key: "tools", tokens: share(0.34) }, { key: "skills", tokens: share(0.08) },
+      { key: "systemPrompt", tokens: share(0.18) }, { key: "tools", tokens: share(0.42) },
       { key: "runtimeAndToolLogs", tokens: share(0.22) }, { key: "conversation", tokens: tokens - share(0.18) - share(0.34) - share(0.08) - share(0.22) },
     ],
   };

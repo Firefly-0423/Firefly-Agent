@@ -1,5 +1,5 @@
 // 设置 → 用量：按模型 / 按功能的每日堆叠柱状图（7 / 30 天）、图例占比、聊天用量排行，
-// 以及消息、技能、插件三条折线。数据来自主进程的 tokenUsage.history；图用手写 SVG，跟随主题色，不依赖图表库。
+// 以及消息与插件两条折线。数据来自主进程的 tokenUsage.history；图用手写 SVG，跟随主题色，不依赖图表库。
 
 import type { UsageHistoryView } from "../../../shared/usage-history";
 import { t } from "../i18n";
@@ -106,8 +106,7 @@ function dayFeatures(day: UsageHistoryView["days"][number]): Record<string, numb
 }
 
 /** 折线：每天一个点，下方轻轻填充；全 0 时只画基线。 */
-/** Each trend card has its own hue (messages, skills, plugins), so the three read apart at a glance. */
-export type TrendTone = "messages" | "skills" | "plugins";
+export type TrendTone = "messages" | "plugins";
 let gradientSeq = 0;
 
 /**
@@ -254,14 +253,12 @@ function render(root: HTMLElement, history: UsageHistoryView, range: RangeDays, 
   }
   root.append(ranking.root);
 
-  // Messages, skills and plugins over the same range.
-  const trio = el("div", "usage-trio");
-  trio.append(
+  const trends = el("div", "usage-trends");
+  trends.append(
     trendCard(t("settings.usage.messages"), history.days.map(day => day.messages), [], "messages"),
-    trendCard(t("settings.usage.skills"), history.days.map(day => day.skillCalls), history.skills, "skills"),
     trendCard(t("settings.usage.plugins"), history.days.map(day => day.pluginCalls), history.plugins, "plugins"),
   );
-  root.append(trio);
+  root.append(trends);
 }
 
 interface PanelState {

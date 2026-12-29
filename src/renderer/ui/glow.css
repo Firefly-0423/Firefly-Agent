@@ -153,9 +153,8 @@
   .ff-open-workspace__item.is-selected, .ff-sidebar-search__item.is-current .ff-sidebar-search__title,
   .ff-side-action.is-active .ff-side-action-icon, .ff-task-delegation__marker,
   .ff-interaction-panel__question-index button.is-current,
-  .external-skills button[aria-pressed="true"], .external-skills__badge.is-built-in,
   .model-card__badge, .model-card.is-default .model-card__name, .model-card__pill:hover:not(:disabled),
-  .skill-card__source--builtin, .scheduled-btn:hover:not(:disabled), .scheduled-kind__option.is-selected,
+  .scheduled-btn:hover:not(:disabled), .scheduled-kind__option.is-selected,
   .plugin-panel__registry-link, .plugin-card-ui__downloads, .plugin-card-ui__details summary,
   .plugin-panel__source-chip:hover:not(:disabled), .plugin-panel__source-chip.is-used,
   .ff-code-git__toggle:hover, .ff-code-git-modal__hint code, .ff-app-update-entry

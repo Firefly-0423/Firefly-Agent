@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FeedbackProvider } from "../../../components/feedback/FeedbackProvider";
 import { PanelHeader } from "./PanelShell";
 import { PluginModePanel } from "./PluginModePanel";
-import { SkillModePanel } from "./SkillModePanel";
 import { ModelModePanel } from "./ModelModePanel";
 import { ScheduledTaskPanel } from "./ScheduledTaskPanel";
 
@@ -55,13 +54,11 @@ describe("PanelHeader", () => {
     expect(header!.querySelector(".ff-panel-page__actions button")?.textContent).toBe("Action");
   });
 
-  it("renders the exact shared header across Plugin, Skill, Tool, Model, and Scheduled panels", async () => {
+  it("renders the exact shared header across Plugin, Model, and Scheduled panels", async () => {
     window.settings = {
       getToolCatalog: vi.fn().mockResolvedValue([]),
       getToolModeOverrides: vi.fn().mockResolvedValue({}),
       getGeneral: vi.fn().mockResolvedValue({ chatToolsEnabled: false }),
-      getSkillCatalog: vi.fn().mockResolvedValue([]),
-      getSkillModeOverrides: vi.fn().mockResolvedValue({}),
       listModelProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
     } as unknown as typeof window.settings;
 
@@ -78,7 +75,6 @@ describe("PanelHeader", () => {
 
     const panels: Array<{ name: string; element: React.ReactElement; expectActions: boolean }> = [
       { name: "PluginModePanel", element: React.createElement(PluginModePanel, { api: pluginApi as never }), expectActions: true },
-      { name: "SkillModePanel", element: React.createElement(SkillModePanel), expectActions: false },
       { name: "ModelModePanel", element: React.createElement(ModelModePanel), expectActions: false },
       { name: "ScheduledTaskPanel", element: React.createElement(ScheduledTaskPanel), expectActions: false },
     ];

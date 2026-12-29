@@ -13,7 +13,6 @@ function usage(overrides: Partial<ContextUsageSnapshot> = {}): ContextUsageSnaps
       { key: "systemPrompt", tokens: 50 },
       { key: "conversation", tokens: 200 },
       { key: "tools", tokens: 50 },
-      { key: "skills", tokens: 0 },
     ],
     messageCount: 4,
     updatedAt: 1,

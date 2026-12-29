@@ -8,13 +8,13 @@ vi.mock("../shared/modal", () => modal);
 import { loadUsagePanel, smoothPath, type UsageBridge } from "./panel";
 
 function day(date: string, overrides: Partial<UsageHistoryView["days"][number]> = {}): UsageHistoryView["days"][number] {
-  return { date, weekday: "周一", tokens: 0, requests: 0, byModel: {}, byFeature: {}, messages: 0, skillCalls: 0, pluginCalls: 0, ...overrides };
+  return { date, weekday: "周一", tokens: 0, requests: 0, byModel: {}, byFeature: {}, messages: 0, pluginCalls: 0, ...overrides };
 }
 
 function history(overrides: Partial<UsageHistoryView> = {}): UsageHistoryView {
   return {
     days: [
-      day("10-15", { tokens: 3000, requests: 3, byModel: { "model-a": 2000, "model-b": 1000 }, byFeature: { chat: 2000, work: 1000 }, messages: 4, skillCalls: 2 }),
+      day("10-15", { tokens: 3000, requests: 3, byModel: { "model-a": 2000, "model-b": 1000 }, byFeature: { chat: 2000, work: 1000 }, messages: 4 }),
       day("10-16", { tokens: 1_000_000, requests: 9, byModel: { "model-a": 1_000_000 }, byFeature: { code: 1_000_000 }, messages: 6, pluginCalls: 1 }),
     ],
     models: [{ name: "model-a", tokens: 1_002_000, requests: 8 }, { name: "model-b", tokens: 1000, requests: 1 }],
@@ -23,7 +23,6 @@ function history(overrides: Partial<UsageHistoryView> = {}): UsageHistoryView {
       { id: "s1", feature: "code", tokens: 1_000_000, requests: 5, title: "重构设置页" },
       { id: "s2", feature: "chat", tokens: 1500, requests: 2, title: null },
     ],
-    skills: [{ id: "code-review", count: 2 }],
     plugins: [{ id: "minecraft", count: 1 }],
     ...overrides,
   };
@@ -83,16 +82,15 @@ describe("usage panel", () => {
     expect((rows[1]!.querySelector(".usage-rank__bar") as HTMLElement).style.width).toBe("2%");
   });
 
-  it("shows message, skill and plugin totals with their top names", async () => {
+  it("shows message and plugin totals with their top names", async () => {
     await loadUsagePanel(host, { history: async () => history() });
     const cards = [...host.querySelectorAll(".usage-card--trend")];
-    expect(cards.map(card => card.querySelector(".usage-card__summary")?.textContent)).toEqual(["10", "2", "1"]);
-    expect(cards[1]!.textContent).toContain("code-review");
-    expect(cards[2]!.textContent).toContain("minecraft");
+    expect(cards.map(card => card.querySelector(".usage-card__summary")?.textContent)).toEqual(["10", "1"]);
+    expect(cards[1]!.textContent).toContain("minecraft");
   });
 
   it("says so when nothing was recorded, and when the data cannot be read", async () => {
-    await loadUsagePanel(host, { history: async () => history({ days: [day("10-15")], models: [], features: [], sessions: [], skills: [], plugins: [] }) });
+    await loadUsagePanel(host, { history: async () => history({ days: [day("10-15")], models: [], features: [], sessions: [], plugins: [] }) });
     expect(host.querySelector(".usage-stack")).toBeNull();
     expect(host.textContent).toContain("这段时间还没有用量记录");
     await loadUsagePanel(host, { history: async () => { throw new Error("ipc"); } });
@@ -142,14 +140,14 @@ describe("trend lines", () => {
     expect(smoothPath([[0, 1]])).toBe("");
   });
 
-  it("gives messages, skills and plugins their own hue and a gradient of their own", async () => {
+  it("gives messages and plugins their own hue and a gradient of their own", async () => {
     const root = document.createElement("div");
     await loadUsagePanel(root, { history: async () => history() });
     const cards = [...root.querySelectorAll(".usage-card--trend")];
-    expect(cards.map(card => ["messages", "skills", "plugins"].find(tone => card.classList.contains(`usage-card--${tone}`)))).toEqual(["messages", "skills", "plugins"]);
+    expect(cards.map(card => ["messages", "plugins"].find(tone => card.classList.contains(`usage-card--${tone}`)))).toEqual(["messages", "plugins"]);
     const fills = [...root.querySelectorAll(".usage-line__area")].map(area => area.getAttribute("fill"));
-    expect(new Set(fills).size).toBe(3);
+    expect(new Set(fills).size).toBe(2);
     for (const fill of fills) expect(root.querySelector(fill!.slice(4, -1))).not.toBeNull();
-    expect(root.querySelectorAll(".usage-line__dot")).toHaveLength(3);
+    expect(root.querySelectorAll(".usage-line__dot")).toHaveLength(2);
   });
 });
