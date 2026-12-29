@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import fs, { cpSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { migrateStagedExternalContent, type StagedContentMigrationInput } from "./external-content-migration";
@@ -15,7 +15,7 @@ beforeEach(() => {
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "upgrade-content-")));
     const installRoot = join(root, "installation");
     staging = join(root, ".Firefly.content-preserve");
-    input = { isPackaged: true, installRoot, manifestFile: join(root, "profile", "content-manifest.json"), promptDirectories: [join(root, "profile", "prompts"), join(installRoot, "prompts")], userSkillDirectories: [join(root, "profile", "skills")] };
+    input = { isPackaged: true, installRoot, manifestFile: join(root, "profile", "content-manifest.json"), promptDirectories: [join(root, "profile", "prompts"), join(installRoot, "prompts")] };
     mkdirSync(installRoot);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -42,7 +42,7 @@ describe("installer content recovery", () => {
         expect(read(join(input.promptDirectories[0], "retained.md"))).toEqual("no longer bundled");
     });
     it("does not graft old attachments onto a conflicting custom Skill", () => {
-        const destination = join(input.userSkillDirectories[0], "custom-tool");
+        const destination = join(join(root, "profile", "skills"), "custom-tool");
         write(join(destination, "SKILL.md"), "current user definition");
         write(join(staging, "skills", "custom-tool", "SKILL.md"), "outdated definition");
         write(join(staging, "skills", "custom-tool", "media", "cover.png"), "asset bytes");
@@ -51,11 +51,16 @@ describe("installer content recovery", () => {
         expect(existsSync(join(destination, "media", "cover.png"))).toBe(false);
         expect(read(join(archives()[0], "skills", "custom-tool", "media", "cover.png"))).toEqual("asset bytes");
     });
-    it("hashes shipped prompt and nested skill content for the next upgrade", () => {
+    it("hashes prompts only, without inspecting any legacy skill directory", () => {
         write(join(input.installRoot, "prompts", "policy.md"), "official policy");
         write(join(input.installRoot, "skills", "example-tool", "SKILL.md"), "official skill");
-        migrateStagedExternalContent(input);
-        expect(JSON.parse(read(input.manifestFile))).toEqual({ prompts: { "policy.md": digest("official policy") }, skills: { "example-tool/SKILL.md": digest("official skill") } });
+        const scan = vi.spyOn(fs, "readdirSync");
+        try {
+            migrateStagedExternalContent(input);
+            expect(scan.mock.calls.map(([dir]) => String(dir))).not.toContain(join(input.installRoot, "skills"));
+        } finally { scan.mockRestore(); }
+        expect(existsSync(join(root, "profile", "skills"))).toBe(false);
+        expect(JSON.parse(read(input.manifestFile))).toEqual({ prompts: { "policy.md": digest("official policy") } });
     });
     it("does not run recovery or write a manifest for development builds", () => {
         write(join(staging, "prompts", "custom.md"), "pending recovery");
@@ -83,71 +88,23 @@ describe("installer content recovery", () => {
     });
 });
 
-describe("retired installation presets during handoff", () => {
-    const previousRelease = join(import.meta.dirname, "../../../../skills");
-    const stock = (id: string) => cpSync(join(previousRelease, id), join(staging, "skills", id), { recursive: true });
-
-    it("does not restore proven stock defaults even when the install snapshot is absent", () => {
-        stock("diagram");
-        migrateStagedExternalContent({ ...input, explicitlyEnabledSkills: new Set() });
-        expect(existsSync(join(input.userSkillDirectories[0], "diagram"))).toBe(false);
-    });
-
-    it("restores whole edited or explicitly enabled directories, not just files missing from the old snapshot", () => {
-        stock("diagram");
-        stock("plugin-development");
-        const expected = read(join(staging, "skills", "plugin-development", "references", "api-spec.md"));
-        const originalDiagram = read(join(staging, "skills", "diagram", "SKILL.md"));
-        const originalPlugin = read(join(staging, "skills", "plugin-development", "SKILL.md"));
-        write(join(staging, "skills", "diagram", "SKILL.md"), originalDiagram + "\nCustom rule");
-        write(input.manifestFile, JSON.stringify({ prompts: {}, skills: {
-            "diagram/SKILL.md": digest(originalDiagram),
-            "diagram/LICENSE": digest(read(join(staging, "skills", "diagram", "LICENSE"))),
-            "plugin-development/SKILL.md": digest(originalPlugin),
-            "plugin-development/references/api-spec.md": digest(expected),
-        } }));
-        migrateStagedExternalContent({ ...input, explicitlyEnabledSkills: new Set(["plugin-development"]) });
-        expect(read(join(input.userSkillDirectories[0], "diagram", "SKILL.md"))).toContain("Custom rule");
-        expect(existsSync(join(input.userSkillDirectories[0], "diagram", "LICENSE"))).toBe(true);
-        expect(read(join(input.userSkillDirectories[0], "plugin-development", "SKILL.md"))).toEqual(originalPlugin);
-        expect(read(join(input.userSkillDirectories[0], "plugin-development", "references", "api-spec.md"))).toEqual(expected);
-    });
-});
-
-
 it("archives a whole conflicting Skill before a second upgrade, without grafting its attachments", () => {
-    const installed = join(input.userSkillDirectories[0], "diagram", "SKILL.md");
+    const installed = join(join(root, "profile", "skills"), "diagram", "SKILL.md");
     const previous = JSON.stringify({ prompts: {}, skills: { "diagram/SKILL.md": digest("shipped") } });
     write(input.manifestFile, previous);
     write(installed, "Different edit in my profile");
     for (const revision of ["one", "two"]) {
         write(join(staging, "skills", "diagram", "SKILL.md"), "Edit " + revision);
         write(join(staging, "skills", "diagram", "references", revision + ".md"), "attachment " + revision);
-        migrateStagedExternalContent({ ...input, explicitlyEnabledSkills: new Set(["diagram"]) });
+        migrateStagedExternalContent(input);
         expect(read(installed)).toBe("Different edit in my profile");
-        expect(existsSync(join(input.userSkillDirectories[0], "diagram", "references"))).toBe(false);
+        expect(existsSync(join(join(root, "profile", "skills"), "diagram", "references"))).toBe(false);
         expect(existsSync(staging)).toBe(false);
         const owners = archives().filter(root => existsSync(join(root, "skills", "diagram", "references", revision + ".md")));
         expect(owners).toHaveLength(1);
         expect(read(join(owners[0], "skills", "diagram", "SKILL.md"))).toBe("Edit " + revision);
     }
     expect(archives()).toHaveLength(2);
-});
-
-it("preserves an enabled, self-installed Skill even when its exact bytes were in the startup snapshot", () => {
-    const installedRoot = join(input.installRoot, "skills");
-    const body = "---\nname: my-tool\ndescription: User-maintained local skill\n---\nMy notes";
-    write(join(installedRoot, "my-tool", "SKILL.md"), body);
-    write(join(installedRoot, "my-tool", "references", "custom.md"), "My attachment");
-    migrateStagedExternalContent(input);
-    expect(JSON.parse(read(input.manifestFile)).skills["my-tool/SKILL.md"]).toBe(digest(body));
-    mkdirSync(staging);
-    renameSync(installedRoot, join(staging, "skills"));
-    migrateStagedExternalContent({ ...input, explicitlyEnabledSkills: new Set(["my-tool"]) });
-    expect(read(join(input.userSkillDirectories[0], "my-tool", "SKILL.md"))).toBe(body);
-    expect(read(join(input.userSkillDirectories[0], "my-tool", "references", "custom.md"))).toBe("My attachment");
-    expect(read(join(archives()[0], "skills", "my-tool", "SKILL.md"))).toBe(body);
-    expect(existsSync(staging)).toBe(false);
 });
 
 it("keeps the verified handoff and old snapshot on an archive failure", () => {
