@@ -183,6 +183,7 @@ function applySessionModelChange(run:AgentLoopRun, change:import("./types").Sess
   if(prior.memoryRun && (!change.memoryRun || !change.transcriptSink))throw Error("SESSION_MODEL_REBIND_FAILED");
   const input:AgentLoopInput={...prior,vendorConfig:change.vendorConfig, messages:change.messages,
     memoryRun:change.memoryRun,transcriptSink:change.transcriptSink,
+    ...(change.promptLayers?{promptLayers:change.promptLayers,systemPrompt:change.promptLayers.stablePrefix,collectTurnPluginContext:undefined}:{}),
     config:{...prior.config,contextWindowTokens:change.contextWindowTokens,profileTargetCompactTokens:undefined},
     initialState:run.state,initialCache:{cacheEpoch:run.cache.cacheEpoch+1,epochReason:"model_changed"},
     // Drop prior-provider artifact handles and model-bound history compaction.

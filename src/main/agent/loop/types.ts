@@ -129,6 +129,8 @@ export interface SessionModelChange {
   messages:ChatMessage[];
   memoryRun?:import("./run-ports").MainMemoryRun;
   transcriptSink?:import("./transcript-sink").TranscriptSink;
+  /** Fresh destination-authorized role/system layers when the previous prefix included model-scoped data. */
+  promptLayers?:import("../../model/prompt/prompt-layers").PromptLayers;
   validateCurrent:()=>void;
   activate:()=>void;
 }

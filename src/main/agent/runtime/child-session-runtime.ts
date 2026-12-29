@@ -74,6 +74,8 @@ async function runChildSessionInner(input: {
   prompt: string;
   description: string;
   systemPrompt: string;
+  /** Stable agent role only; previous-model skill contents are not transferred. */
+  publicRolePrompt?: string;
   tools: ToolDefinition[];
   config: Partial<AgentLoopConfig>;
   lease: TaskCharacterLease | null;
@@ -87,7 +89,7 @@ async function runChildSessionInner(input: {
   // TaskSession is the durable display/audit trail, including pre-SMH history.
   // Only the current instruction seeds Harness/S; preserve older audit bytes
   // independently instead of replacing them with this run's scoped checkpoint.
-  const auditPrefix = parent.backgroundMemory ? structuredClone(session.messages) : undefined;
+  let auditPrefix = parent.backgroundMemory ? structuredClone(session.messages) : undefined;
   const controller = new AbortController();
   const signal = parent.signal ? AbortSignal.any([parent.signal, controller.signal]) : controller.signal;
   const coordinator = parent.executionCoordinator;
@@ -113,7 +115,7 @@ async function runChildSessionInner(input: {
   const live=parent.liveChild && liveScope?.binding.bindingId && liveScope.directoryCurrent()
     && liveScope.binding.workspaceRoot===parent.resolvedWorkspaceRoot && parent.fileAccessLevel
     ? getLiveChildControls(store).start({
-      taskId:session.id,childRunId:session.childRunId,parentSessionId:parent.parentConversationId,
+      taskId:session.id,childRunId:session.childRunId,parentSessionId:parent.parentConversationId,mode:parent.mode,
       workspaceRoot:liveScope.binding.workspaceRoot,bindingId:liveScope.binding.bindingId,current:liveScope.directoryCurrent,
       parentFileAccessLevel:parent.fileAccessLevel,fileAccessLevel:parent.fileAccessLevel,
       ...(session.agent.id==="research"?{roleFileAccessCeiling:"read-only" as const}:{}),
@@ -121,6 +123,14 @@ async function runChildSessionInner(input: {
     },parent.liveChild.knowsModel):undefined;
   let liveStatus:Exclude<TaskSessionStatus,"running">="failed";
   let prepared: BackgroundMemoryPreparedRun | undefined, memoryRun: MainMemoryRun | undefined, sink: TranscriptSink | undefined;
+  let currentSeed=input.prompt;
+  let segmentStop:(()=>void)|undefined;
+  function observeSegmentSignal(current:AbortSignal):void {
+    const stop=()=>controller.abort(current.reason);
+    current.addEventListener("abort",stop,{once:true});
+    segmentStop=()=>current.removeEventListener("abort",stop);
+    if(current.aborted)stop();
+  }
   let runStore: AgentRunStore | undefined, active = true, executionQuiesced = false;
   const appendWrites = (writes: TaskWriteEvidence[]): void => {
     const current = store.get(session.id);
@@ -176,6 +186,7 @@ async function runChildSessionInner(input: {
           agentId: session.agent.id, parentRunId: parent.parentRunId, childRunId: session.childRunId, executionId: randomUUID(),
         }) } : {}),
       });
+      observeSegmentSignal(prepared.signal);
       // A resolved Main host preparation has durably closed this exact prior run.
       if (input.recoverRunId) store.checkpoint(session.id, { recoveryRunId: null });
       memoryRun = await prepared.openMemoryRun({ settings: { ...parent.vendorConfig, contextWindowTokens,
@@ -194,6 +205,59 @@ async function runChildSessionInner(input: {
           enabledToolIds: input.tools.map(tool => tool.id).sort(), workspaceRoot: parent.resolvedWorkspaceRoot,
         } });
     }
+    let effectiveProfile=session.agent.savedModelProfileId;
+    const originalLedgerId=session.childRunId;
+    let ledgerId=originalLedgerId;
+    const changeModel=async(id:string,round:number):Promise<import("../loop/types").SessionModelChange>=>{
+      const resolve=parent.liveChild?.resolveModel;
+      if(!live || !resolve || !liveScope?.directoryCurrent() || !liveScope.binding.bindingId)throw Error("SIDE_MODEL_UNAVAILABLE");
+      const target=resolve(id);
+      const destination=JSON.stringify(target);
+      let activated=false;
+      const validateCurrent=()=>{
+        signal.throwIfAborted();
+        if(!liveScope.directoryCurrent() || JSON.stringify(resolve(id))!==destination ||
+          (activated ? live.currentModel()!==id || !!live.requestedModel() : live.requestedModel()!==id))
+          throw Error("SIDE_MODEL_UNAVAILABLE");
+      };
+      validateCurrent();
+      const size=await resolveRunContextCapacity({...target.vendorConfig,contextWindowTokens:target.contextWindowTokens});
+      validateCurrent();
+      // This is the public assignment shown in the task inspector, not the parent's private
+      // prompt, previous tool output, hidden reasoning, or an old provider's continuation ID.
+      const seed=[input.description, `同一任务已完成 ${round} 个模型轮次。继续剩余工作，不重复已经执行的操作。`].join("\n");
+      const messages:ChatMessage[]=[{role:"user",content:seed}];
+      const oldLedger=runStore?.get(ledgerId);
+      auditPrefix=structuredClone(store.get(session.id)?.messages ?? []);
+      await sink?.checkpoint(); segmentStop?.();segmentStop=undefined;
+      await memoryRun?.close();await prepared?.close();
+      prepared=undefined;memoryRun=undefined;sink=undefined;
+      if(parent.backgroundMemory){
+        const section=randomUUID(), segmentSession=`child-model-${section}`;
+        const ingress=issuer.capture({source,sessionId:segmentSession,sourceKey:session.id,instructionText:seed,signal});
+        // A new source/model pair cannot inherit the old provider's canonical transcript or parent read grant.
+        prepared=await parent.backgroundMemory.prepareBackgroundRun({ingress,modelProfileId:id,runId:section,
+          userTurnId:section+"-instruction",assistantTurnId:section+"-assistant",instructionText:seed,signal,
+          ...(parent.modelExecutionRecorder?{createModelExecutionObserver:()=>parent.modelExecutionRecorder!.observe({
+            agentId:session.agent.id,parentRunId:parent.parentRunId,childRunId:session.childRunId,executionId:randomUUID()})}:{})});
+        observeSegmentSignal(prepared.signal);
+        memoryRun=await prepared.openMemoryRun({settings:{...target.vendorConfig,contextWindowTokens:size.tokens,
+          ...(size.source!=="legacy-policy"?{ollamaRunCapacity:size}:{})},messages,runId:section,conversationId:segmentSession,
+          signal:prepared.signal,transcriptSink:prepared.transcriptSink,toolSystemContent:"",soulSystemBaseContent:input.publicRolePrompt??"协助完成当前已授权任务。",
+          timeoutMs:input.config.modelRequestTimeoutMs??DEFAULT_AGENT_LOOP_CONFIG.modelRequestTimeoutMs});
+        sink=memoryRun.bindSink(prepared.transcriptSink);
+        if(!oldLedger||!runStore)throw Error("SIDE_MODEL_LEDGER_UNAVAILABLE");
+        runStore.create({conversationId:segmentSession,runId:section,messages,state:oldLedger.state,request:{
+          ...oldLedger.request,provider:target.vendorConfig.provider,model:target.vendorConfig.model,contextWindowTokens:size.tokens}});
+        ledgerId=section;
+        // The previous section has settled completely before any tool from the new model can start.
+        if(oldLedger.runId!==originalLedgerId)runStore.markTerminal(oldLedger.runId,"completed");
+      }
+      currentSeed=seed;validateCurrent();
+      return {vendorConfig:target.vendorConfig,contextWindowTokens:size.tokens,messages,memoryRun,transcriptSink:sink,
+        promptLayers:buildChildPromptLayers(parent,input.publicRolePrompt??"协助完成当前已授权任务。"),
+        validateCurrent,activate(){validateCurrent();live.adoptModel(id);effectiveProfile=id;activated=true;}};
+    };
     if (presentation) input.onLifecycle?.({ ...presentation, status: "running" });
     const promptLayers = buildChildPromptLayers(parent, input.systemPrompt);
     const result = await (input.runLoop ?? runAgentLoop)({
@@ -201,7 +265,9 @@ async function runChildSessionInner(input: {
       messages: parent.backgroundMemory ? [{ role: "user", content: input.prompt }] : session.messages as ChatMessage[], tools: input.tools, vendorConfig: parent.vendorConfig,
       config: { ...input.config, contextWindowTokens }, initialState: { todoItems: session.todoItems, uncertainEffects: session.uncertainEffects ?? [] },
       quiesceExecution: () => { executionQuiesced = true; controller.abort(); },
-      signal: prepared?.signal ?? signal, toolContext: { ...toolContext, signal: prepared?.signal ?? signal,
+      ...(live ? {prepareSessionModelChange:(round:number)=>{const id=live.requestedModel();return id ? changeModel(id,round):undefined;},
+        validateSessionModelSend:()=>{if(!liveScope?.directoryCurrent() || live.requestedModel() || live.currentModel()!==effectiveProfile)throw Error("SIDE_MODEL_UNAVAILABLE");}}:{}),
+      signal, toolContext: { ...toolContext, signal,
         get fileAccessLevel(){return live?.level() ?? parent.fileAccessLevel;},
         get permissionMode(){return !live || live.level()==="full" ? parent.permissionMode : "normal" as const;},
         ...(live && parent.liveChild?{
@@ -209,9 +275,9 @@ async function runChildSessionInner(input: {
             liveScope!.directoryCurrent() && parent.liveChild!.revalidate(live.level(),...args),
         }:{}) }, toolOutputStore: parent.toolOutputStore,
       ...(memoryRun ? { memoryRun, transcriptSink: sink } : {}),
-      onToolsPlanned: events => runStore?.recordTools(session.childRunId, events.map(event => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }))),
-      onToolLifecycle: event => runStore?.recordTool(session.childRunId, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }),
-      onCompactionLifecycle: event => runStore?.recordCompaction(session.childRunId, event),
+      onToolsPlanned: events => runStore?.recordTools(ledgerId, events.map(event => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }))),
+      onToolLifecycle: event => runStore?.recordTool(ledgerId, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, status: event.status }),
+      onCompactionLifecycle: event => runStore?.recordCompaction(ledgerId, event),
       checkPermission: parent.checkPermission && (async (toolId,args,signal,origin)=>{
         const actor={...origin,agentId:session.agent.id,...(lease?.nickname?{agentName:lease.nickname}:{}),childRunId:session.childRunId};
         if(live && parent.liveChild)return liveScope!.directoryCurrent() && await parent.liveChild.check(live.level(),toolId,args,signal,actor);
@@ -228,10 +294,10 @@ async function runChildSessionInner(input: {
         if (event.type==="todo_update") live?.todos(event.items);
       },
       onCheckpoint: checkpoint => {
-        runStore?.checkpoint(session.childRunId, { messages: checkpoint.messages, state: checkpoint.state, toolOutputs: checkpoint.toolOutputs, rounds: checkpoint.rounds, cache: checkpoint.cache });
+        runStore?.checkpoint(ledgerId, { messages: checkpoint.messages, state: checkpoint.state, toolOutputs: checkpoint.toolOutputs, rounds: checkpoint.rounds, cache: checkpoint.cache });
         store.checkpoint(session.id, {
           messages: auditPrefix ? [...auditPrefix, ...checkpoint.messages.slice(
-            checkpoint.messages[0]?.role === "user" && checkpoint.messages[0]?.content === input.prompt ? 1 : 0,
+            checkpoint.messages[0]?.role === "user" && checkpoint.messages[0]?.content === currentSeed ? 1 : 0,
           )] as TaskTranscriptMessage[] : checkpoint.messages as TaskTranscriptMessage[], todoItems: checkpoint.state.todoItems,
           uncertainEffects: checkpoint.state.uncertainEffects,
         });
@@ -244,7 +310,8 @@ async function runChildSessionInner(input: {
     const failure = coordinator?.getChildFailure(session.childRunId);
     const mapped = failure ? { status: "failed" as const, error: { code: failure.code, message: failure.message } } : taskStatus(result);
     const evidence = executionEvidence();
-    runStore?.markTerminal(session.childRunId, mapped.status);
+    runStore?.markTerminal(ledgerId, mapped.status);
+    if(ledgerId!==session.childRunId)runStore?.markTerminal(session.childRunId,mapped.status);
     flushTrace();
     store.checkpoint(session.id, {
       status: mapped.status, resultText: result.finalAnswer, todoItems: result.finalState.todoItems,
@@ -273,7 +340,7 @@ async function runChildSessionInner(input: {
     try { await coordinator?.whenChildSettled(session.childRunId); await memoryRun?.close(); }
     finally {
       try { await prepared?.close(); }
-      finally { live?.finish(liveStatus); active = false; unsubscribeWrites?.(); unsubscribeConflict?.(); unsubscribeModel?.(); lease?.release(); }
+      finally {segmentStop?.(); live?.finish(liveStatus); active = false; unsubscribeWrites?.(); unsubscribeConflict?.(); unsubscribeModel?.(); lease?.release(); }
     }
   }
 }

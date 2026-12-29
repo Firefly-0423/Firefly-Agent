@@ -26,6 +26,7 @@ import { getTaskSessionStore } from "../../tasks/task-session-store";
 import { createAgentExecutor } from "../persistent-agent-runtime";
 import { createSpecialistProfiles } from "../specialist-profiles";
 import { createDelegationRouting, selectCapabilityProfiles } from "../delegation-routing";
+import { vendorConfigFromSettings } from "../../../model/providers/vendor-config";
 import { loadModelSettings, resolveModelSettingsProfile } from "../../../model/config/model-settings";
 import { FileToolOutputStore } from "../../loop/tool-output/file-tool-output-store";
 import { sendTaskLifecycleAsAgui } from "./event-mapper";
@@ -490,7 +491,14 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
         ...(!options.usagePluginId && !options.channelToolsOnly && options.workspaceAuthority?.binding.bindingId && options.isDesktopApprovalCurrent ? {
           liveChild: {
             workspace: options.workspaceAuthority,
-            knowsModel: (id:string)=>loadModelSettings().modelProfiles?.filter(profile=>profile.id===id).length===1,
+            knowsModel: (id:string)=>loadModelSettings().modelProfiles?.filter(p=>p.id===id&&!!p.model.trim()&&!!p.baseUrl.trim()).length===1,
+            resolveModel:(id:string)=>{
+              const saved=loadModelSettings();
+              if(saved.modelProfiles?.filter(p=>p.id===id&&!!p.model.trim()&&!!p.baseUrl.trim()).length!==1)throw Error("SIDE_MODEL_UNAVAILABLE");
+              const profile=resolveModelSettingsProfile(saved,id);
+              if(profile.profileId!==id)throw Error("SIDE_MODEL_UNAVAILABLE");
+              return {vendorConfig:vendorConfigFromSettings(profile),contextWindowTokens:profile.contextWindowTokens};
+            },
             check: (level,...args)=>checkAtLevel(level)(...args),
             revalidate: (level,...args)=>revalidateAtLevel(level)(...args),
           },

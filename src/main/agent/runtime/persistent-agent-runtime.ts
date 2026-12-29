@@ -131,7 +131,8 @@ export function createAgentExecutor(input: {
       throw error;
     }
     const result = await runChildSession({
-      ...input, session, lease, delegationScope, recoverRunId, prompt, description: profile.role,
+      ...input, session, lease, delegationScope, recoverRunId, prompt, description: request.intent?.objective ?? request.prompt,
+      publicRolePrompt:profile.systemPrompt,
       systemPrompt: [profile.systemPrompt, scopedSkillSections(buildSkillCatalog([...capabilities.skills]), skillContext)].filter(Boolean).join("\n\n"),
       tools: [...capabilities.tools],
       config: { totalTimeoutMs: profile.timeoutMs, ...(model.contextWindowTokens ? { contextWindowTokens: model.contextWindowTokens } : {}) },
