@@ -7,7 +7,6 @@
     "url": "https://github.com/Firefly-0423/Firefly-Agent/issues"
   },
   "dependencies": {
-    "@11ty/gray-matter": "3.0.0",
     "@ag-ui/client": "^1.0.3",
     "@ag-ui/core": "^1.0.3",
     "@ant-design/icons": "^6.3.4",
@@ -37,7 +36,6 @@
     "exceljs": "^4.4.0",
     "gpt-tokenizer": "3.4.0",
     "i18next": "^26.4.0",
-    "js-yaml": "5.4.3",
     "jszip": "3.10.1",
     "katex": "0.18.2",
     "lucide-react": "^1.32.0",
@@ -73,6 +71,7 @@
     "@types/d3-force": "3.0.10",
     "@types/diff": "^7.0.2",
     "@types/dompurify": "^3.0.5",
+    "js-yaml": "5.4.3",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "20.19.43",
     "@types/pdfkit": "^0.17.6",
@@ -157,7 +156,6 @@
     "test:plugin-examples": "node scripts/plugin-sdk/test-examples.mjs",
     "test:plugin-marketplace": "node --test scripts/plugin-marketplace/*.test.mjs",
     "test:watch": "vitest",
-    "validate:skills": "node scripts/packaging/validate-skills.mjs",
     "verify:command-sandbox-windows-probe": "node scripts/verify/command-sandbox/windows-probe.mjs",
     "verify:history-helpers": "node scripts/verify/history-helpers.mjs",
     "verify:installer": "node scripts/verify/text-search-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/build/user-terminal-helper.mjs --verify release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs",

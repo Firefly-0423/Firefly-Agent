@@ -12,7 +12,6 @@ export default defineConfig({
       "src/renderer/**/*.test.ts",
       "src/shared/**/*.test.ts",
       "src/cli/**/*.test.ts",
-      "skills/**/tests/**/*.test.ts",
       "plugin-sdk/src/**/*.test.ts",
       "plugin-sdk/examples/**/*.test.ts",
     ],

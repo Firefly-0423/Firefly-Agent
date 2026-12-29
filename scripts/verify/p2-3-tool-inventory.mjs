@@ -75,8 +75,6 @@ const exemptions = {
   fetch_url:"原文可用 read_tool_result 恢复；不在落盘前剪正文",
   read_tool_result:"offset/length/query 对应原记录",
   load_artifact:"byte_offset/length 对应原工件",
-  invoke_skill:"P2-4 Skill 正文分页、许可范围和 provenance",
-  read_skill_reference:"P2-4 引用分页与单轮读取记录",
   computer_use_desktop:"四态回执和快照，不可裁为成功",
   browser_workspace:"浏览器快照/引用/动作回执不可丢",
   shell_job:"任务状态/日志/取消，不对部分效果做摘要",
@@ -98,7 +96,6 @@ function dimensions(row) {
     name==="write_file"?"绝对 path 或由既有 workspace/desktop 锚定的文件名；拒 ..":
     name==="install_mcp_server"?"serverId；id 兼容；cwd 须本机绝对":
     name==="read_memory"?"memoryId；id 兼容；冲突拒绝":
-    name==="invoke_skill"||name==="read_skill_reference"?"skill_id / 受限 ref，不是本机路径（P2-4）":
     paths.length?paths.join(", ")+"（沿用原作用域）":row.derived?"见源描述符/运行时契约":"无本机路径参数；见字段";
   return {
     namespace:kind==="slot"?"宿主保留槽":source.includes("/obsidian/")?"obsidian_ 服务组":name.startsWith("minimax-")?"既有 MiniMax 服务前缀":"宿主稳定 ID",
