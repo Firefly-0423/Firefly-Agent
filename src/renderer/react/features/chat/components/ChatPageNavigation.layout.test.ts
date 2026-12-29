@@ -58,7 +58,8 @@ describe("workspace navigation layout", () => {
     render({ collapsed: true });
     const aside = host.querySelector<HTMLElement>(".ff-page-sidebar")!;
     expect(aside.hasAttribute("inert")).toBe(true);
-    expect(aside.querySelector('[data-rail-item="skill"]')).not.toBeNull();
+    expect(aside.querySelector('[data-rail-item="plugin"]')).not.toBeNull();
+    expect(aside.querySelector('[data-rail-item="skill"]')).toBeNull();
   });
 
   it("keeps the floating sidebar open while crossing its owned hover corridor", () => {

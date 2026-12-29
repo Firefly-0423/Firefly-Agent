@@ -240,15 +240,36 @@
     "defaultWorkspaceName": "Project folder",
     "dropNoFiles": "No files were recognized to attach.",
     "greeting": {
-      "morning": { "chat": "Good morning. What can I help with?", "task": "Good morning. What are we building?" },
-      "afternoon": { "chat": "Good afternoon. What can I help with?", "task": "Good afternoon. What are we building?" },
-      "evening": { "chat": "Good evening. What can I help with?", "task": "Good evening. What are we building?" }
+      "morning": {
+        "chat": "Good morning. What can I help with?",
+        "task": "Good morning. What are we building?"
+      },
+      "afternoon": {
+        "chat": "Good afternoon. What can I help with?",
+        "task": "Good afternoon. What are we building?"
+      },
+      "evening": {
+        "chat": "Good evening. What can I help with?",
+        "task": "Good evening. What are we building?"
+      }
     },
     "suggestionsLabel": "Fill the composer with a starting point",
     "suggestions": {
-      "chat": { "a": "Talk with me about my day", "b": "Help me decide what to cook tonight", "c": "Tell me a light little story" },
-      "work": { "a": "Organise the notes in this folder", "b": "Draft my study plan for this week", "c": "Summarise the key points of a document" },
-      "code": { "a": "Read this project and explain its structure", "b": "Find a failing test and fix it", "c": "Write a commit message for my latest changes" }
+      "chat": {
+        "a": "Talk with me about my day",
+        "b": "Help me decide what to cook tonight",
+        "c": "Tell me a light little story"
+      },
+      "work": {
+        "a": "Organise the notes in this folder",
+        "b": "Draft my study plan for this week",
+        "c": "Summarise the key points of a document"
+      },
+      "code": {
+        "a": "Read this project and explain its structure",
+        "b": "Find a failing test and fix it",
+        "c": "Write a commit message for my latest changes"
+      }
     },
     "emptyHint": {
       "chat": "Chat about anything, or ask me to look something up or write something.",
@@ -499,7 +520,7 @@
     "categoryRuntimeAndToolLogs": "Runtime & logs",
     "categorySkills": "Skills",
     "categorySystemPrompt": "System prompt",
-    "categoryToolDefinitions": "Tools & skills",
+    "categoryToolDefinitions": "Tool definitions",
     "categoryTools": "Tools",
     "compactDone": "Memory tidied — nice and fresh!",
     "compactError": "Couldn't tidy up — try again later",
@@ -536,114 +557,6 @@
     "starting": "Connecting…",
     "stop": "Stop and transcribe",
     "stopping": "Transcribing…"
-  },
-  "externalSkills": {
-    "back": "Back to catalog",
-    "blockers": "Import blockers",
-    "builtIn": "Built in",
-    "builtInNotice": "Firefly already ships this skill, so it is not installed from the market.",
-    "bundle": "Package",
-    "bundleLicense": "Package license declaration",
-    "bundleVersion": "Package version",
-    "bytes": "{{count}} bytes",
-    "commit": "Commit",
-    "committing": "Importing. Please wait for the final result.",
-    "confirm": "Confirm import",
-    "confirmNotice": "Review these exact prepared files and digests. Confirming imports this skill disabled. It does not enable it or expand permissions.",
-    "confirmTitle": "Import {{name}}?",
-    "contentDigest": "Content SHA-256",
-    "covers": "Covered files",
-    "declaration": "Plugin declaration",
-    "declarations": {
-      "blocked": "Not declared; import blocked",
-      "pending": "Declaration pending",
-      "verified": "Declaration verified"
-    },
-    "dependencies": "Dependencies and compatibility",
-    "emptyNotice": "Try another search or source. Nothing has been imported.",
-    "errors": {
-      "BLOB_MISMATCH": "Downloaded blob does not match.",
-      "BUSY": "Another import is active. Please wait.",
-      "CANCELLED": "Preparation cancelled.",
-      "CATALOG_INVALID": "The catalog could not be parsed. Try again later.",
-      "DEPENDENCY_BLOCKED": "Unsupported dependencies block import.",
-      "DIGEST_MISMATCH": "Content digest does not match.",
-      "FORBIDDEN": "This request is not permitted.",
-      "LICENSE_BLOCKED": "License evidence is unsupported or incomplete.",
-      "LIMIT_EXCEEDED": "A safety limit was exceeded.",
-      "NETWORK_FAILED": "Request failed. Please retry.",
-      "PATH_INVALID": "Unsafe file path.",
-      "PREPARE_TIMEOUT": "Preparation timed out. Prepare again.",
-      "RATE_LIMITED": "Rate limited. Please retry later; no login is needed.",
-      "REQUEST_TIMEOUT": "Request timed out. Please retry.",
-      "REVIEW_REQUIRED": "Review required before import.",
-      "ROLLBACK_FAILED": "Rollback failed. Stop importing and check storage.",
-      "SOURCE_INVALID": "Unsupported source.",
-      "STALE_SNAPSHOT": "The snapshot changed. Refresh and prepare again.",
-      "STATE_INVALID": "Unexpected transaction state. Refresh and prepare again.",
-      "STORAGE_FAILED": "Storage operation failed. Please retry.",
-      "TARGET_EXISTS": "The target already exists. Existing files were preserved.",
-      "TOKEN_EXPIRED": "Approval expired. Prepare again.",
-      "TOKEN_INVALID": "Invalid approval. Prepare again.",
-      "TREE_INVALID": "Unsupported or invalid repository tree."
-    },
-    "expires": "Approval expires (UTC)",
-    "fileLicense": "Applicable file license",
-    "files": "File inventory ({{count}})",
-    "imported": "{{name}}: Imported, not enabled.",
-    "incompatibleDependencies": "Unsupported dependencies; this skill cannot be imported.",
-    "installedInvalid": "Local installation could not be verified",
-    "installedRefreshFailed": "The installed list could not be refreshed. Please rescan.",
-    "installedVersion": "Installed version",
-    "instructionOnly": "Instruction-only; external resources and executable dependencies are unsupported.",
-    "issueKinds": {
-      "component": "Unsupported host component",
-      "declaration": "Skill path is not declared",
-      "file": "Unsupported payload file",
-      "file-mode": "Unsupported Git file mode",
-      "frontmatter": "Unsupported or invalid frontmatter",
-      "instruction": "Required capability or reference is unsupported",
-      "text": "Not supported plain UTF-8 text"
-    },
-    "latestDiscovered": "Latest discovered",
-    "legacyPolicy": "Not recorded by the earlier installer",
-    "licenses": "License evidence",
-    "loadFailed": "Catalog unavailable",
-    "loadingNotice": "Reading the fixed source catalog. Refresh is paused while loading.",
-    "noBlockers": "No blockers",
-    "noLicenseEvidence": "No verified license evidence",
-    "noMatch": "No matching external skill",
-    "notInstalled": "Not installed",
-    "notice": "Firefly's own Firefly-0423/firefly-skills, openai/plugins and anthropics/skills are available. Only individually reviewed text-only skills can be imported, and skills Firefly already ships are not installed again. Importing keeps the skill disabled; enabling requires a separate confirmation.",
-    "packageFormat": "Source package format",
-    "path": "Repository path",
-    "prepare": "Prepare import",
-    "preparing": "Preparing and verifying files…",
-    "refresh": "Refresh catalog",
-    "repository": "Repository",
-    "retryWaiting": "Wait {{seconds}} seconds, then refresh manually. No automatic retry.",
-    "revalidateReviewed": "A stored review approves only its fixed commit, digest and policy. This preview has not revalidated the complete payload; full review checks it again before import.",
-    "review": "Review",
-    "reviewPolicy": "Review policy",
-    "reviewedSnapshot": "Reviewed snapshot",
-    "reviews": {
-      "approved": "Approved",
-      "blocked": "Blocked",
-      "unreviewed": "Review required"
-    },
-    "revisionUnavailable": "Not available",
-    "search": "Search names and descriptions",
-    "selectRevision": "Choose a fixed revision",
-    "skillVersion": "Skill version",
-    "sources": "Skill sources",
-    "statusDisabled": "Disabled",
-    "statusEnabled": "Enabled",
-    "subtitle": "Import reviewed text skills for Work and Code; enabling requires a separate confirmation.",
-    "title": "External skills",
-    "unavailable": "External skills are unavailable. Please retry when the settings bridge is ready.",
-    "undeclared": "Not declared",
-    "unsupportedDetails": "Unsupported components and files",
-    "waiting": "GitHub request limit reached"
   },
   "fileChange": {
     "kindAdded": "Added",
@@ -1497,40 +1410,13 @@
     "viewProjectsShort": "Projects",
     "viewStatusShort": "Status"
   },
-  "skillPanel": {
-    "confirmEnable": "Confirm enable",
-    "disabledBadge": "Disabled",
-    "enable": "Enable",
-    "enableFailed": "Could not enable {{skill}}. It remains disabled. Please try again.",
-    "enableNotice": "Enabling lets third-party instructions influence assistant behavior. This does not expand tool permissions or existing allowlists. Code/Work visibility is a separate setting.",
-    "enableTitle": "Enable {{skill}}?",
-    "installed": "Installed",
-    "loadFailed": "Could not load installed skills. Please retry.",
-    "marketplace": "External marketplace",
-    "modeSection": "Mode",
-    "modeVisibility": "{{skill}} visibility in {{mode}}",
-    "noDescription": "No description",
-    "noMatch": "No matching skill",
-    "rescan": "Rescan user skills",
-    "saveFailed": "Could not save {{skill}} ({{mode}}). The previous setting was restored. Please try again.",
-    "searchPlaceholder": "Search skills…",
-    "sourceAll": "All",
-    "sourceBuiltin": "Built-in",
-    "sourceSection": "Source",
-    "sourceUser": "User",
-    "subtitle": "Choose which skills are visible in {{mode}} mode",
-    "title": "Skills",
-    "translating": "Translating skill descriptions…",
-    "views": "Skills views"
-  },
   "slash": {
     "clear": "Clear the input",
     "compact": "Compact the context by summarising earlier turns",
     "compactDone": "Context compacted",
     "compactFailed": "Could not compact the context",
     "label": "Commands",
-    "new": "Start a new task",
-    "skill": "Skill"
+    "new": "Start a new task"
   },
   "stepProgress": {
     "allDone": "All {{total}} steps done",
@@ -1657,7 +1543,6 @@
     "plugins": "Plugins",
     "scheduledTasks": "Scheduled tasks",
     "settings": "Settings",
-    "skills": "Skills",
     "toggleSidebar": "Toggle sidebar",
     "tools": "Tools",
     "unpinFromRail": "Unpin {{name}} from the bar",

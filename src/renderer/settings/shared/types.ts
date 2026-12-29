@@ -1,6 +1,5 @@
 import type { ApiTransport, AnthropicNativeOptions } from "../../../shared/api-endpoint";
 import type { ChatAppearanceSettings } from "../../../shared/chat-appearance";
-import type { ExternalSkillsApi } from "../../../shared/external-skills";
 import type { InputModality, InputModalityResolution, InputModalitySource } from "../../../shared/input-modalities";
 import type { MemoryPolicyPanelApi } from "../../../shared/memory-panel-contracts";
 import type { ProactiveChatMode, ProactiveDeliveryTarget } from "../../../shared/preferences";
@@ -56,11 +55,6 @@ type ProfileCatalog = { profiles: ModelProfileRecord[]; defaultModelProfileId?: 
 type ToolCatalogEntry = {
   id: string; name: string; description: string; enabled: boolean;
   modes: Array<WindowMode> | null; deprecated: string | null;
-};
-type SkillCatalogEntry = {
-  id: string; name: string; description: string; descriptionZh?: string;
-  enabled: boolean; source: string; modes: TaskMode[] | null;
-  version?: string; references: string[];
 };
 type McpServerEntry = {
   id: string; name: string; connected: boolean; toolCount: number;
@@ -200,16 +194,9 @@ export type SettingsApi = {
   getRerankerStatus?: () => Promise<{ light: boolean; standard: boolean }>;
 
   // 工具、技能和 MCP。
-  externalSkills?: ExternalSkillsApi;
-  setSkillEnabled?: (id: string, enabled: boolean) => Promise<Acknowledgement>;
   getToolCatalog?: () => Promise<ToolCatalogEntry[]>;
   getToolModeOverrides?: () => Promise<Record<string, Partial<Record<WindowMode, boolean>>>>;
   setToolModeOverride?: (toolId: string, mode: WindowMode, enabled: boolean) => Promise<Acknowledgement>;
-  getSkillCatalog?: () => Promise<SkillCatalogEntry[]>;
-  rescanSkills?: () => Promise<{ ok: boolean; count: number; error?: string }>;
-  translateSkillDescriptions?: () => Promise<{ ok: boolean; translated?: Record<string, string>; error?: string }>;
-  getSkillModeOverrides?: () => Promise<Record<string, Partial<Record<TaskMode, boolean>>>>;
-  setSkillModeOverride?: (skillId: string, mode: TaskMode, enabled: boolean) => Promise<Acknowledgement>;
   addMcpServer?: (config: unknown) => Promise<McpChangeResult>;
   authorizeMcpServer?: (serverId: string) => Promise<McpChangeResult>;
   removeMcpServer?: (serverId: string) => Promise<Acknowledgement>;

@@ -387,7 +387,7 @@ export function ChatComposer(props: ChatComposerProps) {
 
   // Sender 的 onKeyDown 声明在 Element 层级；函数体只用基类属性，参数随组件声明放宽
   const slash = useSlashCommands({
-    value: visibleValue, mode, conversationId, busy: modelBusy,
+    value: visibleValue, conversationId, busy: modelBusy,
     onChange: (next) => onChange(withStickerMarkers(next)), onNewTask, onNotice,
   });
 
