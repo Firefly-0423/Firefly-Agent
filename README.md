@@ -32,7 +32,7 @@
 - <img src="./readme-assets/icons/brain.svg" width="16" height="16" alt=""> **记在你自己的电脑里**：聊天记录和长期记忆都留在本地，可以查看、编辑，也可以让她忘掉。
 - <img src="./readme-assets/icons/scale.svg" width="16" height="16" alt=""> **先问，再动手**：文件访问分“只读 / 请求审批 / 完全访问”三档，高风险操作先弹出审批。
 - <img src="./readme-assets/icons/compass.svg" width="16" height="16" alt=""> **能上网**：内置浏览器既能你自己用，也能授权流萤代为操作。
-- <img src="./readme-assets/icons/plug.svg" width="16" height="16" alt=""> **可以被扩展**：可接入多个兼容的模型服务，支持本地插件、Skills、MCP 工具和定时任务。
+- <img src="./readme-assets/icons/plug.svg" width="16" height="16" alt=""> **可以被扩展**：可接入多个兼容的模型服务，支持本地插件、MCP 工具和定时任务。
 
 ## <img src="./readme-assets/icons/rocket.svg" width="20" height="20" alt=""> 快速开始
 
@@ -102,7 +102,7 @@ pnpm run dev
 ## <img src="./readme-assets/icons/scale.svg" width="20" height="20" alt=""> 许可证
 
 - 源码采用 [MIT 许可证](./LICENSE) 开源。
-- 第三方依赖、内置 Skills 和历史组件声明见 [THIRD_PARTY_NOTICES.md](./legal/THIRD_PARTY_NOTICES.md)；Live2D 模型的授权与来源见 [MODEL_LICENSE.md](./legal/MODEL_LICENSE.md)。
+- 第三方依赖和历史组件声明见 [THIRD_PARTY_NOTICES.md](./legal/THIRD_PARTY_NOTICES.md)；Live2D 模型的授权与来源见 [MODEL_LICENSE.md](./legal/MODEL_LICENSE.md)。
 - 使用前请阅读[免责声明](./legal/disclaimer.zh-CN.md)。
 
 ## <img src="./readme-assets/icons/star.svg" width="20" height="20" alt=""> 支持项目
