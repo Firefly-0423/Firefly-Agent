@@ -95,6 +95,9 @@ describe("Main-owned side chat IPC", () => {
       const cards=f.sent.filter(x=>x.channel===IPC.PERMISSION_APPROVAL_REQUEST).map(x=>x.event);
       const mine=cards.find(x=>x.runId===sideRun), unrelated=cards.find(x=>x.runId==="main-foreign");
       expect(mine).toBeDefined();expect(unrelated).toBeDefined();
+      const { toastEvents } = await import("../../platform/interaction/toast-events");
+      // Even a mismatched internal notification is not waiter authority.
+      toastEvents.publishApprovalPending({...unrelated,runId:sideRun});
       const status=await f.invoke(IPC.SIDE_CHAT_STATUS,key) as SideSnapshot & { pendingApprovals?: unknown[] };
       expect(status.pendingApprovals).toEqual([expect.objectContaining({ id:mine.id, runId:sideRun, toolId:"read_file",
         args:{path:request.args.path} })]);

@@ -10,7 +10,7 @@ import { createSideChatOwner, isLiveSideChatLease, isPrivateSideSession, type Si
 import * as chatsStore from "../sessions/chats-store";
 import type { SideAguiIngress } from "./agui-bridge";
 import type { ApprovalRequest } from "../../../shared/permission-approval";
-import { answerApproval, getPendingApproval, listPendingApprovalsForRun } from "../../platform/permission/permission";
+import { answerApproval, getPendingApproval } from "../../platform/permission/permission";
 import { toastEvents } from "../../platform/interaction/toast-events";
 
 const MAX_TURN_BYTES = 16 * 1024;
@@ -70,6 +70,8 @@ interface Flight {
   runId?: string;
   rendered: string;
   renderedBytes: number;
+  /** IDs announced by the installed permission owner; waiter state remains in that owner. */
+  approvalIds: Set<string>;
   controller: AbortController;
   ack: Promise<SideRunIdentity>;
   acknowledged: boolean;
@@ -208,7 +210,8 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
   function pendingApprovals(state: RecordState): readonly ApprovalRequest[] {
     const turn = approvalRun(state);
     if (!turn?.runId) return [];
-    return listPendingApprovalsForRun(turn.runId).filter(card => card.runId===turn.runId && !card.childRunId && !card.agentId).map(card => {
+    return [...turn.approvalIds].map(getPendingApproval)
+      .filter((card): card is ApprovalRequest => !!card && card.runId===turn.runId && !card.childRunId && !card.agentId).map(card => {
       // This is the existing card's display projection, not a transfer of the model's raw arguments.
       const args: Record<string, unknown> = {};
       for (const key of ["path","filePath"]) if (typeof card.args[key] === "string") args[key] = card.args[key];
@@ -320,7 +323,7 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
     const done = new Promise<void>(resolve => { settleDone = resolve; });
     const turn: Flight = {
       intentId: intent.intentId, effectiveModelProfileId:state.lease.modelProfileId,text, userTurnId: "side-user-" + randomUUID(), assistantTurnId: "side-answer-" + randomUUID(),
-      rendered: "", renderedBytes: 0, controller: new AbortController(), ack, done, settleDone,
+      rendered: "", renderedBytes: 0, approvalIds: new Set(), controller: new AbortController(), ack, done, settleDone,
       acknowledged: false, started: false, preAckEvents: 0, preAckBytes: 0,
     };
     state.nextIntentId = undefined;
@@ -358,14 +361,23 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
   };
   // Keep the existing permission owner and broadcast. These metadata notices only refresh
   // the exact private side snapshot; other runs and retired leases receive no side event.
-  const approvalChanged = (event: { runId?: string }) => {
+  const stopApprovalPending = toastEvents.onApprovalPending(event => {
     const state = record;
     if (!state || !event.runId) return;
+    // FireflyAgent announces RUN_STARTED synchronously before entering the agent loop.
+    // The side learns that real run ID before any tool can ask, even before the send ACK.
     const turn = approvalRun(state);
-    if (turn?.runId === event.runId) publish(state,turn,{type:"approval"});
-  };
-  const stopApprovalPending = toastEvents.onApprovalPending(approvalChanged);
-  const stopApprovalSettled = toastEvents.onApprovalSettled(approvalChanged);
+    if (!turn || turn.runId !== event.runId || turn.approvalIds.has(event.id)) return;
+    const card = getPendingApproval(event.id);
+    if (!card || card.runId !== turn.runId || card.childRunId || card.agentId) return;
+    turn.approvalIds.add(card.id);
+    publish(state,turn,{type:"approval"});
+  });
+  const stopApprovalSettled = toastEvents.onApprovalSettled(event => {
+    const state = record, turn = state?.active;
+    if (!state || !turn || !event.runId || turn.runId !== event.runId || !turn.approvalIds.delete(event.id)) return;
+    if (approvalRun(state) === turn) publish(state,turn,{type:"approval"});
+  });
   try {
     routes.handle(IPC.SIDE_CHAT_OPEN, guard(async (event: IpcMainInvokeEvent, pageKey: string, parentId: unknown, expectedBinding?: unknown) => {
       if (typeof parentId !== "string" || !event.senderFrame) return unavailable();
@@ -427,7 +439,7 @@ export function registerSideChatIpc(options: SideIpcOptions, suppliedRoutes?: Ip
         const state = requireRecord(event,pageKey,intentFrom(value));
         const turn = approvalRun(state);
         if (!turn || turn.intentId !== value.intentId || turn.runId !== value.runId
-            || !id(value.approvalId) || typeof value.allowed !== "boolean") return {ok:false};
+            || !id(value.approvalId) || !turn.approvalIds.has(value.approvalId) || typeof value.allowed !== "boolean") return {ok:false};
         // Answer only the installed permission owner's still-current request. Neither a
         // renderer-selected run nor a stale card can confer authority over a different turn.
         const card = getPendingApproval(value.approvalId);
