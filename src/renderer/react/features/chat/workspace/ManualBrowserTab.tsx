@@ -37,7 +37,7 @@ interface Scope {
 export interface ManualBrowserTabHandle { close(): Promise<boolean> }
 
 /** Main owns the active conversation, permission decisions and guest. DTOs are presentation only. */
-export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true, isAgentTab, onAgentControlChanged, taskEntry, onTaskEntry, onClose, ref }: { sessionId?: string; workspaceId?: string; tabId?: string; active?: boolean; isAgentTab?: boolean; onAgentControlChanged?: () => void; taskEntry?: BrowserTaskEntryDto; onTaskEntry?(id: string, allow: boolean): void; onClose(): void; ref?: Ref<ManualBrowserTabHandle> }) {
+export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true, isAgentTab, onAgentControlChanged, taskEntry, onTaskEntry, isTabRemoved, onClose, ref }: { sessionId?: string; workspaceId?: string; tabId?: string; active?: boolean; isAgentTab?: boolean; onAgentControlChanged?: () => void; taskEntry?: BrowserTaskEntryDto; onTaskEntry?(id: string, allow: boolean): void; isTabRemoved?(): boolean; onClose(): void; ref?: Ref<ManualBrowserTabHandle> }) {
   const ownerSessionId = workspaceId ? undefined : sessionId;
   const ownerKey = workspaceId && tabId ? workspaceId : ownerSessionId;
   const { t } = useTranslation();
@@ -154,6 +154,8 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       // Window-owned manual workspace tabs still revoke their own tab on real unmount.
       if (scope.workspaceId && !scope.cleaned && !scope.cleanupFailed) queueMicrotask(() => {
         if (scopeRef.current?.ownerKey === scope.ownerKey && scopeRef.current?.tabId === scope.tabId) return;
+        // The window may have already awaited Main cleanup before removing this tab.
+        if (isTabRemoved?.()) return;
         if (scope.ownerKey) void api?.revokePermission(scope.sessionId).catch(() => {});
       });
     };

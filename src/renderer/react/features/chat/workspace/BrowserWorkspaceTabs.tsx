@@ -34,6 +34,7 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
   const focusRequest = scopedActivity?.runId === agentFocusRequest ? agentFocusRequest : undefined;
   const [exiting, setExiting] = useState<string | null>(null);
   const current = useRef<BrowserWorkspaceStateDto | null>(null), busy = useRef(false);
+  const cleanupFailed = useRef(false);
   const scopeRef = useRef<object | null>(null);
   const api = typeof window === "undefined" ? undefined : window.manualBrowserWorkspace;
   function adopt(next: BrowserWorkspaceStateDto) { current.current = next; setState(next); }
@@ -44,8 +45,8 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     const generation = ++readGeneration.current;
     void api.getTabs().then(reply => {
       if (scopeRef.current !== scope || readGeneration.current !== generation) return;
-      if (reply.ok) { adopt(reply.value); setError(null); } else setError(reply.code);
-    }).catch(() => { if (scopeRef.current === scope && readGeneration.current === generation) setError("network_unavailable"); });
+      if (reply.ok) { adopt(reply.value); if (!cleanupFailed.current) setError(null); } else if (!cleanupFailed.current) setError(reply.code);
+    }).catch(() => { if (scopeRef.current === scope && readGeneration.current === generation && !cleanupFailed.current) setError("network_unavailable"); });
   }
   useEffect(() => {
     const scope = {}; scopeRef.current = scope;
@@ -81,16 +82,16 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
   async function close(): Promise<boolean> {
     if (!api) { if (current.current) return false; onClose(); return true; }
     if (!current.current) { onClose(); return true; }
-    if (busy.current || !scopeRef.current) return false;
+    if (cleanupFailed.current || busy.current || !scopeRef.current) return false;
     const scope = scopeRef.current;
     busy.current = true; setPending(true);
     try {
       const reply = await api.revokePermission(current.current.workspaceId);
       if (scopeRef.current !== scope) return false;
-      if (!reply.ok) { setError(reply.code); return false; }
+      if (!reply.ok) { if (reply.code === "cleanup_failed") cleanupFailed.current = true; setError(reply.code); return false; }
       adopt({ ...current.current, activeTabId: null, agentTabId: null, tabs: [] });
       onClose(); return true;
-    } catch { if (scopeRef.current === scope) setError("cleanup_failed"); return false; }
+    } catch { if (scopeRef.current === scope) { cleanupFailed.current = true; setError("cleanup_failed"); } return false; }
     finally { busy.current = false; if (scopeRef.current) setPending(false); }
   }
   /** Closing plays the tab's exit first and only then asks Main. A refused close brings the tab back.
@@ -140,6 +141,7 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
           isAgentTab={isAgentTab} onAgentControlChanged={refreshTabs}
           taskEntry={active && boundSessionId && state.activeTabId === tab.tabId && state.taskEntry?.sessionId === boundSessionId && state.taskEntry.runId === focusRequest ? state.taskEntry : undefined}
           onTaskEntry={api.respondTaskEntry ? (id,allow)=>{void api.respondTaskEntry!(id,tab.tabId,allow).then(refreshTabs,refreshTabs);} : undefined}
+          isTabRemoved={() => current.current?.workspaceId === state.workspaceId && !current.current.tabs.some(item => item.tabId === tab.tabId)}
           onClose={() => closeTab(tab.tabId)} />
       </div>;
     })}
