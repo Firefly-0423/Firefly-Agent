@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { SideControlPatch } from "../../../../../shared/side-session-controls";
 import type { SideChatApi, SideChatKey, SideEvent, SideSnapshot } from "../../../../../shared/side-chat";
 
 type Connection = "connecting" | "ready" | "closing" | "open-failed" | "unavailable";
@@ -232,5 +233,17 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
       if (current(scope)) await open(scope);
     });
   };
-  return { view: visible, send, cancel, clear };
+  const configure = async (patch: SideControlPatch) => {
+    const scope = active.current, key = scope?.key;
+    if (!scope || !key || scope.parent !== parent || !valid(scope, key) || !scope.snapshot?.controls) return unavailable();
+    try {
+      const reply = await scope.api.configure({ ...key, ...patch });
+      if (!valid(scope, key) || !sameKey(reply, key)) return unavailable();
+      await refresh(scope); // reads the effective host state; never apply an optimistic patch over a newer turn
+    } catch (error) {
+      if (valid(scope, key)) await refresh(scope);
+      throw error;
+    }
+  };
+  return { view: visible, send, cancel, clear, configure };
 }

@@ -4,12 +4,14 @@
 // - 所有面板始终以扁平列表挂载在同一网格中，仅通过 hidden 与网格轨道切换显隐与位置，切换标签或分屏绝不卸载编辑器草稿或原生浏览器视图；
 // - 拖动标签或分屏分隔条期间通过 data-shielded 收起已加载网页的原生视口，防止原生视图吃掉指针事件。
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ArrowLeftRight, Columns2, File, FileDiff, FileOutput, Files, FileText, FolderTree, GitCompareArrows, Globe, ListChecks, Maximize2, MessageSquarePlus, Rows2, SquareTerminal, X } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { DRAG_DEAD_ZONE, moveId, reconcileOrder } from "./reorder-list";
 import { dropZoneAt, MIN_COLUMN_WIDTH, MIN_PANE_HEIGHT, type DropZone } from "./panel-layout";
 import "./RightInspector.css";
+
+export const InspectorPaneVisible = createContext(true);
 
 export interface InspectorTab {
   id: string;
@@ -611,7 +613,7 @@ export function RightInspector({
                 </header>
               )}
               <div className="ff-inspector-pane__body" role="region" aria-label={tab.label}>
-                {tab.content}
+                <InspectorPaneVisible.Provider value={visible && isVisiblePane}>{tab.content}</InspectorPaneVisible.Provider>
               </div>
             </section>
           );

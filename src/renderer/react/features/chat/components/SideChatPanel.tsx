@@ -1,9 +1,12 @@
 // User-designed sidebar: host-owned private F0 conversation and streaming lifecycle.
 
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { InspectorPaneVisible } from "./RightInspector";
 import { ArrowUp, MessageSquarePlus, RotateCcw, Square } from "lucide-react";
 import { useTranslation } from "../../../i18n";
-import type { SideChatApi } from "../../../../../shared/side-chat";
+import { SideSessionSettings } from "./SideSessionSettings";
+import { LiveChildTaskPanel } from "./LiveChildTaskPanel";
+import type { SideChatApi, SideTaskIdentity } from "../../../../../shared/side-chat";
 import { useSideChat } from "./useSideChat";
 import "./SideChatPanel.css";
 
@@ -16,14 +19,17 @@ export interface SideChatPanelProps {
   /** Display-only: a selected main conversation can exist before host acknowledgement. */
   hasMainSession?: boolean;
   mainSessionPending?: boolean;
+  task?: SideTaskIdentity;
+  onBackToChat?: () => void;
 }
-export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSessionPending = false }: SideChatPanelProps) {
+export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSessionPending = false, task, onBackToChat }: SideChatPanelProps) {
   const { t } = useTranslation();
+  const visible = useContext(InspectorPaneVisible);
   const [draftState, setDraftState] = useState({ sessionId, text: "" });
   const draft = draftState.sessionId === sessionId ? draftState.text : "";
   const setDraft = (text: string) => setDraftState({ sessionId, text });
   const bridge = sideChatBridge();
-  const { view, send, cancel, clear } = useSideChat(sessionId, bridge);
+  const { view, send, cancel, clear, configure } = useSideChat(sessionId, bridge);
   useEffect(() => setDraftState({ sessionId, text: "" }), [sessionId]);
   const snapshot = view.snapshot;
   const messages = snapshot?.messages ?? [];
@@ -47,6 +53,14 @@ export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSes
     if (canSend && send(draft.trim())) setDraft("");
   };
 
+  if (task) return <div className="ff-side-chat" data-side-chat>
+    <header className="ff-side-chat__head"><span className="ff-side-chat__title">{t("sideChat.child")}</span>
+      {onBackToChat && <button type="button" onClick={onBackToChat}>{t("sideChat.back")}</button>}</header>
+    <div className="ff-side-chat__body">{connected && snapshot && bridge && snapshot.phase !== "unavailable"
+      ? <LiveChildTaskPanel key={JSON.stringify([snapshot.sideId,snapshot.generation,task.taskId,task.childRunId])} api={bridge}
+          request={{sideId:snapshot.sideId,generation:snapshot.generation,...task}} visible={visible}/>
+      : <p role="status">{t(emptyHint === "sideChat.emptyHint" ? "sideChat.taskUnavailable" : emptyHint)}</p>}</div>
+  </div>;
   return (
     <div className="ff-side-chat" data-side-chat>
       <header className="ff-side-chat__head">
@@ -65,6 +79,7 @@ export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSes
         )}
       </header>
 
+      {connected && snapshot?.controls && <SideSessionSettings key={snapshot.sideId + ":" + snapshot.generation} controls={snapshot.controls} configure={configure}/>}
       <div className="ff-side-chat__body">
         {messages.length === 0 ? (
           <div className="ff-side-chat__empty">

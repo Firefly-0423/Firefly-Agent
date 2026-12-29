@@ -10,6 +10,21 @@
   color: var(--ff-text);
 }
 
+.ff-side-chat__settings {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 4px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--ff-border);
+  border-radius: 6px;
+  font-size: var(--ff-fs-caption);
+}
+.ff-side-chat__settings label { display: flex; gap: 8px; align-items: center; }
+.ff-side-chat__settings select { flex: 1; min-width: 0; }
+.ff-side-chat__progress { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; }
+.ff-side-chat__progress dd { margin: 0; }
+
 .ff-side-chat__head {
   display: flex;
   flex: 0 0 auto;

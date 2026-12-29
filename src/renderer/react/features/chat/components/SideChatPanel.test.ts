@@ -3,6 +3,7 @@ import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SideChatApi, SideEvent, SideSnapshot } from "../../../../../shared/side-chat";
+import type { LiveTaskView, SideSessionControls } from "../../../../../shared/side-session-controls";
 import { SideChatPanel } from "./SideChatPanel";
 
 vi.mock("../../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -33,7 +34,9 @@ function apiFixture(initial = empty("side-one", 1)) {
   const listeners = new Set<(event: SideEvent) => void>();
   let status = initial;
   const api = {
-    configure: vi.fn(async () => status), taskStatus: vi.fn(async (): Promise<never> => {throw Error("no live task");}), configureTask: vi.fn(async (): Promise<never> => {throw Error("no live task");}),
+    configure: vi.fn<SideChatApi["configure"]>(async () => status),
+    taskStatus: vi.fn<SideChatApi["taskStatus"]>(async () => {throw Error("no live task");}),
+    configureTask: vi.fn<SideChatApi["configureTask"]>(async () => {throw Error("no live task");}),
     open: vi.fn(async () => { order.push("open"); return status; }),
     send: vi.fn(async (request: any) => ({ sideId: request.sideId, generation: request.generation, intentId: request.intentId, runId: "side-run-1", assistantTurnId: "answer-1" })),
     status: vi.fn(async () => status), cancel: vi.fn(async () => ({ ok: true })), close: vi.fn(async () => ({ ok: true })),
@@ -53,6 +56,61 @@ async function submit() {
 async function click(name: string) {
   await React.act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click());
 }
+const controls:SideSessionControls = {mode:"work",modelProfileId:"p1",fileAccessLevel:"read-only",parentFileAccessLevel:"per-action",workspaceBound:true};
+const task:LiveTaskView = {taskId:"t1",childRunId:"r2",agentId:"worker",description:"Inspect files",status:"running",progress:{rounds:2,tools:3,completedTodos:1,totalTodos:2},controls};
+const profileOptions = () => vi.stubGlobal("settings", {listModelProfiles:async()=>({profiles:[{id:"p1",model:"Model A"},{id:"p2",model:"Model B"}]})});
+const choose = async (label:string, value:string) => { const el=host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  await React.act(async()=>{el.value=value;el.dispatchEvent(new Event("change",{bubbles:true}));}); };
+describe("side session settings and live tasks",()=>{
+  it("sends only the local patch, keeps the confirmed model on screen and labels pending changes separately",async()=>{
+    const side={...empty("side-one",1),controls}; const f=apiFixture(side); profileOptions();
+    f.api.configure.mockImplementation(async()=>{const next={...side,controls:{...controls,pending:{modelProfileId:"p2"}}};f.status(next);return next;});
+    await render();expect(host.querySelector("[data-side-mode]")?.textContent).toContain("Work");await choose("sideChat.model","p2");
+    expect(f.api.configure).toHaveBeenCalledExactlyOnceWith({sideId:side.sideId,generation:1,modelProfileId:"p2"});
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="sideChat.model"]')?.value).toBe("p1");
+    expect(host.querySelector("[data-pending-model]")?.textContent).toContain("Model B");
+    expect(host.querySelector<HTMLOptionElement>('option[value="full"]')?.disabled).toBe(true);
+  });
+  it("inspects actual task identity, shows typed progress only, and sends edits to the child, not to the side chat",async()=>{
+    const side={...empty("side-one",1),controls}; const f=apiFixture(side);profileOptions();
+    f.api.taskStatus.mockResolvedValue({...task,progress:{...task.progress,stage:"tools",activeTools:["read_file"]}, privateTrace:"PRIVATE TRACE"} as LiveTaskView);
+    f.api.configureTask.mockResolvedValue({...task,controls:{...controls,fileAccessLevel:"per-action"}});
+    const identity={taskId:"t1",childRunId:"r2"};
+    await renderPanel({sessionId:"parent",task:identity});
+    expect(f.api.taskStatus).toHaveBeenCalledWith({sideId:side.sideId,generation:1,...identity});
+    expect(host.querySelector("[data-live-task]")?.textContent).toContain("Inspect files");
+    expect(host.querySelector("[data-task-stage]")?.textContent).toContain("read_file");
+    expect(host.querySelector("[data-task-rounds]")?.textContent).toContain("2");expect(host.textContent).not.toContain("PRIVATE TRACE");
+    await choose("sideChat.access","per-action");expect(f.api.configureTask).toHaveBeenCalledExactlyOnceWith({sideId:side.sideId,generation:1,...identity,fileAccessLevel:"per-action"});
+    expect(f.api.configure).not.toHaveBeenCalled();expect(host.querySelector("textarea")).toBeNull();
+  });
+  it("caps a read-only role even under Full and disables changing a finished child",async()=>{
+    const f=apiFixture({...empty("side-one",1),controls}); profileOptions();
+    const researcher={...task,controls:{...controls,parentFileAccessLevel:"full" as const,roleFileAccessCeiling:"read-only" as const}};
+    f.api.taskStatus.mockResolvedValueOnce(researcher);
+    await renderPanel({sessionId:"parent",task:{taskId:"t1",childRunId:"r2"}});
+    const opt=host.querySelector<HTMLOptionElement>('option[value="per-action"]')!;expect(opt.disabled).toBe(true);
+    await choose("sideChat.access","per-action");expect(f.api.configureTask).not.toHaveBeenCalled();
+    f.api.taskStatus.mockResolvedValueOnce({...researcher,childRunId:"r3",status:"completed"});
+    await renderPanel({sessionId:"parent",task:{taskId:"t1",childRunId:"r3"}});
+    expect(host.textContent).toContain("taskDelegation.statusCompleted");expect(host.querySelector<HTMLSelectElement>("select")!.disabled).toBe(true);
+  });
+  it("drops the task and all controls immediately when the host revokes the lease",async()=>{
+    const f=apiFixture({...empty("side-one",1),controls});f.api.taskStatus.mockResolvedValue(task);
+    await renderPanel({sessionId:"parent",task:{taskId:"t1",childRunId:"r2"}});
+    await React.act(async()=>f.event({sideId:"side-one",generation:1,type:"revoked",seq:1}));
+    expect(host.textContent).not.toContain("Inspect files");expect(host.querySelector("select")).toBeNull();
+  });
+  it("never shows stale or mismatched child replies or creates a chat substitute for a missing live task",async()=>{
+    const f=apiFixture({...empty("side-one",1),controls});const delayed=deferred<LiveTaskView>();
+    f.api.taskStatus.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce({...task,childRunId:"obsolete"});
+    await renderPanel({sessionId:"parent",task:{taskId:"t1",childRunId:"r1"}});
+    await renderPanel({sessionId:"parent",task:{taskId:"t1",childRunId:"r2"}});
+    delayed.resolve({...task,childRunId:"r1"});await tick();
+    expect(host.textContent).toContain("sideChat.taskUnavailable");expect(host.textContent).not.toContain("Inspect files");
+    expect(host.querySelector("select,textarea")).toBeNull();expect(f.api.send).not.toHaveBeenCalled();
+  });
+});
 describe("Side chat panel host lifecycle", () => {
   const expectOnlyAdmissionHint = (hint: string) => {
     expect(host.querySelector(".ff-side-chat__empty-hint")?.textContent).toBe(hint);

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import type { ProjectLessonDisplayTarget, ProjectLessonGrant } from "../../../../../shared/open-in-app-types";
 
-type PermissionLevel = "read-only" | "per-action" | "full";
+import { PERMISSION_OPTIONS, type PermissionLevel } from "./permission-options";
 interface GovernanceSettingsSnapshot {
   autoModeClassifierEnabled: boolean;
 }
@@ -14,11 +14,6 @@ interface PermissionSettingsApi {
   saveGovernanceSettings?: (partial: Partial<GovernanceSettingsSnapshot>) => Promise<GovernanceSettingsSnapshot>;
   listModelProfiles?: () => Promise<{ profiles: { id: string; model: string; displayName?: string }[]; defaultModelProfileId?: string }>;
 }
-const PERMISSION_OPTIONS: ReadonlyArray<{ level: PermissionLevel; labelKey: string; descKey: string }> = [
-  ["read-only", "permission.levelReadOnly", "permission.descReadOnly"],
-  ["per-action", "permission.levelPerAction", "permission.descPerAction"],
-  ["full", "permission.levelFull", "permission.descFull"],
-].map(([level, labelKey, descKey]) => ({ level: level as PermissionLevel, labelKey, descKey }));
 
 function normalizePermissionLevel(choice: unknown): PermissionLevel {
   return choice === "read-only" || choice === "per-action" || choice === "full" ? choice : "read-only";
