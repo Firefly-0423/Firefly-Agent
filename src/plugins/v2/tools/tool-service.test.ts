@@ -940,11 +940,20 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       },
     });
 
-    const pending = runtime.checkPermission(
+    // Only the real child dispatcher may attach a child identity. This is the main caller.
+    const misattributed = await runtime.checkPermission(
       toolId,
       { task: "build" },
       controller.signal,
-      { agentId: "ops-release", agentName: "帕姆", toolCallId: "tc-rt-1" },
+      { agentId: "ops-release", agentName: "帕姆", toolCallId: "tc-false-child" },
+    );
+
+    expect(misattributed).toBe(false);
+    expect(mockElectron.sent.some(e => e.channel === IPC.PERMISSION_APPROVAL_REQUEST)).toBe(false);
+    expect(hostCall).not.toHaveBeenCalled();
+
+    const pending = runtime.checkPermission(
+      toolId, { task: "build" }, controller.signal, { toolCallId: "tc-rt-1" },
     );
 
     await vi.waitFor(() => {
@@ -958,8 +967,8 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       risks?: string[];
     };
     expect(req.declaredBy).toBe("运行时插件");
-    expect(req.agentId).toBe("ops-release");
-    expect(req.agentName).toBe("帕姆");
+    expect(req.agentId).toBeUndefined();
+    expect(req.agentName).toBeUndefined();
     expect(req.risks).toEqual(["shell"]);
 
     answerApproval(req.id, false);
