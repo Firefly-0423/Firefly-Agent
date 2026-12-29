@@ -60,7 +60,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const strict = Boolean(options.workspaceAutoPermit);
   // Only the ordinary desktop Work/Code owner can open this task policy. Child
   // model calls inherit it; channel/plugin/strict workspace runs retain their own boundaries.
-  const scopedTask = !options.privateSide && (options.conversationMode === "work" || options.conversationMode === "code")
+  const scopedTask = (options.conversationMode === "work" || options.conversationMode === "code")
     && !options.channelToolsOnly && !options.usagePluginId && !strict;
   const pilot = options.codeWritePilot;
   // An invalid selection blocks this run; it is not permission to take an
