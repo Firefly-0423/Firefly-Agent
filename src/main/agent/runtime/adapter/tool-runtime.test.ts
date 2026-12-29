@@ -396,7 +396,10 @@ describe("harness tool runtime", () => {
     expect(createAgentExecutor).toHaveBeenCalledWith(expect.objectContaining({
       parent: expect.objectContaining({ signal: runtime.signal }),
     }));
-    expect(createAgentExecutor.mock.calls[0][0].profiles.map(profile => profile.id)).toEqual(["research", "implementation"]);
+    const ids = createAgentExecutor.mock.calls[0][0].profiles.map(profile => profile.id);
+    expect(ids).toEqual(["research", "knowledge", "documents-data", "strategy-planning", "coordination-debug",
+      "implementation", "architecture", "tooling-skills", "ops-release"]);
+    expect(runtime.delegationRouting?.capabilities.flatMap(c => c.partners?.map(p => p.id) ?? [])).toEqual(ids);
     expect(runtime.delegationRouting?.capabilities.map(capability => capability.id)).toEqual(["researcher", "coder"]);
     controller.abort();
     expect(runtime.signal.aborted).toBe(true);
