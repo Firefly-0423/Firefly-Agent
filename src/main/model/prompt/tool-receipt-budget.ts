@@ -31,6 +31,23 @@ function googleCost(s:string):number {
 }
 const retiredNames = new Set(["invoke_skill","read_skill_reference"]);
 const isPage=(s:string|undefined)=>s==="read_tool_result"||s==="load_artifact";
+const retiredPageNotice="[Historical output from a retired tool omitted]";
+// Older hosts used the "skill" class for direct, transitive and unknown page
+// provenance. Preserve the historical receipt identity and coordinates, never its
+// payload. Modern unverified and positively classified ordinary pages retain the
+// same budget behaviour. This is a wire view only, not a transcript rewrite.
+function omitRetiredPage(owner:string,row:Record<string,unknown>):string {
+  const source=owner==="read_tool_result"?asRecord(row.output)??row:row, metadata:Record<string,unknown>={};
+  for(const key of ["offset","nextOffset","totalCodePoints","byteOffset","nextByteOffset","totalBytes"]){
+    const value=source[key];
+    if((typeof value==="number"&&Number.isSafeInteger(value)&&value>=0) || ((key==="nextByteOffset"||key==="nextOffset")&&value===null))metadata[key]=value;
+  }
+  if(typeof source.resultRef==="string"&&/^tool-result:\/\/v1\/[a-f0-9]{64}$/.test(source.resultRef))metadata.resultRef=source.resultRef;
+  if(typeof source.artifactRef==="string"&&/^artifact:\/\/v1\/[a-f0-9]{64}$/.test(source.artifactRef))metadata.artifactRef=source.artifactRef;
+  const outcome=typeof row.outcome==="string"&&["success","failure","unknown","not_executed"].includes(row.outcome)?row.outcome:"unknown";
+  return JSON.stringify({tool:owner,outcome,contentTrust:"untrusted_tool_result",sourceBudgetClass:"skill",
+    message:retiredPageNotice,...(owner==="read_tool_result"?{output:JSON.stringify(metadata)}:metadata)});
+}
 const budgetOwner=(s:string|undefined)=>retiredNames.has(s??"")||isPage(s);
 type ReceiptWindowClass = "proved-empty" | "bounded" | "legacy-opaque" | "unprovable";
 type WindowProof = {kind?:unknown;scope?:unknown;items?:unknown;receiptEmptyProof?:unknown};
@@ -54,7 +71,7 @@ export function canUseOpaqueReceiptCompaction(req:ChatRequest):boolean{
 export function projectReceiptRequest(req:ChatRequest,transport?:string,classify?:(s:ReceiptWindowClass)=>void):ChatRequest {
   const parts:Part[]=[];const names=new Map<string,string>();
   const omitted = new Map<number,string>();
-  const google=transport==="google-genai";let opaque=false;
+  const google=transport==="google-genai";let opaque=false,retiredPageCost=0;
   for(const [i,m] of req.messages.entries()){
     if(m.role==="assistant"){
       const raw=m.rawAssistant as WindowProof|undefined;
@@ -70,9 +87,14 @@ export function projectReceiptRequest(req:ChatRequest,transport?:string,classify
     if(m.role==="tool"&&m.name&&declared&&m.name!==declared&&(budgetOwner(m.name)||budgetOwner(declared)))return fail();
     // A pager's content may be historical or transitive. Only the store's top-level
     // classification can exempt it; never trust content/preview to self-classify.
-    if (owner && retiredNames.has(owner)) { omitted.set(i,"[Historical output from a retired tool omitted]"); continue; }
+    if (owner && retiredNames.has(owner)) { omitted.set(i,retiredPageNotice); continue; }
     const pageReceipt=isPager?asRecord(m.content):undefined;
     const pageClass=pageReceipt?.sourceBudgetClass;
+    if(owner&&isPager&&pageReceipt&&pageClass==="skill"){
+      const projected=omitRetiredPage(owner,pageReceipt);
+      omitted.set(i,projected);retiredPageCost+=(google?googleCost:countLocalTokens)(projected);
+      continue;
+    }
     if(m.role==="tool"&&(!owner||(isPager&&pageClass!=="other"))){
         if(typeof m.content!=="string")return fail();
       if(Buffer.byteLength(m.content)>8*1024*1024)return fail();
@@ -89,7 +111,7 @@ export function projectReceiptRequest(req:ChatRequest,transport?:string,classify
   classify?.("bounded");
   if(opaque)return fail();
   if(req.extraBody&&["messages","input","instructions","contents","system","systemInstruction","cachedContent","previous_response_id","tools","tool_choice","toolConfig","functions","function_call"].some(k=>Object.hasOwn(req.extraBody!,k)))return fail();
-  let room=RECEIPT_WIRE_LIMIT;
+  let room=RECEIPT_WIRE_LIMIT-retiredPageCost;
   for(const p of parts)room-=p.measure(p.minimum);
   if(room<0)return fail();
   const messages=req.messages.slice();
