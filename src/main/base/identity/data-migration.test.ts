@@ -76,7 +76,7 @@ function archivedFiles(f: ReturnType<typeof fixture>, archivePath: string): Map<
 describe("1.3 Firefly data-directory migration", () => {
   it.runIf(process.platform === "win32")("keeps retired extension bytes in the original and cold backup only; plugins still migrate", async () => {
     const f = fixture();
-    const retired = ["skills/personal/SKILL.md", "external-skills/incomplete.json", "skills-enabled.json"];
+    const retired = ["Skills/personal/SKILL.md", "external-skills/incomplete.json", "SKILLS-enabled.json"];
     const plugin = "plugin-data/sample/local.txt";
     const bytes = Buffer.from([0xff, 0, 0x61, 0xe0]);
     const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -99,6 +99,19 @@ describe("1.3 Firefly data-directory migration", () => {
     fs.writeFileSync(inert, bytes);
     expect((await migrateFireflyDataDirectory(f.input)).status).toBe("current");
     expect(sha(fs.readFileSync(inert))).toBe(sha(bytes));
+  });
+  it.runIf(process.platform === "win32")("rejects a shared file before backup without changing either link", async () => {
+    const f = fixture(), dir = path.join(f.old, "skills", "personal");
+    fs.mkdirSync(dir, { recursive: true });
+    const body = path.join(dir, "SKILL.md"), other = path.join(f.root, "outside.txt");
+    const bytes = Buffer.from("local fixture");
+    fs.writeFileSync(other, bytes);
+    fs.linkSync(other, body);
+    await expect(migrateFireflyDataDirectory(f.input)).rejects.toThrow("FIREFLY_MIGRATION_PATH_NOT_OWNED");
+    expect(fs.existsSync(f.target)).toBe(false);
+    expect(fs.readFileSync(other)).toEqual(bytes);
+    expect(fs.readFileSync(body)).toEqual(bytes);
+    expect(fs.statSync(body).nlink).toBe(2);
   });
   it("does not migrate or create any file for 1.2.x", async () => {
     const f = fixture();

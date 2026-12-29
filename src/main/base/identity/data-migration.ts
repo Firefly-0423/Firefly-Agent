@@ -91,9 +91,16 @@ function destinationSchema(target: string, protection: DataMigrationInput["prote
 // Known business data rather than a blind copy of the Chromium profile.
 // Unknown paths remain intact in the old directory. Channel media cache may
 // contain historical message content; unlike the browser cache, keep it.
-const businessTrees = new Set(["firefly-chats","firefly-tasks","firefly-runs","session-events","transcripts","skills","external-skills","prompts","plugins","plugin-data","stickers","ui-fonts","rag-data"]);
-const businessLeaves = new Set(["app-settings.json","model-settings.json","tts-settings.json","user-profile.json","avatar.png","sticker-settings.json","sticker-manifest.json","sidebar-layout.json","chat-window-state.json","worldbook-state.json","memory.json","entity-graph.json","chat-social-atoms.json","relationship-log.json","expenses.json","timeout-settings.json","token-usage.json","host-credential-vault.json","Local State","skills-enabled.json","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json","scheduled-tasks-history.jsonl"]);
+const businessTrees = new Set(["firefly-chats","firefly-tasks","firefly-runs","session-events","transcripts","prompts","plugins","plugin-data","stickers","ui-fonts","rag-data"]);
+const businessLeaves = new Set(["app-settings.json","model-settings.json","tts-settings.json","user-profile.json","avatar.png","sticker-settings.json","sticker-manifest.json","sidebar-layout.json","chat-window-state.json","worldbook-state.json","memory.json","entity-graph.json","chat-social-atoms.json","relationship-log.json","expenses.json","timeout-settings.json","token-usage.json","host-credential-vault.json","Local State","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json","scheduled-tasks-history.jsonl"]);
+// Copy historical extension bytes only into the cold backup. Windows paths are case-insensitive.
+function backupOnlyExtension(relative: string): boolean {
+  const [root, child] = relative.toLowerCase().split(path.sep);
+  return root === "skills" || root === "external-skills" ||
+    (child === undefined && root === "skills-enabled.json");
+}
 function businessPath(relative: string): boolean {
+  if (backupOnlyExtension(relative)) return true;
   const [root,child]=relative.split(path.sep);
   if(businessTrees.has(root))return true;
   if(root==="memory")return child===undefined||child==="data";
@@ -348,8 +355,7 @@ function materialize(source:string,staged:string,target:string,entries:Entry[],c
   for(const entry of entries){
     // Legacy extensions remain byte-for-byte in the verified cold backup and source.
     // Never interpret their metadata or publish a directory for the retired loader.
-    const root = entry.relative.split(path.sep, 1)[0]!.toLowerCase();
-    if (root === "skills" || root === "external-skills" || root === "skills-enabled.json") {
+    if (backupOnlyExtension(entry.relative)) {
       if(!entry.directory&&readEntry(source,entry,()=>{})!==contents.get(entry.relative))fail("SOURCE_CHANGED");
       continue;
     }
