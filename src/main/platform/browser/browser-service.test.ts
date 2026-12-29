@@ -1961,3 +1961,53 @@ it("does not report a blocked link click as success even when no native start ch
     expect(await f.click()).toMatchObject({ ok: false });
   } finally { await f.service.dispose(); }
 });
+
+it.each(["arrives", "fails", "revoked", "superseded", "times out"] as const)(
+  "settles a read-only follow-up after the link %s without another click or authorization",
+  async outcome => {
+    const f = await authorizedLinkActionFixture(), marker = {};
+    try {
+      const act = vi.fn(async () => {
+        f.native.started(f.target, false, marker);
+        return { ok: true as const, navigation: { start: marker, url: f.target } };
+      });
+      f.guest.act = act;
+      expect(await f.click()).toMatchObject({ ok: true, value: { loading: true } });
+      const read = vi.fn(async () => ({ snapshotId: "arrived", url: f.target, title: "Result", text: "Target marker", elements: [] }));
+      f.guest.observe = read;
+      vi.useFakeTimers();
+      const next = f.service.executeAgent(f.lease, { operation: "observe" }, f.run);
+      expect(read).not.toHaveBeenCalled();
+      if (outcome === "arrives") {
+        f.guest.snapshot = () => ({ url: f.target, canGoBack: true, canGoForward: false });
+        f.native.changed();
+        expect(await next).toMatchObject({ ok: true, value: { url: f.target, text: "Target marker" } });
+      } else if (outcome === "fails") {
+        f.native.failed(-105, f.target);
+        expect(await next).toEqual({ ok: false, code: "load_failed" });
+      } else if (outcome === "revoked") {
+        f.leaseAbort.abort();
+        expect(await next).toMatchObject({ ok: false });
+      } else if (outcome === "superseded") {
+        f.native.started(f.source);
+        expect(await next).toEqual({ ok: false, code: "cancelled" });
+      } else {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await next).toEqual({ ok: false, code: "page_loading" });
+      }
+      expect(read).toHaveBeenCalledTimes(outcome === "arrives" ? 1 : 0);
+      expect(act).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); await f.service.dispose(); }
+  }
+);
+
+it("does not return the last document if the native load fails while the guest read is in flight", async () => {
+  const f = await authorizedLinkActionFixture();
+  try {
+    f.guest.observe = async () => {
+      f.native.failed(-105);
+      return { snapshotId: "old", url: f.source, title: "Old", text: "Previous document", elements: [] };
+    };
+    expect(await f.service.executeAgent(f.lease, { operation: "observe" }, f.run)).toEqual({ ok: false, code: "load_failed" });
+  } finally { await f.service.dispose(); }
+});

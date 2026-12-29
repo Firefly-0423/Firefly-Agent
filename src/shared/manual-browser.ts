@@ -2,7 +2,7 @@
 export interface BrowserBounds { x: number; y: number; width: number; height: number }
 export type BrowserNetworkFailure = "permission_denied" | "owner_mismatch" | "cancelled" | "closed" | "network_unavailable" | "cleanup_failed";
 export type BrowserConnectionError = "restricted_address" | "dns_failed" | "dns_timeout" | "connection_failed";
-export type BrowserErrorCode = BrowserNetworkFailure | BrowserConnectionError | "blocked_url" | "load_failed" | "tab_limit" | "observe_required";
+export type BrowserErrorCode = BrowserNetworkFailure | BrowserConnectionError | "blocked_url" | "load_failed" | "tab_limit" | "observe_required" | "page_loading";
 export interface BrowserPageDto { browserId: string; conversationId: string; requestId: number; closed: boolean; loading: boolean; url: string; pendingUrl: string | null; canGoBack: boolean; canGoForward: boolean; error: BrowserErrorCode | null;
   /** Main-only discovery, bounded and non-authorizing. Navigation contains origin only. */
   blockedResourceHosts?: readonly string[]; blockedNavigationUrl?: string; blockedRequest?: boolean;

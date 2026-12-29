@@ -36,3 +36,11 @@ it("does not claim a cancelled or ownership-lost click had no effect", async () 
     await expect(tool.execute({ operation: "click", ref: "1", snapshotId: "snapshot" }, context())).rejects.toMatchObject({ effectState: "unknown", retryable: false });
   }
 });
+
+it.each(["page_loading", "load_failed"] as const)("reports %s as navigation state, not missing authorization", async code => {
+  const tool = createBrowserWorkspaceTool(async () => ({ ok: false, code }));
+  await expect(tool.execute({ operation: "observe" }, context())).rejects.toMatchObject({
+    code: "BROWSER_" + code.toUpperCase(), category: "semantic_failure", effectState: "not_applied",
+    message: expect.not.stringContaining("授权"),
+  });
+});

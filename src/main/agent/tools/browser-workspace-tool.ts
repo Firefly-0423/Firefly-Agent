@@ -18,6 +18,12 @@ export function createBrowserWorkspaceTool(execute: BrowserWorkspaceExecutor): T
     async execute(args, context) {
       const result = await execute(args, context);
       if (!result.ok) {
+        if (result.code === "page_loading") {
+          throw new ToolExecutionError("BROWSER_PAGE_LOADING", "目标页面仍在加载，尚未取得新内容。稍后只需再次 observe，不要重复点击或输入。", "semantic_failure", false, "not_applied");
+        }
+        if (args.operation === "observe" && ["load_failed", "connection_failed", "dns_failed", "dns_timeout", "restricted_address"].includes(result.code)) {
+          throw new ToolExecutionError(`BROWSER_${result.code.toUpperCase()}`, `右侧页面加载失败（${result.code}），未读取到目标内容。`, "semantic_failure", false, "not_applied");
+        }
         if (result.code === "observe_required") {
           throw new ToolExecutionError(
             "BROWSER_OBSERVE_REQUIRED",
