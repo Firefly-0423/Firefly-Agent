@@ -1,6 +1,6 @@
 import { nativeFixture } from "../../agent/memory-runtime/__tests__/native-continuation-fixture";
 import { prepareModelCall } from "./prepared-model-call";
-import {skillWindowClass} from "../prompt/skill-budget";
+import {receiptWindowClass} from "../prompt/tool-receipt-budget";
 import { describe, it, expect, vi } from "vitest";
 import { ResponsesAdapter, compactResponsesHistory, isOfficialOpenAIEndpoint, shouldIncludeEncryptedReasoning } from "./responses-adapter";
 import type { ChatMessage, ChatRequest, ProviderCapability, VendorConfig } from "./types";
@@ -149,15 +149,15 @@ describe("native Responses caching and compaction", () => {
   const instructions: ChatMessage = { role: "system", content: "C:/example/private-prefix" };
   const request: ChatRequest = { model: cfg.model, messages: [instructions, question] };
 
-  it("refuses Skill-containing native compaction before network and distinguishes a verified empty native window from a legacy one",async()=>{
+  it("refuses legacy receipt-containing native compaction before network and distinguishes a verified empty native window from a legacy one",async()=>{
     const fetch=vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({output:[{type:"compaction",encrypted_content:"fixture"}]}));
     try{
       const material={...request,messages:[...request.messages,{role:"tool" as const,toolCallId:"s",name:"invoke_skill",content:"some Skill"}]};
-      await expect(compactResponsesHistory(adapter,cfg,material)).rejects.toThrow("E_SKILL_BUDGET_UNPROVABLE");expect(fetch).not.toHaveBeenCalled();
+      await expect(compactResponsesHistory(adapter,cfg,material)).rejects.toThrow("E_RECEIPT_BUDGET_UNPROVABLE");expect(fetch).not.toHaveBeenCalled();
       const win=await compactResponsesHistory(adapter,cfg,request),replay={...request,messages:win};
-      expect(skillWindowClass(replay)).toBe("proved-empty");
-      const legacy=structuredClone(replay);delete (legacy.messages[0].rawAssistant as Record<string,unknown>).skillEmptyProof;
-      expect(skillWindowClass(legacy)).toBe("legacy-opaque");
+      expect(receiptWindowClass(replay)).toBe("proved-empty");
+      const legacy=structuredClone(replay);delete (legacy.messages[0].rawAssistant as Record<string,unknown>).receiptEmptyProof;
+      expect(receiptWindowClass(legacy)).toBe("legacy-opaque");
     }finally{fetch.mockRestore();}
   });
   it("does not disclose foreign ordinary assistant ciphertext in direct /compact, but preserves authenticated same-origin input", async()=>{

@@ -1,7 +1,7 @@
 import type {ProjectedEvidenceMetadata} from "./evidence/untrusted-memory";
 import { finiteNonNegative, isHarnessTier, type TurnMeterSnapshot } from "./harness-tier";
 
-export type ContextUsageCategoryKey = "systemPrompt" | "tools" | "skills"
+export type ContextUsageCategoryKey = "systemPrompt" | "tools"
   | "runtimeAndToolLogs" | "conversation" | "other" | "toolDefinitions" | "retrieved";
 export type ContextUsagePhase = "preRequest" | "terminal";
 export type ContextUsageCategory = { tokens: number; key: ContextUsageCategoryKey };
@@ -39,7 +39,7 @@ export type ContextUsageSnapshot = {
 };
 
 const knownCategories = new Set<string>([
-  "systemPrompt", "tools", "skills", "runtimeAndToolLogs",
+  "systemPrompt", "tools", "runtimeAndToolLogs",
   "conversation", "other", "toolDefinitions", "retrieved",
 ]);
 function finiteNumber(candidate: unknown): candidate is number {

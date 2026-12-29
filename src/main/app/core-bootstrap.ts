@@ -1,10 +1,10 @@
 /**
  * Core 阶段：搭出让聊天可用的最小核心。
- * 依赖顺序固定：迁移、技能、低成本服务、沙箱、计划模式、工具、
+ * 依赖顺序固定：迁移、低成本服务、沙箱、计划模式、工具、
  * RAG（可降级）、Agent Runtime、channels 与 scheduler（只装配不启动）、
  * 渲染进程会调用的全部 IPC、加载聊天页面、桌宠与辅助窗口、core-ready、
  * reveal，最后放行激活代理。
- * 技能、RAG、沙箱失败仅记为降级；聊天页面加载失败属于致命错误，直接抛出。
+ * RAG、沙箱失败仅记为降级；聊天页面加载失败属于致命错误，直接抛出。
  */
 
 import type { IpcScope } from "../base/ipc/ipc-scope";
@@ -81,7 +81,6 @@ export interface CoreDependencies {
   initPlanMode(): void;
   initSandbox(): void | Promise<void>;
   createLowCostServices(): CoreServices;
-  initSkills(): void | Promise<void>;
   migrateStagedExternalContent(): void;
   shutdown: ShutdownCoordinator;
   activation: WindowActivationBroker;
@@ -124,10 +123,9 @@ export async function startCore(deps: CoreDependencies): Promise<CoreResult> {
     }
   };
 
-  // 必须早于任何 prompts/skills 的读取
+  // 必须早于任何 prompts 的读取
   deps.migrateStagedExternalContent();
 
-  await softStep("initSkills", "skills", "[Core] initSkills failed:", () => deps.initSkills());
 
   const services = deps.createLowCostServices();
 

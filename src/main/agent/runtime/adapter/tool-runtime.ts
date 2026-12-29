@@ -445,7 +445,6 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       workspaceAuthority:options.workspaceAuthority,
       workReadScopes: strictPolicy ? undefined : options.workReadScopes,
       localRetrieval: strictPolicy ? undefined : options.localRetrieval,
-      allowedSkillIds: strictPolicy ? undefined : options.capabilities?.skillIds,
     } : {}),
     get permissionMode(){return strictPolicy || side ? "normal" as const:options.permissionMode;},
     get fileAccessLevel(){return side?isLiveSideChatLease(side)?minimumLevel(fileAccessLevel,side.fileAccessLevel):"read-only" as const:fileAccessLevel;}, revalidateToolPermission,
@@ -476,7 +475,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const eligible = !side && !march7Requested && !strictPolicy && !pilot && (options.usagePluginId ? admittedPluginPartners : options.allowDelegation !== false)
     && (mode === "work" || mode === "code");
   const delegableTools = isPlanReadOnly(threadId) ? tools.filter(tool => tool.risk !== "fs-write") : tools;
-  const routes = eligible ? selectCapabilityProfiles(createSpecialistProfiles(mode, tools, options.capabilities?.skills ?? []), delegableTools) : undefined;
+  const routes = eligible ? selectCapabilityProfiles(createSpecialistProfiles(mode, tools), delegableTools) : undefined;
   const delegationRouting = routes?.capabilities.length ? createDelegationRouting({
     // Main already retains the normalized user turn without its model-only timestamp.
     // Do not strip markup from user text or alter the messages sent to the model.

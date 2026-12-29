@@ -2,14 +2,11 @@
 import fs from "node:fs";
 import * as path from "node:path";
 import { AtomicJsonStore } from "./atomic-json-store";
-import { hasRetiredProjectPreset, matchesRetiredPreset } from "./retired-skill-presets";
 
-interface ContentManifest { prompts: Record<string, string>; skills: Record<string, string> }
+interface ContentManifest { prompts: Record<string, string> }
 export interface StagedContentMigrationInput {
   isPackaged: boolean; manifestFile: string; allowStagedMigration?: boolean;
-  installRoot: string; promptDirectories: string[]; userSkillDirectories: string[];
-  /** null means the old choices could not be read; preserve instead of assuming defaults. */
-  explicitlyEnabledSkills?: ReadonlySet<string> | null;
+  installRoot: string; promptDirectories: string[];
 }
 
 // Startup can retry an interrupted installer handoff. Never stop startup for this cache.
@@ -20,7 +17,6 @@ export function migrateStagedExternalContent(input: StagedContentMigrationInput)
       if (input.allowStagedMigration !== false && statIfPresent(handoff)) recoverHandoff(handoff, input);
       const snapshot: ContentManifest = {
         prompts: collectHashes(promptRoot(input)),
-        skills: collectHashes(path.join(input.installRoot, "skills")),
       };
       new AtomicJsonStore<ContentManifest>(input.manifestFile, acceptsManifest).write(snapshot);
     } catch { /* Preserve startup availability; a subsequent launch can retry. */ }
@@ -38,7 +34,6 @@ function previousSnapshot(input: StagedContentMigrationInput): ContentManifest |
     if (!data || typeof data !== "object") return null;
     return {
       prompts: data.prompts && typeof data.prompts === "object" ? data.prompts : {},
-      skills: data.skills && typeof data.skills === "object" ? data.skills : {},
     };
   } catch { return null; }
 }
@@ -49,7 +44,6 @@ function recoverHandoff(handoff: string, input: StagedContentMigrationInput): vo
   if (!before.isDirectory()) throw new Error("CONTENT_HANDOFF_UNSAFE");
   const recorded = previousSnapshot(input);
   recoverPrompts(path.join(handoff, "prompts"), input.promptDirectories[0], recorded?.prompts, promptRoot(input));
-  recoverSkillTrees(path.join(handoff, "skills"), input.userSkillDirectories[0], input.explicitlyEnabledSkills ?? null);
 
   const archive = path.join(path.dirname(handoff), ".Firefly.content-recovery-" + crypto.randomUUID());
   const verified = fs.lstatSync(handoff, { bigint: true });
@@ -79,58 +73,6 @@ function recoverPrompts(sourceRoot: string, destinationRoot: string, recorded: R
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
   }
-}
-
-function recoverSkillTrees(sourceRoot: string, destinationRoot: string, optedIn: ReadonlySet<string> | null): void {
-  if (!destinationRoot || !statIfPresent(sourceRoot)) return;
-  if (!isLinkFree(sourceRoot) || !isLinkFree(destinationRoot)) throw new Error("CONTENT_HANDOFF_UNSAFE");
-  const stagedSkills = fs.readdirSync(sourceRoot, { withFileTypes: true });
-  for (const entry of stagedSkills) {
-    const id = entry.name;
-    // Imported marketplace Skills are managed by a separate, authenticated installation path.
-    if (!entry.isDirectory() || /^external-/i.test(id)) continue;
-    const source = path.join(sourceRoot, id);
-    const destination = path.join(destinationRoot, id);
-    // An existing path is a whole-tree decision: never mix files between releases or local Skill installs.
-    if (statIfPresent(destination)) continue;
-    if (optedIn && !optedIn.has(id) && hasRetiredProjectPreset(id) && matchesRetiredPreset(source, id, "project")) continue;
-    const original = skillTreeFingerprint(source);
-    if (original === undefined) continue; // Non-regular content remains in the independent original archive.
-    fs.mkdirSync(destinationRoot, { recursive: true });
-    const reservation = fs.mkdtempSync(path.join(path.dirname(destinationRoot), ".firefly-skill-recovery-"));
-    const pending = path.join(reservation, "content");
-    try {
-      fs.cpSync(source, pending, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
-      if (skillTreeFingerprint(pending) !== original || skillTreeFingerprint(source) !== original)
-        throw new Error("CONTENT_SKILL_COPY_UNVERIFIED");
-      if (!isLinkFree(destinationRoot)) throw new Error("CONTENT_HANDOFF_UNSAFE");
-      if (!statIfPresent(destination)) fs.renameSync(pending, destination);
-    } finally {
-      // Only this invocation's unique, scratch reservation is removed; never the original handoff.
-      fs.rmSync(reservation, { recursive: true, force: true });
-    }
-  }
-}
-
-function skillTreeFingerprint(root: string): string | undefined {
-  if (!isLinkFree(root)) return undefined;
-  const records: [string, string][] = [];
-  const buffer = Buffer.alloc(64 * 1024);
-  function walk(dir: string, prefix: string): boolean {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const current = path.join(dir, entry.name), relative = prefix + entry.name;
-      const stat = fs.lstatSync(current);
-      if (stat.isDirectory()) {
-        records.push([relative + "/", ""]);
-        if (!walk(current, relative + "/")) return false;
-      } else if (stat.isFile()) {
-        records.push([relative, digestFile(current, "sha256", buffer)]);
-      } else return false;
-    }
-    return true;
-  }
-  return walk(root, "") ? JSON.stringify(records.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : undefined;
 }
 
 function statIfPresent(location: string): fs.Stats | undefined {
@@ -182,7 +124,7 @@ function digestFile(location: string, algorithm = "sha1", buffer = Buffer.alloc(
 function acceptsManifest(candidate: unknown): boolean {
   if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
   const snapshot = candidate as Partial<ContentManifest>;
-  return [snapshot.prompts, snapshot.skills].every((tree) => {
+  return [snapshot.prompts].every((tree) => {
     if (tree === undefined) return true;
     return !!tree && typeof tree === "object" && !Array.isArray(tree)
       && Object.values(tree).every((hash) => typeof hash === "string");

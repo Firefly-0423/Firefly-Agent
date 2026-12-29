@@ -46,7 +46,7 @@ export function appendInternalTranscriptMessage(
 }
 
 export function toModelVisibleMessage(stored: ChatMessage): ChatMessage {
-  const { visibility: localVisibility, internal: localIdentity, skillBudgetContext: _untrustedOrigin, ...wire } = stored;
+  const { visibility: localVisibility, internal: localIdentity, skillBudgetContext: _retiredMarker, ...wire } = stored as ChatMessage & { skillBudgetContext?: unknown };
   return {
     ...wire,
     ...(stored.toolCalls ? { toolCalls: stored.toolCalls.map(invocation => ({ ...invocation })) } : {}),

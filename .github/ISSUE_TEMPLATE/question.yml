@@ -11,7 +11,7 @@ body:
     validations: {required: true}
   - type: dropdown
     id: area
-    attributes: {label: 相关功能区域, multiple: true, options: [对话 / Agent, 工具 / 技能 / 插件, 界面 / 交互, 渠道接入（QQ、微信等）, 语音（TTS / ASR / 通话）, Live2D / 外观, 设置 / 配置, 其他]}
+    attributes: {label: 相关功能区域, multiple: true, options: [对话 / Agent, 工具 / 插件, 界面 / 交互, 渠道接入（QQ、微信等）, 语音（TTS / ASR / 通话）, Live2D / 外观, 设置 / 配置, 其他]}
     validations: {required: true}
   - type: input
     id: feature

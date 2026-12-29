@@ -59,7 +59,7 @@ it.each([[false,false],[true,false],[false,true],[true,true]] as const)("a mode 
  const execute=vi.fn(async()=>"fixture output"),defs=tools(execute).slice(0,progressive?16:15);
  const id=defs[0].id,registry=new ToolRegistry();defs.forEach(d=>registry.register(d));
  let overrides:ToolModeOverrides={},ref="",phase=0,count=0,lastOutput="";
- const live=()=>resolveRunCapabilities({mode:"work",toolRegistry:registry,skillRegistry:{getEnabledForMode:()=>[]},activeSearchBackend:"off",toolModeOverrides:overrides}).tools;
+ const live=()=>resolveRunCapabilities({mode:"work",toolRegistry:registry,activeSearchBackend:"off",toolModeOverrides:overrides}).tools;
  const permission=vi.fn(async()=>{
    if(++count===2){
      const before=overrides;overrides={[id]:{work:false}};recordCommittedToolModeRevocations(before,overrides);

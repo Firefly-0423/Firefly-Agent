@@ -86,12 +86,10 @@ async function setup(input: {staged?: boolean; files?: string[]} = {}) {
     captureWorkspaceBindingForRun: (id:string,mode:string) => captureFixtureWorkspace(owner,id,mode), loadModelSettings: load,
     chatRequestTimeoutMs: 2_000, normalizeChatMessages: (messages: ReadonlyArray<unknown>) => messages as ChatMessage[],
     toolRegistry: { getEnabled: () => [], getEnabledToolsForMode: () => [] },
-    skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null },
     loadGeneralSettings: () => ({}), loadUserProfile: () => ({ nickname: "Fixture" }),
     buildToolSystemPrompt: () => "", buildSoulSystemBasePrompt: () => "", buildModePrompt: () => "",
     buildEnvironmentContext: () => "", buildRelationshipContext: async () => "", buildAlwaysOnContext: async () => oldChild,
-    buildToneInjection: () => "", resolveSlashActivation: () => "",
-    buildAutoInjectedSkillContext: () => "", buildSkillCatalog: () => "",
+    buildToneInjection: () => "",
   } as unknown as BuildOptionsDeps;
   const built = await buildAgentRunOptions({ mode: "code", executionMode: "code", sessionId: conversationId, messages: [
     { role: "user", content: privateParent }, { role: "assistant", content: oldChild }, { role: "user", content: "Review this fixture change." },

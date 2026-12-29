@@ -40,7 +40,7 @@ async function prepare(){
  const {loadGeneralSettings}=await import("../../platform/settings/settings-facade");
  const profile={id:"w1",provider:"OpenRouter",model:"offline-test",baseUrl:"https://unit.invalid/v1",apiKey:"test-only",explicitTransport:"openai"};
  const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings,loadModelSettings:()=>({...profile,modelProfiles:[profile],defaultModelProfileId:profile.id}),loadUserProfile:()=>({}),
-  skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
+  socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
   getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",
   defaultMemory:{openRun:()=>{throw Error("W1 does not open a model or memory run");}}} as unknown as AgentRuntimeDeps);
  const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");

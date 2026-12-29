@@ -26,7 +26,6 @@ export function contextUsageCategoryMeta(): Record<ContextUsageCategoryKey, { la
   const entries: [ContextUsageCategoryKey, string, string][] = [
     ["systemPrompt", "contextRing.categorySystemPrompt", "#8B5CF6"],
     ["tools", "contextRing.categoryTools", "#3B82F6"],
-    ["skills", "contextRing.categorySkills", "#06B6D4"],
     ["runtimeAndToolLogs", "contextRing.categoryRuntimeAndToolLogs", "#F59E0B"],
     ["conversation", "contextRing.categoryConversation", "#10B981"],
     ["other", "contextRing.categoryOther", "#9CA3AF"],

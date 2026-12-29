@@ -20,7 +20,6 @@ import type { GeneralSettings } from "./general-settings";
 import { DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_RUN_TIMEOUT_MS } from "./run-defaults";
 import { decodeCredentials, migrateCredentials, writeCredentials, GENERAL_CREDENTIAL_FIELDS } from "./credential-storage";
 import type { ToolModeOverrides } from "../../../shared/mode-overrides";
-import type { SkillModeOverrides } from "../../../shared/mode-overrides";
 import { normalizeLspServerOverrides } from "../lsp/server-catalog";
 import {
   applyInstallerLaunchAtLoginSelection,
@@ -71,7 +70,6 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   searchTavilyKey: "",
   segmentedChatEnabled: true,
   sidebarVisible: true,
-  skillModeOverrides: {},
   toastSoundEnabled: true,
   toolModeOverrides: {},
   travelEnabled: false,
@@ -263,7 +261,6 @@ export function normalizeGeneralSettings(
     chatToolsEnabled: Boolean(src.chatToolsEnabled),
     computerUseEnabled: src.computerUseEnabled === true,
     desktopControlGrant: normalizeDesktopControlRecord(src.desktopControlGrant),
-    skillModeOverrides: cleanModeOverrides(src.skillModeOverrides, ["work", "code"]) as SkillModeOverrides,
     lspServerOverrides: normalizeLspServerOverrides(src.lspServerOverrides),
     tunFakeIpCompatEnabled: Boolean(src.tunFakeIpCompatEnabled),
   };

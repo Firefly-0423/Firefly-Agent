@@ -8,7 +8,7 @@ export const PARTNERS_EN: Readonly<Record<string, readonly [name: string, role: 
   "review": ["Welt", "Quality review", "Once Lord Ravager of Anti-Entropy; steady and careful, he reviews the work independently and holds the bar."],
   "ui-visual": ["March 7th", "Interface and visuals", "A Trailblazer who loves taking photos; has an eye for the picture and looks after the UI."],
   "documents-data": ["Robin", "Documents and data", "Penacony's singer; makes reports, sheets and documents clear and pleasant to read."],
-  "tooling-skills": ["Silver Wolf", "Tools, Skills and troubleshooting", "The Stellaron Hunters' hacker; at home in toolchains, and good at tracing a problem to its root."],
+  "tooling-skills": ["Silver Wolf", "Tool integration and troubleshooting", "The Stellaron Hunters' hacker; at home in toolchains, and good at tracing a problem to its root."],
   "ops-release": ["Pom-Pom", "Engineering operations", "Conductor of the Astral Express; keeps builds, releases and day-to-day operations running smoothly."],
   "coordination-debug": ["Kafka", "Coordination", "A Stellaron Hunter who calmly sets out who does what and when; the lead agent makes the final call on delegation."],
 };

@@ -50,14 +50,12 @@ function createUsageHistoryFixture(): UsageHistoryView {
         byModel: { "model-a": 2400 },
         byFeature: { chat: 2400 },
         messages: 3,
-        skillCalls: 1,
         pluginCalls: 0,
       },
     ],
     models: [{ name: "model-a", tokens: 2400, requests: 2 }],
     features: [{ name: "chat", tokens: 2400, requests: 2 }],
     sessions: [{ id: "session-1", feature: "chat", tokens: 2400, requests: 2, title: "路由集成检查" }],
-    skills: [{ id: "search", count: 1 }],
     plugins: [],
   };
 }
@@ -256,7 +254,7 @@ describe("settings section routing, hash initialization, IPC switch & lazy loadi
     expect(activeNavSections()).toEqual(["usage"]);
     expect(byId("section-title").textContent).toBe("用量");
     expect(byId("section-hint").textContent).toBe(
-      "看看 Token 花在了哪些模型和功能上，哪些对话最费，以及消息、技能和插件的使用次数。数据只保存在本机。",
+      "看看 Token 花在了哪些模型和功能上，哪些对话最费，以及消息和插件的使用次数。数据只保存在本机。",
     );
 
     await vi.waitFor(() => {

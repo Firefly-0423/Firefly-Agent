@@ -14,14 +14,14 @@ describe("slash parsing", () => {
     expect(slashQuery("hello /compact")).toBeNull();
     expect(slashQuery("")).toBeNull();
   });
-  it("puts commands before skills and prefix matches first", () => {
+  it("ranks matching command prefixes before substrings", () => {
     const items: SlashItem[] = [
-      { name: "code-review", description: "审查代码", kind: "skill" },
-      { name: "compact", description: "压缩", kind: "command" },
-      { name: "clear", description: "清空", kind: "command" },
-      { name: "recode", description: "x", kind: "skill" },
+      { name: "code-review", description: "审查代码" },
+      { name: "compact", description: "压缩" },
+      { name: "clear", description: "清空" },
+      { name: "recode", description: "x" },
     ];
-    expect(filterSlashItems(items, "c").map(item => item.name)).toEqual(["clear", "compact", "code-review", "recode"]);
+    expect(filterSlashItems(items, "c").map(item => item.name)).toEqual(["clear", "code-review", "compact", "recode"]);
     expect(filterSlashItems(items, "审查").map(item => item.name)).toEqual(["code-review"]);
   });
 });
@@ -31,8 +31,9 @@ describe("slash menu", () => {
   let api: ReturnType<typeof useSlashCommands>;
   const onChange = vi.fn(), onNewTask = vi.fn(), onNotice = vi.fn();
   const compactConversation = vi.fn(async () => ({ ok: true }));
+  const legacyCatalog = vi.fn(async () => [{ id: "orphan", name: "Legacy", description: "", enabled: true }]);
   function Probe({ value }: { value: string }) {
-    api = useSlashCommands({ value, mode: "code", conversationId: "s1", onChange, onNewTask, onNotice });
+    api = useSlashCommands({ value, conversationId: "s1", onChange, onNewTask, onNotice });
     return api.menu;
   }
   const show = async (value: string) => { await act(async () => { root.render(React.createElement(Probe, { value })); }); };
@@ -45,22 +46,16 @@ describe("slash menu", () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
     onChange.mockClear(); onNewTask.mockClear(); onNotice.mockClear(); compactConversation.mockClear();
-    (window as never as { settings: unknown }).settings = { getSkillCatalog: async () => [
-      { id: "code-review", name: "Review", description: "Reviews", descriptionZh: "审查代码", enabled: true, modes: null },
-      { id: "off-skill", name: "Off", description: "Off", enabled: false, modes: null },
-      { id: "work-only", name: "W", description: "W", enabled: true, modes: ["work"] },
-      { id: "turned-on", name: "On", description: "On", enabled: true, modes: ["work"] },
-      { id: "turned-off", name: "Off2", description: "Off2", enabled: true, modes: null },
-    ], getSkillModeOverrides: async () => ({ "turned-on": { code: true }, "turned-off": { code: false } }) };
+    (window as never as { settings: unknown }).settings = { getSkillCatalog: legacyCatalog };
     (window as never as { chatStore: unknown }).chatStore = { compactConversation };
   });
   afterEach(() => { act(() => root.unmount()); host.remove(); });
 
-  it("lists commands and the enabled skills of this mode, with Chinese descriptions", async () => {
+  it("keeps ordinary commands without reading a legacy catalog", async () => {
     await show("/");
     const names = [...host.querySelectorAll(".ff-slash-menu__name")].map(node => node.textContent);
-    expect(names).toEqual(["/clear", "/compact", "/new", "/code-review", "/turned-on"]);
-    expect(host.textContent).toContain("审查代码");
+    expect(names).toEqual(["/clear", "/compact", "/new"]);
+    expect(legacyCatalog).not.toHaveBeenCalled();
   });
 
   it("runs /compact on the conversation and reports the result", async () => {
@@ -72,11 +67,11 @@ describe("slash menu", () => {
     expect(onNotice).toHaveBeenCalledWith("slash.compactDone", "success");
   });
 
-  it("fills a skill command into the input, moving with the arrow keys", async () => {
+  it("runs a command selected by keyboard", async () => {
     await show("/");
     key("ArrowUp");
     expect(key("Tab")).toBe(true);
-    expect(onChange).toHaveBeenCalledWith("/turned-on ");
+    expect(onNewTask).toHaveBeenCalledOnce();
   });
 
   it("starts a new task with /new and closes on Escape without running anything", async () => {
@@ -98,7 +93,7 @@ describe("slash menu", () => {
 
   it("withholds /compact while a run is in flight", async () => {
     function Busy({ value }: { value: string }) {
-      api = useSlashCommands({ value, mode: "code", conversationId: "s1", busy: true, onChange, onNewTask, onNotice });
+      api = useSlashCommands({ value, conversationId: "s1", busy: true, onChange, onNewTask, onNotice });
       return api.menu;
     }
     await act(async () => { root.render(React.createElement(Busy, { value: "/comp" })); });

@@ -37,17 +37,15 @@ describe("usage attribution", () => {
     expect(history.models.map(item => [item.name, item.tokens])).toEqual([["model-x", 180], ["model-y", 10]]);
   });
 
-  it("counts messages, skill calls and plugin calls per day, ignoring names that could poison a record", async () => {
+  it("counts messages and plugin calls per day, ignoring names that could poison a record", async () => {
     await setup();
     const token = await import("./token-usage-store");
     token.recordMessage(); token.recordMessage();
-    token.recordSkillUse("code-review"); token.recordSkillUse("code-review"); token.recordSkillUse("writing"); token.recordSkillUse("__proto__"); token.recordSkillUse("  ");
     token.recordPluginCall("minecraft"); token.recordPluginCall("constructor");
 
     const history = token.getUsageHistory(1);
-    expect(history.skills).toEqual([{ id: "code-review", count: 2 }, { id: "writing", count: 1 }]);
     expect(history.plugins).toEqual([{ id: "minecraft", count: 1 }]);
-    expect(history.days[0]).toEqual(expect.objectContaining({ messages: 2, skillCalls: 3, pluginCalls: 1 }));
+    expect(history.days[0]).toEqual(expect.objectContaining({ messages: 2, pluginCalls: 1 }));
   });
 
   it("keeps only the biggest sessions of a day and ranks the top ten", async () => {
@@ -93,10 +91,11 @@ describe("usage attribution", () => {
     const token = await import("./token-usage-store");
     const { runWithUsageAttribution } = await import("./usage-attribution");
     runWithUsageAttribution({ feature: "code", sessionId: "session-a" }, () => token.recordUsage(30, 10));
-    token.recordSkillUse("writing");
+    token.recordPluginCall("writing");
     token.flush();
     const saved = JSON.parse(fs.readFileSync(storage.files.tokenUsage, "utf8"));
     const key = Object.keys(saved.days)[0]!;
+    saved.days[key].activity.skills = { retired: 7 };
     // An older day: counters only.
     saved.days["2000-01-01"] = { input: 1, output: 1, hit: 0, miss: 0, cacheCreation: 0, requests: 1 };
     fs.writeFileSync(storage.files.tokenUsage, JSON.stringify(saved));
@@ -106,7 +105,10 @@ describe("usage attribution", () => {
     const reloaded = await import("./token-usage-store");
     const history = reloaded.getUsageHistory(1);
     expect(history.features).toEqual([{ name: "code", tokens: 40, requests: 1 }]);
-    expect(history.skills).toEqual([{ id: "writing", count: 1 }]);
+    expect(history).not.toHaveProperty("skills");
+    expect(history.days[0]).not.toHaveProperty("skillCalls");
+    expect(history.plugins).toEqual([{ id: "writing", count: 1 }]);
+    expect(JSON.parse(fs.readFileSync(storage.files.tokenUsage, "utf8")).days[key].activity.skills).toEqual({ retired: 7 });
     expect(Object.keys(JSON.parse(fs.readFileSync(storage.files.tokenUsage, "utf8")).days)).toContain(key);
   });
 });
@@ -184,12 +186,11 @@ describe("session stats", () => {
     });
   });
 
-  it("counts skills and plugins named like inherited object members as plain numbers", async () => {
+  it("counts plugins named like inherited object members as plain numbers", async () => {
     await setup();
     const token = await import("./token-usage-store");
-    token.recordSkillUse("toString"); token.recordSkillUse("toString"); token.recordPluginCall("valueOf");
+    token.recordPluginCall("valueOf");
     const history = token.getUsageHistory(1);
-    expect(history.skills).toEqual([{ id: "toString", count: 2 }]);
     expect(history.plugins).toEqual([{ id: "valueOf", count: 1 }]);
   });
 });

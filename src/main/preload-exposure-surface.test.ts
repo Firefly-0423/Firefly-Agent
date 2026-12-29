@@ -200,7 +200,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "deleteModelProfile",
     "embeddingSetModel",
     "endScreenshotHotkeyCapture",
-    "externalSkills",
     "fetchModels",
     "getAgentRouting",
     "getConfig",
@@ -210,8 +209,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "getPermissionLevel",
     "getPlanState",
     "getRerankerStatus",
-    "getSkillCatalog",
-    "getSkillModeOverrides",
     "getTimeoutSettings",
     "getToolCatalog",
     "getToolModeOverrides",
@@ -239,7 +236,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "rejectAndStopApproval",
     "removeMcpServer",
     "rerankerSetMode",
-    "rescanSkills",
     "resetUiFont",
     "resolveInputModalities",
     "resolvePermissionApproval",
@@ -259,15 +255,12 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "setPetVisible",
     "setPetZoom",
     "setPlanMode",
-    "setSkillEnabled",
-    "setSkillModeOverride",
     "setToolModeOverride",
     "skipPopQuiz",
     "stickerAdd",
     "stickerPickFile",
     "stopTtsPreview",
     "testConnection",
-    "translateSkillDescriptions",
     "updateAgentRouting",
   ],
   sidebar: ["close", "minimize", "openSettings", "toggleAlwaysOnTop"],
@@ -281,7 +274,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
 };
 
 const EXPECTED_NESTED_KEYS: Array<[namespace: string, nestedKey: string, keys: readonly string[]]> = [
-  ["settings", "externalSkills", ["cancel", "commit", "detail", "list", "prepare"]],
   ["chatStore", "sidebarLayout", ["get", "mutate", "onChanged"]],
 ];
 

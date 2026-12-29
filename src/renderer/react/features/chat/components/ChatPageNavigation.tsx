@@ -17,7 +17,7 @@ import { useSidebarWidth } from "../pages/useSidebarWidth";
 import { useSidebarFold } from "./use-sidebar-fold";
 import { reportChatPerfRender } from "./chat-perf-probe";
 
-export type ChatPagePanel = "skill" | "model" | "plugin" | "scheduled";
+export type ChatPagePanel = "model" | "plugin" | "scheduled";
 
 export interface ChatPageNavigationProps {
   collapsed: boolean;

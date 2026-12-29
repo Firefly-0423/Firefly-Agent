@@ -7,7 +7,7 @@ body:
     attributes: {value: 此表单用于讨论核心架构、依赖关系和接口。用户功能或界面建议请使用功能请求表单。}
   - type: dropdown
     id: area
-    attributes: {label: 涉及的核心区域, multiple: true, options: [Agent / 对话引擎, 工具 / 技能, 插件系统, 渠道接入, 事件总线, 提示词 / 上下文, 渲染层 / UI, 持久化 / 配置, 构建 / 打包, 其他]}
+    attributes: {label: 涉及的核心区域, multiple: true, options: [Agent / 对话引擎, 工具, 插件系统, 渠道接入, 事件总线, 提示词 / 上下文, 渲染层 / UI, 持久化 / 配置, 构建 / 打包, 其他]}
     validations: {required: true}
   - type: input
     id: context

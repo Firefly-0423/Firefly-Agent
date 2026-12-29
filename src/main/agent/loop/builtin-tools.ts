@@ -14,7 +14,7 @@ export const UPDATE_TODO_TOOL_ID = "update_todo";
 export const DELEGATE_AGENT_TOOL_ID = "delegate_agent";
 export const delegateAgentToolSpec = {
   name: DELEGATE_AGENT_TOOL_ID,
-  description: "委托已配置的持久专业 Agent。仅传 agent_id 与完整 prompt；运行时自动恢复当前会话和工作区下的该 Agent 上下文，不需要 task_id。父运行等待结果，子 Agent 不能再次委托；工具、Skills 与审批权限由运行时约束。",
+  description: "委托已配置的持久专业 Agent。仅传 agent_id 与完整 prompt；运行时自动恢复当前会话和工作区下的该 Agent 上下文，不需要 task_id。父运行等待结果，子 Agent 不能再次委托；工具与审批权限由运行时约束。",
   parameters: { type: "object", properties: {
     agent_id: { type: "string", description: "当前 Agent 目录中的准确 ID" },
     prompt: { type: "string", description: "本次完整委托指令" },

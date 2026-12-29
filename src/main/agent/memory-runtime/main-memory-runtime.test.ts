@@ -1071,7 +1071,7 @@ it.each(["continue","revoke"] as const)("Chat document observation: actual SDK t
  const {options}=await buildAgentRunOptions({sessionId:"session-a",userTurnId:"u1",mode:"chat",executionMode:"chat",messages:[{role:"user",content:original.payload.text}]},{
   attachmentGrant:cap,requireAttachmentGrant:true,materializeAttachmentDocument:createAttachmentDocumentMaterializer({enqueue,retrieve:vi.fn()}),getCurrentSessionMode:()=>"chat",
   loadModelSettings:()=>({...f.config,contextWindowTokens:100000}),loadGeneralSettings:()=>({chatSocialContextEnabled:false}),loadUserProfile:()=>({}),
-  buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
+  buildEnvironmentContext:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
  });
  const tracked=countPreparedEvidenceChecks(options.prepareRunEvidence!);
  const runOptions={prepareRunEvidence:tracked.prepare,compactTarget:{mode:"chat" as const}};
@@ -1107,7 +1107,7 @@ it.each([400,422])("completes the real Chat image-to-caption path after HTTP %s 
  const built=await buildAgentRunOptions({sessionId:"session-a",userTurnId:"u1",mode:"chat",executionMode:"chat",messages:[{role:"user",content:"untrusted request"}]},{
   attachmentGrant:cap,requireAttachmentGrant:true,captionImageForFallback:caption,
   loadModelSettings:()=>({...f.config,multimodal:true,contextWindowTokens:100000}),loadGeneralSettings:()=>({chatSocialContextEnabled:false}),loadUserProfile:()=>({}),
-  buildEnvironmentContext:()=>"current synthetic dynamic fallback-anchor",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
+  buildEnvironmentContext:()=>"current synthetic dynamic fallback-anchor",buildToneInjection:()=>"",buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"fixed persona",readStylePrompt:()=>"",resolveSoulSampling:()=>({}),toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as any,chatRequestTimeoutMs:5000,
  });
  const run=await f.runtime.openRun(f.grant());f.onFetch(async request=>{
   const body=await request.text();if(body.includes("data:image"))return Response.json({error:{message:"image inputs are not supported by this model"}},{status});
@@ -1398,7 +1398,7 @@ async function observeSearchFrames(scenario: ObservationScenario) {
     path: source, name: path.basename(source), endLine: 1, totalLines: 2, partialAccepted: true,
     sha256: createHash("sha256").update(bytes).digest("hex"),
   } };
-  const capabilities=(enabled:boolean,opt:boolean)=>resolveRunCapabilities({mode,chatToolsEnabled:enabled,toolModeOverrides:{search_text:{chat:opt}},toolRegistry,skillRegistry:{getEnabledForMode:()=>[]},activeSearchBackend:"off"});
+  const capabilities=(enabled:boolean,opt:boolean)=>resolveRunCapabilities({mode,chatToolsEnabled:enabled,toolModeOverrides:{search_text:{chat:opt}},toolRegistry,activeSearchBackend:"off"});
   const lookup=(on:boolean,opt:boolean)=>capabilities(on,opt).toolIds.has("search_text");
   const disabled=scenario==="temp-no-tool"||scenario==="temp-no-global";
   const tools=temp?capabilities(scenario!=="temp-no-global",scenario!=="temp-no-tool").tools.filter(t=>t.id==="search_text"):[toolRegistry.getById("search_text")!];

@@ -48,6 +48,16 @@ describe("validateManifest: 规格示例与最小清单", () => {
     expect(result).toEqual({ ok: true, manifest: input, errors: [] });
   });
 
+  it("validates then discards legacy hints without modifying the submitted manifest", () => {
+    const base = baseManifest();
+    const input = { ...base, recommendedSkills: ["diagram"] };
+    expect(validateManifest(input, { hostVersion: HOST })).toEqual({ ok: true, manifest: base, errors: [] });
+    expect(input.recommendedSkills).toEqual(["diagram"]);
+    expect(validateManifest({...input,sdk:">=2.0.0"}, {hostVersion:"1.2.2"}).ok).toBe(false);
+    for (const bad of [["../diagram"], ["diagram", "diagram"], Array.from({length:33}, (_,i)=>"s"+i), "diagram"])
+      expect(errorsOf({ ...base, recommendedSkills: bad }).some(e => e.path === "/recommendedSkills")).toBe(true);
+  });
+
   it("只含必填字段的最小清单通过", () => {
     const minimal = { schemaVersion: 1, id: "dev.firefly.min", name: "最小", version: "0.0.1", sdk: "^1.2.0", main: "index.cjs" };
     expect(errorsOf(minimal)).toEqual([]);

@@ -1100,7 +1100,6 @@
       "totals": "共 {{tokens}} · {{requests}} 次请求",
       "tokenTitle": "Token 用量",
       "title": "用量",
-      "skills": "技能使用",
       "sessionGone": "已删除或临时的会话",
       "rankTitle": "聊天用量排行",
       "rankEmpty": "还没有按会话统计的用量。",
@@ -1109,7 +1108,7 @@
       "other": "其他",
       "messages": "消息",
       "loadFailed": "读取用量失败，请稍后重试。",
-      "hint": "看看 Token 花在了哪些模型和功能上，哪些对话最费，以及消息、技能和插件的使用次数。数据只保存在本机。",
+      "hint": "看看 Token 花在了哪些模型和功能上，哪些对话最费，以及消息和插件的使用次数。数据只保存在本机。",
       "featureNote": "按功能统计从这一版开始记录，之前的用量归入“此前未归类”。",
       "feature": {
         "work": "工作",

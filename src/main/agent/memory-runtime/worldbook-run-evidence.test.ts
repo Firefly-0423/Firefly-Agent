@@ -7,7 +7,7 @@ import {dispatchPreparedModelCall,prepareModelCall} from "../../model/providers/
 import {createMainAttachmentProjectionAuthority} from "../../memory/context/main-attachment-projection";
 import {attachmentRunEvidence} from "../runtime/attachment-run-evidence";
 import {worldbookRunEvidence} from "./worldbook-run-evidence";
-import {skillTokens} from "../../model/prompt/skill-budget";
+import {countLocalTokens} from "../../model/prompt/local-token-count";
 import {WorldbookManager,type WorldbookEntry} from "../../knowledge/rag/worldbook";
 const storageFixture=fs.mkdtempSync(path.join(os.tmpdir(),"p31-book-profile-"));
 beforeAll(()=>{
@@ -90,7 +90,7 @@ it.each([["chat",1500],["work",800]] as const)("uses complete escaped and masked
   fs.writeFileSync(path.join(dir,"book.md"),entries.join("\n"));
   const [permit]=await worldbookRunEvidence(()=>dir,mode==="work"?"@世界书 quartz":"quartz",mode,()=>true)(audience,new AbortController().signal);
   const body=permit.atSend()!.content;
-  expect(skillTokens(body)).toBeLessThanOrEqual(limit);
+  expect(countLocalTokens(body)).toBeLessThanOrEqual(limit);
   expect(body).toContain("H3_BEGIN_0");expect(body).toContain("H3_END_0");
   expect(body).toContain("&amp;&lt;😀");expect(body).not.toContain("secret-fixture-0");
   expect(body).not.toContain("H3_TOO_LARGE");expect(body).not.toContain("H3_LARGE_END");expect(body).not.toContain("H3_XML_INVALID");

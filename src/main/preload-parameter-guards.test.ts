@@ -243,21 +243,14 @@ describe("preload parameter filtering, normalization, defaults, and error guards
   });
 
   describe("settings, browser, codeGit, and live2dWork parameter guards", () => {
-    it("filters settings.externalSkills DTO payloads and defaults channelsLogGet limit with nullish coalescing", async () => {
+    it("exposes no legacy extension market and preserves channels log defaults", async () => {
       const settings = harness.exposed.get("settings")!;
-      await settings.externalSkills.list("openai");
-      await settings.externalSkills.detail("openai", "sk-1", undefined);
-      await settings.externalSkills.prepare("openai", "sk-2", undefined);
+      expect(settings).not.toHaveProperty("externalSkills");
+      expect(settings).not.toHaveProperty("getSkillCatalog");
       await settings.channelsLogGet();
       await settings.channelsLogGet(0);
 
-      expect(harness.invoke.mock.calls[0]).toEqual([IPC.EXTERNAL_SKILLS_LIST, { sourceId: "openai", refresh: false }]);
-      const detailPayload = harness.invoke.mock.calls[1][1] as Record<string, unknown>;
-      expect(Object.keys(detailPayload).sort()).toEqual(["id", "sourceId"]);
-      const preparePayload = harness.invoke.mock.calls[2][1] as Record<string, unknown>;
-      expect(Object.keys(preparePayload).sort()).toEqual(["id", "sourceId"]);
-      expect(harness.invoke.mock.calls[3]).toEqual([IPC.CHANNELS_LOG_GET, 100]);
-      expect(harness.invoke.mock.calls[4]).toEqual([IPC.CHANNELS_LOG_GET, 0]);
+      expect(harness.invoke.mock.calls).toEqual([[IPC.CHANNELS_LOG_GET, 100], [IPC.CHANNELS_LOG_GET, 0]]);
     });
 
     it("omits optional tabId/conversationId keys on manualBrowser* and defaults codeGit.switchBranch create=false", async () => {

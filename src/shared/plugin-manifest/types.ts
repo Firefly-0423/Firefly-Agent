@@ -92,8 +92,6 @@ export interface PluginManifestV1 {
   version: string;
   /** 插件要求的宿主版本范围，如 ^1.2.0。 */
   sdk: string;
-  /** Discovery hints only; never install, enable or authorize a Skill. */
-  recommendedSkills?: string[];
   description?: string;
   author?: PluginManifestAuthor;
   license?: string;
@@ -134,7 +132,7 @@ export const MANIFEST_KEYS = {
     channels: true,
     permissions: true,
     ui: true,
-  } satisfies Record<keyof PluginManifestV1, true>,
+  } satisfies Record<keyof PluginManifestV1 | "recommendedSkills", true>,
   author: { name: true, email: true, url: true } satisfies Record<keyof PluginManifestAuthor, true>,
   tool: { name: true, title: true, risk: true, modes: true } satisfies Record<keyof PluginManifestTool, true>,
   context: { id: true, title: true, modes: true, sources: true } satisfies Record<keyof PluginManifestContext, true>,

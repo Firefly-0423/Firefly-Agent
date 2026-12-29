@@ -3776,7 +3776,6 @@ it("private side selected runtime uses the actual text-only F0 model loop, no ge
   const runtime = createAgentRuntime({
     loadModelSettings: () => f.settings, loadGeneralSettings: forbidden, loadUserProfile: forbidden,
     toolRegistry: { getEnabledTools: forbidden, getEnabledToolsForMode: forbidden },
-    skillRegistry: { getEnabled: forbidden, getEnabledForMode: forbidden, getBody: forbidden },
     getStickerEmbeddingIndex: forbidden, getEmbeddingProvider: forbidden,
     socialContextScheduler: { schedule: forbidden }, chatsStore: { getSessionKind: forbidden, getWorkspaceBinding: forbidden },
     socialAtomStore: { listActive: forbidden }, buildPluginPromptContext: forbidden, collectTurnPluginContext: forbidden,
@@ -4105,7 +4104,7 @@ it.each([0,1,2])("H3 context receipt counts %i actual SDK wires, not planned/den
  fs.mkdirSync(book);fs.writeFileSync(path.join(book,"source.md"),"## Quartz\n- 触发词: quartz\n\nH3_PRIVATE_METADATA_CANARY <quoted>");
  const paths=await import("../../base/storage/external-content-paths"),real=paths.findPromptPath;
  const locate=vi.spyOn(paths,"findPromptPath").mockImplementation((name,dirs)=>name==="worldbook"?book:real(name,dirs));
- const {skillTokens}=await import("../../model/prompt/skill-budget");
+ const {countLocalTokens}=await import("../../model/prompt/local-token-count");
  try{
   const id="session-a";await f.user(id,"quartz","h3-metadata-user");
   const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"h3-metadata-run"));
@@ -4119,7 +4118,7 @@ it.each([0,1,2])("H3 context receipt counts %i actual SDK wires, not planned/den
    await run.call(f.call());expect(f.sent).toHaveLength(wires);
    const frames=f.sent.map(x=>JSON.parse(x).messages.find((m:any)=>typeof m.content==="string"&&m.content.includes("H3_PRIVATE_METADATA_CANARY")).content as string);
    const evidence=run.getEvidenceUse?.();
-   expect(evidence).toEqual({wireRequests:wires,sources:[{source:"worldbook",utf8Bytes:frames.reduce((n,x)=>n+Buffer.byteLength(x),0),localTokens:frames.reduce((n,x)=>n+skillTokens(x),0),entries:wires,status:"complete"}]});
+   expect(evidence).toEqual({wireRequests:wires,sources:[{source:"worldbook",utf8Bytes:frames.reduce((n,x)=>n+Buffer.byteLength(x),0),localTokens:frames.reduce((n,x)=>n+countLocalTokens(x),0),entries:wires,status:"complete"}]});
    expect(JSON.stringify(evidence)).not.toContain("H3_PRIVATE_METADATA_CANARY");expect(JSON.stringify(evidence)).not.toContain(book);
    expect(f.sent.join("")).not.toMatch(/"utf8Bytes"|"localTokens"|"wireRequests"/);
   }finally{await run.close();admission.release()}

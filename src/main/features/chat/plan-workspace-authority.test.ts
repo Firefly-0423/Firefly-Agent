@@ -65,11 +65,9 @@ async function setup(){
     getWorkspaceBindingEpoch:workspaceBindingEpochReader(store),captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,
     loadModelSettings:()=>({provider:"OpenAI",model:"offline-fixture",baseUrl:"https://unused-fixture.invalid/v1",explicitTransport:"openai",apiKey:"synthetic-only",contextWindowTokens:128000}),
     chatRequestTimeoutMs:2000,normalizeChatMessages:(messages:unknown[])=>messages,
-    toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},
-    loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"",buildModePrompt:()=>"",
+    toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"",buildModePrompt:()=>"",
     buildEnvironmentContext:()=>"",buildRelationshipContext:async()=>"",buildAlwaysOnContext:async()=>"",buildToneInjection:()=>"",
-    resolveSlashActivation:()=>"",buildAutoInjectedSkillContext:()=>"",buildSkillCatalog:()=>"",
-  } as unknown as BuildOptionsDeps;
+    } as unknown as BuildOptionsDeps;
   let serial=0;
   const build=async():Promise<FireflyRunOptions>=>{
     const result=await buildAgentRunOptions({mode:"code",executionMode:"work",sessionId:id,messages:[{role:"user",content:"Synthetic plan"}]},dependencies);
@@ -157,7 +155,7 @@ describe("registered AGUI plan review uses the original plan grant",()=>{
     const profile={id:"plan-fixture",provider:"OpenAI",model:"offline-fixture",baseUrl:"https://unused-fixture.invalid/v1",apiKey:"synthetic-only",explicitTransport:"openai",contextWindowTokens:128000};
     const settings={...profile,modelProfiles:[profile],defaultModelProfileId:profile.id,chatRequestTimeoutSec:5};
     const runtime=createAgentRuntime({chatsStore:f.store,toolRegistry,loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
-      skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
+      socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
       getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",
       defaultMemory:{openRun:()=>{throw Error("No foreground provider in fixture");}}} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
     const {registerAgUiIpc,hasActiveConversationRun}=await import("./agui-bridge");

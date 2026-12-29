@@ -463,13 +463,6 @@ export function createPluginToolService(options: PluginToolServiceOptions = {}):
         pluginName: manifest.name,
         toolName: name,
       },
-      ...(manifest.recommendedSkills?.length?{modelSkillRecommendations:(ctx:ToolContext)=>{
-        if(ctx.signal?.aborted || !ctx.allowedSkillIds || options.canExecute?.(manifest.id,name)!==true || tools.get(mapKey)?.definition!==definition)return [];
-        try{
-          if((ctx.mode!=="work"&&ctx.mode!=="code")||!options.readToolModeOverrides||!registry.getEnabledToolsForMode(ctx.mode,options.readToolModeOverrides()).includes(definition))return [];
-          return options.resolveRecommendedSkills?.(manifest.recommendedSkills!,ctx).filter(id=>ctx.allowedSkillIds!.has(id))??[];
-        }catch{return [];}
-      }}:{}),
       inputSchema, externalWireSchema: registration.parameters,
       isExternalCurrent: () => tools.get(mapKey)?.definition === definition && registry.getById(toolId) === definition,
       // The four-state result is the outcome; output content must not be re-read as a status.

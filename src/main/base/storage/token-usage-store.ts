@@ -32,7 +32,7 @@ export type TokenUsageDay = {
   features?: Record<string, TokenUsageModel>;
   /** 按会话聚合，供“聊天用量排行”使用；每天只保留用量最大的若干个会话。 */
   sessions?: Record<string, TokenUsageSession>;
-  /** 当天的使用次数：消息、技能调用、插件调用。 */
+  /** 当天的使用次数：消息、插件调用。 */
   activity?: TokenUsageActivity;
   /** 按会话累计的运行统计；和 sessions 分开存放，不受排行数量上限的影响。 */
   sessionStats?: Record<string, TokenUsageSessionStats>;
@@ -58,7 +58,6 @@ export type TokenUsageSessionStats = {
 
 export type TokenUsageActivity = {
   plugins: Record<string, number>;
-  skills: Record<string, number>;
   messages: number;
 };
 
@@ -109,7 +108,7 @@ function usageStore(): AtomicJsonStore<Partial<TokenUsageStore>> {
       if (value === undefined) return true;
       if (!value || typeof value !== "object" || Array.isArray(value)) return false;
       const activity = value as Record<string, unknown>;
-      return validCounts(activity.messages) && validRecord(activity.skills ?? {}, validCounts) && validRecord(activity.plugins ?? {}, validCounts);
+      return validCounts(activity.messages) && validRecord(activity.plugins ?? {}, validCounts);
     };
     return Object.values(candidate.days).every((day) => validCounters(day) && validRecord(day.models, validCounters)
       && validRecord(day.features, validCounters) && validRecord(day.sessions, validSession) && validActivity(day.activity)
@@ -219,7 +218,7 @@ const FALLBACK_FEATURE: UsageFeature = "other";
 const MAX_SESSIONS_PER_DAY = 60;
 /** 每天最多保留的会话运行统计数量，超出时删掉步数最少的。它只是防止文件无限增长，所以上限远大于排行的上限。 */
 const MAX_SESSION_STATS_PER_DAY = 500;
-/** 技能 / 插件 id 会被当作记录的键，这些名字会污染原型链，必须挡掉。 */
+/** 插件 id 会被当作记录的键，这些名字会污染原型链，必须挡掉。 */
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function emptyCounters(): TokenUsageModel {
@@ -350,8 +349,7 @@ function dayFor(store: TokenUsageStore): TokenUsageDay {
 }
 
 function activityFor(day: TokenUsageDay): TokenUsageActivity {
-  day.activity = day.activity ?? { messages: 0, skills: {}, plugins: {} };
-  day.activity.skills = day.activity.skills ?? {};
+  day.activity = day.activity ?? { messages: 0, plugins: {} };
   day.activity.plugins = day.activity.plugins ?? {};
   return day.activity;
 }
@@ -372,17 +370,6 @@ export function recordMessage(): void {
     scheduleFlush();
   });
   updateSessionStats(stats => { stats.rounds += 1; });
-}
-
-/** 记录一次技能调用（invoke_skill）。 */
-export function recordSkillUse(skillId: string): void {
-  const id = skillId.trim();
-  if (!id || UNSAFE_KEYS.has(id)) return;
-  bestEffort("skill call", () => {
-    const skills = activityFor(dayFor(ensureLoaded())).skills;
-    skills[id] = (Object.prototype.hasOwnProperty.call(skills, id) ? skills[id]! : 0) + 1;
-    scheduleFlush();
-  });
 }
 
 /** 记录一次插件调用（插件代理运行，或插件发起的模型请求）。 */
@@ -505,7 +492,7 @@ export function getUsageReport(days: number): TokenUsageReport {
 
 const MAX_RANKED_SESSIONS = 10;
 
-/** 最近 N 天的“用量历史”：按模型、按功能的逐日堆叠数据，会话排行，以及消息 / 技能 / 插件的使用次数。 */
+/** 最近 N 天的“用量历史”：按模型、按功能的逐日堆叠数据，会话排行，以及消息 / 插件的使用次数。 */
 export function getUsageHistory(days: number): UsageHistory {
   const store = ensureLoaded();
   const span = Math.max(1, Math.min(90, Math.round(days) || 7));
@@ -513,7 +500,6 @@ export function getUsageHistory(days: number): UsageHistory {
   const models = new Map<string, { tokens: number; requests: number }>();
   const features = new Map<string, { tokens: number; requests: number }>();
   const sessions = new Map<string, { feature: string; tokens: number; requests: number }>();
-  const skills = new Map<string, number>();
   const plugins = new Map<string, number>();
   const result: UsageHistoryDay[] = [];
   const add = <K>(target: Map<K, { tokens: number; requests: number }>, key: K, tokens: number, requests: number) => {
@@ -534,7 +520,6 @@ export function getUsageHistory(days: number): UsageHistory {
       byModel: {},
       byFeature: {},
       messages: day?.activity?.messages ?? 0,
-      skillCalls: 0,
       pluginCalls: 0,
     };
     if (day) {
@@ -555,10 +540,6 @@ export function getUsageHistory(days: number): UsageHistory {
         current.tokens += (value.input ?? 0) + (value.output ?? 0);
         current.requests += value.requests ?? 0;
         sessions.set(id, current);
-      }
-      for (const [id, count] of Object.entries(day.activity?.skills ?? {})) {
-        skills.set(id, (skills.get(id) ?? 0) + count);
-        entry.skillCalls += count;
       }
       for (const [id, count] of Object.entries(day.activity?.plugins ?? {})) {
         plugins.set(id, (plugins.get(id) ?? 0) + count);
@@ -581,7 +562,6 @@ export function getUsageHistory(days: number): UsageHistory {
       .filter(item => item.tokens > 0)
       .sort((left, right) => right.tokens - left.tokens)
       .slice(0, MAX_RANKED_SESSIONS),
-    skills: counted(skills),
     plugins: counted(plugins),
   };
 }

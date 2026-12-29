@@ -39,7 +39,7 @@ it("uses Main's real factory, shared store and child Harness for capability disp
   const budget = openTaskModelBudget(parentStore, "public-run", "public-conversation", 128_000);
   const runtime = prepareToolRuntime({
     options: { conversationId: "public-conversation", conversationMode: "work", messages: [],
-      settings: {}, resolvedWorkspaceRoot: fixture.root, capabilities: { tools: [], toolIds: new Set(), skills: [], skillIds: new Set(), mode: "work" } } as never,
+      settings: {}, resolvedWorkspaceRoot: fixture.root, capabilities: { tools: [], toolIds: new Set(), mode: "work" } } as never,
     signal: new AbortController().signal,
     prepared: { threadId: "public-conversation", runId: "public-run", systemPrompt: "Main fixture", vendorConfig: {},
       tools: [toolRegistry.getById("read_file")!, toolRegistry.getById("write_file")!] } as never,

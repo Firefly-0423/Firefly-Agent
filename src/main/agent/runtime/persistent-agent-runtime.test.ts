@@ -1,6 +1,3 @@
-import {p24FixtureWire} from "../../model/providers/p24-wire.test-support";
-import {skillTokens} from "../../model/prompt/skill-budget";
-import {buildSkillCatalog} from "../../knowledge/skills/skill-catalog";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,8 +8,6 @@ import { createAgentExecutor } from "./persistent-agent-runtime";
 import type { AgentLoopInput, AgentLoopResult } from "../loop/types";
 import type { ChildSessionParent } from "./child-session-types";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
-import type { SkillEntry } from "../../knowledge/skills/types";
-import { skillRegistry } from "../../knowledge/skills/skill-registry";
 import { FileToolOutputStore } from "../loop/tool-output/file-tool-output-store";
 import { dispatchToolCall } from "../loop/tool-dispatcher";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
@@ -20,7 +15,7 @@ import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 const roots: string[] = [];
 const profile: AgentProfile = {
   id: "test-agent", nickname: "艾利欧", role: "Test review", description: "Test review", systemPrompt: "Fixture specialist identity",
-  modelProfile: "coding", allowedToolIds: ["read_file"], allowedSkillIds: [], supportedModes: ["code"],
+  modelProfile: "coding", allowedToolIds: ["read_file"], supportedModes: ["code"],
   persistent: true, timeoutMs: 0, maxConcurrency: 1,
 };
 const models = {
@@ -106,34 +101,20 @@ describe("persistent specialist runtime", () => {
     expect(runLoop).not.toHaveBeenCalled();
     expect(store.listForParent(parent.parentConversationId)).toEqual([]);
   });
-  it("injects only authorized automatic Skill bodies and inherits confirmed read scopes", async () => {
+  it("uses the specialist identity and inherits confirmed read scopes without loading legacy skill files", async () => {
     const { store, parent, read } = setup();
-    const skill: SkillEntry = {
-      id: "fixture-auto", name: "fixture-auto", description: "fixture", enabled: true, source: "user",
-      dirPath: parent.resolvedWorkspaceRoot!, bodyPath: path.join(parent.resolvedWorkspaceRoot!, "SKILL.md"), references: [],
-      modes: ["code"], effectKind: "read",
-      manifest: { id: "fixture-auto", version: "1.0.0", defaultEnabled: true, entry: "", dependencies: [], autoInject: true },
-    };
-    fs.writeFileSync(skill.bodyPath, "---\nname: fixture-auto\ndescription: fixture\n---\nAuthorized fixture rules"+" a".repeat(25500));
-    skillRegistry.register(skill);
+    fs.writeFileSync(path.join(parent.resolvedWorkspaceRoot!, "SKILL.md"), "DORMANT_LEGACY_MARKER");
     const runLoop = vi.fn(complete);
     const scopes = [{ name: "fixture", path: path.join(parent.resolvedWorkspaceRoot!, "public.txt"), sha256: "a".repeat(64), totalLines: 10, endLine: 2, partialAccepted: true }];
-    try {
+    {
       const execute = createAgentExecutor({ store, parent: { ...parent, workReadScopes: scopes,
-        capabilities: { mode: "code", tools: [read], toolIds: new Set([read.id]), skills: [skill], skillIds: new Set([skill.id]) } },
-        profiles: [{ ...profile, allowedSkillIds: [skill.id] }], modelSettings: models, runLoop });
+        capabilities: { mode: "code", tools: [read], toolIds: new Set([read.id]) } },
+        profiles: [profile], modelSettings: models, runLoop });
       await execute({ agentId: profile.id, prompt: "fixture" });
-      const input=runLoop.mock.calls[0][0];const wire=p24FixtureWire([{role:"system",content:input.systemPrompt}]);const sys=wire.messages[0].content;
-      expect(sys).toContain("Fixture specialist identity");expect(sys).toContain("不能降低目标工具");
-      expect(sys).not.toContain("[firefly.skill.v1:");const omitted=sys.indexOf("[skill tail omitted]");expect(omitted).toBeGreaterThan(sys.indexOf("Authorized fixture rules"));
-      const catalogAt=sys.indexOf("## Skill 选择");const cat=buildSkillCatalog([skill]);expect(sys.slice(catalogAt,catalogAt+cat.length)).toBe(cat);
-      const body=sys.slice(catalogAt+cat.length,omitted+"[skill tail omitted]".length).trim();
-      expect(skillTokens(cat)+skillTokens(body)).toBeLessThanOrEqual(25000);
-      expect(runLoop.mock.calls[0][0].systemPrompt).toContain("Authorized fixture rules");
+      expect(runLoop.mock.calls[0][0].systemPrompt).toBe(profile.systemPrompt);
+      expect(runLoop.mock.calls[0][0].systemPrompt).not.toContain("DORMANT_LEGACY_MARKER");
       expect(runLoop.mock.calls[0][0].toolContext?.workReadScopes).toEqual(scopes);
       expect(runLoop.mock.calls[0][0].allowedBuiltinToolIds).toEqual(new Set(["update_todo", "read_tool_result"]));
-    } finally {
-      skillRegistry.unregister(skill.id);
     }
   });
   it("sends the partner's model config exactly as the memory runtime binds it from the saved profile", async () => {
@@ -186,7 +167,7 @@ describe("persistent specialist runtime", () => {
       tools: [read], vendorConfig: expect.objectContaining({ model: "fixture-model" }),
       config: expect.objectContaining({ contextWindowTokens: 64000 }),
       checkPermission: expect.any(Function), includeInteractiveTools: false,
-      toolContext: expect.objectContaining({ allowedSkillIds: new Set() }),
+      toolContext: expect.objectContaining({ mode: "code" }),
     }));
     // The child asks through the parent's checker (so the parent's decision still binds it) and tags itself.
     const childCheck = runLoop.mock.calls[0][0].checkPermission!;

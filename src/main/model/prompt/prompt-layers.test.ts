@@ -3,6 +3,14 @@ import { composePromptLayers, readTrustedPromptContext, normalizeToolSpecsForCac
 import { createInternalTranscriptMessage } from "./internal-transcript";
 
 describe("Model-facing prompt composition", () => {
+  it("omits retired host extension frames from historical context without editing ordinary user text or stored records",()=>{
+    const frame='[firefly.skill.v1:body:abcdef] "archived workflow"';
+    const old=createInternalTranscriptMessage({kind:"run_start",revision:1,runId:"old",content:"stable workspace\n"+frame});
+    const user={role:"user" as const,content:frame};
+    const {messages}=composePromptLayers({stablePrefix:"Desktop rules"},[structuredClone(old),user]);
+    expect(messages.map(m=>m.content)).toEqual(["Desktop rules","stable workspace",frame]);
+    expect(old.content).toBe("stable workspace\n"+frame);
+  });
   it("recognizes runtime authority by provenance and detects subsequent mutation", () => {
     const original = createInternalTranscriptMessage({ kind: "run_start", revision: 1, runId: "agenda-session", content: "Workspace access granted" });
     const assembled = composePromptLayers({ stablePrefix: "Desktop rules", runtimeContext: "  Calendar is open  " }, [

@@ -129,7 +129,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "fireflyFont.get", op: "invoke", channel: IPC.UI_FONT_GET, callArgs: [], expectedArgs: [] },
   { path: "fireflyAppearance.get", op: "invoke", channel: IPC.SETTINGS_GET_GENERAL, callArgs: [], expectedArgs: [] },
 
-  // settings (65 top-level + 5 externalSkills = 70)
+  // settings (59 top-level methods)
   { path: "settings.minimize", op: "send", channel: IPC.SETTINGS_MINIMIZE, callArgs: [], expectedArgs: [] },
   { path: "settings.close", op: "send", channel: IPC.SETTINGS_CLOSE, callArgs: [], expectedArgs: [] },
   { path: "settings.getConfig", op: "invoke", channel: IPC.SETTINGS_GET_CONFIG, callArgs: [], expectedArgs: [] },
@@ -165,17 +165,6 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.getToolCatalog", op: "invoke", channel: IPC.TOOL_GET_CATALOG, callArgs: [], expectedArgs: [] },
   { path: "settings.getToolModeOverrides", op: "invoke", channel: IPC.TOOL_GET_MODE_OVERRIDES, callArgs: [], expectedArgs: [] },
   { path: "settings.setToolModeOverride", op: "invoke", channel: IPC.TOOL_SET_MODE_OVERRIDE, callArgs: ["bash", "work", true], expectedArgs: [{ toolId: "bash", mode: "work", enabled: true }] },
-  { path: "settings.externalSkills.list", op: "invoke", channel: IPC.EXTERNAL_SKILLS_LIST, callArgs: ["openai", true], expectedArgs: [{ sourceId: "openai", refresh: true }] },
-  { path: "settings.externalSkills.detail", op: "invoke", channel: IPC.EXTERNAL_SKILLS_DETAIL, callArgs: ["openai", "sk-1", { kind: "reviewed", commit: "abc" }], expectedArgs: [{ sourceId: "openai", id: "sk-1", selection: { kind: "reviewed", commit: "abc" } }] },
-  { path: "settings.externalSkills.prepare", op: "invoke", channel: IPC.EXTERNAL_SKILLS_PREPARE, callArgs: ["anthropic", "sk-2"], expectedArgs: [{ sourceId: "anthropic", id: "sk-2" }] },
-  { path: "settings.externalSkills.commit", op: "invoke", channel: IPC.EXTERNAL_SKILLS_COMMIT, callArgs: ["tok-1"], expectedArgs: [{ token: "tok-1" }] },
-  { path: "settings.externalSkills.cancel", op: "invoke", channel: IPC.EXTERNAL_SKILLS_CANCEL, callArgs: [], expectedArgs: [{}] },
-  { path: "settings.setSkillEnabled", op: "invoke", channel: IPC.SKILL_SET_ENABLED, callArgs: ["sk-1", true], expectedArgs: [{ id: "sk-1", enabled: true }] },
-  { path: "settings.getSkillCatalog", op: "invoke", channel: IPC.SKILL_GET_CATALOG, callArgs: [], expectedArgs: [] },
-  { path: "settings.rescanSkills", op: "invoke", channel: IPC.SKILL_RESCAN, callArgs: [], expectedArgs: [] },
-  { path: "settings.translateSkillDescriptions", op: "invoke", channel: IPC.SKILL_TRANSLATE_DESCRIPTIONS, callArgs: [], expectedArgs: [] },
-  { path: "settings.getSkillModeOverrides", op: "invoke", channel: IPC.SKILL_GET_MODE_OVERRIDES, callArgs: [], expectedArgs: [] },
-  { path: "settings.setSkillModeOverride", op: "invoke", channel: IPC.SKILL_SET_MODE_OVERRIDE, callArgs: ["sk-1", "code", false], expectedArgs: [{ skillId: "sk-1", mode: "code", enabled: false }] },
   { path: "settings.addMcpServer", op: "invoke", channel: IPC.MCP_ADD_SERVER, callArgs: [{ id: "mcp-1" }], expectedArgs: [{ id: "mcp-1" }] },
   { path: "settings.authorizeMcpServer", op: "invoke", channel: IPC.MCP_AUTHORIZE_SERVER, callArgs: ["mcp-1"], expectedArgs: ["mcp-1"] },
   { path: "settings.removeMcpServer", op: "invoke", channel: IPC.MCP_REMOVE_SERVER, callArgs: ["mcp-1"], expectedArgs: ["mcp-1"] },
@@ -409,10 +398,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(256); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
+    expect(mapped).toHaveLength(245); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(301);
+    expect(allExposedFunctions).toHaveLength(290);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

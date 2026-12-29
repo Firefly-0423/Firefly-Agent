@@ -59,7 +59,7 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
         resultRef: reference.value, query: needle, forModel:true,...scoped });
       if (!matches) return notFound();
       const {sourceBudgetClass,...data}=matches;
-      return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"skill"},
+      return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"unverified"},
         message: matches.matches.length > 0 ? `在完整工具结果中找到 ${matches.matches.length} 处匹配` : "完整工具结果中没有匹配内容",
         output: JSON.stringify(data) };
     }
@@ -68,7 +68,7 @@ export async function executeReadToolResult(call: ToolCall, store: ToolOutputSto
       resultRef: reference.value, offset: from, length: count, forModel:true,...scoped });
     if (!page) return notFound();
     const {sourceBudgetClass,...data}=page;
-    return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"skill"},
+    return { outcome: "success", tool: READ_TOOL_RESULT_TOOL_ID,...{sourceBudgetClass:sourceBudgetClass??"unverified"},
       message: `已读取完整工具结果的第 ${page.offset} 个码点起内容`, output: JSON.stringify(data) };
   } catch (cause) {
     if (cause instanceof ToolOutputInvalidInputError) return invalidArguments(cause.message);

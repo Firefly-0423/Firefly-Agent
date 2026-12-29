@@ -122,11 +122,6 @@ export const IPC = {
   // ---- EMBEDDING ----
   EMBEDDING_SET_MODEL: "embedding:set-model",
   // ---- EXTERNAL ----
-  EXTERNAL_SKILLS_CANCEL: "external-skills:cancel",
-  EXTERNAL_SKILLS_COMMIT: "external-skills:commit",
-  EXTERNAL_SKILLS_DETAIL: "external-skills:detail",
-  EXTERNAL_SKILLS_LIST: "external-skills:list",
-  EXTERNAL_SKILLS_PREPARE: "external-skills:prepare",
   // ---- GOVERNANCE ----
   GOVERNANCE_GET_SETTINGS: "governance:get-settings",
   GOVERNANCE_SAVE_SETTINGS: "governance:save-settings",
@@ -283,13 +278,6 @@ export const IPC = {
   SIDEBAR_MINIMIZE: "sidebar:minimize",
   SIDEBAR_OPEN_SETTINGS: "sidebar:open-settings",
   SIDEBAR_TOGGLE_ALWAYS_ON_TOP: "sidebar:toggle-always-on-top",
-  // ---- SKILL ----
-  SKILL_GET_CATALOG: "skill:get-catalog",
-  SKILL_GET_MODE_OVERRIDES: "skill:get-mode-overrides",
-  SKILL_RESCAN: "skill:rescan",
-  SKILL_SET_ENABLED: "skill:set-enabled",
-  SKILL_SET_MODE_OVERRIDE: "skill:set-mode-override",
-  SKILL_TRANSLATE_DESCRIPTIONS: "skill:translate-descriptions",
   // ---- STICKERS ----
   STICKERS_ADD: "stickers:add",
   STICKERS_CLOSE: "stickers:close",

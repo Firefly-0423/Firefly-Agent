@@ -19,7 +19,6 @@ vi.mock("../../knowledge/rag", () => ({ deleteImportedDoc: vi.fn() }));
 vi.mock("../../agent/mcp/mcp-manager", () => ({ addMcpServer: mocks.add, removeMcpServer: mocks.remove, listMcpServers: mocks.list, setMcpServerEnabled: mocks.setEnabled, listMcpServerConfigs: mocks.configs }));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: {} }));
 vi.mock("../../platform/settings/settings-facade", () => ({ loadGeneralSettings: vi.fn(), saveGeneralSettings: vi.fn() }));
-vi.mock("../../knowledge/skills", () => ({ listSkillsForUi: vi.fn(), setSkillEnabled: vi.fn(), skillRegistry: {}, rescanSkills: vi.fn() }));
 vi.mock("../../platform/windows/window-state", () => ({ reactChatWindow: null, sidebarWindow: null, get settingsWindow() { return mocks.window; }, stickerManagerWindow: null }));
 vi.mock("./obsidian-exporter", () => ({ exportMemoryToObsidianVault: vi.fn(), syncToBoundVault: vi.fn() }));
 vi.mock("./obsidian-vault-config", () => ({ loadObsidianVaultConfig: vi.fn(), saveObsidianVaultConfig: vi.fn(), unbindVault: vi.fn() }));

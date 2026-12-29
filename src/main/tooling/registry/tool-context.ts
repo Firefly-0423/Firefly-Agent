@@ -139,7 +139,6 @@ export function observeLocalRetrievalAccess(owner:LocalRetrievalAccess,overlay:P
 
 export interface ToolContext {
   localRetrieval?: LocalRetrievalAccess;
-  recommendedPluginTools?: (recommendedPluginIds: readonly string[]) => readonly { pluginId:string; toolId:string; disclosure:'direct'|'load_schema' }[];
   userQuery: string;
   metadata?: Record<string, unknown>;
   signal?: AbortSignal;
@@ -152,7 +151,6 @@ export interface ToolContext {
   resolvedWorkspaceRoot?: string;
   workspaceAuthority?: WorkspaceRunAuthority|null;
   contextRefs?: ContextRefRegistry;
-  allowedSkillIds?: ReadonlySet<string>;
   workReadScopes?: readonly WorkReadScope[];
   fileAccessLevel?: AgentFileAccessLevel;
   permissionMode?: "normal" | "allow_all";
@@ -178,7 +176,7 @@ export function getToolRunScope(runContext: ToolContext): object {
 
 export function createToolInvocationContext(
   runContext: ToolContext,
-  callContext: Pick<ToolContext, "execution" | "authorizedToolCall" | "toolCallId" | "recommendedPluginTools">,
+  callContext: Pick<ToolContext, "execution" | "authorizedToolCall" | "toolCallId">,
 ): ToolContext {
   const combined = { ...runContext, ...callContext };
   invocationScopes.set(combined, getToolRunScope(runContext));

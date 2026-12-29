@@ -240,15 +240,36 @@
     "defaultWorkspaceName": "工作文件夹",
     "dropNoFiles": "没有识别到可添加的文件。",
     "greeting": {
-      "morning": { "chat": "早上好，有什么可以帮你的吗？", "task": "早上好，我们要构建什么？" },
-      "afternoon": { "chat": "下午好，有什么可以帮你的吗？", "task": "下午好，我们要构建什么？" },
-      "evening": { "chat": "晚上好，有什么可以帮你的吗？", "task": "晚上好，我们要构建什么？" }
+      "morning": {
+        "chat": "早上好，有什么可以帮你的吗？",
+        "task": "早上好，我们要构建什么？"
+      },
+      "afternoon": {
+        "chat": "下午好，有什么可以帮你的吗？",
+        "task": "下午好，我们要构建什么？"
+      },
+      "evening": {
+        "chat": "晚上好，有什么可以帮你的吗？",
+        "task": "晚上好，我们要构建什么？"
+      }
     },
     "suggestionsLabel": "给输入框填入一个开头",
     "suggestions": {
-      "chat": { "a": "陪我聊聊今天的心情", "b": "帮我想想晚饭吃什么", "c": "给我讲一个轻松的小故事" },
-      "work": { "a": "整理这个文件夹里的笔记", "b": "帮我写一份本周学习计划", "c": "总结一份文档的要点" },
-      "code": { "a": "读一遍这个项目，讲讲它的结构", "b": "找出一个失败的测试并修好它", "c": "给最近的改动写一段提交说明" }
+      "chat": {
+        "a": "陪我聊聊今天的心情",
+        "b": "帮我想想晚饭吃什么",
+        "c": "给我讲一个轻松的小故事"
+      },
+      "work": {
+        "a": "整理这个文件夹里的笔记",
+        "b": "帮我写一份本周学习计划",
+        "c": "总结一份文档的要点"
+      },
+      "code": {
+        "a": "读一遍这个项目，讲讲它的结构",
+        "b": "找出一个失败的测试并修好它",
+        "c": "给最近的改动写一段提交说明"
+      }
     },
     "emptyHint": {
       "chat": "随便聊聊，或者让我帮你查资料、写点东西。",
@@ -497,9 +518,8 @@
     "categoryOther": "其他",
     "categoryRetrieved": "记忆与检索内容",
     "categoryRuntimeAndToolLogs": "运行时与日志",
-    "categorySkills": "技能",
     "categorySystemPrompt": "系统提示词",
-    "categoryToolDefinitions": "工具与 Skill",
+    "categoryToolDefinitions": "工具定义",
     "categoryTools": "工具",
     "compactDone": "记忆已整理，清爽啦~",
     "compactError": "整理失败，稍后再试",
@@ -536,114 +556,6 @@
     "starting": "正在连接…",
     "stop": "停止并转写",
     "stopping": "正在转写…"
-  },
-  "externalSkills": {
-    "back": "返回目录",
-    "blockers": "导入阻断原因",
-    "builtIn": "已内置",
-    "builtInNotice": "流萤已经内置了这个 skill，不需要再从市场安装。",
-    "bundle": "包名称",
-    "bundleLicense": "包许可证声明",
-    "bundleVersion": "包版本",
-    "bytes": "{{count}} 字节",
-    "commit": "提交",
-    "committing": "正在导入，请等待最终结果。",
-    "confirm": "确认导入",
-    "confirmNotice": "请审阅这些准确的准备文件及摘要。确认后导入并保持停用，不会启用技能或扩展权限。",
-    "confirmTitle": "导入 {{name}}？",
-    "contentDigest": "内容 SHA-256",
-    "covers": "覆盖文件",
-    "declaration": "插件声明",
-    "declarations": {
-      "blocked": "未声明，禁止导入",
-      "pending": "声明待核对",
-      "verified": "声明已核对"
-    },
-    "dependencies": "依赖和兼容性",
-    "emptyNotice": "可调整搜索词或切换来源。尚未导入任何内容。",
-    "errors": {
-      "BLOB_MISMATCH": "下载内容与 blob 摘要不符。",
-      "BUSY": "有其他导入正在进行，请等待。",
-      "CANCELLED": "准备已取消。",
-      "CATALOG_INVALID": "目录暂时无法解析，请稍后重试。",
-      "DEPENDENCY_BLOCKED": "不支持的依赖阻止导入。",
-      "DIGEST_MISMATCH": "内容摘要不符。",
-      "FORBIDDEN": "此请求不被允许。",
-      "LICENSE_BLOCKED": "许可证据不完整或不支持。",
-      "LIMIT_EXCEEDED": "超过安全限制。",
-      "NETWORK_FAILED": "请求失败，请重试。",
-      "PATH_INVALID": "文件路径不安全。",
-      "PREPARE_TIMEOUT": "准备超时，请重新准备。",
-      "RATE_LIMITED": "请求受到限流，请稍后重试，无需登录。",
-      "REQUEST_TIMEOUT": "请求超时，请重试。",
-      "REVIEW_REQUIRED": "导入前必须完成审核。",
-      "ROLLBACK_FAILED": "回滚失败，请停止导入并检查存储。",
-      "SOURCE_INVALID": "来源不支持。",
-      "STALE_SNAPSHOT": "目录快照已变更，请刷新并重新准备。",
-      "STATE_INVALID": "事务状态异常，请刷新并重新准备。",
-      "STORAGE_FAILED": "存储操作失败，请重试。",
-      "TARGET_EXISTS": "目标已存在，原有文件保持不变。",
-      "TOKEN_EXPIRED": "确认凭据已过期，请重新准备。",
-      "TOKEN_INVALID": "确认凭据无效，请重新准备。",
-      "TREE_INVALID": "仓库文件树无效或不支持。"
-    },
-    "expires": "确认凭据到期时间（UTC）",
-    "fileLicense": "适用的文件许可",
-    "files": "文件清单（{{count}}）",
-    "imported": "{{name}}：已导入，未启用。",
-    "incompatibleDependencies": "存在不支持的依赖，无法导入。",
-    "installedInvalid": "本地安装未能通过完整校验",
-    "installedRefreshFailed": "未能刷新已安装列表，请重新扫描。",
-    "installedVersion": "已安装版本",
-    "instructionOnly": "纯文本指令型；不支持外部资源或可执行依赖。",
-    "issueKinds": {
-      "component": "不支持的宿主组件",
-      "declaration": "未声明此技能路径",
-      "file": "不支持的载荷文件",
-      "file-mode": "不支持的 Git 文件模式",
-      "frontmatter": "不支持或无效的前置元数据",
-      "instruction": "所需能力或引用不受支持",
-      "text": "不属于受支持的 UTF-8 纯文本"
-    },
-    "latestDiscovered": "最新发现",
-    "legacyPolicy": "早期安装器未记录",
-    "licenses": "许可证据",
-    "loadFailed": "暂时无法读取目录",
-    "loadingNotice": "正在读取固定来源目录，加载期间暂停刷新。",
-    "noBlockers": "无阻断原因",
-    "noLicenseEvidence": "无可核验许可证据",
-    "noMatch": "无匹配外部技能",
-    "notInstalled": "尚未安装",
-    "notice": "提供流萤自己的 Firefly-0423/firefly-skills，以及 openai/plugins 与 anthropics/skills。只有逐个审核通过的纯文本技能可以导入；流萤已内置的不会重复安装。导入后保持停用，启用需要单独确认。",
-    "packageFormat": "来源包格式",
-    "path": "仓库路径",
-    "prepare": "准备导入",
-    "preparing": "正在准备并校验文件…",
-    "refresh": "刷新目录",
-    "repository": "仓库",
-    "retryWaiting": "请等待 {{seconds}} 秒，再手动刷新。不会自动重试。",
-    "revalidateReviewed": "已有审核仅批准其固定提交、摘要和政策；此预览尚未重新核验全部文件，导入前仍需完整审核。",
-    "review": "审核",
-    "reviewPolicy": "审核政策",
-    "reviewedSnapshot": "已审核固定快照",
-    "reviews": {
-      "approved": "已审核",
-      "blocked": "已阻断",
-      "unreviewed": "待审核"
-    },
-    "revisionUnavailable": "暂无可用版本",
-    "search": "搜索名称和描述",
-    "selectRevision": "选择固定版本",
-    "skillVersion": "技能版本",
-    "sources": "技能来源",
-    "statusDisabled": "已禁用",
-    "statusEnabled": "已启用",
-    "subtitle": "为 Work 和 Code 导入已审核的文本技能；启用需要单独确认。",
-    "title": "外部技能",
-    "unavailable": "外部技能接口暂不可用，请在设置桥接就绪后重试。",
-    "undeclared": "未声明",
-    "unsupportedDetails": "不支持的组件与文件",
-    "waiting": "GitHub 请求额度暂时用尽"
   },
   "fileChange": {
     "kindAdded": "新增",
@@ -1518,40 +1430,13 @@
     "viewProjectsShort": "项目",
     "viewStatusShort": "按状态"
   },
-  "skillPanel": {
-    "confirmEnable": "确认启用",
-    "disabledBadge": "已禁用",
-    "enable": "启用",
-    "enableFailed": "未能启用 {{skill}}，仍保持停用，请重试。",
-    "enableNotice": "启用后第三方指令会影响助手行为。此操作不会扩展工具权限或现有白名单。Code/Work 模式可见性为独立设置。",
-    "enableTitle": "启用 {{skill}}？",
-    "installed": "已安装",
-    "loadFailed": "无法读取已安装技能，请重试。",
-    "marketplace": "外部市场",
-    "modeSection": "适用模式",
-    "modeVisibility": "{{skill}} 在 {{mode}} 模式中的可见性",
-    "noDescription": "暂无描述",
-    "noMatch": "无匹配 skill",
-    "rescan": "重新扫描 user skills",
-    "saveFailed": "未能保存 {{skill}}（{{mode}}）设置，已恢复原状态，请重试。",
-    "searchPlaceholder": "搜索 skill…",
-    "sourceAll": "全部",
-    "sourceBuiltin": "内置",
-    "sourceSection": "来源",
-    "sourceUser": "用户",
-    "subtitle": "管理 skill 在 {{mode}} 模式下的可见性",
-    "title": "技能",
-    "translating": "正在把技能说明翻译成中文…",
-    "views": "技能视图"
-  },
   "slash": {
     "clear": "清空输入框",
     "compact": "压缩上下文，整理较早的对话",
     "compactDone": "已压缩上下文",
     "compactFailed": "压缩上下文失败",
     "label": "指令",
-    "new": "新建任务",
-    "skill": "技能"
+    "new": "新建任务"
   },
   "stepProgress": {
     "allDone": "已完成 {{total}} 步",
@@ -1678,7 +1563,6 @@
     "plugins": "插件",
     "scheduledTasks": "定时任务",
     "settings": "设置",
-    "skills": "技能",
     "toggleSidebar": "切换侧栏",
     "tools": "工具",
     "unpinFromRail": "取消把“{{name}}”钉在左侧",

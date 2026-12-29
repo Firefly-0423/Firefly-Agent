@@ -1,7 +1,7 @@
 import { assertPlanForRun, getApprovedPlan,getPlanState } from "../tools/plan-mode";
 import {codeDeclares,freezeCodeFacts} from "./observed-code-runtime";
 import {mergeInboundTaint} from "../governance/inbound-injection-probe";
-import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
+import {canUseOpaqueReceiptCompaction} from "../../model/prompt/tool-receipt-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
 import { fitLocalContextReserves } from "../../../shared/context-window";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
@@ -381,7 +381,6 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
       }
       const next=surface(this.cache.cacheEpoch,false);
       this.disclosure=next.catalog;this.disclosureRefs=new WeakMap();
-      this.toolDispatchContext.recommendedPluginTools=next.catalog.recommend;
       this.toolDispatchContext.isExternalAdmitted=d=>next.catalog.available(d.id)===d;
       this.fullToolSpecs=next.specs;this.allToolSpecs=next.specs;
       activateDelegationForRequest(this);
@@ -391,7 +390,7 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     messages: [...input.messages], toolOutputs: [], insertions: [],
     cache: {...initialCache}, rounds: 0,
     checkpoint() { checkpoint(this); }, askDispatchContext: interactive,
-    toolDispatchContext: { ...interactive, recommendedPluginTools:disclosure.recommend,isExternalAdmitted:d=>disclosure.available(d.id)===d, checkPermission: input.checkPermission, toolContext: input.toolContext,
+    toolDispatchContext: { ...interactive, isExternalAdmitted:d=>disclosure.available(d.id)===d, checkPermission: input.checkPermission, toolContext: input.toolContext,
       executionLedger: input.executionLedger, agentExecutor: input.agentExecutor, deferOutputPersistence: true,
       delegationCapabilities: input.delegationRouting?.capabilities }, toolCallStartedAt: new Map(),
   };
@@ -504,7 +503,7 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
     return { after: budget, failed: false };
   }
   // Only an explicitly opted-in opaque window can be compacted natively. Never send live tool groups to it.
-  const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length&&canUseOpaqueSkillCompaction({model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],tools:run.allToolSpecs});
+  const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length&&canUseOpaqueReceiptCompaction({model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],tools:run.allToolSpecs});
   if(!mayUseNative&&hasResponsesCompaction(run.messages))return {after:budget,failed:false};
   if(host.toolContext?.localRetrieval)view=projectRetrievalMessages(view,false).messages;
   const messageCount=run.messages.length;

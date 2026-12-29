@@ -1,22 +1,17 @@
 import { desktopToolId } from "./desktop-control-owner";
 import { registeredDesktopControl } from "./desktop-control-tool";
 import type { ConversationMode } from "../../../shared/chat-types";
-import type { SkillEntry, SkillMode, SkillModeOverrides } from "../../knowledge/skills/types";
 import type { ToolDefinition, ToolModeOverrides } from "../../tooling/registry/tool-registry";
 import { effectiveSearchOverrides, filterToolsBySearchBackend, type SearchBackend } from "../../platform/settings/search-backend-filter";
 
 export interface RunCapabilities {
-  skillIds: ReadonlySet<string>;
-  skills: readonly SkillEntry[];
   toolIds: ReadonlySet<string>;
   tools: readonly ToolDefinition[];
   mode: ConversationMode;
 }
 export interface ResolveRunCapabilitiesInput {
-  skillRegistry: { getEnabledForMode(mode: SkillMode, overrides?: SkillModeOverrides): SkillEntry[] };
   toolRegistry: { getEnabledToolsForMode(mode: ConversationMode, overrides?: ToolModeOverrides): ToolDefinition[] };
   chatToolsEnabled?: boolean;
-  skillModeOverrides?: SkillModeOverrides;
   toolModeOverrides?: ToolModeOverrides;
   activeSearchBackend: SearchBackend;
   mode: ConversationMode;
@@ -28,7 +23,6 @@ export function resolveRunCapabilities(input: ResolveRunCapabilitiesInput): RunC
   }
   const effectiveOverrides = effectiveSearchOverrides(input.activeSearchBackend, input.mode, input);
   let enabled: ToolDefinition[];
-  let selectedSkills: SkillEntry[];
   if (input.mode === "chat") {
     enabled = input.toolRegistry.getEnabledToolsForMode("chat", effectiveOverrides)
       .filter((entry) => entry.chatBuiltin === true && !entry.pluginMeta
@@ -42,10 +36,9 @@ export function resolveRunCapabilities(input: ResolveRunCapabilitiesInput): RunC
       }
     }
     const filtered = filterToolsBySearchBackend(enabled, input.activeSearchBackend);
-    return { mode: input.mode, tools: filtered, toolIds: new Set(filtered.map((entry) => entry.id)), skills: [], skillIds: new Set() };
+    return { mode: input.mode, tools: filtered, toolIds: new Set(filtered.map((entry) => entry.id)) };
   }
   enabled = input.toolRegistry.getEnabledToolsForMode(input.mode, effectiveOverrides);
   const filtered = filterToolsBySearchBackend(enabled, input.activeSearchBackend);
-  selectedSkills = input.skillRegistry.getEnabledForMode(input.mode, input.skillModeOverrides);
-  return { mode: input.mode, tools: filtered, toolIds: new Set(filtered.map((entry) => entry.id)), skills: selectedSkills, skillIds: new Set(selectedSkills.map((entry) => entry.id)) };
+  return { mode: input.mode, tools: filtered, toolIds: new Set(filtered.map((entry) => entry.id)) };
 }

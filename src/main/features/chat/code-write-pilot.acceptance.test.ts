@@ -162,7 +162,7 @@ function host(inputs: { baseUrl?: string; beforeBuild?: () => void } = {}) {
         explicitTransport: "openai", apiKey: "", contextWindowTokens: 96_000 },
       conversationId: request.sessionId, messages: request.messages as FireflyRunOptions["messages"],
       resolvedWorkspaceRoot: binding.workspaceRoot, tools: [toolRegistry.getById("write_file")!, competingTool],
-      soulSystemBaseContent: "Calendar fixture", skillLayerContent: "", toolSystemContent: "",
+      soulSystemBaseContent: "Calendar fixture", toolSystemContent: "",
       timeoutMs: 8000, allowDelegation: true, maxToolRounds: 3,
     };
     return { options, boundRunWorkspace: binding, latestUserText: String(options.messages.at(-1)?.content) };

@@ -70,8 +70,8 @@ async function fixture(handler: (body: Record<string, unknown>, res: ServerRespo
   const recorder = createModelExecutionRecorder({ domainId: "synthetic-test-main-clock", now: () => performance.now() }, event => events.push(event));
   const coordinator = new RunExecutionCoordinator(root), controller = new AbortController();
   const profiles: AgentProfile[] = [
-    { id: "role-A", nickname: "艾利欧", role: "synthetic A", description: "synthetic A", systemPrompt: "Fixture role A", modelProfile: "coding", allowedToolIds: (options.tools ?? []).map(tool => tool.id), allowedSkillIds: [], supportedModes: ["code"], persistent: true, timeoutMs: 5000, maxConcurrency: 1 },
-    { id: "role-B", nickname: "卡芙卡", role: "synthetic B", description: "synthetic B", systemPrompt: "Fixture role B", modelProfile: "coding", allowedToolIds: (options.tools ?? []).map(tool => tool.id), allowedSkillIds: [], supportedModes: ["code"], persistent: true, timeoutMs: 5000, maxConcurrency: 1 },
+    { id: "role-A", nickname: "艾利欧", role: "synthetic A", description: "synthetic A", systemPrompt: "Fixture role A", modelProfile: "coding", allowedToolIds: (options.tools ?? []).map(tool => tool.id), supportedModes: ["code"], persistent: true, timeoutMs: 5000, maxConcurrency: 1 },
+    { id: "role-B", nickname: "卡芙卡", role: "synthetic B", description: "synthetic B", systemPrompt: "Fixture role B", modelProfile: "coding", allowedToolIds: (options.tools ?? []).map(tool => tool.id), supportedModes: ["code"], persistent: true, timeoutMs: 5000, maxConcurrency: 1 },
   ];
   const execute = createAgentExecutor({ parent: { backgroundMemory: memory, parentConversationId: "synthetic-parent", parentRunId: "synthetic-parent-run", mode: "code",
     systemPrompt: "synthetic parent", vendorConfig: model, tools: options.tools ?? [], resolvedWorkspaceRoot: root, signal: controller.signal, executionCoordinator: coordinator, modelExecutionRecorder: recorder,

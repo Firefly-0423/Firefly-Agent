@@ -311,3 +311,21 @@ describe("PluginStateStore", () => {
     expect(corrupted.getReadStatus()).toBe("corrupted");
   });
 });
+
+it("opens a legacy plugin state without activating its hints or rewriting the original on read", () => {
+  const stateFile = path.join(createTempDir(), "plugin-state.json");
+  const manifest = makeManifest();
+  const store = createPluginStateStore({ stateFile });
+  store.install({ manifest, enabled: true, grantedPermissions: ["tool:echo"] });
+  const previous = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  previous.plugins[manifest.id].manifest.recommendedSkills = ["diagram"];
+  const original = JSON.stringify(previous);
+  fs.writeFileSync(stateFile, original);
+  const reopened = createPluginStateStore({ stateFile });
+  expect(reopened.get(manifest.id)?.manifest).toEqual(manifest);
+  expect(fs.readFileSync(stateFile, "utf8")).toBe(original);
+  expect(reopened.isToolGranted(manifest.id, "echo")).toBe(true);
+  reopened.revokePermission(manifest.id, "echo");
+  expect(reopened.isToolGranted(manifest.id, "echo")).toBe(false);
+  expect(JSON.parse(fs.readFileSync(stateFile, "utf8")).plugins[manifest.id].manifest).toEqual(manifest);
+});

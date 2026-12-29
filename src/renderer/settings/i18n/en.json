@@ -141,7 +141,7 @@
     },
     "usage": {
       "title": "Usage",
-      "hint": "See where tokens go by model and feature, which conversations cost the most, and how often messages, skills and plugins are used. Data stays on this device.",
+      "hint": "See where tokens go by model and feature, which conversations cost the most, and how often messages and plugins are used. Data stays on this device.",
       "rangeLabel": "Time range",
       "days7": "7 days",
       "days30": "30 days",
@@ -159,7 +159,6 @@
       "rankEmpty": "No per-conversation usage yet.",
       "sessionGone": "Deleted or temporary conversation",
       "messages": "Messages",
-      "skills": "Skill uses",
       "plugins": "Plugin calls",
       "clear": "Clear records",
       "clearTitle": "Clear usage records",

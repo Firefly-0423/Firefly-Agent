@@ -35,12 +35,6 @@ import { withSpan, withTelemetrySuppressed } from "../../base/telemetry";
 import { isSideWorkspaceTool } from "./side-workspace-tools";
 import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
 
-export type SkillRouteInfo = {
-  defaultExecutionMode?: "direct" | "plan";
-  description: string;
-  id: string;
-};
-
 export type RunResult = {
   terminal?: FireflyRunTerminalResult;
   totalUsage?: { input: number; output: number };
@@ -77,7 +71,6 @@ export type FireflyRunOptions = {
   resolvedWorkspaceRoot?: string;
   workspaceAuthority?: import("../../tooling/registry/tool-context").WorkspaceRunAuthority|null;
   executionLedger?: ExecutionLedger;
-  availableSkills?: SkillRouteInfo[];
   socialContext?: { enabled: true; conversationId: string; userTurnId: string; assistantTurnId: string; retrievedAtoms: SocialAtom[]; now: number; };
   requestUserClarification?: ( card: import("../../../shared/ask-clarification").AskClarificationCard, signal?: AbortSignal, ) => Promise<import("../../../shared/ask-clarification").AskUserAnswer>;
   /** Host only; never derived from renderer instructions or model messages. */
@@ -85,10 +78,9 @@ export type FireflyRunOptions = {
   recoveryContext?: string;
   runtimeEnvironmentContext?: string;
   cleanMessages?: ChatMessage[];
-  planSkillContext?: string;
+  planWorkflowContext?: string;
   soulRuntimeContext?: string;
   soulSystemBaseContent: string;
-  skillLayerContent?: string;
   toolSystemContent: string;
   collectTurnPluginContext?: (input: { round: number; signal?: AbortSignal }) => Promise<string | undefined>;
   imageCaptionFallback?: () => Promise<ChatMessage[]>;

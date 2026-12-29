@@ -92,7 +92,7 @@ function isRecordMeta(value: unknown): value is RecordMeta {
 }
 function modelMayRead(meta:RecordMeta,denyScopedRetrieval=false):boolean {
   // Older local-tool records did not preserve whether their original scope can be recovered.
-  return meta.requiresSourceLease !== true&&!(isLocalRetrievalId(meta.toolName)&&(denyScopedRetrieval||meta.requiresSourceLease===undefined));
+  return !["invoke_skill", "read_skill_reference"].includes(meta.toolName) && meta.requiresSourceLease !== true&&!(isLocalRetrievalId(meta.toolName)&&(denyScopedRetrieval||meta.requiresSourceLease===undefined));
 }
 function toRef(record: RecordMeta): ToolOutputRef {
   return { recordId: record.recordId, resultRef: toolOutputResultRef(record.recordId), runId: record.runId,
@@ -177,9 +177,9 @@ export class FileToolOutputStore implements ToolOutputStore {
       throw new ToolOutputPersistenceError("工具结果保存失败", cause);
     }
   }
-  private sourceBudgetClass(name:string):"skill"|"other" {
+  private sourceBudgetClass(name:string):"unverified"|"other" {
     // A re-read can contain an earlier readback; never discard transitive or unknown provenance.
-    return !name || ["invoke_skill","read_skill_reference","read_tool_result","load_artifact"].includes(name) ? "skill" : "other";
+    return !name || ["invoke_skill","read_skill_reference","read_tool_result","load_artifact"].includes(name) ? "unverified" : "other";
   }
   async read(input: ReadToolOutputInput): Promise<ReadToolOutputResult | null> {
     input=this.owner(input);

@@ -1,7 +1,6 @@
 import {p24FixtureWire} from "../../model/providers/p24-wire.test-support";
 import { composePromptLayers } from "../../model/prompt/prompt-layers";
 import { buildAgentLoopPromptLayers } from "./adapter/prompt-builder";
-import {skillTokens} from "../../model/prompt/skill-budget";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import os from "node:os";
@@ -25,7 +24,6 @@ function dependencies(patch: Partial<AgentRuntimeDeps> = {}): AgentRuntimeDeps {
   return {
     loadModelSettings: savedSettings, loadGeneralSettings: () => ({ skillModeOverrides: { chat: ["calendar-skill"] } }), loadUserProfile: () => ({}),
     toolRegistry: { getEnabledTools: vi.fn(() => []), getEnabledToolsForMode: vi.fn(() => []) },
-    skillRegistry: { getEnabled: vi.fn(() => []), getEnabledForMode: vi.fn(() => []), getBody: vi.fn(() => null) },
     getStickerEmbeddingIndex: () => undefined, getEmbeddingProvider: () => undefined,
     socialContextScheduler: { schedule: vi.fn() }, chatsStore: { getWorkspaceBinding: vi.fn(() => ({ workspaceRoot: "E:/calendar-workspace", displayName: "Calendar", boundAt: 84 })) },
     socialAtomStore: { listActive: vi.fn(() => []) }, buildPluginPromptContext: vi.fn(async () => "[CALENDAR_PLUGIN]"),
@@ -110,17 +108,10 @@ describe("Options dependency assembly", () => {
     withObserver.built.options.onToolFinished!(event); expect(publish).toHaveBeenCalledWith(event);
     expect((await createAgentRuntime(dependencies()).buildOptions({} as never)).options.onToolFinished).toBeUndefined();
   });
-  it("passes skill entries and history through to the real prompt builders, reading bodies from the skill registry", async () => {
-    const getBody = vi.fn((id: string) => id === "calendar-skill" ? "Plan Tuesday.\n## Soul 回复策略\nSpeak warmly." : null);
-    const deps = dependencies({ skillRegistry: { getEnabled: vi.fn(() => []), getEnabledForMode: vi.fn(() => []), getBody } as never }), { observed } = await capture(deps);
-    const entries = [{ id: "calendar-skill", description: "Read the calendar", enabled: true, manifest: { autoInject: true } }, { id: "off-skill", description: "Disabled", enabled: false }];
-    expect(observed.buildSkillCatalog(entries)).toContain("- calendar-skill: Read the calendar [自动注入：无需再次调用 invoke_skill]");
-    expect(observed.buildSkillCatalog(entries)).not.toContain("off-skill");
-    expect(observed.buildAutoInjectedSkillContext(entries)).toContain("### calendar-skill\nPlan Tuesday.");
-    expect(observed.buildAutoInjectedSoulContext!(entries)).toContain("### calendar-skill\nSpeak warmly.");
-    expect(observed.buildAutoInjectedSoulContext!(entries)).not.toContain("Plan Tuesday.");
-    expect(getBody.mock.calls.map(([id]) => id)).toEqual(["calendar-skill", "calendar-skill", "calendar-skill"]);
-    expect(observed.buildSkillCatalog([])).toBe("");
+  it("does not supply a registry or injectors to the prompt builder", async () => {
+    const {observed}=await capture(dependencies());
+    expect(observed).not.toHaveProperty("skillRegistry");
+    expect(observed).not.toHaveProperty("buildAutoInjectedSkillContext");
   });
   it("routes always-on context to the legacy or worldbook builder with the same query and history", async () => {
     const history = [{ role: "user", content: "Tuesday?" }];
@@ -132,11 +123,11 @@ describe("Options dependency assembly", () => {
     await expect(worldbook.observed.buildAlwaysOnContext("Tuesday?", history)).resolves.toBe("");
     expect(effects.worldbook).not.toHaveBeenCalled();expect(effects.legacy).not.toHaveBeenCalled();
   });
-  it("normalizes history and resolves slash activation through the real helpers", async () => {
+  it("normalizes history without a retired slash activation hook", async () => {
     const { observed } = await capture(dependencies());
     expect(observed.normalizeChatMessages("not a list" as never)).toEqual([]);
     expect(observed.normalizeChatMessages([{ role: "user", content: "Tuesday?" }, { role: "bogus", content: "kept as assistant" }]).map((message) => message.role)).toEqual(["user", "assistant"]);
-    expect(observed.resolveSlashActivation([{ role: "assistant", content: "No user turn yet" }], "chat")).toBe("");
+    expect(observed).not.toHaveProperty("resolveSlashActivation");
   });
   it("connects tool registries, workspace bindings, plugin prompts, social retrieval and image fallback", async () => {
     const deps = dependencies(), { observed } = await capture(deps);
@@ -163,21 +154,18 @@ describe("Options dependency assembly", () => {
 });
 
 describe("Scheduled run assembly", () => {
-  it("charges actual non-strict scheduled catalog at the provider boundary; strict retains no skills",async()=>{
-    const deps=dependencies();const item={id:"p24-scheduler",name:"p24-scheduler",description:" a".repeat(25500),enabled:true,source:"user",references:[]};
-    deps.skillRegistry.getEnabledForMode=vi.fn(()=>[item]) as typeof deps.skillRegistry.getEnabledForMode;
+  it("emits neither a catalog nor a legacy slash rule on either scheduled run path",async()=>{
+    const deps=dependencies(); Object.defineProperty(deps,"skillRegistry",{get(){throw Error("retired registry");}});
     const runtime=createAgentRuntime(deps);
-    const normal=await runtime.buildSchedulerOptions(task()),strict=await runtime.buildSchedulerOptions(task(),{strictWorkspaceAuto:true});
-    const wire=p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...normal, conversationMode: "work" }), normal.messages).messages);const sys=wire.messages[0].content;
-    const start=sys.indexOf("## Skill 选择"),end=sys.indexOf("[skill tail omitted]",start);expect(start).toBeGreaterThan(-1);expect(end).toBeGreaterThan(start);
-    expect(skillTokens(sys.slice(start,end+"[skill tail omitted]".length))).toBeLessThanOrEqual(25000);
-    expect(sys).toContain("不能降低目标工具");expect(sys).not.toContain("[firefly.skill.v1:");
-    expect(p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...strict, conversationMode: "work" }), strict.messages).messages).messages[0].content).not.toContain("p24-scheduler");
+    for (const strictWorkspaceAuto of [true,false]) {
+      const opts=await runtime.buildSchedulerOptions(task(),{strictWorkspaceAuto});
+      const wire=p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({...opts,conversationMode:"work"}),opts.messages).messages);
+      expect(wire.messages[0].content).not.toContain("[firefly.skill.v1:"); expect(opts.toolSystemContent).toBe("");
+    }
   });
   it("expands the saved profile and builds ordered work context with frozen mode and unlimited run duration", async () => {
     const deps = dependencies(), options = await createAgentRuntime(deps).buildSchedulerOptions(task());
     expect(options.settings).toMatchObject({ provider: "Calendar provider", baseUrl: "https://calendar-profile.invalid/v1", model: "calendar-model", apiKey: "calendar-profile-key", explicitTransport: "anthropic" });
-    expect(deps.skillRegistry.getEnabledForMode).toHaveBeenCalledWith("work", { chat: ["calendar-skill"] });
     expect(options.messages).toEqual([{ role: "user", content: "Find Tuesday appointments" }]);
     expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_LEGACY]");
     expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_PLUGIN]");
@@ -191,7 +179,6 @@ describe("Scheduled run assembly", () => {
   it("omits skills in scheduled chat and forwards the configured tool observer", async () => {
     const publish = vi.fn(), deps = dependencies({ publishToolFinished: publish }), runtime = createAgentRuntime(deps);
     const options = await runtime.buildSchedulerOptions(task({ mode: "chat", prompt: "Read today's calendar" }));
-    expect(deps.skillRegistry.getEnabledForMode).not.toHaveBeenCalled();
     expect(deps.buildPluginPromptContext).toHaveBeenCalledWith({ source: "scheduler", mode: "chat", userText: "Read today's calendar" });
     expect(options.onToolFinished).toBeTypeOf("function");
     const event = { toolId: "run_shell", toolCallId: "calendar-call", runId: "calendar-run", status: "success", risk: "shell", durationMs: 28 } as const;

@@ -27,7 +27,6 @@ export interface ContextUsageSnapshotInput {
   messages: ChatMessage[];
   runtimeContext?: string;
   toolSpecs?: Array<{ name: string; description: string; parameters: object }>;
-  skillLayerContent?: string;
   toolLayerContent?: string;
   personaContent: string;
   contextWindowTokens: number;
@@ -59,11 +58,10 @@ export function promptTokensOf(usage: { input: number; cachedInput?: number; cac
 
 export function buildContextUsageSnapshot(input: ContextUsageSnapshotInput): ContextUsageSnapshot {
   const totals: Record<ContextUsageCategoryKey, number> = {
-    systemPrompt: 0, tools: 0, skills: 0, runtimeAndToolLogs: 0, conversation: 0, other: 0, toolDefinitions: 0, retrieved: 0,
+    systemPrompt: 0, tools: 0, runtimeAndToolLogs: 0, conversation: 0, other: 0, toolDefinitions: 0, retrieved: 0,
   };
   totals.systemPrompt += estimateTokens(input.personaContent);
-  totals.skills += estimateTokens(input.skillLayerContent ?? "");
-  totals.tools += Math.max(0, estimateTokens(input.toolLayerContent ?? "") - totals.skills);
+  totals.tools += estimateTokens(input.toolLayerContent ?? "");
   for (const definition of input.toolSpecs ?? []) {
     totals.tools += estimateTokens(definition.name + definition.description + JSON.stringify(definition.parameters));
   }
@@ -71,7 +69,7 @@ export function buildContextUsageSnapshot(input: ContextUsageSnapshotInput): Con
     totals.runtimeAndToolLogs += estimateTokens(`<runtime_context>\n${input.runtimeContext.trim()}\n</runtime_context>`);
   }
   for (const entry of input.messages) totals[messageBucket(entry)] += estimateMessageContentTokens(entry.content ?? "") + 4;
-  const order: ContextUsageCategoryKey[] = ["systemPrompt", "tools", "skills", "runtimeAndToolLogs", "conversation", "other"];
+  const order: ContextUsageCategoryKey[] = ["systemPrompt", "tools", "runtimeAndToolLogs", "conversation", "other"];
   let categories: ContextUsageCategory[] = order.map((key) => ({ key, tokens: totals[key] }));
   // With the provider's count the total is real: what that request carried, its reply, and an estimate of the
   // messages added since (tool results). What the estimate cannot see (memory, retrieved history, provider framing)

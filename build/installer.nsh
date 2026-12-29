@@ -6,7 +6,7 @@
 ;
 ; 升级时旧版卸载器会 RMDir /r 整个安装目录，models/skills/prompts 里用户自己的文件会一起消失。
 ; 先把它们挪到安装目录旁边的暂存位置：
-;   prompts、skills → .Firefly.content-preserve\（应用下次启动时合并进用户数据）
+;   prompts、skills → .Firefly.content-preserve\（下次启动仅合并 prompts；旧 skills 原样冷存）
 ;   models          → .Firefly.models-preserve（新版装完后原样搬回）
 ; ---------------------------------------------------------------------------
 !define FIREFLY_CONTENT_STASH "$INSTDIR\..\.Firefly.content-preserve"
@@ -286,7 +286,7 @@ FunctionEnd
 !macroend
 
 ; 新版安装器以 --updated 调起旧卸载器时，先暂存用户内容再清目录，清完把 models 搬回；
-; prompts、skills 留在暂存目录等应用合并。用户主动卸载（没有 --updated）时整个目录照常删除。
+; prompts 等待合并；旧 skills 随整个暂存目录原样冷存。用户主动卸载（没有 --updated）时整个目录照常删除。
 !macro customRemoveFiles
   SetOutPath "$TEMP"
   ${If} ${isUpdated}

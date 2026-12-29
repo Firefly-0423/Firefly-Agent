@@ -756,10 +756,10 @@ export function registerAgUiIpc(
                 || options.tools?.some(tool=>!isSideWorkspaceTool(tool)) || options.allowDelegation!==false
                 || [...(options.allowedBuiltinToolIds??[])].some(id=>id!=="update_todo"&&id!=="read_tool_result"))
             || options.controlledResponses || options.memoryRun || options.backgroundMemory || options.imageCaptionFallback
-            || options.availableSkills?.length || options.socialContext
+            || options.socialContext
             || options.collectTurnPluginContext || options.currentScopedExternalTools || options.refreshScopedExternalTools
             || options.desktopOperatorRequest || options.codeWritePilot || options.workspaceAutoPermit
-            || !Array.isArray(options.tools) || options.capabilities?.skills.length || options.capabilities?.skillIds.size) throw Error("SIDE_CHAT_UNAVAILABLE");
+            || !Array.isArray(options.tools)) throw Error("SIDE_CHAT_UNAVAILABLE");
         // Host-owned identity cannot be changed by generic options preparation.
         options.conversationId = conversationId;
       }

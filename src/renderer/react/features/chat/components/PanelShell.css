@@ -187,12 +187,12 @@
 @media (prefers-reduced-motion: reduce) { .ff-spin { animation-duration: 2.4s; } }
 
 /* The old pages scrolled and padded themselves; the shell's page column does that now. */
-.plugin-panel, .skill-panel, .tool-panel, .model-panel, .scheduled-panel {
+.plugin-panel, .tool-panel, .model-panel, .scheduled-panel {
   overflow: hidden;
   background: transparent;
   user-select: none;
 }
-.plugin-panel > .ff-panel-page, .skill-panel > .ff-panel-page, .tool-panel > .ff-panel-page, .model-panel > .ff-panel-page, .scheduled-panel > .ff-panel-page { flex: 1; }
+.plugin-panel > .ff-panel-page, .tool-panel > .ff-panel-page, .model-panel > .ff-panel-page, .scheduled-panel > .ff-panel-page { flex: 1; }
 
 /* An empty state inside a page's card grid spans the whole grid instead of sitting in one cell. */
 .ff-panel-empty { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }

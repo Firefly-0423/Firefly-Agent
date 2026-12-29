@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `dev/` | 从源码启动 Electron；没设 `FIREFLY_ISOLATION_ROOT` 时，数据放在仓库的 `output/development-profile` | `pnpm run dev`、`pnpm start` |
 | `build/` | 构建 CLI 与原生截图辅助程序 | `pnpm run build:cli`、`pnpm run build:screenshot-helper` |
-| `packaging/` | 准备 MinGit、校验历史 Skills 夹具及可选本地 mpv | `pnpm run prepare:mingit`、`pnpm run validate:skills`；后者只校验，不生成归档 |
+| `packaging/` | 准备 MinGit及可选本地 mpv | `pnpm run prepare:mingit` |
 | `verify/` | 手动或自动验证构建产物及运行链路 | `pnpm run verify:screenshot-helper`、`pnpm run smoke:music` |
 | `ci/` | Vitest runner 与 worker 退出取证 | `./scripts/ci/run-vitest.ps1`；会运行测试 |
 | `perf/` | Chat Renderer 性能基线与记录处理 | `pnpm run perf:chat-baseline` |
@@ -25,15 +25,12 @@
 
 `pnpm test` 不扫描 `scripts/**/*.test.mjs`。这些文件使用 Node 测试入口，例如 `node --test scripts/packaging/electron-builder-config.test.mjs`；SDK 示例由上表的专用命令执行。`scripts/install-bge-reranker.ps1` 是显式模型安装入口，不属于普通构建步骤。执行前阅读脚本，核对下载、写入和运行前提。
 
-MinGit 和插件归档仍使用共享的 `src/shared/zip-extraction.ts` 安全解压层；Skills 直接从受校验的目录分发，不经 ZIP。脚本说明不代表整体安全或发布验收通过。
+MinGit 和插件归档仍使用共享的 `src/shared/zip-extraction.ts` 安全解压层。脚本说明不代表整体安全或发布验收通过。
 
-`pnpm run validate:skills` 检查历史夹具 `vendor/firefly-skills/skills/` 的 50 项、项目 `skills/` 的四项、目录安全及 `skills-manifest.json` 固定的文件哈希。这些内容不再随应用分发。审核归档目录改动后，运行 `node scripts/packaging/update-skills-manifest.mjs` 重建清单与当前分发哈希，再执行校验。`packaging/skill-adaptations/` 和旧归档元数据仅保留来源与迁移识别依据，不在构建时重写正式目录。不会下载或执行第三方安装脚本；本地备份与取证目录不进入产物。
-
-`node --test scripts/packaging/validate-skills.test.mjs scripts/packaging/electron-builder-config.test.mjs` 验证目录、哈希和打包资源规则；这些检查不替代实际运行或外部服务验收。
+`node --test scripts/packaging/electron-builder-config.test.mjs` 验证打包资源规则；这些检查不替代实际运行或外部服务验收。
 
 ## 显式人工维护入口
 
-- `packaging/upstream-skills/fetch_skills.py`：固定来源获取，先阅读同目录 README 并运行 `--plan`；不参与普通构建或应用 Skills 扫描，不自动执行第三方脚本。
 - `verify/sandbox-runtime/check-status.mjs`：独立沙箱状态检查；同目录 `install.mjs` 会触发 UAC 和系统配置，`run-cmd.mjs`、`boundary-test.mjs` 会执行隔离命令，均非普通验证入口，执行前需明确授权及隔离方案。
 - `packaging/prepare-mpv.mjs`、`verify/mpv-helper.mjs`：可选音频辅助准备与人工检查，不恢复网易云播放器，也不进入默认打包。
 - `perf/chat-renderer-recording.mjs`：性能录像处理 helper，由性能 runner 和对应 Node 回归使用；默认指标写入已忽略的 `output/perf/`。

@@ -9,8 +9,6 @@ const TAGS = [
   "LifeTools",
   "TravelTools",
   "EmailTools",
-  "Skills",
-  "SkillTools",
   "TodoStore",
   "MCP",
   "Permission",

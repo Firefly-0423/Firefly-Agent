@@ -57,7 +57,7 @@ import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell, type IpcMainInvokeEvent } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { autoUpdater } from "electron-updater";
 import { ensureGpuSandboxAcl } from "../base/identity/gpu-sandbox-acl";
 import { getExternalContentPaths } from "../base/storage/external-content-paths";
@@ -67,7 +67,6 @@ import { renderBanner } from "../../shared/banner";
 import { IPC } from "../../shared/ipc-channels";
 import { isDev } from "../base/identity/env";
 import {
-  assertGeneralSettingsReadable,
   loadGeneralSettings,
   saveGeneralSettings,
   onGeneralSettingsChanged,
@@ -140,13 +139,6 @@ import { loadUserProfile } from "../base/storage/settings-store";
 import { getAppIconPath } from "../platform/windows/app-icon";
 import { findActiveConversationForRun, hasActiveConversationRun, isActiveConversationRun, registerAgUiIpc, type AguiTtsAutoReadHook } from "../features/chat/agui-bridge";
 import { updateLocaleContext } from "../base/identity/locale-context";
-import { initSkills, readExplicitlyEnabledSkills, rescanSkills, shippedSkillIds, skillRegistry } from "../knowledge/skills";
-import { createExternalSkillService } from "../knowledge/skills/external-service";
-import { registerExternalSkillsIpc } from "../knowledge/skills/external-ipc";
-import { recoverExternalSkills } from "../knowledge/skills/external-install";
-import { ExternalSkillStateStore } from "../knowledge/skills/external-state";
-import { EXTERNAL_SKILL_REVIEWS } from "../knowledge/skills/external-reviews";
-import type { ExternalHostSession } from "../knowledge/skills/external-types";
 import { isPluginTaskRunnable } from "./plugin-task-runnable";
 import { createSchedulerSubsystem } from "../features/scheduler/bootstrap";
 import type { SchedulerSubsystem } from "../features/scheduler/bootstrap";
@@ -469,19 +461,12 @@ function withOwnerLifecycle(
   };
 }
 
-function readSkillModeOverrides() {
-  assertGeneralSettingsReadable();
-  return loadGeneralSettings().skillModeOverrides;
-}
-
 export function createDefaultApplicationDependencies(options?:{finishMigrationCredentialReview:()=>{cleared:number}}): ApplicationDependencies {
   const interactiveExecution = createInteractiveExecutionExclusion();
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
   let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
   let workspaceRestart:ReturnType<typeof createWorkspaceRestartLifecycle>|undefined;
-  const externalHost: ExternalHostSession = { runId: randomUUID(), isPrimaryProcess: () => primaryProcess };
-  let externalSkillsIpc: ReturnType<typeof registerExternalSkillsIpc> | undefined;
   let workspaceFiles: ReturnType<typeof registerWorkspaceFilesIpc> | undefined;
   let desktopAsr: ReturnType<typeof registerDesktopAsrIpc> | undefined;
   // Agent Runtime 比插件管理器先构造，这里用一个可后填的引用在运行期转发宿主事件
@@ -1024,7 +1009,6 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
   };
 
   const bindBrowserHost = (window: BrowserWindow): void => {
-    externalSkillsIpc?.refreshHost();
     const existing = browserHosts.get(window);
     if (existing) {
       existing.binding.dispose();
@@ -1048,7 +1032,6 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     const current: BrowserHost = { window, binding, manualBinding };
     browserHosts.set(window, current);
     window.once("closed", () => {
-      externalSkillsIpc?.refreshHost();
       const decision = collectHostCloseDecision(window);
       browserHosts.delete(window);
       if (decision.revokeAllLeases) {
@@ -1074,24 +1057,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
 
   // ---- core 阶段的 IPC 注册，按分组拆开，调用顺序保持不变 ----
 
-  const registerSkillAndInputIpc = (ipc: IpcScope): void => {
-    const externalService = createExternalSkillService({
-      storage: getStorageContext(),
-      host: externalHost,
-      fetch: (...args) => globalThis.fetch(...args),
-      now: Date.now,
-      diagnose: (diagnostic) => logger.warn(LogTag.Skills, "external-marketplace", diagnostic),
-      randomToken: () => randomBytes(32).toString("hex"),
-      reviews: EXTERNAL_SKILL_REVIEWS,
-      rescan: rescanSkills,
-      builtInSkillIds: shippedSkillIds,
-    });
-    externalSkillsIpc = registerExternalSkillsIpc({
-      ipc,
-      getHostWebContents: () => (reactChatWindow && !reactChatWindow.isDestroyed() ? reactChatWindow.webContents : null),
-      service: externalService,
-    });
-    shutdown.register({ id: "external-skills", phase: "quiesce", dispose: () => externalSkillsIpc!.dispose() });
+  const registerInputIpc = (ipc: IpcScope): void => {
     desktopAsr = registerDesktopAsrIpc({ ipc, getChatContents: () => reactChatWindow?.webContents });
     shutdown.register({ id: "desktop-asr", phase: "quiesce", dispose: () => desktopAsr?.dispose() });
     registerBrowserServiceIpc(ipc, getBrowserService());
@@ -1475,7 +1441,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
         readiness,
 
         // NSIS 暂存的安装目录用户内容要合并进 userData，
-        // 必须早于任何 prompts/skills 读取（initSkills、prompt 加载）
+        // 必须早于提示词加载
         migrateStagedExternalContent: () => {
           const storage = getStorageContext();
           const production = storage.profile.kind === "production";
@@ -1483,18 +1449,9 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             manifestFile: storage.files.contentManifest,
             allowStagedMigration: production,
             isPackaged: app.isPackaged,
-            explicitlyEnabledSkills: production && app.isPackaged ? readExplicitlyEnabledSkills(storage, readSkillModeOverrides) : undefined,
             ...getExternalContentPaths(),
           });
         },
-        // 技能系统：扫描现有 skills 并注册 meta-tool，不再安装预设
-        initSkills: async () => {
-          if (!externalHost.isPrimaryProcess()) throw new Error("STATE_INVALID");
-          const storage = getStorageContext();
-          recoverExternalSkills(storage, new ExternalSkillStateStore(storage, externalHost));
-          await initSkills(storage, externalHost, readSkillModeOverrides, app.getVersion());
-        },
-
         createLowCostServices: () => buildLowCostServices(shell, defaultMemory),
 
         // SRT 沙箱：检测安装状态但不弹 UAC。要早于 registerAllTools，
@@ -1572,7 +1529,6 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             socialContextScheduler: services.social.scheduler,
             getEmbeddingProvider:()=>createLocalEmbeddingProvider("bgem3"),
             getStickerEmbeddingIndex: () => services.embedding.ensureChatStickerIndex(),
-            skillRegistry,
             toolRegistry,
             loadUserProfile,
             loadGeneralSettings,
@@ -1641,7 +1597,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
           }),
 
         registerCoreIpc: (input) => {
-          registerSkillAndInputIpc(input.ipc);
+          registerInputIpc(input.ipc);
           // Windows/Linux 的 safeStorage 要等 Electron ready，不能在装配依赖时提前缓存读取失败的设置。
           const settings = loadGeneralSettings();
           restoredDesktopControl ??= new DesktopControlGrant(

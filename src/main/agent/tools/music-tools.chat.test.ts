@@ -26,8 +26,7 @@ function chatCapabilities(registry: ToolRegistry, enabled: boolean, overrides?: 
   return resolveRunCapabilities({
     mode: "chat", chatToolsEnabled: enabled, toolModeOverrides: overrides,
     activeSearchBackend: "off", toolRegistry: registry,
-    skillRegistry: { getEnabledForMode: () => [] },
-  });
+    });
 }
 
 describe("QQ Music in Chat", () => {
