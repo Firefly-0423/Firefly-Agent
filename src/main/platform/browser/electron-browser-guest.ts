@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { browserDomScript } from "./browser-dom-script";
+import { browserDomScript, browserOrdinaryLinkScript } from "./browser-dom-script";
 import type { BrowserDomInput, BrowserObservation } from "../../../shared/manual-browser";
 import { WebContentsView, type Session } from "electron";
-import type { BrowserGuestPort, BrowserHostPort } from "./browser-service";
+import type { BrowserGuestActionReceipt, BrowserGuestPort, BrowserHostPort } from "./browser-service";
 import { registerBrowserGuestRouting } from "./browser-guest-routing";
 import { rejectBrowserCertificate } from "./browser-certificate-policy";
 import { createGuestTools, type GuestToolsContents } from "./browser-guest-tools";
@@ -21,6 +21,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   const historyWaiters = new Set<() => void>();
   const rendererWaiters = new Set<() => void>();
   let rendererRevision = 0;
+  let linkClick: { start?: { identity: object; url: string }; ambiguous?: boolean } | undefined;
   function cancelRendererWork(): void { rendererRevision++; rendererWaiters.forEach(cancel => cancel()); }
   async function rendererWork<T>(operation: () => Promise<T>): Promise<T> {
     const revision = rendererRevision;
@@ -34,6 +35,14 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   }
   const offRouting = registerBrowserGuestRouting(contents, url => !destroying && !contents.isDestroyed() && callbacks.allowsNavigation(url));
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Bind to each new top document in the same isolated world as observe/act.
+  // Electron: https://www.electronjs.org/docs/latest/api/web-contents#event-dom-ready
+  contents.on("dom-ready", () => {
+    if (destroying || contents.isDestroyed() || contents.isCrashed()) return;
+    void rendererWork(() => contents.executeJavaScriptInIsolatedWorld(999, [{ code: browserOrdinaryLinkScript() }], false)).catch(() => {
+      // A cancelled or unavailable document retains the default popup denial.
+    });
+  });
   contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp"); // Control, not a claim of complete cross-protocol egress proof.
   contents.on("before-mouse-event", (_event, input) => { if (input.type === "mouseDown") callbacks.manualInput?.(); });
   contents.on("before-input-event", (_event, input) => { if (input.type === "keyDown") callbacks.manualInput?.(); });
@@ -43,7 +52,16 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   contents.on("will-attach-webview", event => event.preventDefault());
   contents.on("content-bounds-updated", event => event.preventDefault());
   contents.on("certificate-error", (event, _url, _error, _certificate, callback) => rejectBrowserCertificate(event, callback));
-  contents.on("did-start-navigation", (_event, url, _inPlace, main) => { if (main) callbacks.started(url); });
+  contents.on("did-start-navigation", (_event, url, _inPlace, main) => {
+    if (!main) return;
+    const identity = linkClick ? Object.freeze({}) : undefined;
+    if (linkClick && identity) {
+      if (linkClick.start) linkClick.ambiguous = true;
+      else linkClick.start = { identity, url };
+    }
+    if (identity) callbacks.started(url, false, identity);
+    else callbacks.started(url);
+  });
   contents.on("did-redirect-navigation", (_event, url, _inPlace, main) => { if (main) callbacks.started(url, true); });
   contents.on("did-finish-load", () => callbacks.changed());
   contents.on("did-navigate-in-page", (_event, _url, main) => { if (main) callbacks.changed(); });
@@ -91,10 +109,22 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
     if (!value || value.snapshotId !== input.snapshotId || value.url !== input.url || typeof value.title !== "string" || typeof value.text !== "string" || !Array.isArray(value.elements) || value.elements.length > 160) throw new Error("browser observation unavailable");
     return value as BrowserObservation;
   }
-  async function act(input: BrowserDomInput): Promise<boolean> {
+  async function act(input: BrowserDomInput): Promise<boolean | BrowserGuestActionReceipt> {
     if (input.kind !== "click" && input.kind !== "type") return false;
-    const result = await runDom(input) as { ok?: unknown } | null;
-    return result?.ok === true;
+    const click = input.kind === "click" ? { start: undefined as { identity: object; url: string } | undefined, ambiguous: linkClick !== undefined } : undefined;
+    if (click) {
+      if (linkClick) linkClick.ambiguous = true;
+      linkClick = click;
+    }
+    try {
+      const result = await runDom(input) as { ok?: unknown; navigation?: { url?: unknown } } | null;
+      if (result?.ok !== true) return false;
+      const start = click?.start;
+      if (start && !click?.ambiguous && start.url === result.navigation?.url) {
+        return { ok: true, navigation: { start: start.identity, url: start.url } };
+      }
+      return true;
+    } finally { if (click && linkClick === click) linkClick = undefined; }
   }
   const tools = createGuestTools(contents as unknown as GuestToolsContents);
   return Object.freeze({ contents, tools, observe, act, loadURL: (url: string) => rendererWork(() => contents.loadURL(url)), history,

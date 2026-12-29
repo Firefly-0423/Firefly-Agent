@@ -1,25 +1,13 @@
 import type { IpcScope } from "../../base/ipc/ipc-scope";
 import type { ShutdownCoordinator } from "../../base/lifecycle/shutdown";
 import type { createBrowserService } from "./browser-service";
-import { registerBrowserAvailabilityIpc, getOfflineBrowserAvailability } from "./browser-availability-ipc";
+import { getOfflineBrowserAvailability } from "./browser-availability-ipc";
 import type { App, WebContents } from "electron";
 import { MANUAL_BROWSER_WORKSPACE_IPC } from "../../../shared/manual-browser";
 import type { createManualBrowserWorkspace } from "./manual-browser-workspace";
-import { IPC } from "../../../shared/ipc-channels";
 import { rejectBrowserCertificate } from "./browser-certificate-policy";
 type Service<S extends object> = ReturnType<typeof createBrowserService<S>>;
-/** Main proposal for the shared contract owner; renderer cannot set a gate. */
-export const BROWSER_SERVICE_CHANNELS = Object.freeze({ command: IPC.BROWSER_COMMAND, changed: IPC.BROWSER_CHANGED });
-export function registerBrowserServiceIpc<S extends object>(scope: Pick<IpcScope, "handle">, service: Service<S>): void {
-  registerBrowserAvailabilityIpc(scope, () => service.isEnabled() ? { available: true } : getOfflineBrowserAvailability());
-  scope.handle(IPC.BROWSER_PERMISSION, async (event, command) => {
-    try { return await service.dispatchPermission(event, command); } catch { return { ok: false, code: "permission_denied" }; }
-  });
-  scope.handle(IPC.BROWSER_COMMAND, async (event, command) => {
-    try { return await service.dispatch(event, command); } catch { return { ok: false, code: "permission_denied" }; }
-  });
-}
-/** Separate channels keep window browsing outside the conversation/Agent bridge.
+/** The sole registered browser bridge is the shared window workspace.
  * The manager validates native sender/frame before accepting tab commands. */
 export function registerManualBrowserWorkspaceIpc(scope: Pick<IpcScope, "handle">, service: ReturnType<typeof createManualBrowserWorkspace>): void {
   scope.handle(MANUAL_BROWSER_WORKSPACE_IPC.availability, () => service.isEnabled() ? { available: true } : getOfflineBrowserAvailability());

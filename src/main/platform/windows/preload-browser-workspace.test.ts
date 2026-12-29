@@ -16,8 +16,7 @@ it("routes workspace/tab commands only through the dedicated channels while pres
     [channels.permission, { kind: "get", tabId: "a" }], [channels.permission, { kind: "request", tabId: "a", scope }],
     [channels.permission, { kind: "revoke", workspaceId: "w", tabId: "a" }], [channels.command, { kind: "open", url: "https://example.com/", tabId: "a" }],
   ]);
-  await fixture.exposed.get("manualBrowser").revokePermission("conversation");
-  expect(fixture.invoke).toHaveBeenLastCalledWith("browser:permission", { kind: "revoke", conversationId: "conversation" });
+  expect(fixture.exposed.has("manualBrowser")).toBe(false);
   expect(api.grant).toBeUndefined(); expect(fixture.send).not.toHaveBeenCalled();
 });
 it("passes only workspace DTOs to the renderer and removes the exact listener", () => {

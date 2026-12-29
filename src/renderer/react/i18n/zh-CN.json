@@ -39,6 +39,18 @@
     "restart": "重启并更新"
   },
   "browserWorkspace": {
+    "searchChoice": {
+      "custom": "自定义",
+      "template": "搜索网址",
+      "templateHint": "在查询参数值中用一次 %s 代替搜索词。",
+      "invalidTemplate": "请输入有效的 HTTPS（或允许的本地 HTTP）网址，并在查询参数值中使用 %s。",
+      "save": "保存",
+      "title": "选择地址栏搜索引擎。这次和以后的搜索都会使用它。",
+      "setting": "地址栏搜索引擎",
+      "unset": "首次搜索时询问",
+      "cancel": "取消",
+      "saveFailed": "未能保存搜索引擎，没有发送搜索。"
+    },
     "actions": {
       "click": "点击",
       "navigate": "导航",
@@ -69,11 +81,13 @@
     "agentMode": "代理浏览",
     "agentOpen": "打开流萤的浏览页",
     "agentTakeover": {
+      "taskOrigin": "本次任务：",
+      "currentTab": "查看当前标签页",
       "active": "流萤正在查看并控制此页面",
       "activeTitle": "流萤已接管此标签页（点击停止接管）",
       "cancel": "取消",
       "confirm": "允许接管",
-      "confirmSubtitle": "仅限当前这一个公网页面",
+      "confirmSubtitle": "允许流萤在此标签页浏览公共网站，直到你停止接管。",
       "confirmTitle": "让流萤接管当前标签页",
       "enable": "让流萤接管",
       "enableTitle": "允许流萤查看并控制当前标签页",
@@ -604,8 +618,14 @@
     "loading": "正在读取目录…",
     "noWorkspaceHint": "绑定本地文件夹后，可在此浏览与预览工作区文件。",
     "previewLinesHint": "文件较大，仅显示前 {{count}} 行",
+    "previewConflict": "文件已更改，请刷新后重新预览。",
     "previewLoading": "正在读取文件…",
     "refresh": "刷新文件列表",
+    "pageRange": "只读 · 第 {{page}} / {{pages}} 页 · 字节 {{start}}–{{end}}，共 {{size}} 字节",
+    "pagePrevious": "上一页",
+    "pageNext": "下一页",
+    "pageLast": "末页",
+    "copyPage": "复制当前页",
     "refreshPreview": "重新读取文件",
     "save": "保存",
     "saveConfirmation": "每次保存会弹出系统确认。切换会话时，草稿仅保留在本次应用内存中。",

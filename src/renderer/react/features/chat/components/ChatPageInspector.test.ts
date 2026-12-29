@@ -14,11 +14,13 @@ const display = (patch: Partial<ChatPageInspectorProps>) => renderToStaticMarkup
 
 test("omits the workspace pane when no tab is available", () => expect(display({})).toBe(""));
 
-test.each([undefined, "inspection-session"])("offers browser navigation without embedding a page for session %s", (sessionId) => {
+test.each([undefined, "inspection-session"])("renders the shared browser shell without reintroducing a single-page fallback for session %s", (sessionId) => {
   const html = display({ sessionId, browserTabOpen: true, activeTabId: "browser" });
   expect(html).not.toMatch(/<(iframe|webview)\b/);
   expect(html.match(/<aside\b/g) ?? []).toStrictEqual(["<aside"]);
-  for (const required of ['inputMode="url"', 'class="ff-inspector-pane"']) {
+  expect(html).not.toContain('inputMode="url"');
+  expect(html).toMatch(/data-browser-new-tab="true" disabled/);
+  for (const required of ['class="ff-inspector-pane"', 'ff-browser-window__tabs']) {
     expect(html).toContain(required);
   }
 });

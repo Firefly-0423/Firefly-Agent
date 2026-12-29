@@ -4,7 +4,7 @@ import type { CodeWritePilotRequest, CodeWritePilotStatus } from "../shared/code
 import type { CodeReviewConfirmResult, CodeReviewLocalModel, CodeReviewPreviewInput, CodeReviewPreviewResult, CodeReviewStatusOnly, CodeReviewTicket } from "../shared/code-review-confirmation";
 import type { OpenInAppListResult, OpenInAppOpenResult } from "../shared/open-in-app-types";
 import type { ReviewRestoreOutcome, ReviewSnapshot } from "../shared/review-types";
-import type { WorkspaceListResult, WorkspaceReadResult, WorkspaceSaveResult } from "../shared/workspace-files-types";
+import type { WorkspaceListResult, WorkspacePreviewPageRequest, WorkspaceReadResult, WorkspaceSaveResult } from "../shared/workspace-files-types";
 
 export interface WorkspaceIpcRenderer {
     invoke: (channel: string, ...args: unknown[]) => Promise<any>;
@@ -30,8 +30,8 @@ export function createWorkspaceFilesApi(ipcRenderer: WorkspaceIpcRenderer) {
         list: (conversationKey: string, relPath: string) => {
             return ipcRenderer.invoke(IPC.WORKSPACE_FILES_LIST, { sessionId: conversationKey, relPath }) as Promise<WorkspaceListResult>;
         },
-        read: (conversationKey: string, relPath: string) => {
-            return ipcRenderer.invoke(IPC.WORKSPACE_FILES_READ, { sessionId: conversationKey, relPath }) as Promise<WorkspaceReadResult>;
+        read: (conversationKey: string, relPath: string, page?: WorkspacePreviewPageRequest) => {
+            return ipcRenderer.invoke(IPC.WORKSPACE_FILES_READ, { sessionId: conversationKey, relPath, ...(page === undefined ? {} : { page }) }) as Promise<WorkspaceReadResult>;
         },
         save: (conversationKey: string, relPath: string, content: string, editVersion: string) => {
             return ipcRenderer.invoke(IPC.WORKSPACE_FILES_SAVE, {

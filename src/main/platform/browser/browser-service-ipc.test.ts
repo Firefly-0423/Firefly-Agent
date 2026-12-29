@@ -5,10 +5,10 @@ vi.mock("electron", () => ({ ipcMain: {} }));
 import { createIpcScope } from "../../base/ipc/ipc-scope";
 import { createManualBrowserWorkspace } from "./manual-browser-workspace";
 import { createBrowserService } from "./browser-service";
-import { registerBrowserServiceIpc, registerManualBrowserWorkspaceIpc, installBrowserServiceLifecycle } from "./browser-service-ipc";
+import { registerManualBrowserWorkspaceIpc, installBrowserServiceLifecycle } from "./browser-service-ipc";
 import { createShutdownCoordinator } from "../../base/lifecycle/shutdown";
 import { createStartupReadiness } from "../../base/lifecycle/readiness";
-import { registerBrowserHostOwner, registerManualBrowserHostOwner } from "./browser-host-owner";
+import { registerManualBrowserHostOwner } from "./browser-host-owner";
 import { createActiveChatTargetRegistry } from "../interaction/active-chat-target";
 import type { BrowserHostPort } from "./browser-service";
 import type { WebContents } from "electron";
@@ -17,7 +17,7 @@ function closedService() {
   return createBrowserService({ profile: {}, createSession: () => { throw Error("must not allocate"); }, createView: () => { throw Error("must not allocate"); } });
 }
 describe("Main browser IPC and existing lifecycle consumers", () => {
-  it("routes manual workspace and Agent consent to independently owned services", async () => {
+  it("registers only shared browser IPC and never upgrades a manual grant to Agent control", async () => {
     const handlers = new Map<string, (...args: any[]) => unknown>(), profile = {}, frame = {};
     const contents = Object.assign(new EventEmitter(), { id: 45, mainFrame: frame, isDestroyed: () => false });
     const host: BrowserHostPort = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false,
@@ -25,31 +25,31 @@ describe("Main browser IPC and existing lifecycle consumers", () => {
     const scope = createIpcScope({ handle: (key, value) => handlers.set(key, value), on: () => {}, removeHandler: key => handlers.delete(key), removeListener: () => {} });
     const options = { profile, manualBrowsing: true, permissionPolicy: { hosts: ["example.com"], actions: ["navigate" as const] },
       confirmPermission: async () => true, createSession: () => { throw Error("no page requested"); }, createView: () => { throw Error("no page requested"); } };
-    const manual = createManualBrowserWorkspace({ createService: onChanged => createBrowserService({ ...options, onChanged }), onChanged() {} }), agent = createBrowserService(options), targets = createActiveChatTargetRegistry();
+    const manual = createManualBrowserWorkspace({ createService: onChanged => createBrowserService({ ...options, onChanged }), onChanged() {} }), targets = createActiveChatTargetRegistry();
     const manualBinding = registerManualBrowserHostOwner({ host, profile, service: manual });
-    const agentBinding = registerBrowserHostOwner({ host, profile, service: agent, targets, readSession: id => ({ id, mode: "chat" }) });
-    registerBrowserServiceIpc(scope, agent);
     registerManualBrowserWorkspaceIpc(scope, manual);
-    const event = { sender: contents, senderFrame: frame }, permission = handlers.get("browser:workspace:permission")!, agentPermission = handlers.get("browser:permission")!;
+    expect([...handlers.keys()].sort()).toEqual(["browser:workspace:availability", "browser:workspace:command", "browser:workspace:permission"]);
+    const event = { sender: contents, senderFrame: frame }, permission = handlers.get("browser:workspace:permission")!;
     expect(await handlers.get("browser:workspace:command")!({ ...event, senderFrame: null }, { kind: "tabs" })).toEqual({ ok: false, code: "owner_mismatch" });
     expect(await handlers.get("browser:workspace:command")!(event, { kind: "tabs" })).toMatchObject({ ok: true, value: { tabs: [{ page: null }] } });
     expect(await permission(event, { kind: "get" })).toMatchObject({ ok: true, value: { conversationId: null, workspaceId: manualBinding.getCurrentOwner()?.workspaceId } });
-    expect(await agentPermission(event, { kind: "get" })).toEqual({ ok: false, code: "owner_mismatch" });
-    targets.setActive({ sender: contents as unknown as WebContents, sessionId: "a", mode: "chat", rendererTargetId: "r" }); agentBinding.refresh();
+    targets.setActive({ sender: contents as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r" });
     await permission(event, { kind: "request", scope: { mode: "manual", hosts: ["example.com"], resourceHosts: [], actions: ["navigate"] } });
-    expect(await agentPermission(event, { kind: "request", scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate"] } })).toMatchObject({ ok: true, value: { conversationId: "a", status: "granted" } });
-    targets.clearActive(contents as unknown as WebContents); agentBinding.refresh();
-    expect(await agentPermission(event, { kind: "get" })).toEqual({ ok: false, code: "owner_mismatch" });
+    expect(await permission(event, { kind: "request", scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate"] } })).toEqual({ ok: false, code: "permission_denied" });
+    expect(await manual.executeAgent(manualBinding.getCurrentOwner()!, { operation: "open", url: "https://example.com/" }, { conversationId: "a", runId: "r1", isCurrent: () => true, signal: new AbortController().signal })).toEqual({ ok: false, code: "permission_denied" });
+    targets.clearActive(contents as unknown as WebContents);
     expect(await permission(event, { kind: "get" })).toMatchObject({ ok: true, value: { conversationId: null, status: "granted" } });
-    manualBinding.dispose(); agentBinding.dispose(); targets.dispose(); scope.dispose(); await manual.dispose(); await agent.dispose();
+    manualBinding.dispose(); targets.dispose(); scope.dispose(); await manual.dispose();
   });
   it("uses shared IpcScope and returns real closed service availability, with no renderer gate field", async () => {
     const handlers = new Map<string, (...args: any[]) => unknown>();
     const scope = createIpcScope({ handle: (key, value) => handlers.set(key, value), on: () => {}, removeHandler: key => handlers.delete(key), removeListener: () => {} });
-    registerBrowserServiceIpc(scope, closedService());
-    expect(await handlers.get("browser:availability")?.({}, { gateOpen: true })).toEqual({ available: false, reason: "network_unavailable" });
-    expect(await handlers.get("browser:command")?.({ sender: {}, senderFrame: {} }, { kind: "open", url: "https://example.com/", gateOpen: true })).toEqual({ ok: false, code: "owner_mismatch" });
-    scope.dispose(); expect(handlers.size).toBe(0);
+    const manual = createManualBrowserWorkspace({ createService: closedService, onChanged() {} });
+    registerManualBrowserWorkspaceIpc(scope, manual);
+    expect(handlers.has("browser:availability")).toBe(false);
+    expect(await handlers.get("browser:workspace:availability")?.({}, { gateOpen: true })).toEqual({ available: false, reason: "network_unavailable" });
+    expect(await handlers.get("browser:workspace:command")?.({ sender: {}, senderFrame: {} }, { kind: "open", url: "https://example.com/", gateOpen: true })).toEqual({ ok: false, code: "owner_mismatch" });
+    scope.dispose(); expect(handlers.size).toBe(0); await manual.dispose();
   });
   it("denies managed target login/client certificate/bad TLS and leaves unrelated consumers untouched", () => {
     const service = closedService(), managed = { id: 42, session: {}, isDestroyed: () => false }, other = { ...managed }, app = new EventEmitter();

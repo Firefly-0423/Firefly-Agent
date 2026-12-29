@@ -1,9 +1,53 @@
 import type { BrowserDomInput } from "../../../shared/manual-browser";
 import { ACCOUNT_ACTION_LABEL_SOURCE, ACCOUNT_PATH_SOURCE, SENSITIVE_FIELD_SOURCE } from "../../../shared/browser-account-policy";
+/** Only ordinary anchor links are retargeted. Let Chromium perform the
+ * default navigation, including site cancellation and Main's existing guards.
+ */
+const ordinaryLink = String.raw`
+  // HTML target: an explicit attribute wins, even when it is empty.
+  // https://html.spec.whatwg.org/multipage/semantics.html#the-base-element
+  const anchorTarget = a => (a.getAttribute('target') ?? a.ownerDocument.querySelector('base[target]')?.getAttribute('target') ?? '').toLowerCase();
+  const blankAnchor = a => a instanceof HTMLAnchorElement && a.isConnected && a.hasAttribute('href')
+    && anchorTarget(a) === '_blank' && !a.hasAttribute('download');
+  const useCurrentTab = a => {
+    if (!blankAnchor(a)) return;
+    const target = a.getAttribute('target');
+    a.setAttribute('target', '_self');
+    setTimeout(() => {
+      if (a.getAttribute('target') !== '_self') return;
+      if (target === null) a.removeAttribute('target');
+      else a.setAttribute('target', target);
+    }, 0);
+  };
+`;
+/** The manual path handles real Chromium clicks only, not script popups or
+ * synthetic DOM clicks. All window creation remains denied in Main.
+ */
+export function browserOrdinaryLinkScript(): string {
+  return String.raw`(() => {
+    ${ordinaryLink}
+    if (location.protocol !== 'https:' || globalThis.__fireflyOrdinaryLinkDocument === document) return;
+    globalThis.__fireflyOrdinaryLinkDocument = document;
+    window.addEventListener('click', event => {
+      if (!event.isTrusted || event.defaultPrevented || event.button !== 0
+        || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+      if (!blankAnchor(anchor)) return;
+      try {
+        const url = new URL(anchor.href);
+        if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return;
+        // Public/private host policy belongs to Main's existing native navigation guard.
+      } catch { return; }
+      useCurrentTab(anchor);
+    }, true);
+  })()`;
+}
+
 /** Fixed source in an isolated world. Only JSON data crosses this boundary;
  * callers cannot supply JavaScript, selectors, evaluation expressions or a CDP command.
  */
 const operation = String.raw`(input => {
+  ${ordinaryLink}
   const denied = () => ({ok:false});
   if (location.href !== input.url || location.protocol !== 'https:') return denied();
   const sensitive = new RegExp(${JSON.stringify(SENSITIVE_FIELD_SOURCE)}, 'i');
@@ -44,7 +88,7 @@ const operation = String.raw`(input => {
   const clickable = el => {
     if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[download]') || accountAction.test(el.getAttribute('aria-label') || el.innerText || el.textContent || '')) return false;
     const a = el.closest('a[href]');
-    if (a) return safeUrl(a.href) && !a.download && (!a.target || a.target === '_self');
+    if (a) return safeUrl(a.href) && !a.download && (!anchorTarget(a) || anchorTarget(a) === '_self' || blankAnchor(a));
     if (el.tagName === 'BUTTON' && el.type === 'submit' && el.form) return searchSubmit(el);
     if (el.tagName === 'INPUT') return false;
     return ['BUTTON','SUMMARY'].includes(el.tagName) || el.getAttribute('role') === 'button';
@@ -69,7 +113,27 @@ const operation = String.raw`(input => {
   if (!state || state.document !== document || state.snapshotId !== input.snapshotId) return denied();
   const el = state.refs.get(input.ref);
   if (!el || !visible(el)) return denied();
-  if (input.kind === 'click' && clickable(el)) { el.click(); return {ok:true}; }
+  if (input.kind === 'click' && clickable(el)) {
+    const anchor = el.closest('a[href]');
+    useCurrentTab(anchor);
+    // Navigation API identifies the actual link source, unlike a URL or
+    // matching renderer window-open event. Listen only during this click.
+    // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-sourceelement
+    const nav = window.navigation;
+    if (!(anchor instanceof HTMLAnchorElement) || !nav) { el.click(); return {ok:true}; }
+    const href = anchor.href;
+    let event, count = 0;
+    const record = value => { if (++count === 1) event = value; };
+    nav.addEventListener('navigate', record);
+    try { el.click(); } finally { nav.removeEventListener('navigate', record); }
+    if (count === 1 && event.isTrusted && event.sourceElement === anchor &&
+      !event.defaultPrevented && !event.signal.aborted && event.downloadRequest === null &&
+      event.formData === null && ['push','replace'].includes(event.navigationType) &&
+      event.destination.url === href && safeUrl(href)) {
+      return {ok:true,navigation:{url:href}};
+    }
+    return {ok:true};
+  }
   if (input.kind === 'type' && textInput(el) && typeof input.text === 'string' && input.text.length <= 4000) {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,input.text);

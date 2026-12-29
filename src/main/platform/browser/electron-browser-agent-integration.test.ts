@@ -167,7 +167,7 @@ describe("production browser composition preserves separate Agent approval", () 
 
   it("revokes browser lease and closes page on last chat window close without aborting the active run, rejecting subsequent tool calls", async () => {
     const { createActiveChatTargetRegistry } = await import("../interaction/active-chat-target");
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const profile = {} as RuntimeProfile;
     const targets = createActiveChatTargetRegistry();
     let windowClosed = false;
@@ -227,7 +227,7 @@ describe("production browser composition preserves separate Agent approval", () 
 
   it("matches currentOwner by conversationId across two chat windows so session B retains its lease in window B while A cannot touch B", async () => {
     const { createActiveChatTargetRegistry } = await import("../interaction/active-chat-target");
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const profile = {} as RuntimeProfile;
     const makeHost = (id: number) => {
       const mainFrame = {}, webContents = Object.assign(new EventEmitter(), { id, mainFrame, isDestroyed: () => false });
@@ -301,7 +301,7 @@ describe("production browser composition preserves separate Agent approval", () 
 
   it("allows background observe in browser_workspace tool when session switches and surfaces actionable BROWSER_OBSERVE_REQUIRED on detached click/navigate", async () => {
     const { createActiveChatTargetRegistry } = await import("../interaction/active-chat-target");
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const profile = {} as RuntimeProfile;
     const mainFrame = {}, webContents = Object.assign(new EventEmitter(), { id: 95, mainFrame, isDestroyed: () => false });
     const host: BrowserHostPort = Object.assign(new EventEmitter(), {

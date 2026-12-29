@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import { createActiveChatTargetRegistry } from "../interaction/active-chat-target";
 import { createBrowserService, type BrowserHostPort } from "./browser-service";
-import { registerBrowserHostOwner } from "./browser-host-owner";
+import { registerBrowserHostOwner } from "./browser-host-owner.test-support";
 import type { WebContents } from "electron";
 
 describe("native host owner from the existing Main active target and real session lookup", () => {

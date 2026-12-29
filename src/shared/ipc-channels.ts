@@ -24,11 +24,6 @@ export const IPC = {
   APP_UPDATE_GET_STATE: "app-update:get-state",
   APP_UPDATE_INSTALL: "app-update:install",
   APP_UPDATE_STATE: "app-update:state",
-  // ---- BROWSER ----
-  BROWSER_AVAILABILITY: "browser:availability",
-  BROWSER_CHANGED: "browser:changed",
-  BROWSER_COMMAND: "browser:command",
-  BROWSER_PERMISSION: "browser:permission",
   // ---- CHANNELS ----
   CHANNELS_CONTEXT_BIND: "channels:context-bindings:bind",
   CHANNELS_CONTEXT_BINDINGS_GET: "channels:context-bindings:get",

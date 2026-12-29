@@ -56,7 +56,6 @@ describe("private-network browser targets", () => {
   });
 
   it("turns address-bar text into a private authority, a bare public host, an explicit URL or a search", () => {
-    const search = (q: string) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`;
     expect(resolveAddressInput("localhost:5173")).toBe("http://localhost:5173");
     expect(resolveAddressInput("example.com")).toBe("https://example.com");
     expect(resolveAddressInput(" docs.example.org/a/b?c=d#e ")).toBe("https://docs.example.org/a/b?c=d#e");
@@ -68,13 +67,42 @@ describe("private-network browser targets", () => {
       expect(resolveAddressInput(refused)).toBe(refused);
       expect(manualBrowserTarget(refused)).toBeNull();
     }
-    expect(resolveAddressInput("hello world")).toBe(search("hello world"));
-    expect(resolveAddressInput("天气 北京")).toBe(search("天气 北京"));
-    expect(resolveAddressInput("hello")).toBe(search("hello"));
-    expect(resolveAddressInput("a&b=c d")).toBe(search("a&b=c d"));
-    expect(resolveAddressInput("foo@bar.com")).toBe(search("foo@bar.com"));
+    for (const words of ["hello world", "?? ??", "hello", "a&b=c d", "foo@bar.com", "流萤 +&/#?🍚"]) {
+      expect(resolveAddressInput(words)).toBeNull();
+      for (const [engine, host, key] of [
+        ["google", "www.google.com", "q"], ["bing", "www.bing.com", "q"],
+      ] as const) {
+        const url = new URL(resolveAddressInput(words, engine)!);
+        expect(url.protocol).toBe("https:");
+        expect(url.hostname).toBe(host);
+        expect([...url.searchParams]).toEqual([[key, words]]);
+      }
+    }
     expect(resolveAddressInput("")).toBe("");
-    expect(manualBrowserTarget(resolveAddressInput("hello world"))).toMatchObject({ network: "public", key: "www.bing.com" });
+  });
+
+  it("uses one custom template placeholder in a query value and preserves fixed parameters", () => {
+    const words = "流萤 &+/?#=🍚";
+    const template = "https://search.example/path?fixed=a%26b&term=prefix:%s&fixed=2#keep";
+    const url = new URL(resolveAddressInput(words, { engine: "custom", template })!);
+    expect(url.origin).toBe("https://search.example");
+    expect(url.pathname).toBe("/path");
+    expect(url.hash).toBe("#keep");
+    expect([...url.searchParams]).toEqual([["fixed", "a&b"], ["term", "prefix:" + words], ["fixed", "2"]]);
+    expect(resolveAddressInput(words, { engine: "custom", template: "http://localhost:5173/s?q=%s" })).toContain("http://localhost:5173/s?");
+    expect(resolveAddressInput("https://example.com", { engine: "custom", template })).toBe("https://example.com");
+  });
+  it("rejects unsafe, ambiguous, and retired search templates", () => {
+    for (const template of [
+      "file:///C:/s?q=%s", "http://example.com/s?q=%s", "javascript:alert(1)?q=%s",
+      "https://person:secret@example.com/?q=%s", "https://example.com:8443/?q=%s",
+      "https://example.com/?q=missing", "https://example.com/%s?q=value", "https://example.com/?%s=x",
+      "https://example.com/#q=%s", "https://example.com/?q=%s&other=%s", "https://example.com/?q=%25s",
+      "https://%s.example/?q=a", "https://example.com/?q=%s&encoded=%25s",
+    ]) {
+      expect(resolveAddressInput("do not send this", { engine: "custom", template })).toBeNull();
+    }
+    for (const retired of ["duckduckgo", "baidu"]) expect(resolveAddressInput("do not send this", retired as never)).toBeNull();
   });
 
   it("adds http:// only to scheme-less private-network input", () => {

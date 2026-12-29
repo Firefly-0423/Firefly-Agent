@@ -370,11 +370,9 @@ vi.mock("../platform/browser/browser-tools-hub", () => ({ createBrowserToolsHub:
 vi.mock("../platform/browser/browser-tools-settings", () => ({ createBrowserToolSettingsStore: vi.fn(() => ({ get: vi.fn() })) }));
 vi.mock("../platform/browser/browser-startup-config", () => ({ createStartupBrowserService: vi.fn(() => m.browserService) }));
 vi.mock("../platform/browser/browser-host-owner", () => ({
-  registerBrowserHostOwner: vi.fn(() => ({ dispose: vi.fn(), refresh: vi.fn(), getCurrentOwner: vi.fn() })),
   registerManualBrowserHostOwner: vi.fn(() => ({ dispose: vi.fn() })),
 }));
 vi.mock("../platform/browser/browser-service-ipc", () => ({
-  registerBrowserServiceIpc: vi.fn(),
   registerManualBrowserWorkspaceIpc: vi.fn(),
   installBrowserServiceLifecycle: vi.fn(() => vi.fn()),
 }));

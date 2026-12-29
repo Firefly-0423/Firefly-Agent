@@ -16,6 +16,9 @@
 
 `electron-browser-guest.ts` 的 LF SHA256 前像更新为 `e41ced6457c588a582dbf881e1d07ca6b6e5d79cce937ef5dfcb9d0f89baa0de`：相对基线增加 renderer 失效处理、安全失败码与主框架重定向传递。固定 WebPreferences、证书拒绝、弹窗/外部导航边界、隔离世界编号没有放宽。`external-boundary.test.ts` 继续冻结其他边界并测试权限/网络/IPC 生命周期。
 
+2026-12-29（#262）：普通链接在同一已授权标签内打开，点击回执和页面到达分离，加载中只等待并重新观察当前标签；失权、换页、失败时不返回旧观察。此轮将仅针对 `electron-browser-guest.ts` 的旧字节前像约束替换为行为回归。
+原生隔离参数、弹窗和证书拒绝、导航权限、固定隔离世界脚本及崩溃清理由 `electron-browser-guest.test.ts` 保持验证；同一文档安装普通链接钩子后仍验证拒绝越权导航、撤权和原生弹窗。加载到达与失效由 `browser-service.test.ts` 验证，Skills 既有权限、IPC、生命周期和其余未改动边界前像保持不变。真实 Electron 隔离验收与独立源码复核仍需各自确认。
+
 ## 已知未解决项
 
 1. 已发送给 renderer 的操作可能在隐藏后执行；失效结果或 Promise 取消不能回滚点击副作用。离线真实 guest 队列测试复现了 detach 后副作用，完整服务时序尚未实机证明消除。

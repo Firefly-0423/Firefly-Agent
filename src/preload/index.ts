@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { createAguiApi, createChatStoreApi } from "./agui";
 import { createFireflyAppearanceApi, createFireflyFontApi, createFireflyThemeApi, createStickerManagerApi } from "./appearance";
-import { createManualBrowserApi, createManualBrowserWorkspaceApi } from "./browser";
+import { createManualBrowserWorkspaceApi } from "./browser";
 import { createChatApi, createChatTtsApi, createChoiceApi, createDesktopAsrApi } from "./chat-media";
 import { createLive2dWorkApi } from "./live2d-work-api";
 import { createSettingsApi } from "./settings";
@@ -35,7 +35,6 @@ contextBridge.exposeInMainWorld("plugins", createPluginsApi(ipcRenderer));
 contextBridge.exposeInMainWorld("fireflyScheduler", createSchedulerApi(ipcRenderer));
 contextBridge.exposeInMainWorld("stickerManager", createStickerManagerApi(ipcRenderer));
 contextBridge.exposeInMainWorld("modelConfig", createModelConfigApi(ipcRenderer));
-contextBridge.exposeInMainWorld("manualBrowser", createManualBrowserApi(ipcRenderer));
 contextBridge.exposeInMainWorld("manualBrowserWorkspace", createManualBrowserWorkspaceApi(ipcRenderer));
 contextBridge.exposeInMainWorld("user", createUserApi(ipcRenderer));
 contextBridge.exposeInMainWorld("memoryPanel", createMemoryPanelApi(ipcRenderer));

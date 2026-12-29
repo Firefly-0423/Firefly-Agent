@@ -61,21 +61,58 @@ export function normalizeTypedAddress(input: string): string {
   return parseLocalBrowserUrl(`http://${text}`) ? `http://${text}` : text;
 }
 
-export const DEFAULT_SEARCH_URL = "https://www.bing.com/search?q=";
+// An address-bar preference, independent of agent web-search providers.
+export const MANUAL_SEARCH_ENGINES = {
+  google: { label: "Google", url: "https://www.google.com/search", param: "q" },
+  bing: { label: "Bing", url: "https://www.bing.com/search", param: "q" },
+} as const;
+export type ManualSearchEngine = keyof typeof MANUAL_SEARCH_ENGINES;
+export type ManualSearchChoice = ManualSearchEngine | { engine: "custom"; template: string };
+export function isManualSearchEngine(id: unknown): id is ManualSearchEngine {
+  return typeof id === "string" && Object.hasOwn(MANUAL_SEARCH_ENGINES, id);
+}
+/** A custom provider is an absolute navigable URL with exactly one literal %s in a query value.
+ * Never substitute in a host, path, name or fragment. Fixed parameters keep their decoded values and order. */
+function parseManualSearchTemplate(template: unknown): URL | null {
+  if (typeof template !== "string" || !/^https?:\/\//i.test(template) || /[\s\u0000-\u001f\u007f]/.test(template) ||
+      template.split("%s").length !== 2 || !manualBrowserTarget(template)) return null;
+  const url = new URL(template);
+  if (!url.search.includes("%s")) return null;
+  let placeholders = 0;
+  for (const [name, value] of url.searchParams) {
+    if (name.includes("%s")) return null;
+    placeholders += value.split("%s").length - 1;
+  }
+  return placeholders === 1 ? url : null;
+}
+export function isManualSearchTemplate(template: unknown): template is string {
+  return parseManualSearchTemplate(template) !== null;
+}
 const BARE_HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?(?:[/?#]\S*)?$/i;
 const BARE_IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?(?:[/?#]\S*)?$/;
 
 /** What the address bar does with typed text: a private authority, a bare public host, an explicit URL, or a search.
  * Explicit schemes are returned untouched so unsupported ones (file:, javascript:, http: to a public host) stay refused. */
-export function resolveAddressInput(input: string, searchUrl: string = DEFAULT_SEARCH_URL): string {
+export function resolveAddressInput(input: string, engine?: ManualSearchChoice | null): string | null {
   const text = input.trim();
   if (!text) return text;
   const typed = normalizeTypedAddress(text);
   if (typed !== text) return typed;
   if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(text)) return text;
-  if (/\s/.test(text)) return `${searchUrl}${encodeURIComponent(text)}`;
   if (BARE_HOST.test(text) || BARE_IPV4.test(text)) return `https://${text}`;
-  return `${searchUrl}${encodeURIComponent(text)}`;
+  if (typeof engine === "object" && engine?.engine === "custom") {
+    const url = parseManualSearchTemplate(engine.template);
+    if (!url) return null;
+    const parameters = [...url.searchParams];
+    url.search = "";
+    for (const [name, value] of parameters) url.searchParams.append(name, value.replace("%s", () => text));
+    return url.href;
+  }
+  if (!isManualSearchEngine(engine)) return null;
+  const { url, param } = MANUAL_SEARCH_ENGINES[engine];
+  const result = new URL(url);
+  result.searchParams.set(param, text);
+  return result.href;
 }
 
 /** Address-bar classification used by the renderer to build a proposal. Presentation only. */

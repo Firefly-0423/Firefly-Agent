@@ -246,12 +246,8 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "modelConfig.get", op: "invoke", channel: IPC.MODEL_CONFIG_GET, callArgs: [], expectedArgs: [] },
   { path: "modelConfig.getModelInstallStatus", op: "invoke", channel: IPC.MODEL_GET_INSTALL_STATUS, callArgs: [], expectedArgs: [] },
 
-  // manualBrowser & manualBrowserWorkspace (15)
-  { path: "manualBrowser.getPermission", op: "invoke", channel: IPC.BROWSER_PERMISSION, callArgs: [], expectedArgs: [{ kind: "get" }] },
-  { path: "manualBrowser.requestPermission", op: "invoke", channel: IPC.BROWSER_PERMISSION, callArgs: [{ hosts: ["example.com"], actions: ["navigate"] }], expectedArgs: [{ kind: "request", scope: { hosts: ["example.com"], actions: ["navigate"] } }] },
-  { path: "manualBrowser.revokePermission", op: "invoke", channel: IPC.BROWSER_PERMISSION, callArgs: ["c-1"], expectedArgs: [{ kind: "revoke", conversationId: "c-1" }] },
-  { path: "manualBrowser.getAvailability", op: "invoke", channel: IPC.BROWSER_AVAILABILITY, callArgs: [], expectedArgs: [] },
-  { path: "manualBrowser.execute", op: "invoke", channel: IPC.BROWSER_COMMAND, callArgs: [{ kind: "get" }], expectedArgs: [{ kind: "get" }] },
+  // Sole shared browser bridge.
+  { path: "manualBrowserWorkspace.respondTaskEntry", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.command, callArgs: ["request-1", "tab-1", false], expectedArgs: [{ kind: "task-entry", id: "request-1", tabId: "tab-1", allow: false }] },
   { path: "manualBrowserWorkspace.getAvailability", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.availability, callArgs: [], expectedArgs: [] },
   { path: "manualBrowserWorkspace.getPermission", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.permission, callArgs: ["tab-1"], expectedArgs: [{ kind: "get", tabId: "tab-1" }] },
   { path: "manualBrowserWorkspace.requestPermission", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.permission, callArgs: [{ hosts: ["example.com"], actions: ["navigate"] }, "tab-1"], expectedArgs: [{ kind: "request", scope: { hosts: ["example.com"], actions: ["navigate"] }, tabId: "tab-1" }] },
@@ -398,10 +394,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(245); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
+    expect(mapped).toHaveLength(241); // Legacy Skills and the duplicate browser bridge are retired.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(290);
+    expect(allExposedFunctions).toHaveLength(286);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

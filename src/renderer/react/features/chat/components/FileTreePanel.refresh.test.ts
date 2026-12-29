@@ -47,6 +47,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   delete window.workspaceFiles;
+  delete window.review;
   applyUiColors(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -221,6 +222,86 @@ describe("file preview refresh", () => {
     await act(async () => pending.resolve(content("")));
     expect(button("fileTree.refreshPreview").disabled).toBe(false);
     expect(host.querySelector("article")?.textContent).toBe("");
+  });
+
+  it("shows every line in a bounded plain-text page, copies only that page and jumps to the tail", async () => {
+    const version = "a".repeat(64), size = 2*1024*1024+9;
+    const first = "x\n".repeat(6000) + "PAGE-ONE-END";
+    const page = (index: number, text: string) => ({
+      ok: true as const, size, content:text, page:{index,count:9,start:index*262144,end:Math.min((index+1)*262144,size),version}
+    });
+    read.mockResolvedValueOnce(page(0,first)).mockResolvedValueOnce(page(8,"TAIL ONLY"));
+    const copy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:copy}});
+    await renderPreview();
+    expect(host.querySelector("pre")?.textContent).toBe(first);
+    expect(host.querySelector("article")).toBeNull();
+    expect(highlight.codeToTokens).not.toHaveBeenCalled();
+    expect(button("fileTree.pagePrevious").disabled).toBe(true);
+    await act(async () => button("fileTree.pageLast").click());
+    expect(read).toHaveBeenLastCalledWith("session-1","notes.md",{index:8,version});
+    expect(button("fileTree.pageNext").disabled).toBe(true);
+    expect(host.querySelector("pre")?.textContent).toBe("TAIL ONLY");
+    await act(async () => button("fileTree.copyPage").click());
+    expect(copy).toHaveBeenCalledWith("TAIL ONLY");
+  });
+
+  it.each([true, false])("preserves the changed-file diff and returns to the loaded page (inline=%s)", async (inline) => {
+    const runId = inline ? "large-file-inline-diff" : "large-file-tab-diff";
+    const change = { file: "notes.md", kind:"modified" as const, insertions:1, deletions:0, diff:[{type:"add" as const,text:"capped evidence"}] };
+    const get = vi.fn(async () => ({
+      runId, startedAt:0, endedAt:1, status:"completed" as const,
+      files:[{kind:"modified" as const,oldPath:"notes.md",newPath:"notes.md",additions:1,deletions:0,
+        hunks:[{oldStart:8,oldLines:0,newStart:8,newLines:1,lines:[{type:"add" as const,oldLine:null,newLine:8,text:"SNAPSHOT-DIFF"}]}]}],
+    }));
+    window.review = {get,restore:vi.fn()};
+    const page = {ok:true as const,content:"paged data",size:2_000_000,page:{index:0,count:8,start:0,end:262144,version:"a".repeat(64)}};
+    read.mockResolvedValue(page);
+    if (inline) {
+      await renderTree({ inlinePreview:true, changedFiles:[{relPath:"notes.md",change,runId}] });
+      await act(async()=>host.querySelector<HTMLButtonElement>(".ff-file-tree__changed-row")!.click());
+    } else {
+      await renderPreview({diffChange:{change,runId},initialShowDiff:true});
+    }
+    expect(host.querySelector(".ff-workspace-change-diff")?.textContent).toContain("SNAPSHOT-DIFF");
+    expect(host.querySelector(".ff-workspace-change-diff")?.textContent).not.toContain("capped evidence");
+    expect(host.querySelector("pre")?.textContent ?? "").not.toContain("paged data");
+    const toggle = () => host.querySelector<HTMLButtonElement>(".ff-file-preview button[aria-pressed]")!;
+    expect(toggle().textContent).toContain("fileTree.hideChanges");
+    await act(async()=>toggle().click());
+    expect(host.querySelector("pre")?.textContent).toBe("paged data");
+    expect(button("fileTree.pageNext").disabled).toBe(false);
+    expect(host.querySelector(".ff-workspace-change-diff")).toBeNull();
+    await act(async()=>toggle().click());
+    expect(host.querySelector(".ff-workspace-change-diff")?.textContent).toContain("SNAPSHOT-DIFF");
+    expect(read.mock.calls).toEqual([["session-1","notes.md",{index:0}]]);
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it("uses a preview-only conflict message and reloads from the first page", async () => {
+    const page = {ok:true as const,content:"first",size:2_000_000,page:{index:0,count:8,start:0,end:262144,version:"b".repeat(64)}};
+    read.mockResolvedValueOnce(page).mockResolvedValueOnce({ok:false,code:"CONFLICT"}).mockResolvedValueOnce({...page,content:"replacement"});
+    await renderPreview();
+    await act(async()=>button("fileTree.pageNext").click());
+    expect(host.textContent).toContain("fileTree.previewConflict");
+    expect(host.textContent).not.toContain("fileTree.errConflict");
+    expect(host.querySelector("pre")).toBeNull();
+    await act(async()=>button("fileTree.refreshPreview").click());
+    expect(read).toHaveBeenLastCalledWith("session-1","notes.md",{index:0});
+    expect(host.querySelector("pre")?.textContent).toBe("replacement");
+  });
+
+  it("ignores a late page from an old workspace and starts its replacement at the beginning", async () => {
+    const late = deferred<WorkspaceReadResult>();
+    const page = {ok:true as const,content:"first",size:2_000_000,page:{index:0,count:8,start:0,end:262144,version:"b".repeat(64)}};
+    read.mockResolvedValueOnce(page).mockReturnValueOnce(late.promise).mockResolvedValueOnce(content("replacement"));
+    await renderPreview({workspaceRoot:"A"});
+    await act(async()=>button("fileTree.pageNext").click());
+    await renderPreview({workspaceRoot:"B"});
+    expect(read).toHaveBeenLastCalledWith("session-1","notes.md",{index:0});
+    await act(async()=>late.resolve({...page,content:"stale page"}));
+    expect(host.textContent).toContain("replacement");
+    expect(host.textContent).not.toContain("stale page");
   });
 
   it("discards a read from the previous session", async () => {
