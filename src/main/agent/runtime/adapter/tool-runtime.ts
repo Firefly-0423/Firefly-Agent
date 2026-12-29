@@ -1,3 +1,5 @@
+import { isFileReadSource } from "../../tools/file-read-source";
+import path from "node:path";
 import { desktopWindowObservation } from "../../../model/prompt/desktop-observation";
 import { app } from "electron";
 import { adviseCuaRoute } from "../../../platform/computer-use/cua-route-advisor";
@@ -17,7 +19,7 @@ import { createAutoModeClassifier } from "../../governance/auto-mode-classifier"
 import { getGovernanceSettings } from "../../../platform/settings/governance-settings";
 import { policyForTool } from "../../../platform/permission/permission-policy";
 import { isPlanReadOnly } from "../../tools/plan-mode";
-import { contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
+import { createDelegatedFileRead, isOriginalRetrievalSelection, contextRefRegistry, extractLastUserQuery, STRICT_WORKSPACE_AUTO_TOOL_IDS, type StrictWorkspacePolicy, type ToolContext } from "../../../tooling/registry/tool-context";
 import type { AgentLoopInput } from "../../loop/index";
 import { tryParseToolCallArgs } from "../../loop/types";
 import { isLiveSideChatLease } from "../../../platform/interaction/side-chat-owner";
@@ -128,7 +130,8 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   // 会话权限由可信设置捕获一次；随后全局档位只能进一步限制，不能扩大该快照。
   const side = options.privateSide;
   if(side && (!isLiveSideChatLease(side) || side.sessionId!==options.conversationId || side.mode!==options.conversationMode))throw Error("SIDE_CHAT_UNAVAILABLE");
-  const fileAccessLevel = side ? minimumLevel(getCurrentLevel(),side.parentFileAccessLevel) : !strictPolicy && options.permissionMode === "allow_all" ? "full" : getCurrentLevel();
+  const initialGlobalLevel=getCurrentLevel();
+  const fileAccessLevel = side ? minimumLevel(initialGlobalLevel,side.parentFileAccessLevel) : !strictPolicy && options.permissionMode === "allow_all" ? "full" : initialGlobalLevel;
   const evaluateStrictToolPermission = (toolId: string): boolean => {
     if (!strictPolicy || !strictPermit) return false;
     if (!strictPolicy.allowedToolIds.has(toolId)) return false;
@@ -282,7 +285,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
   const runFileLevel=fileAccessLevel;
   // Levels are not a monotonic ordering for every action: per-action may ask on a read that
   // read-only allows. Use the stricter EXISTING governance verdict, not the lower nominal tier.
-  const boundedLevel=(tool:ToolDefinition,args:Record<string,unknown>,requested?:SideFileAccessLevel)=>{
+  const boundedLevel=(toolContext:ToolContext,tool:ToolDefinition,args:Record<string,unknown>,requested?:SideFileAccessLevel)=>{
     const hostMode=side?"normal" as const:options.permissionMode;
     if(!requested || requested===runFileLevel)return {fileAccessLevel:runFileLevel,permissionMode:hostMode};
     const child={fileAccessLevel:minimumLevel(requested,runFileLevel),permissionMode:requested==="full"?hostMode:"normal" as const};
@@ -291,20 +294,23 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     const context={tool,args,toolContext,conversationId:threadId,...(toolContext.inboundTaint?{inboundTaint:toolContext.inboundTaint}:{})};
     return rank[governanceEngine.evaluate({...context,...primary}).verdict]>rank[governanceEngine.evaluate({...context,...child}).verdict]?primary:child;
   };
-  const checkAtLevel = (childLevel?:SideFileAccessLevel):NonNullable<AgentLoopInput["checkPermission"]> => async (
+  const checkFor = (context:()=>ToolContext, permits:(toolId:string)=>boolean, requested?:()=>SideFileAccessLevel|undefined):NonNullable<AgentLoopInput["checkPermission"]> => async (
     toolId: string,
     args: Record<string, unknown>,
     invocationSignal?: AbortSignal,
     origin?: ApprovalOrigin,
   ) => {
     if(side && (!isLiveSideChatLease(side) || side.mode==="chat" || strictPolicy || pilot || march7Requested || toolId===desktopToolId))return false;
+    const toolContext=context(), caller=toolContext.caller;
+    if(!permits(toolId)||toolContext.signal?.aborted)return false;
+    if(typeof caller==="object" ? origin?.agentId!==caller.partnerId||origin?.childRunId!==toolContext.runId : origin?.agentId||origin?.childRunId)return false;
     if (march7Requested && toolId !== desktopToolId) return false;
     if (strictPolicy) {
       return evaluateStrictToolPermission(toolId);
     }
     const tool = currentTools.find(candidate => candidate.id === toolId) ?? (side || options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool || side && (!isLiveSideChatLease(side) || !allowsSideWorkspaceTool(side,tool,args,options.workspaceAuthority?.binding.workspaceRoot))) return false;
-    const {fileAccessLevel,permissionMode}=boundedLevel(tool,args,side?.fileAccessLevel??childLevel);
+    const {fileAccessLevel,permissionMode}=boundedLevel(toolContext,tool,args,side?.fileAccessLevel??requested?.());
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
     if (pilot && !pilot.alive()) return false;
@@ -373,6 +379,10 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       };
     }
     if (!decision.allowed || side && (!isLiveSideChatLease(side) || !allowsSideWorkspaceTool(side,tool,args,options.workspaceAuthority?.binding.workspaceRoot))) return false;
+    // Auto Mode may tighten a workspace read from allow to a real human ask.
+    // Preserve that fact for the source proof; it is not an automatic read.
+    if(decision.ownerWorkspaceWrite)return {allowed:true,ownerWorkspaceWrite:decision.ownerWorkspaceWrite};
+    if(((toolId==="read_file"&&isFileReadSource(tool))||evaluation.ownerWorkspaceWrite)&&decision.verdict==="ask")return {allowed:true,approvalRequired:true};
     if (pilot && toolId === "write_file") {
       if (!needsPrompt || requestSignal.aborted || !selectedFile || pilotPath(args) !== selectedFile
         || getCurrentLevel() !== "per-action" || !origin?.toolCallId) return false;
@@ -388,10 +398,11 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     return true;
   };
 
-  const permissionCheck=checkAtLevel();
   const executionCoordinator = !march7Requested && options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
-  const revalidateAtLevel = (childLevel?:SideFileAccessLevel):NonNullable<ToolContext["revalidateToolPermission"]> => (toolId, args, approvalRequired, governedAutoAllow) => {
+  const revalidateFor=(context:()=>ToolContext,permits:(toolId:string)=>boolean, requested?:()=>SideFileAccessLevel|undefined):NonNullable<ToolContext["revalidateToolPermission"]> => (toolId, args, approvalRequired, governedAutoAllow) => {
+    const toolContext=context();
+    if(!permits(toolId)||toolContext.signal?.aborted)return false;
     if(side && (!isLiveSideChatLease(side) || side.mode==="chat" || strictPolicy || pilot || march7Requested || toolId===desktopToolId))return false;
     if (march7Requested && toolId !== desktopToolId) return false;
     if (pilot && (!pilot.alive() || (toolId === "write_file" && (!approvalRequired || !matchesPilotApproval(args))))) return false;
@@ -401,7 +412,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     const tool = currentTools.find(candidate => candidate.id === toolId) ?? (side || options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool || side && (!isLiveSideChatLease(side) || !allowsSideWorkspaceTool(side,tool,args,options.workspaceAuthority?.binding.workspaceRoot))) return false;
-    const {fileAccessLevel,permissionMode}=boundedLevel(tool,args,side?.fileAccessLevel??childLevel);
+    const {fileAccessLevel,permissionMode}=boundedLevel(toolContext,tool,args,side?.fileAccessLevel??requested?.());
     if (options.channelToolsOnly && governanceEngine.evaluate({
       tool,
       args,
@@ -435,7 +446,20 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     return true;
   };
-  const revalidateToolPermission=revalidateAtLevel();
+  const pathKey=(file:string)=>process.platform==="win32"?path.resolve(file).toLowerCase():path.resolve(file);
+  const ownerWriteFor=(context:()=>ToolContext,permits:(toolId:string)=>boolean):NonNullable<ToolContext["ownerWorkspaceWriteEligible"]> => (toolId,files)=>{
+    const ctx=context(),workspace=options.workspaceAuthority,caller=ctx.caller;
+    return !options.usagePluginId&&!options.channelToolsOnly&&!strictPolicy&&!pilot
+      && !!workspace?.binding.bindingId&&ctx.workspaceAuthority===workspace&&ctx.conversationId===threadId
+      && (ctx.mode==="work"||ctx.mode==="code")&&!!ctx.resolvedWorkspaceRoot&&pathKey(ctx.resolvedWorkspaceRoot)===pathKey(workspace.binding.workspaceRoot)
+      && (caller==="firefly"||typeof caller==="object"&&caller.partnerId==="implementation")
+      && !signal.aborted&&!ctx.signal?.aborted&&ctx.fileAccessLevel==="per-action"&&getCurrentLevel()===initialGlobalLevel&&getCurrentLevel()!=="read-only"
+      && !isPlanReadOnly(threadId)&&permits(toolId)&&workspace.directoryCurrent()
+      && files.length>0&&files.every(file=>!isOriginalRetrievalSelection(options.localRetrieval,file)
+        &&!ctx.workReadScopes?.some(scope=>pathKey(scope.path)===pathKey(file)));
+  };
+  const permissionCheck=checkFor(()=>toolContext,()=>true);
+  const revalidateToolPermission=revalidateFor(()=>toolContext,()=>true);
   const conversationId = options.conversationId ?? "default";
   const toolContext: ToolContext = {
     userQuery: march7Requested ? desktopGoal : extractLastUserQuery(options.messages), conversationId, runId, caller: "firefly", contextRefs: contextRefRegistry,
@@ -448,6 +472,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     } : {}),
     get permissionMode(){return strictPolicy || side ? "normal" as const:options.permissionMode;},
     get fileAccessLevel(){return side?isLiveSideChatLease(side)?minimumLevel(fileAccessLevel,side.fileAccessLevel):"read-only" as const:fileAccessLevel;}, revalidateToolPermission,
+    ownerWorkspaceWriteEligible:ownerWriteFor(()=>toolContext,()=>true),
     ...(strictPolicy ? { strictWorkspacePolicy: strictPolicy } : {}),
     ...(pilot ? { codeWritePilot: (file: string, call: ToolContext) => {
       const auth = call.authorizedToolCall, execution = call.execution;
@@ -507,10 +532,27 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
               if(profile.profileId!==id)throw Error("SIDE_MODEL_UNAVAILABLE");
               return {vendorConfig:vendorConfigFromSettings(profile),contextWindowTokens:profile.contextWindowTokens};
             },
-            check: (level,...args)=>checkAtLevel(level)(...args),
-            revalidate: (level,...args)=>revalidateAtLevel(level)(...args),
+            check: (level,...args)=>checkFor(()=>toolContext,()=>true,()=>level)(...args),
+            revalidate: (level,...args)=>revalidateFor(()=>toolContext,()=>true,()=>level)(...args),
           },
         }:{}),
+        bindChildPermissions(child, allowed, alive, requested) {
+          const permits=(id:string)=>alive()&&allowed.some(tool=>tool.id===id&&currentTools.includes(tool));
+          const access=toolContext.localRetrieval, workspace=toolContext.workspaceAuthority;
+          const current=()=>alive()&&!signal.aborted&&getCurrentLevel()===initialGlobalLevel;
+          const guardWorkspaceFileResults=!options.usagePluginId&&!options.channelToolsOnly&&child.conversationId===threadId
+            &&typeof child.caller==="object"&&["research","implementation"].includes(child.caller.partnerId);
+          const delegatedFileRead=guardWorkspaceFileResults&&permits("read_file")&&workspace&&access
+            ? createDelegatedFileRead(access,workspace,threadId,mode,child,current):undefined;
+          const allowedNow=(id:string)=>permits(id)&&(!guardWorkspaceFileResults||id!=="read_file"||!!delegatedFileRead);
+          const context=()=>{
+            const inherited=toolContext.inboundTaint, own=child.inboundTaint;
+            return inherited?.tainted&&(!own?.tainted||inherited.severity==="high")?{...child,inboundTaint:inherited}:child;
+          };
+          // Reuse the parent's permission policy, never the parent's caller or attachment lease.
+          return {workspaceAuthority:workspace,delegatedFileRead,guardWorkspaceFileResults,ownerWorkspaceWriteEligible:ownerWriteFor(context,allowedNow),checkPermission:checkFor(context,allowedNow,requested),
+            revalidateToolPermission:revalidateFor(context,allowedNow,requested)};
+        },
       },
       store: getTaskSessionStore(app.getPath("userData")),
       runStore: prepared.runStore,

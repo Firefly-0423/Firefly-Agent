@@ -52,6 +52,12 @@ export interface WriteBatch {
   finish(): TaskWriteEvidence[];
 }
 
+/** Only ordinary Owner-approved writes carry this existing-call fact. Manual approval is not consumed here. */
+export function assertOwnerWorkspaceWrite(context:ToolContext|undefined,files:readonly string[]):void {
+  const current=context?.authorizedToolCall?.ownerWorkspaceWrite;
+  if(current&&!current(files))throw new ToolExecutionError("E_WORKSPACE_GRANT_REVOKED","Workspace write authorization changed.", "permission_denied", false, "not_applied");
+}
+
 /** Call only after approval and full path/input prevalidation, before any mutation. */
 export function beginWriteBatch(context: ToolContext | undefined, paths: readonly string[], observations?: WriteBatchObservations,
   beginAppliedPathRead?: (file: string) => ((snapshot: WorkspaceSnapshot) => void) | undefined): WriteBatch {
@@ -59,6 +65,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
   const entries = new Map<string, TaskWriteEvidence>();
   const resolved = [...new Set(paths.map((file) => path.resolve(file)))];
   assertUnprotectedFileTargets(resolved);
+  assertOwnerWorkspaceWrite(context,resolved);
   if (execution) {
     if (!execution.permit) throw new Error("File mutation requires an active leaf permit");
     const scope = execution.coordinator.assertPermit(execution.permit, "exclusive");
@@ -97,7 +104,7 @@ export function beginWriteBatch(context: ToolContext | undefined, paths: readonl
     const selected = [...new Set(targets.map((file) => entries.get(file)).filter((item): item is TaskWriteEvidence => Boolean(item)))];
     const beforeStart = selected.map(clone);
     for (const item of selected) { item.state = "unknown"; item.eventIds.push(randomUUID()); delete item.after; publish(item); }
-    try { assertUnprotectedFileTargets(files); }
+    try { assertUnprotectedFileTargets(files); assertOwnerWorkspaceWrite(context,files); }
     catch (error) {
       // A synchronous evidence subscriber may have changed the path. No mutation body
       // started; preserve the previous evidence rather than manufacturing an uncertain write.

@@ -523,7 +523,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           try {
             const capture = createDefaultRunCapture({ ...target, context, store: options.store, runReader: options.runReader, actorAuthority, actorToken: state.actor, registry,
               beforeMutation: (kind, entry, ticket) => beforeCanonicalMutation(id, state, kind, entry, ticket), observedEventEpochs: state.eventEpochs,
-              attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop",
+              attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop" ? true : run.identity.entry==="child"&&runOptions.guardWorkspaceFileResults ? "read_file" : false,
               ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
                 const message = options.getSession(id)?.messages.find(current => current.id === item.userTurnId);
                 if (options.getSession(id)?.mode !== "chat" || !message || message.attachments?.length) return;
@@ -1139,7 +1139,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens, signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant, { prepareRunEvidence:context.entry==="child"?undefined:input.prepareRunEvidence,createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { guardWorkspaceFileResults:context.entry==="child"&&input.guardWorkspaceFileResults,prepareRunEvidence:context.entry==="child"?undefined:input.prepareRunEvidence,createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant); if (run) await run.close();
                 captureTargets.delete(runContext); grantsByContext.delete(runContext); throw error;

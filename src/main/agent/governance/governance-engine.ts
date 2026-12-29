@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createAbortError } from "../../base/utils/abort-utils";
 import { logger, LogTag } from "../../base/logging/logger";
 import {
@@ -10,10 +11,12 @@ import {
 } from "../../platform/permission/permission";
 import { policyForTool, type ToolPolicyTarget } from "../../platform/permission/permission-policy";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
-import type { ToolContext } from "../../tooling/registry/tool-context";
+import { delegatedFileReadFor, isIssuedOrdinaryWorkspaceRead, type ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
-import type { ToolDefinition } from "../../tooling/registry/tool-registry";
+import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import { isPlanReadOnly } from "../tools/plan-mode";
+import { isFileReadSource } from "../tools/file-read-source";
+import { isFileWriteSource } from "../tools/file-write-source";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 import { isCatastrophicCommand } from "../tools/shell-execution-policy";
 import {
@@ -41,6 +44,8 @@ export interface GovernanceEvaluation {
   rejectContent?: string;
   governedAutoAllow?: boolean;
   governedVerifiedCwd?: string;
+  ownerWorkspaceRead?: true;
+  ownerWorkspaceWrite?:(files?:readonly string[])=>boolean;
 }
 
 export interface GovernanceAuthorizationResult {
@@ -48,6 +53,7 @@ export interface GovernanceAuthorizationResult {
   verdict: GovernanceVerdict;
   reason?: string;
   receiptIssued?: boolean;
+  ownerWorkspaceWrite?:(files:readonly string[])=>boolean;
   rejectContent?: string;
   governedAutoAllow?: boolean;
   governedVerifiedCwd?: string;
@@ -123,6 +129,65 @@ function buildPolicyTarget(tool: Pick<ToolDefinition, "risk" | "risks" | "plugin
  * 确定性 L7 治理策略求值：严格遵循 `deny > force_ask > soft_reject > ask > allow`。
  * 硬拒绝（受保护路径、只读档位写入、计划只读模式、灾难性命令）永不降级为弹窗或软拒绝。
  */
+/** This is the ordinary foreground workspace selection, not sandbox Auto Allow.
+ * Only a live registered host read of one current file may use the existing
+ * Main-issued authority. All hard denials and classifier tightening still apply. */
+function isOwnerWorkspaceRead(input:GovernanceToolInput):boolean{
+  const {tool,toolContext:ctx,args}=input;
+  const access=ctx?.caller==="firefly"?ctx.localRetrieval:delegatedFileReadFor(ctx);
+  if(tool.id!=="read_file"||!access||!ctx?.workspaceAuthority
+    ||(ctx.mode!=="work"&&ctx.mode!=="code")||!ctx.conversationId||!ctx.runId||!ctx.signal||ctx.signal.aborted||!ctx.revalidateToolPermission
+    ||(input.conversationId!==undefined&&input.conversationId!==ctx.conversationId)
+    ||ctx.strictWorkspacePolicy||ctx.codeWritePilot||ctx.workReadScopes?.length)return false;
+  try{
+    const registered=toolRegistry.getById("read_file");
+    if(!registered||registered!==tool||!isFileReadSource(registered)||!registered.enabled||registered.deprecated||registered.isAvailable
+      ||registered.mcpServerId||registered.pluginMeta||registered.risk!=="fs-read"||registered.risks?.length
+      ||registered.effectKind!=="read"||registered.effectResolver||!registered.fileTargets)return false;
+    const targets=registered.fileTargets(args,ctx);
+    return targets.length===1&&isIssuedOrdinaryWorkspaceRead(access,{workspace:ctx.workspaceAuthority,
+      session:ctx.conversationId,mode:ctx.mode,file:targets[0]});
+  }catch{return false;}
+}
+const writePathKey=(file:string)=>process.platform==="win32"?path.resolve(file).toLowerCase():path.resolve(file);
+/** Ordinary writes use the selected Owner, not the old sandbox Auto Allow
+ * lane or a file/attachment consent. The exact built-in target parser remains authoritative. */
+function ownerWorkspaceWrite(input:GovernanceToolInput):((files?:readonly string[])=>boolean)|undefined{
+  const {tool,args,toolContext:ctx}=input;
+  try{
+    const registered=toolRegistry.getById(tool.id),root=ctx?.workspaceAuthority?.binding.workspaceRoot;
+    if(!ctx||!root||!ctx.ownerWorkspaceWriteEligible||!ctx.revalidateToolPermission||ctx.strictWorkspacePolicy||ctx.codeWritePilot
+      ||!registered||registered!==tool||!registered.enabled||registered.deprecated||registered.isAvailable||registered.pluginMeta||registered.mcpServerId
+      ||registered.risk!=="fs-write"||registered.risks?.length||registered.effectKind!=="mutation"||registered.effectResolver||!registered.fileTargets
+      ||!isFileWriteSource(registered,args))return undefined;
+    const targets=registered.fileTargets(args,ctx);
+    if(!targets.length||targets.some(file=>!path.isAbsolute(file)))return undefined;
+    const authorized=new Map<string,string>();
+    const canonicalTargets:string[]=[];
+    for(const file of targets){
+      const canonical=resolveTargetStrictlyInsideWorkspace(file,root);
+      if(!canonical)return undefined;
+      canonicalTargets.push(canonical);authorized.set(writePathKey(file),writePathKey(canonical));
+    }
+    if(!ctx.ownerWorkspaceWriteEligible(tool.id,[...targets,...canonicalTargets]))return undefined;
+    let retired=false;
+    const current=(files:readonly string[])=>{
+      try{
+        if(!files.length||toolRegistry.getById(tool.id)!==registered||!registered.enabled||registered.deprecated||registered.isAvailable
+          ||registered.pluginMeta||registered.mcpServerId||registered.risk!=="fs-write"||registered.risks?.length
+          ||registered.effectKind!=="mutation"||registered.effectResolver||!isFileWriteSource(registered,args))return false;
+        const actual:string[]=[];
+        for(const file of files){
+          const canonical=resolveTargetStrictlyInsideWorkspace(file,root);
+          if(!canonical||authorized.get(writePathKey(file))!==writePathKey(canonical))return false;
+          actual.push(canonical);
+        }
+        return ctx.ownerWorkspaceWriteEligible!(tool.id,[...files,...actual]);
+      }catch{return false;}
+    };
+    return (files=targets)=>{if(retired)return false;if(current(files))return true;retired=true;return false;};
+  }catch{return undefined;}
+}
 export function evaluateGovernancePolicy(input: GovernanceToolInput): GovernanceEvaluation {
   const { args, toolContext } = input;
   const tool = input.tool;
@@ -190,6 +255,9 @@ export function evaluateGovernancePolicy(input: GovernanceToolInput): Governance
 
   // 6. ask: standard per-action approval
   if (permissionMode !== "allow_all" && (sessionVerdict === "ask" || globalVerdict === "ask")) {
+    if(isOwnerWorkspaceRead(input))return {verdict:"allow",ownerWorkspaceRead:true,reason:"owner_workspace_read"};
+    const ownerWrite=ownerWorkspaceWrite(input);
+    if(ownerWrite)return {verdict:"allow",ownerWorkspaceWrite:ownerWrite,reason:"owner_workspace_write"};
     return { verdict: "ask" };
   }
 
@@ -464,6 +532,17 @@ export function createGovernanceEngine(defaults?: {
 
     if (evaluation.verdict === "allow") {
       resetSoftRejectStreak(input);
+      // The formal workspace-read decision, after any asynchronous classifier,
+      // must remain valid under the same live owner and file policy. Do not
+      // synthesize an approval or enter the unrelated sandbox auto-allow lane.
+      if(evaluation.ownerWorkspaceRead){
+        const now=evaluateBase(input);
+        return {allowed:now.verdict==="allow"&&now.ownerWorkspaceRead===true,verdict:now.ownerWorkspaceRead?"allow":"deny",reason:now.reason};
+      }
+      if(evaluation.ownerWorkspaceWrite){
+        const current=evaluation.ownerWorkspaceWrite;
+        return evaluateBase(input).ownerWorkspaceWrite&&current() ? {allowed:true,verdict:"allow",ownerWorkspaceWrite:current} : {allowed:false,verdict:"deny"};
+      }
       if (evaluation.governedAutoAllow) {
         return {
           allowed: true,

@@ -1,5 +1,7 @@
 import {observeRepairWrite,type RepairWriteObservation} from "./project-repair-observer";
-import { beginWriteBatch } from "./file-write-evidence";
+import { beginWriteBatch, assertOwnerWorkspaceWrite } from "./file-write-evidence";
+import { identifyFileWriteSource } from "./file-write-source";
+import { identifyFileReadSource } from "./file-read-source";
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
@@ -149,7 +151,7 @@ async function executeReadFile(args: Record<string, unknown>, context?: ToolCont
     try{context?.localRetrieval?.recordHistoricalFileRead?.(canonical,output);}catch{/* metadata cannot change the original read */}
   return output;
 }
-toolRegistry.register({
+toolRegistry.register(identifyFileReadSource({
   id: "read_file",   name: "读取文件",
   description: "读取本地文本文件（小说、笔记、代码、配置、日志等）和 Word/Excel/PowerPoint/PDF 文档（.docx/.xlsx/.pptx/.pdf，返回提取出的文字，extractedText 为 true；行号按提取后的文字计算）。返回带行号的文本内容。" + "支持最大 10MB 的文件；totalLines 是真实总行数，可用 startLine/maxLines 精确翻页。\n" + "文件超过 10MB 会明确报错，改用 search_text 直接获取匹配行的上下文。\n\n" + "何时用：\n" + "- 用户消息里出现任何本地文件路径、文件名、扩展名（.txt/.md/.json/.py/.log/.docx/.xlsx/.pdf 等）\n" + "- 用户问'这个文件写了什么''看看 xxx'\n" + "- 需要拿文件实际内容才能回答的问题\n\n" + "不要用于：\n" + "- 凭印象猜内容（绝对不行，必须先 read）\n" + "- 读图片 → read_image\n" + "- 列目录 → list_dir\n\n" + "参数：path (必填，绝对路径)，startLine (可选，默认 1)，maxLines (可选，默认 500)。",   enabled: true,
   risk: "fs-read",   modes: ["code", "work"],
@@ -157,7 +159,7 @@ toolRegistry.register({
   verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { response_format: responseFormat, path: { type: "string", description: "要读的文件绝对路径，例如 'C:\\\\Users\\\\me\\\\notes.txt'" }, startLine: { type: "number", description: "起始行号，默认 1" }, maxLines: { type: "number", description: "最多读多少行，默认 500，最大 2000" }, }, required: ["path"], },
   fileTargets: absoluteFileTargets,
   execute: executeReadFile,
-});
+}));
 
 async function executeListDir(args: Record<string, unknown>, context?: ToolContext): Promise<string> {
   const error = badFormat("list_dir", args);
@@ -257,6 +259,7 @@ async function executePathWriteFile(args: Record<string, unknown>, ctx: ToolCont
   await batch.run([location], async () => {
     assertWorkspacePathFallback(location, "write", ctx);
     if (mkdir) {
+      assertOwnerWorkspaceWrite(ctx,[location]);
       try { fs.mkdirSync(path.dirname(location), { recursive: true }); }
       catch (failure) { throw new ToolExecutionError("E_CREATE_PARENT_FAILED", "创建父目录失败: " + errorText(failure), "permission_denied"); }
     }
@@ -265,12 +268,13 @@ async function executePathWriteFile(args: Record<string, unknown>, ctx: ToolCont
       assertWorkspacePathFallback(location, "write", ctx);
       review.captureBefore(ctx.runId, location, undefined, undefined, ctx);
     }
+    if (!append) observation?.beforeCommit();
+    assertOwnerWorkspaceWrite(ctx,[location]);
     try {
       if (append) {
         const separator = previous !== null && previous.length > 0 && !previous.endsWith("\n");
         fs.appendFileSync(location, (separator ? "\n" : "") + text, "utf8");
       } else {
-        observation?.beforeCommit();
         fs.writeFileSync(location, text, "utf8");
       }
     } catch (failure) { throw new ToolExecutionError("E_WRITE_FILE_FAILED", "写入失败: " + errorText(failure), "semantic_failure", false, "unknown"); }
@@ -303,6 +307,7 @@ async function executeHandleWriteFile(args: Record<string, unknown>, ctx: ToolCo
       after = undefined;
       review?.recordHandleAfter(ctx!.runId!, location);
       observation?.beforeCommit();
+      assertOwnerWorkspaceWrite(ctx,[location]);
       after = await lease.commit(Buffer.from((separator ? "\n" : "") + text, "utf8"), append ? "append" : "replace");
       nativeCommitted = true;
     });
@@ -341,7 +346,7 @@ function resolveWriteFilePolicy(args: Record<string, unknown>): VerificationPoli
 export function isOrdinaryFileWriter(tool: { id: string; execute: unknown; pluginMeta?: unknown }): boolean {
   return tool.id === "write_file" && tool.execute === executeWriteFile && !tool.pluginMeta;
 }
-toolRegistry.register({
+toolRegistry.register(identifyFileWriteSource({
   id: "write_file",   name: "写入文件",
   description: "把文本内容写入本地文件，覆盖或追加。会自动创建父目录。\n" + "覆盖已有大文件时若新内容行数骤降过半会被拒绝（防输出截断毁文件），此时改用 str_replace 做局部修改。\n" + "笔记很长时不要一次性写入：先写前半部分，再用 append=true 续写后半部分。\n\n" + "何时用：\n" + "- 用户要保存生成的笔记、改写后的文本、配置\n" + "- 用户要写笔记 / 纯文本文件（.md / .txt）\n" + "- 用户要新建文件\n" + "- 需要持久化一段内容到磁盘\n\n" + "不要用于：\n" + "- 修改已有文件的局部内容（用 str_replace/apply_patch 更安全）\n" + "- 生成 Excel/Word/PDF 文档（用对应专用工具）\n" + "- 写入危险系统路径\n\n" + "path 两种给法：绝对路径；或相对文件名（可含子目录，如 '笔记.md'、'test/report.md'）——" + "绑定项目时落到项目根目录，未绑定时落到桌面。\n" + "参数：path，content (要写的字符串)，append (可选，true=追加，默认 false=覆盖)，createDirs (可选，默认 true)。",   enabled: true,
   risk: "fs-write",   modes: ["code", "work"],
@@ -350,7 +355,7 @@ toolRegistry.register({
   fileTargets: (args, ctx) => fileTarget(resolveWritePath(argPath(args),
     ctx?.strictWorkspacePolicy?.rootPath ?? ctx?.resolvedWorkspaceRoot, Boolean(ctx?.strictWorkspacePolicy))),
   execute: executeWriteFile,
-});
+}));
 
 async function loadCaptionVisionConfigLazy(): Promise<import("../../model/vision/image-router").CaptionVisionConfig> {
   const storage = await import("../../model/config/model-settings");

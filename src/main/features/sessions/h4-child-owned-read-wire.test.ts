@@ -1,0 +1,229 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import https from "node:https";
+import { EventEmitter } from "node:events";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import type { WebContents } from "electron";
+import { IPC } from "../../../shared/ipc-channels";
+import type { ModelSettings } from "../../model/config/model-settings";
+
+const edge = vi.hoisted(() => ({ profile: "", home: "", window: undefined as any,
+  handlers: new Map<string, (e: any, v?: any) => any>(), dialog: vi.fn() }));
+vi.mock("electron", () => ({
+  app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: (name: string) => {
+    if (name === "userData") return edge.profile;
+    if (name === "home") return edge.home;
+    if (["desktop", "documents", "downloads"].includes(name)) return path.join(edge.home, name);
+    throw Error("unconfigured synthetic app path");
+  } },
+  BrowserWindow: { getAllWindows: () => [edge.window], fromWebContents: (c: unknown) => c === edge.window?.webContents ? edge.window : null },
+  dialog: { showOpenDialog: edge.dialog }, shell: { openPath: vi.fn() },
+  ipcMain: { handle: (key: string, fn: (e: any, v?: any) => any) => edge.handlers.set(key, fn),
+    on: vi.fn(), removeHandler: vi.fn(), removeListener: vi.fn() }
+}));
+
+const cases = (["researcher", "coder"] as const).flatMap(role =>
+  (["stable", "clear", "rebind", "downgrade", "cancel", "parent-selected", "child-taint"] as const).map(change => ({ role, change })));
+it.each(cases)("shares the selected A read with the real $role child: $change", async ({ role, change }) => {
+  vi.resetModules();
+  edge.handlers.clear();
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ff-h4-child-wire-"));
+  const folder = (name: string) => { const dir = path.join(base, name); fs.mkdirSync(dir); return dir; };
+  const root = folder("A"), profileRoot = folder("profile"), production = folder("unused-production"); edge.home = folder("home");
+  for (const name of ["desktop", "documents", "downloads"]) fs.mkdirSync(path.join(edge.home, name));
+  const file = path.join(root, "note.txt"), marker = "H4-LIVE-CHILD-" + randomUUID();
+  const excluded = "H4-UNSELECTED-" + randomUUID();
+  const localTaint = change === "child-taint", nextCall = "child-next", cleanCall = "sibling-read";
+  const nextFile = path.join(root,"next.txt"); if(localTaint)fs.writeFileSync(nextFile,excluded);
+  fs.writeFileSync(file, change === "parent-selected" ? marker+"\n"+excluded : marker);
+  vi.stubEnv(process.platform === "win32" ? "USERPROFILE" : "HOME", edge.home);
+  const query = "Delegate this synthetic multi-part inspection and report completion.";
+  const objective = "Inspect the selected workspace note and report completion.";
+  const call = "child-read-note", external: string[] = [], cards: string[] = [];
+  const childWire: Array<{ read: boolean; anywhere: boolean; excluded: boolean; tools: string[] }> = [];
+  const cleanup: Array<() => void | Promise<void>> = [];
+  const controller = new AbortController(); let validChildProof = false, boundToParent = false;
+  let verifyWire = async () => {};
+  const server = http.createServer(async (req, res) => {
+    if (req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
+    try {
+      const chunks: Buffer[] = []; for await (const c of req) chunks.push(Buffer.from(c));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const tools = (body.tools ?? []).map((t: {function: {name: string}}) => t.function.name);
+      const msg = body.messages.find((m: {role:string;tool_call_id?:string}) => m.role === "tool" && m.tool_call_id === call);
+      const requestText = JSON.stringify(body);
+      childWire.push({ read: typeof msg?.content === "string" && msg.content.includes(marker), anywhere: requestText.includes(marker), excluded: requestText.includes(excluded), tools });
+      if (childWire.length > (localTaint?5:2)) throw Error("unexpected child request");
+      if (childWire.length === 2) await verifyWire();
+      const readId = childWire.length===1?call:localTaint&&childWire.length===2?nextCall:localTaint&&childWire.length===4?cleanCall:undefined;
+      const delta = readId ? { tool_calls: [{ index: 0, id: readId, type: "function",
+        function: { name: "read_file", arguments: JSON.stringify({ path: readId===call?file:nextFile }) } }] } : { content: "synthetic completion" };
+      const finish_reason = readId ? "tool_calls" : "stop";
+      if (body.stream) res.writeHead(200, { "content-type":"text/event-stream" }).end("data: " + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + "\n\ndata: [DONE]\n\n");
+      else res.writeHead(200, { "content-type":"application/json" }).end(JSON.stringify({ choices: [{ index: 0, message: {role:"assistant", ...delta}, finish_reason }] }));
+    } catch (e) { external.push(String(e)); res.writeHead(400).end("fixture error"); }
+  });
+  await new Promise<void>((ok, reject) => { server.once("error", reject); server.listen(0,"127.0.0.1",ok); });
+  const address = server.address(); if (!address || typeof address === "string") throw Error("no loopback endpoint");
+  const origin = "http://127.0.0.1:" + address.port;
+  const request = http.request, realFetch = globalThis.fetch;
+  const deny = ():never => { external.push("blocked external request"); throw Error("blocked external request"); };
+  vi.spyOn(https,"request").mockImplementation(deny);
+  vi.spyOn(http,"request").mockImplementation(((...args:any[]) => {
+    const x=args[0], dest=typeof x==="string" || x instanceof URL ? new URL(x) : new URL("http://"+(x.hostname??x.host)+":"+x.port);
+    if(dest.origin!==origin)return deny(); return Reflect.apply(request,http,args);
+  }) as never);
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input,init); if (new URL(req.url).origin!==origin) return deny();
+    return realFetch(req,{redirect:"error"});
+  });
+  try {
+    const { initializeStorageContext } = await import("../../base/storage/storage-context");
+    const { resolveRuntimeProfile } = await import("../../base/identity/runtime-profile");
+    edge.profile = initializeStorageContext(resolveRuntimeProfile({ argv:["--firefly-profile=test", "--firefly-isolation-root="+profileRoot], env:{}, isPackaged:false, productionAppData:production })).dataRoot;
+    fs.mkdirSync(edge.profile,{recursive:true});
+    const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+    const transcript = getConversationTranscriptStore(edge.profile), db=transcript.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:edge.profile});
+    cleanup.push(()=>db.close());
+    const { openMemoryRepository }=await import("../../memory/database/repository");
+    const repo=openMemoryRepository({databasePath:path.join(base,"memory.sqlite"), key:randomBytes(32), clock:Date.now}); cleanup.push(()=>repo.close());
+    const contents=Object.assign(new EventEmitter(),{id:37,mainFrame:{},isDestroyed:()=>false,send:vi.fn((channel:string,payload:any)=>{
+      if(channel===IPC.PERMISSION_APPROVAL_REQUEST){cards.push(payload.toolId);queueMicrotask(()=>invoke(IPC.PERMISSION_APPROVAL_RESOLVE,{id:payload.id,allowed:false}));}
+    })}); edge.window={webContents:contents,isDestroyed:()=>false};
+    const event={sender:contents,senderFrame:contents.mainFrame};
+    const invoke=(key:string,value?:unknown)=>edge.handlers.get(key)!(event,value);
+    const store=await import("./chats-store"), {registerChatsIpc}=await import("./chats-ipc");
+    const {createWorkspaceBindingOwner}=await import("./workspace-binding-owner");
+    const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
+    const owner=createWorkspaceBindingOwner(); cleanup.push(()=>owner.dispose());
+    registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as unknown as WebContents,isPrimaryModelBusy:()=>false});
+    const id=invoke(IPC.CHATS_CREATE,{mode:"work"}).id as string;
+    async function select() {
+      targets.setActive({sender:contents as unknown as WebContents, mode:"work",sessionId:id,rendererTargetId:"h4-child-fixture"});
+      edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[root]});
+      const picked=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"work",sessionId:id});
+      expect(picked).toMatchObject({ok:true});
+      expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:picked.path,selectionRef:picked.selectionRef})).toMatchObject({ok:true});
+      return store.getWorkspaceBinding(id)!.bindingId;
+    }
+    const binding=await select();
+    const permission=await import("../../platform/permission/permission"); permission.registerPermissionIpc();
+    expect(invoke(IPC.PERMISSION_SET_LEVEL,"per-action")).toMatchObject({ok:true});
+    const profile={id:"offline-h4", provider:"OpenRouter", model:"offline-fixture", explicitTransport:"openai" as const, apiKey:"synthetic-only",
+      contextWindowTokens:128000, baseUrl:origin+"/v1"};
+    const settings={...profile,defaultModelProfileId:profile.id, modelProfiles:[profile],chatRequestTimeoutSec:10,
+      agentModelProfiles:{research:profile.id,coding:profile.id}} as ModelSettings;
+    const models=await import("../../model/config/model-settings"); vi.spyOn(models,"loadModelSettings").mockImplementation(()=>settings);
+    const {getAgentRunStore}=await import("../../agent/loop/run-store"); const runs=getAgentRunStore(edge.profile);
+    const {createMainDefaultMemory}=await import("../../agent/memory-runtime/main-default-memory");
+    const memory=createMainDefaultMemory({getChatWindow:()=>edge.window, targets, getSession:store.getSession, getSessionKind:store.getSessionKind,
+      getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,
+      getSessionModelSelectionRevision:store.getSessionModelSelectionRevision,listSessionIds:()=>store.listSessions().map(s=>s.id), store:transcript,
+      runReader:{get:key=>runs.evidence(key),session:key=>runs.session(key)},settings:()=>settings,
+      openBackend:async()=>({transport:{sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>repo.contextCommand(c),
+        policyCommand:async c=>repo.policyCommand(c),recallCommand:async c=>repo.recallCommand(c),historyCommand:async c=>repo.historyCommand(c)},
+        endpointFactory:async()=>{throw Error("unexpected native history");},close:async()=>{}})});
+    cleanup.push(()=>memory.close());
+    const {toolRegistry}=await import("../../tooling/registry/tool-registry"); await import("../../agent/tools/fs-tools");
+    const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");
+    const host=await import("../../platform/settings/settings-facade");
+    const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:host.loadGeneralSettings,loadModelSettings:()=>settings,
+      loadUserProfile:()=>({}),skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},
+      socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,
+      publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:memory} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
+    const runId=randomUUID();
+    const scope=store.captureWorkspaceBindingForRun(id,"work")!;
+    const {createMainAttachmentProjectionAuthority}=await import("../../memory/context/main-attachment-projection");
+    const attachmentOwner=createMainAttachmentProjectionAuthority();cleanup.push(()=>attachmentOwner.close());
+    const document={kind:"document" as const,name:"note.txt",filePath:file,readScope:{path:file,name:"note.txt",endLine:1,totalLines:2,partialAccepted:true,
+      sha256:createHash("sha256").update(fs.readFileSync(file)).digest("hex")}};
+    const attachmentGrant=change==="parent-selected"?attachmentOwner.issue({sessionId:id,userTurnId:"fixture-user",userRevision:1,userText:query,
+      attachments:[document],signal:controller.signal,assertCurrent(){if(!scope.directoryCurrent()||store.getWorkspaceBinding(id)?.bindingId!==binding)
+        throw Error("selection no longer current");}}):undefined;
+    const {options}=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"fixture-user",messages:[{role:"user",content:query}]},
+      {workspaceAuthority:scope,...(attachmentGrant?{attachmentGrant}:{})});
+    if(localTaint){
+      const {saveGovernanceSettings}=await import("../../platform/settings/governance-settings");
+      expect(saveGovernanceSettings({autoModeClassifierEnabled:true}).autoModeClassifierEnabled).toBe(true);
+      const probe=await import("../../agent/governance/inbound-injection-probe"), original=probe.probeInboundToolOutput;
+      // Neutral fixture signal at the detector edge; the real child tool round owns the state update.
+      vi.spyOn(probe,"probeInboundToolOutput").mockImplementation((body,trust)=>body.includes(marker)&&trust==="untrusted_tool_result"
+        ?{tainted:true,severity:"high",signals:["synthetic-child-evidence"]}:original(body,trust));
+    }
+    const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
+    const tools=prepareToolRuntime({options:{...options,runId,conversationMode:"work",permissionMode:"normal"},
+      prepared:{threadId:id,runId,systemPrompt:"local parent",vendorConfig:profile,tools:[toolRegistry.getById("read_file")!,toolRegistry.getById("write_file")!],
+        runStore:runs} as Parameters<typeof prepareToolRuntime>[0]["prepared"],signal:controller.signal,sendBaseEvent:()=>{}});
+    cleanup.push(()=>tools.quiesceExecution());
+    const {getTaskSessionStore}=await import("../../agent/tasks/task-session-store");
+    const sessions=getTaskSessionStore(edge.profile);
+    const {currentStoredRetrievalMessage}=await import("../../agent/loop/scoped-retrieval-evidence");
+    verifyWire=async()=>{
+      const [child]=sessions.listForParent(id); if(!child) throw Error("missing child session");
+      const entry=(await transcript.read(child.id)).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId===call);
+      if(!entry)return;
+      validChildProof=!!currentStoredRetrievalMessage(transcript,child.id,child.childRunId,entry);
+      boundToParent=!!currentStoredRetrievalMessage(transcript,id,runId,entry);
+    };
+    let transitions=0;
+    const append=transcript.append.bind(transcript);
+    // Observe the actual durable append. No receipt or guard result is synthesized.
+    vi.spyOn(transcript,"append").mockImplementation(async(...args)=>{
+      const row=await append(...args);
+      if(row.kind==="tool_result"&&row.payload.toolCallId===call&&row.payload.outcome==="success"&&change!=="stable"&&!localTaint){
+        transitions++;
+        if(change==="clear"||change==="rebind")expect(store.clearWorkspaceBinding(id)).toBeTruthy();
+        if(change==="rebind")expect(await select()).not.toBe(binding);
+        if(change==="downgrade")expect(invoke(IPC.PERMISSION_SET_LEVEL,"read-only")).toMatchObject({ok:true});
+        if(change==="cancel")controller.abort();
+      }
+      return row;
+    });
+    const {openTaskModelBudget}=await import("../../agent/runtime/task-model-budget-owner");
+    const {runInTaskModelBudget}=await import("../../model/context/task-model-budget");
+    runs.create({conversationId:id,runId,messages:[],request:{provider:profile.provider,model:profile.model,contextWindowTokens:profile.contextWindowTokens,
+      promptFingerprint:"fixture",toolSchemaFingerprint:"fixture",mode:"work"}});
+    expect(tools.agentExecutor).toBeTypeOf("function");
+    const result=await runInTaskModelBudget(openTaskModelBudget(runs,runId,id,profile.contextWindowTokens),()=>tools.agentExecutor!({
+      agentId:role,prompt:objective,intent:{capability:role,objective,done_when:"Report completion",toolCallId:"parent-delegate"}}));
+    const child=sessions.get(result.sessionId)!;
+    expect(child.id).not.toBe(id); expect(child.childRunId).not.toBe(runId);
+    expect(child.agent.id).toBe(role==="researcher"?"research":"implementation");
+    const receipt=(await transcript.read(child.id)).entries.filter(e=>e.kind==="tool_result"&&e.payload.toolCallId===call);
+    expect(external).toEqual([]); expect(cards).toEqual(change==="parent-selected"||localTaint?["read_file"]:[]);
+    expect(receipt).toHaveLength(1);
+    const row = receipt[0];
+    if(row.kind!=="tool_result")throw Error("no durable tool result");
+    expect(row.runId).toBe(child.childRunId);
+    expect(row.payload.outcome==="success").toBe(change!=="parent-selected");
+    expect(childWire.some(w=>w.excluded)).toBe(false);
+    expect((await transcript.read(id)).entries.some(e=>e.kind==="tool_result"&&e.payload.toolCallId===call)).toBe(false);
+    expect(childWire[0]?.tools).toContain("read_file");
+    if(role==="researcher")expect(childWire[0].tools).not.toContain("write_file");
+    if(localTaint){
+      expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(childWire).toHaveLength(3);
+      const denied=(await transcript.read(child.id)).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId===nextCall);
+      expect(denied?.kind==="tool_result"&&denied.payload.outcome!=="success").toBe(true);
+      expect(tools.toolContext.inboundTaint?.tainted).not.toBe(true);
+      expect(await tools.checkPermission!("read_file",{path:nextFile},controller.signal,{toolCallId:"parent-clean"})).toBe(true);
+      const partner=role==="researcher"?"coder":"researcher";
+      const sibling=await runInTaskModelBudget(openTaskModelBudget(runs,runId,id,profile.contextWindowTokens),()=>tools.agentExecutor!({
+        agentId:partner,prompt:objective,intent:{capability:partner,objective,done_when:"Report completion",toolCallId:"clean-sibling"}}));
+      expect(sibling.status).toBe("completed");expect(sibling.sessionId).not.toBe(child.id);expect(childWire).toHaveLength(5);
+      expect(childWire[4].excluded).toBe(true);expect(cards).toEqual(["read_file"]);
+    }else if(change==="stable"){
+      expect(result.status).toBe("completed");expect(validChildProof).toBe(true);expect(boundToParent).toBe(false);
+      expect(childWire.map(w=>w.read)).toEqual([false,true]); expect(childWire.map(w=>w.anywhere)).toEqual([false,true]);
+    }else{
+      expect(transitions).toBe(change==="parent-selected"?0:1);expect(childWire.length).toBeGreaterThan(0);expect(childWire.some(w=>w.anywhere)).toBe(false);
+    }
+  }finally{
+    controller.abort();for(const close of cleanup.reverse())await close();
+    server.closeAllConnections();await new Promise<void>(ok=>server.close(()=>ok()));vi.restoreAllMocks();vi.unstubAllGlobals();vi.unstubAllEnvs();
+    if(path.dirname(base)!==path.resolve(os.tmpdir())||!path.basename(base).startsWith("ff-h4-child-wire-"))throw Error("not the test directory");
+    fs.rmSync(base,{recursive:true,force:true});
+  }
+},30000);

@@ -31,7 +31,7 @@ import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
-import { beginLocalRetrievalCall, createToolInvocationContext, type ToolContext } from "../../tooling/registry/tool-context";
+import { beginLocalRetrievalCall, createToolInvocationContext, delegatedFileReadFor, type ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { ContextError } from "../../model/context/context-contracts";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
@@ -125,6 +125,8 @@ function revalidateToolPermission(
 }
 export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext): Promise<ToolDispatchResult> {
   if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
+  const childRead=call.name==="read_file"?delegatedFileReadFor(ctx.toolContext):undefined;
+  if(childRead&&ctx.toolContext)ctx={...ctx,toolContext:{...ctx.toolContext,localRetrieval:childRead}};
   let parsed: Record<string, unknown>;
   try { parsed = parseToolCallArgs(call); }
   catch (cause) {
@@ -232,6 +234,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   let approvalRequired = false;
   let governedAutoAllow = false;
   let governedVerifiedCwd: string | undefined;
+  let ownerWorkspaceWrite:((files:readonly string[])=>boolean)|undefined;
   if (ctx.checkPermission) {
     if (!ctx.toolContext?.strictWorkspacePolicy && governance.verdict === "deny") {
       return { outcome: "failure", category: "permission_denied", tool: call.name, message: governance.reason ?? `工具 "${definition.id}" 被权限系统拒绝` };
@@ -260,6 +263,11 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       };
     } else if (!permissionResult.allowed) {
       return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+    } else if (permissionResult.ownerWorkspaceWrite) {
+      ownerWorkspaceWrite=permissionResult.ownerWorkspaceWrite;
+      approvalRequired=false;
+    } else if ((definition.id==="read_file"||governance.ownerWorkspaceWrite)&&permissionResult.approvalRequired===true) {
+      approvalRequired=true;
     } else if (permissionResult.governedAutoAllow === true) {
       // 自动放行与人工审批严格分离：清除 approvalRequired，确保 revalidate 必须在执行前重新核验沙箱与工作区授权
       approvalRequired = false;
@@ -285,10 +293,14 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const fileRead=definition.id==="read_file",risk=fileRead?"fs-read":"safe";
   // A one-call approval permits that already-read result, not a second execution. A permission-level change invalidates it.
   const readLevel=fileRead&&localOwner?getCurrentLevel():undefined;
-  const admittedVerdict=(v:string)=>v==="allow"||fileRead&&v==="ask"&&approvalRequired;
+  // The current dispatcher/runtime policy admitted this read under the
+  // original host workspace. Its existing read-time authority independently
+  // validates final disclosure; no manual approval or historical grant is made up.
+  const ownerWorkspaceRead=fileRead&&governance.ownerWorkspaceRead===true;
+  const admittedVerdict=(v:string)=>v==="allow"||fileRead&&v==="ask"&&(approvalRequired||ownerWorkspaceRead);
   const ordinaryPermission=localOwner&&(fileRead||definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
     definition.risk===risk&&!definition.risks?.length&&definition.effectKind==="read"&&
-    (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
+    (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly"||fileRead&&!!childRead)&&!!callContext.conversationId&&!!callContext.runId&&
     !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&
     !!ctx.checkPermission&&admittedVerdict(governance.verdict)&&!governedAutoAllow
     ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk===risk&&
@@ -315,6 +327,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
           toolId: definition.id,
           args: parsed,
           approvalRequired,
+          ...(ownerWorkspaceWrite?{ownerWorkspaceWrite}:{}),
           ...(governedAutoAllow ? { governedAutoAllow: true } : {}),
           ...(governedVerifiedCwd ? { governedVerifiedCwd } : {}),
         }
@@ -408,7 +421,7 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
     && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)));
   const saved = await ctx.toolOutputStore.put({ conversationId: conversation, ownerSessionId: ctx.toolContext?.ownerSessionId,
     runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
-    truncatedForModel: projected.truncated, ...(ctx.toolContext?.localRetrieval&&isLocalRetrievalId(call.name)?{requiresSourceLease:true}:{}), ...(artifactPaging ? {} : { artifactPaging:false }) });
+    truncatedForModel: projected.truncated, ...((ctx.toolContext?.localRetrieval&&isLocalRetrievalId(call.name)||call.name==="read_file"&&delegatedFileReadFor(ctx.toolContext))?{requiresSourceLease:true}:{}), ...(artifactPaging ? {} : { artifactPaging:false }) });
   const ref = !result.retrievalCurrent && artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
   const persisted={ ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };

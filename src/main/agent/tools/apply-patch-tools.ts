@@ -1,5 +1,6 @@
 import { assertUnprotectedFileTargets } from "./protected-file-targets";
 import { beginWriteBatch } from "./file-write-evidence";
+import { identifyFileWriteSource } from "./file-write-source";
 import * as fs from "fs";
 import * as path from "path";
 import { resolveContainedPath } from "./path-containment";
@@ -232,7 +233,11 @@ export function applyPatchHunks(hunks: PatchHunk[], workspaceRoot: string, ctx?:
       }
     } catch (failure) { problems.push(`${operation.path}: ${failure instanceof Error ? failure.message : String(failure)}`); }
   }
-  return { success: problems.length === 0, applied: completed, errors: problems, changes: finalizeFileChanges(evidence) };
+  // A failed move may have already written its destination, even before the
+  // hunk can be called complete. Reuse the existing observed write evidence.
+  const partial = problems.length > 0 && (completed.length > 0 || batch.finish().some(write=>write.state!=="not_applied"));
+  return { success: problems.length === 0, applied: completed, errors: problems, changes: finalizeFileChanges(evidence),
+    ...(partial ? { category: "partial_failure", effectState: "unknown", retryable: false } : {}) };
 }
 
 function strictResolvePath(root: string, rawPath: string): string | null {
@@ -624,7 +629,7 @@ async function executeApplyPatch(args: Record<string, unknown>, ctx?: ToolContex
 }
 
 export function registerApplyPatchTool(): void {
-  toolRegistry.register({
+  toolRegistry.register(identifyFileWriteSource({
     id: "apply_patch",     name: "编辑文件",
     description: "使用结构化补丁格式批量编辑文件。支持新增、修改、删除文件，以及多文件多段编辑。\n\n" + "补丁格式（Codex 标准）：\n" + "*** Begin Patch\n" + "*** Update File: src/foo.ts\n" + "@@\n" + " context line\n" + "-removed line\n" + "+added line\n" + "\n" + "*** Add File: src/new.ts\n" + "+new file content\n" + "\n" + "*** Delete File: src/old.ts\n" + "*** End Patch\n\n" + "行类型：\n" + "- 空格开头 = 上下文（不变，用于定位）\n" + "- 开头 = 删除行\n" + "+ 开头 = 新增行\n" + "- 空行 = 上下文空行\n" + "- @@ 分隔同一文件内的多个编辑块\n" + "- *** Move to: newpath 可在 Update File 后移动文件\n\n" + "安全机制：\n" + "- 所有路径必须在当前工作区内\n" + "- 修改前会预验证全部匹配，任一失败则全部不执行\n" + "- 保留原始文件换行符（CRLF/LF）\n\n" + "参数：patch（完整的补丁文本）。",     enabled: true,
     risk: "fs-write",     modes: ["code", "work"],
@@ -637,6 +642,14 @@ export function registerApplyPatchTool(): void {
       return parsed.errors.length === 0 ? patchTargets(parsed.hunks, root) : [];
     },
     execute: executeApplyPatch,
-  });
+  }, args=>{
+    const parsed=parsePatch(String(args.patch??"").trim());
+    if(parsed.errors.length||!parsed.hunks.length)return false;
+    // A single structured file edit includes the ordinary delete/rename. A
+    // collection containing destructive operations retains its old approval.
+    const single=parsed.hunks[0]!;
+    return parsed.hunks.every(hunk=>hunk.type==="add"||hunk.type==="update"&&!hunk.movePath)
+      ||parsed.hunks.length===1&&(single.type==="delete"||single.type==="update"&&!!single.movePath);
+  }));
   logger.info(LogTag.BuiltinTools, "已注册：apply_patch");
 }

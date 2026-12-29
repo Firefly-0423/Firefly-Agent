@@ -5,7 +5,7 @@ import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
 import { captureProtectedRootObservation, protectedFilePolicy } from "../tools/protected-file-targets";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
-import { createNarrowedRetrievalSearchView, installRetrievalSearchView, installHistoricalReadObserver, installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
+import { createNarrowedRetrievalSearchView, installRetrievalSearchView, recordOriginalRetrievalSelection, installHistoricalReadObserver, installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
 import { toolModeRevocation } from "../../platform/settings/tool-mode-revocations";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
@@ -145,8 +145,14 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     if(!current("imported_docs")||!documents().some(d=>docKey(d)===docKey(doc)))return deny();if(value)out.push(value.slice(0,16000));}
    return out.join("\n\n");}
  });
+ if(input.attachmentGrant)recordOriginalRetrievalSelection(access,withdrawnPath);
  if(input.observeLocalReads&&(input.workspaceAuthority||input.attachmentGrant))
-  installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority);
+  installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority,
+   initiallyUnselected&&input.workspaceAuthority?.binding.bindingId&&(mode==="work"||mode==="code")
+    ? request=>request.workspace===input.workspaceAuthority&&request.session===input.session&&request.mode===mode
+      &&input.workspaceCurrent?.()!==false&&input.workspaceAuthority!.directoryCurrent()
+      &&candidateKind("read_file",request.file,true)==="workspace-file"
+    : undefined);
  // Only a subsequent independent invocation may narrow to the original
  // workspace, after the original complete selection has already retired.
  // The old lease and every old receipt retain their exact denial.

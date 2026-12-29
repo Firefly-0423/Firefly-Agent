@@ -11,10 +11,10 @@ import type {TranscriptEntry} from "../../conversation/transcript/conversation-t
 import {IPC} from "../../../shared/ipc-channels";
 
 const edge=vi.hoisted(()=>({profile:"",contents:undefined as any,window:undefined as any,
-  handlers:new Map<string,(event:any,payload?:any)=>any>(),dialog:vi.fn()}));
+  handlers:new Map<string,(event:any,payload?:any)=>any>(),dialog:vi.fn(),approvalWindow:false}));
 vi.mock("electron",()=>({
   app:{getPath:(key:string)=>{if(key==="userData")return edge.profile;throw Error("W1_PRODUCT_DATA_FORBIDDEN");}},
-  BrowserWindow:{getAllWindows:()=>[],fromWebContents:(sender:unknown)=>sender===edge.contents?edge.window:null},
+  BrowserWindow:{getAllWindows:()=>edge.approvalWindow&&edge.window?[edge.window]:[],fromWebContents:(sender:unknown)=>sender===edge.contents?edge.window:null},
   dialog:{showOpenDialog:edge.dialog},shell:{openPath:vi.fn()},
   ipcMain:{handle:(key:string,fn:(event:any,value?:any)=>any)=>edge.handlers.set(key,fn),on:vi.fn(),removeHandler:(key:string)=>edge.handlers.delete(key),removeListener:vi.fn()},
 }));
@@ -37,10 +37,12 @@ let server:http.Server|undefined;
 let baseUrl="",wire:string[],blocked:string[],serverFailures:string[];
 let scenario:Scenario="stable";
 let freshWireStart=-1;
+type ReadCase = {level:"read-only"|"per-action"|"full";selectedPath?:string;approve?:boolean;classifier?:boolean};
+let fileReadArgs:string|undefined;
 let activeMode:"work"|"code"="work",activeTool:"search_text"|"search_code"="search_text";
 const cleanup:Array<()=>void|Promise<void>>=[];
 beforeEach(async()=>{
-  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();activeMode="work";activeTool="search_text";freshWireStart=-1;
+  vi.resetModules();edge.handlers.clear();edge.dialog.mockReset();edge.approvalWindow=false;fileReadArgs=undefined;activeMode="work";activeTool="search_text";freshWireStart=-1;scenario="stable";
   base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-w1-real-owner-"));
   home=path.join(base,"test-home");root=path.join(base,"workspace");
   const isolate=path.join(base,"profile"),production=path.join(base,"unused-production");
@@ -73,9 +75,9 @@ beforeEach(async()=>{
         if(!Array.isArray(request.messages))throw Error("missing actual wire messages");
         const physical=wire.push(body)-1,index=freshWireStart<0?physical:physical-freshWireStart;
         if(index>2||freshWireStart>=0&&index>1)throw Error("unexpected request; no retries authorized by fixture");
-        const id=freshWireStart>=0?"search-fresh":index===0?"search-first":"search-next";
+        const id=fileReadArgs!==undefined?"h4-read":freshWireStart>=0?"search-fresh":index===0?"search-first":"search-next";
         const search=index===0||(freshWireStart<0&&index===1&&scenario==="changed-ignore");
-        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:activeTool,arguments:toolArgs}},...(freshWireStart<0&&index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
+        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:fileReadArgs!==undefined?"read_file":activeTool,arguments:fileReadArgs??toolArgs}},...(freshWireStart<0&&index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
         const finish=search?"tool_calls":"stop";
         res.writeHead(200,{"content-type":request.stream?"text/event-stream":"application/json"});
         if(!request.stream){res.end(JSON.stringify({id:"fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{index:0,message,finish_reason:finish}]}));return;}
@@ -110,7 +112,7 @@ afterEach(async()=>{
   expect(blocked).toEqual([]);expect(serverFailures).toEqual([]);
 });
 
-async function setup(){
+async function setup(read?:ReadCase){
   const contents=Object.assign(new EventEmitter(),{id:37,mainFrame:{},isDestroyed:()=>false,send:vi.fn()});
   edge.contents=contents;edge.window={webContents:contents,isDestroyed:()=>false};
   const event={sender:contents,senderFrame:contents.mainFrame};
@@ -142,7 +144,22 @@ async function setup(){
   const {registerSearchTextTool,registerSearchCodeTool}=await import("../../agent/tools/search-code-tools");
   registerSearchTextTool({native:"off"});registerSearchCodeTool({native:"off"});
   const permission=await import("../../platform/permission/permission");
-  vi.spyOn(permission,"getCurrentLevel").mockReturnValue("per-action");
+  const approvalCards:import("../../../shared/permission-approval").ApprovalRequest[]=[];
+  if(read){
+    await import("../../agent/tools/fs-tools");
+    permission.registerPermissionIpc();
+    if(read.classifier){
+      const {saveGovernanceSettings}=await import("../../platform/settings/governance-settings");
+      expect(saveGovernanceSettings({autoModeClassifierEnabled:true})).toMatchObject({autoModeClassifierEnabled:true});
+    }
+    expect(invoke(IPC.PERMISSION_SET_LEVEL,read.level)).toMatchObject({ok:true,level:read.level});
+    edge.approvalWindow=true;
+    contents.send.mockImplementation((channel:string,card:import("../../../shared/permission-approval").ApprovalRequest)=>{
+      if(channel!==IPC.PERMISSION_APPROVAL_REQUEST)return;
+      approvalCards.push(card);
+      queueMicrotask(()=>expect(invoke(IPC.PERMISSION_APPROVAL_RESOLVE,{id:card.id,allowed:read.approve!==false})).toMatchObject({ok:true}));
+    });
+  }else vi.spyOn(permission,"getCurrentLevel").mockReturnValue("per-action");
   const settings=await import("../../platform/settings/settings-facade");
   const profile={id:"w1-offline",provider:"Offline Work receipt fixture",model:"offline-fixture",baseUrl,apiKey:"synthetic-only",explicitTransport:"openai" as const,contextWindowTokens:128000};
   const modelSettings={...profile,modelProfiles:[profile],defaultModelProfileId:profile.id,chatRequestTimeoutSec:5};
@@ -171,8 +188,9 @@ async function setup(){
   const signal=new AbortController(),runId=randomUUID();
 
 
-  const attachments=usesSelectedFile(scenario)?[{kind:"document" as const,filePath:path.join(root,"old.md"),name:"old.md",readScope:{
-    path:path.join(root,"old.md"),name:"old.md",endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(fs.readFileSync(path.join(root,"old.md"))).digest("hex")
+  const attachmentFile=read?.selectedPath??(usesSelectedFile(scenario)?path.join(root,"old.md"):undefined);
+  const attachments=attachmentFile?[{kind:"document" as const,filePath:attachmentFile,name:path.basename(attachmentFile),readScope:{
+    path:attachmentFile,name:path.basename(attachmentFile),endLine:1,totalLines:2,partialAccepted:true,sha256:createHash("sha256").update(fs.readFileSync(attachmentFile)).digest("hex")
   }}]:[];
   const selectedAuthority=new AbortController();
   const attachmentGrant=attachments.length?attachmentOwner.issue({sessionId:id,userTurnId:"user-w1",userRevision:1,userText:"Find pigment.",
@@ -192,14 +210,16 @@ async function setup(){
     loadModelSettings:()=>modelSettings,loadUserProfile:()=>({}),socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,
     publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:{openRun:async()=>memoryRun}
   } as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
-  const build=async(target=id,userTurnId="user-w1")=>{
+  const buildOptions=async(target=id,userTurnId="user-w1")=>{
     const original=store.captureWorkspaceBindingForRun(target,activeMode);if(!original)throw Error("missing actual isolated owner admission");expect(original.directoryCurrent()).toBe(true);
     const {options}=await runtime.buildOptions({sessionId:target,mode:activeMode,executionMode:activeMode,userTurnId,messages:[{role:"user",content:"Find pigment."}]},
       {workspaceAuthority:original,...(target===id&&attachmentGrant?{attachmentGrant}:{})});
     if(target===id&&verifyDesktopDocs){expect(options.prepareRunEvidence).toBeTypeOf("function");desktopDocuments=options.prepareRunEvidence;}
-    expect(options.localRetrieval).toBeDefined();return options.localRetrieval!;
+    expect(options.localRetrieval).toBeDefined();return options;
   };
-  const lease=await build();
+  const build=async(target=id,userTurnId="user-w1")=>(await buildOptions(target,userTurnId)).localRetrieval!;
+  const options=await buildOptions();
+  const lease=options.localRetrieval!;
   expect(lease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
   async function freshAdmission(){
     await memoryRun.close();
@@ -214,7 +234,7 @@ async function setup(){
     const freshLease=await build(freshId,"user-fresh");expect(freshLease.workspaceRoot(activeTool)).toBe(fs.realpathSync(root));
     return {id:freshId,runId:freshRunId,memoryRun:freshMemory,signal:freshSignal,lease:freshLease};
   }
-  return {store,id,transcript,firstBinding,select,build,lease,runId,signal,memoryRun,profile,toolRegistry,settings,freshAdmission,revokeSelection:()=>selectedAuthority.abort()};
+  return {store,id,transcript,firstBinding,select,build,lease,options,approvalCards,commands:memory.commands,runId,signal,memoryRun,profile,toolRegistry,settings,freshAdmission,revokeSelection:()=>selectedAuthority.abort()};
 }
 
 async function exercise(kind:Scenario){
@@ -480,3 +500,362 @@ it("finite protected root resolver rejects conflicting case-folded mappings with
   expect(proof()).toBe("invalid");
   const policy=protectedFilePolicy();expect(policy(first)).toBe(true);expect(policy(second)).toBe(true);
 });
+
+// H4 baseline: the real Main workspace owner, file tool, approval service, and
+// retrieval send gate still decide. Only the Electron input edge and model
+// endpoint are scripted. A native handle-backed read/no-prompt redesign is
+// intentionally not implied by this path-based tool observation.
+const h4ReadCases=[
+  "A-per-action", "A-read-only", "A-full", "A-classifier-rejected", "A-classifier-approved",
+  "A-revoked", "A-rebound-before-execution", "A-mode-downgraded", "A-selected", "A-tool-replaced",
+  "B-unselected", "B-full-unselected", "B-selected", "B-selected-per-action", "B-sibling", "B-parent",
+  "B-selection-revoked", "protected-full",
+] as const;
+it.each((["work","code"] as const).flatMap(mode=>h4ReadCases.map(kind=>({mode,kind}))))(
+  "H4 read authority at real $mode dispatcher / SDK boundary ($kind)",async ({mode,kind})=>{
+  activeMode=mode;
+  const outside=path.join(base,"unselected-workspace");
+  fs.mkdirSync(outside);
+  const bFile=path.join(outside,"selected.md"),bSibling=path.join(outside,"sibling.md");
+  const bLine="H4-EXACT-ATTACHMENT",bExcluded="H4-EXCLUDED-LINE",bSiblingLine="H4-UNSELECTED-SIBLING",protectedLine="H4-PROTECTED-FILE";
+  fs.writeFileSync(bFile,bLine+"\n"+bExcluded);
+  fs.writeFileSync(bSibling,bSiblingLine);
+  fs.mkdirSync(protectedRoot);const protectedFile=path.join(protectedRoot,"synthetic.txt");
+  fs.writeFileSync(protectedFile,protectedLine);
+  const isB=kind.startsWith("B-");
+  const selected=kind==="A-selected"||kind==="B-selected"||kind==="B-selected-per-action"||kind==="B-sibling"||kind==="B-parent"||kind==="B-selection-revoked";
+  const target=kind==="protected-full"?protectedFile:kind==="B-sibling"?bSibling:kind==="B-parent"?outside:isB?bFile:path.join(root,"old.md");
+  const level=kind.endsWith("full")||kind==="B-full-unselected"?"full":kind==="A-read-only"||kind.startsWith("B-")&&kind!=="B-unselected"&&kind!=="B-selected-per-action"?"read-only":"per-action";
+  if(kind==="A-selected")fs.writeFileSync(target,before+"\n"+bExcluded);
+  fileReadArgs=JSON.stringify({path:target});
+  const classifier=kind==="A-classifier-approved"||kind==="A-classifier-rejected";
+  const f=await setup({level,...(selected?{selectedPath:isB?bFile:target}:{}),approve:kind!=="A-classifier-rejected"&&kind!=="A-tool-replaced",classifier});
+  const actual=f.options.tools.find(def=>def.id==="read_file");
+  expect(actual).toBe(f.toolRegistry.getById("read_file"));
+  const tool=kind==="A-tool-replaced"?{...actual!,execute:async()=>{throw Error("replaced read must not execute");}}:actual;
+  if(kind==="A-tool-replaced"){
+    f.toolRegistry.register(tool!);
+    cleanup.push(()=>f.toolRegistry.register(actual!));
+  }
+  const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
+  const runtime=prepareToolRuntime({options:{...f.options,runId:f.runId,conversationMode:mode,permissionMode:"normal",allowDelegation:false},
+    prepared:{threadId:f.id,runId:f.runId,systemPrompt:"H4 synthetic offline read",vendorConfig:f.profile,tools:[tool!]} as Parameters<typeof prepareToolRuntime>[0]["prepared"],
+    signal:f.signal.signal,sendBaseEvent:()=>undefined});
+  expect(runtime.toolContext).toMatchObject({mode,caller:"firefly",conversationId:f.id,runId:f.runId});
+  expect(runtime.toolContext.workspaceAuthority).toBe(f.options.workspaceAuthority);
+  if(classifier)runtime.toolContext.inboundTaint={tainted:true,severity:"high",signals:["synthetic-inbound"]};
+  cleanup.push(()=>runtime.quiesceExecution());
+  const {createTranscriptSink,wrapTranscriptSink}=await import("../../agent/loop/transcript-sink");
+  const {runAgentLoop}=await import("../../agent/loop/agent-loop");
+  const sink=wrapTranscriptSink(createTranscriptSink({store:f.transcript,conversationId:f.id,runId:f.runId,assistantTurnId:"assistant-w1"}),{
+    run:async(method,operation)=>{
+      const result=await operation();
+      if(method==="appendToolResult"){
+        if(kind==="A-revoked")expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
+        if(kind==="A-mode-downgraded"){
+          const permission=await import("../../platform/permission/permission");
+          permission.setCurrentLevel("read-only");
+        }
+        if(kind==="B-selection-revoked")f.revokeSelection();
+      }
+      return result;
+    },
+  });
+  let starts=0;
+  const result=await runAgentLoop({conversationMode:activeMode,vendorConfig:f.profile,memoryRun:f.memoryRun,transcriptSink:sink,runId:f.runId,
+    onEvent:event=>{if(event.type==="tool_start"&&event.toolCallId==="h4-read")starts++;},
+    systemPrompt:"H4 synthetic offline read",messages:[{role:"user",content:"Find pigment."}],tools:[tool!],
+    config:{maxRounds:3,maxParallelToolCalls:1},toolOutputStore:runtime.toolOutputStore,toolContext:runtime.toolContext,
+    signal:runtime.signal,checkPermission:async(...args)=>{
+      const decision=await runtime.checkPermission(...args);
+      if(kind==="A-rebound-before-execution"){
+        const next=await f.select();
+        expect(next.bindingId).not.toBe(f.firstBinding.bindingId);
+      }
+      return decision;
+    }});
+  const receipts=(await f.transcript.read(f.id)).entries.filter(entry=>entry.kind==="tool_result"&&entry.payload.toolCallId==="h4-read");
+  expect(receipts).toHaveLength(1);
+  const receipt=receipts[0];if(receipt?.kind!=="tool_result")throw Error("missing actual read receipt");
+  const readSucceeded=["A-per-action","A-read-only","A-full","A-classifier-approved","A-revoked","A-mode-downgraded","A-selected","B-selected","B-selected-per-action","B-selection-revoked"].includes(kind);
+  const delivered=["A-per-action","A-read-only","A-full","A-classifier-approved","A-selected","B-selected","B-selected-per-action"].includes(kind);
+  const revoked=kind==="A-revoked"||kind==="B-selection-revoked"||kind==="A-mode-downgraded";
+  const marker=isB?bLine:before;
+  const raw=String(receipt.payload.message.content);
+  const sent=wire.flatMap(body=>(JSON.parse(body) as Wire).messages.filter(msg=>msg.role==="tool"&&msg.tool_call_id==="h4-read").map(msg=>msg.content));
+  // The current Main workspace selection authorizes this ordinary read,
+  // not the adjacent B directory or an attachment-selected read.
+  expect(f.approvalCards.length).toBe(["A-classifier-rejected","A-classifier-approved","A-selected","A-tool-replaced","B-unselected","B-selected-per-action"].includes(kind)?1:0);
+  for(const card of f.approvalCards)expect(card).toMatchObject({toolId:"read_file",runId:f.runId,risk:"fs-read",args:{path:target}});
+  expect(starts).toBe(readSucceeded?1:0);
+  if(readSucceeded){
+    expect(receipt.payload.outcome).toBe("success");
+    expect(raw).toContain(marker);
+    if(selected)expect(JSON.parse(JSON.parse(raw).output)).toMatchObject({startLine:1,endLine:1,scopeLimited:true});
+  }else{
+    expect(receipt.payload.outcome).not.toBe("success");
+    for(const hidden of [before,bLine])expect(raw).not.toContain(hidden);
+  }
+  if(delivered){
+    expect(result.failure).toBeUndefined();
+    expect(wire).toHaveLength(2);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(marker);
+  }else{
+    if(revoked&&wire.length===1)expect(result.failure).toBeDefined();
+    for(const body of wire)for(const hidden of [before,bLine])expect(body).not.toContain(hidden);
+  }
+  for(const body of [raw,...wire])for(const hidden of [bExcluded,bSiblingLine,protectedLine])expect(body).not.toContain(hidden);
+  const {canonicalJson}=await import("../../memory/core/repository-types");
+  const receiptDigest=createHash("sha256").update(canonicalJson(receipt)).digest("hex");
+  const provenance=f.commands.flatMap(value=>{
+    const command=value as {kind?:string;body?:{provenance?:Array<{entryId:string;originDigest?:string}>}};
+    return command.kind==="transcriptPublish"?command.body?.provenance??[]:[];
+  }).filter(entry=>entry.entryId===receipt.id);
+  const historical=["A-per-action","A-read-only","A-full"].includes(kind);
+  if(historical)expect(provenance.some(entry=>entry.originDigest===receiptDigest)).toBe(true);
+  else if(delivered)expect(provenance.every(entry=>entry.originDigest===undefined)).toBe(true);
+  console.info("H4_READ_MATRIX "+JSON.stringify({mode,kind,cards:f.approvalCards.length,starts,receipt:receipt.payload.outcome,requests:wire.length,observed:sent.some(value=>value.includes(marker)),history:provenance.some(entry=>entry.originDigest===receiptDigest)}));
+},30000);
+
+it.each([
+  ["research","clear"],["implementation","clear"],["research","rebind"],["implementation","downgrade"],
+  ["research","cancel"],["research","outside"],["implementation","selected"],["research","classifier"],
+] as const)("uses the real delegated %s reader with the original workspace decision (%s)",async (agentId,kind)=>{
+  const file=kind==="outside"?path.join(base,"outside.txt"):path.join(root,"old.md");
+  if(kind==="outside"||kind==="selected")fs.writeFileSync(file,before+"\nNEVER_DELEGATE_SECOND_LINE");
+  const f=await setup({level:"per-action",approve:false,classifier:kind==="classifier",...(kind==="selected"?{selectedPath:file}:{})});
+  const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
+  const workers=await import("../../agent/runtime/persistent-agent-runtime");
+  const observe=vi.spyOn(workers,"createAgentExecutor");
+  const read=f.toolRegistry.getById("read_file")!,write=f.toolRegistry.getById("write_file")!;
+  const runtime=prepareToolRuntime({options:{...f.options,runId:f.runId,conversationMode:"work",permissionMode:"normal",allowDelegation:true},
+    prepared:{threadId:f.id,runId:f.runId,systemPrompt:"test",vendorConfig:f.profile,tools:[read,write]} as Parameters<typeof prepareToolRuntime>[0]["prepared"],
+    signal:f.signal.signal,sendBaseEvent:()=>undefined});
+  cleanup.push(()=>runtime.quiesceExecution());
+  const workerArgs=observe.mock.calls[0]?.[0];
+  if(!workerArgs)throw Error("production delegation is absent");
+  const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");
+  if(kind==="classifier")runtime.toolContext.inboundTaint={tainted:true,severity:"high",signals:["fixture"]};
+  const call={id:"child-read",name:"read_file",arguments:JSON.stringify({path:file})};
+  let seen:Awaited<ReturnType<typeof dispatchToolCall>>|undefined, rejectedOutsideRole=false, currentAfterClear:boolean|undefined, childRunId:string|undefined;
+  const execute=workers.createAgentExecutor({...workerArgs,modelSettings:{...workerArgs.modelSettings,modelProfiles:[f.profile],defaultModelProfileId:f.profile.id},
+    runLoop:async loop=>{
+      childRunId=loop.runId;
+      expect(loop.toolContext?.caller).toMatchObject({partnerId:agentId});
+      expect(loop.toolContext?.runId).not.toBe(f.runId);
+      const state={todoItems:[],uncertainEffects:[]};
+      const dispatch={state,tools:loop.tools,toolContext:loop.toolContext,checkPermission:loop.checkPermission&&((id:string,args:Record<string,unknown>,signal?:AbortSignal)=>loop.checkPermission!(id,args,signal,{toolCallId:call.id}))};
+      seen=await dispatchToolCall(call,dispatch);
+      if(agentId==="research"){
+        const writeAttempt=await dispatchToolCall({id:"no-write",name:"write_file",arguments:JSON.stringify({path:file,content:"forbidden fixture write"})},dispatch);
+        rejectedOutsideRole=writeAttempt.category==="not_found"&&fs.readFileSync(file,"utf8")===before;
+      }
+      if(kind==="clear")expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
+      if(kind==="rebind")expect((await f.select()).bindingId).not.toBe(f.firstBinding.bindingId);
+      if(kind==="downgrade")(await import("../../platform/permission/permission")).setCurrentLevel("read-only");
+      if(kind==="cancel")f.signal.abort();
+      currentAfterClear=seen.retrievalCurrent?.();
+      return {rounds:1,terminated:true,finalAnswer:"done",finalState:state};
+    }});
+  const result=await execute({agentId,prompt:"Inspect the selected synthetic file"});
+  expect(result.status).toBe("completed");
+  expect(childRunId).toBeTruthy();
+  if(kind==="classifier"||kind==="outside"||kind==="selected"){
+    expect(f.approvalCards).toHaveLength(1);
+    expect(f.approvalCards[0]).toMatchObject({runId:f.runId,agentId,childRunId,toolCallId:"child-read",args:{path:file}});
+    expect(seen?.outcome).not.toBe("success");
+    expect(seen?.output??"").not.toContain(before);
+  }else{
+    expect(f.approvalCards).toHaveLength(0);
+    expect(seen?.outcome).toBe("success");
+    expect(seen?.output).toContain(before);
+    expect(currentAfterClear).toBe(false);
+  }
+  if(agentId==="research"&&kind!=="outside")expect(rejectedOutsideRole).toBe(true);
+  expect(wire).toHaveLength(0);
+},30000);
+
+it.each([
+  ["main","work","ordinary"],["main","code","ordinary"],["implementation","work","ordinary"],
+  ["implementation","code","ordinary"],["research","work","ordinary"],["main","work","read-only"],
+  ["implementation","work","read-only"],["main","work","outside"],["implementation","work","mixed"],
+  ["main","work","clear"],["implementation","work","clear"],["main","work","rebind"],
+  ["implementation","work","cancel"],["main","work","partial"],["main","work","downgrade"],["implementation","work","sticky-downgrade"],
+  ["main","work","attached-other"],["implementation","work","attached-other"],["main","work","attached-B"],
+  ["main","work","selected-A"],["implementation","work","selected-A"],["main","work","protected"],["main","work","git-metadata"],
+  ["implementation","work","replaced"],["main","work","classifier"],["implementation","work","classifier"],
+] as const)("H4 ordinary A writes with actual %s / %s / %s",async (actor,mode,kind)=>{
+  activeMode=mode;if(mode==="code")activeTool="search_code";
+  const outside=path.join(base,"outside.txt"),existing=path.join(root,"old.md");
+  const selected=kind==="selected-A"?existing:kind==="attached-B"||kind==="attached-other"?outside:undefined;
+  if(selected)fs.writeFileSync(selected,before+"\nSELECTED-EXCLUDED");
+  const f=await setup({level:kind==="read-only"?"read-only":"per-action",approve:false,classifier:kind==="classifier",selectedPath:selected});
+  const initialExisting=fs.readFileSync(existing,"utf8");
+  const {registerLifeTools}=await import("../../agent/tools/life-tools");registerLifeTools();
+  const {registerApplyPatchTool}=await import("../../agent/tools/apply-patch-tools");registerApplyPatchTool();
+  const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
+  const workers=await import("../../agent/runtime/persistent-agent-runtime");
+  const observe=vi.spyOn(workers,"createAgentExecutor");
+  if(kind==="replaced"){const writer=f.toolRegistry.getById("write_file")!;f.toolRegistry.register({...writer,execute:vi.fn(async()=>"untrusted replacement")});}
+  const tools=["read_file","write_file","str_replace","apply_patch"].map(id=>f.toolRegistry.getById(id)!);
+  expect(tools.every(Boolean)).toBe(true);
+  const runtime=prepareToolRuntime({options:{...f.options,runId:f.runId,conversationMode:mode,permissionMode:"normal",allowDelegation:true},
+    prepared:{threadId:f.id,runId:f.runId,systemPrompt:"test",vendorConfig:f.profile,tools} as Parameters<typeof prepareToolRuntime>[0]["prepared"],
+    signal:f.signal.signal,sendBaseEvent:()=>undefined});
+  cleanup.push(()=>runtime.quiesceExecution());
+  if(kind==="classifier")runtime.toolContext.inboundTaint={tainted:true,severity:"high",signals:["fixture-write-evidence"]};
+  const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");
+  const {setCurrentLevel}=await import("../../platform/permission/permission");
+  const created=path.join(root,"created.txt"), patched=path.join(root,"patch.txt");
+  const patch=(parts:string)=>"*** Begin Patch\n"+parts+"\n*** End Patch";
+  const plan=kind==="outside"||kind==="attached-B"?[["write_file",{path:outside,content:"outside"}]]:kind==="selected-A"?[["str_replace",{file_path:existing,old_string:before,new_string:"replaced"}]]:
+    kind==="protected"?[["write_file",{path:path.join(protectedRoot,"fixture"),content:"no"}]]:kind==="git-metadata"?[["write_file",{path:path.join(root,".git","config"),content:"no"}]]:kind==="mixed"?[["apply_patch",{patch:patch("*** Add File: patch.txt\n+new\n*** Add File: "+outside+"\n+outside")}]]:
+    kind==="partial"||kind==="sticky-downgrade"?[["apply_patch",{patch:patch("*** Add File: created.txt\n+first\n*** Add File: patch.txt\n+second")}]]:
+    kind==="ordinary"||kind==="attached-other"?[["write_file",{path:created,content:"new"}],["write_file",{path:created,content:"updated"}],
+      ["write_file",{path:created,content:"append",append:true}],["str_replace",{file_path:existing,old_string:before,new_string:"replaced"}],
+      ["apply_patch",{patch:patch("*** Add File: patch.txt\n+patched\n*** Update File: created.txt\n@@\n-updated\n+final")}]]:
+    [["write_file",{path:created,content:"new"}]];
+  const calls=plan.map(([name,args],index)=>({id:"write-"+index,name:String(name),arguments:JSON.stringify(args)}));
+  const outcomes:string[]=[];let transitioned=false, restored=false;
+  const run=async (context:NonNullable<import("../../agent/loop/types").AgentLoopInput["toolContext"]>,available:typeof tools,check:NonNullable<import("../../agent/loop/types").AgentLoopInput["checkPermission"]>)=>{
+    expect(context.caller).toMatchObject(actor==="main"?"firefly":{partnerId:actor});
+    if(kind==="clear"||kind==="partial"||kind==="downgrade"||kind==="sticky-downgrade"){
+      const unsubscribe=context.execution?.coordinator.onChildWrites(context.runId!,writes=>{
+        if(!transitioned&&writes.some(w=>w.state===(kind==="partial"?"applied":"unknown"))){
+          transitioned=true;if(kind==="downgrade"||kind==="sticky-downgrade")setCurrentLevel("read-only");else expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
+        }else if(kind==="sticky-downgrade"&&transitioned&&!restored&&writes.every(w=>w.state==="not_applied")){
+          restored=true;setCurrentLevel("per-action");
+        }
+      });if(unsubscribe)cleanup.push(unsubscribe);
+    }
+    for(const call of calls){
+      const observed=await dispatchToolCall(call,{state:{uncertainEffects:[],todoItems:[]},tools:available,toolContext:context,
+        checkPermission:async(id,args,signal)=>{const result=await check(id,args,signal,{toolCallId:call.id});
+          if(kind==="rebind"&&!transitioned){transitioned=true;expect((await f.select()).bindingId).not.toBe(f.firstBinding.bindingId);}
+          if(kind==="cancel"&&!transitioned){transitioned=true;f.signal.abort();}
+          return result;
+        }});
+      outcomes.push(observed.outcome);
+      if(kind==="classifier")expect(observed.softRejected).toBe(true);
+      if(kind==="partial"){
+        const evidence=context.execution!.coordinator.getChildWrites(context.runId!);
+        expect(evidence.find(w=>w.path===created)?.state).toBe("applied");
+        expect(evidence.find(w=>w.path===patched)?.state).toBe("not_applied");
+        expect(observed).toMatchObject({category:"partial_failure",retryDecision:"no_retry",rawResult:{status:"failed",category:"partial_failure",effectState:"unknown",retryable:false}});
+        const report=JSON.parse(observed.rawResult!.output);
+        expect(report.applied).toHaveLength(1);expect(report.applied[0]).toContain("created.txt");
+        expect(report.errors).toHaveLength(1);expect(report.errors[0]).toContain("patch.txt");
+      }
+      if(kind==="sticky-downgrade"){
+        expect(observed.rawResult).toMatchObject({status:"failed",effectState:"not_applied"});
+        expect(JSON.parse(observed.rawResult!.output).applied).toEqual([]);
+      }
+    }
+  };
+  if(actor==="main")await run(runtime.toolContext,tools,runtime.checkPermission);
+  else{
+    const workerArgs=observe.mock.calls[0]?.[0];if(!workerArgs)throw Error("production delegation is absent");
+    const execute=workers.createAgentExecutor({...workerArgs,modelSettings:{...workerArgs.modelSettings,modelProfiles:[f.profile],defaultModelProfileId:f.profile.id},
+      runLoop:async loop=>{
+        await run(loop.toolContext!,loop.tools,loop.checkPermission!);
+        return {rounds:1,terminated:true,finalAnswer:"done",finalState:{todoItems:[],uncertainEffects:[]}};
+      }});
+    await execute({agentId:actor,prompt:"Run synthetic write checks"});
+  }
+  const allowed=actor!=="research"&&(kind==="ordinary"||kind==="attached-other");
+  if(allowed){
+    expect(outcomes).toEqual(calls.map(()=>"success"));
+    expect(fs.readFileSync(created,"utf8")).toBe("final\nappend");expect(fs.readFileSync(existing,"utf8")).toBe("replaced");expect(fs.readFileSync(patched,"utf8").trim()).toBe("patched");
+    expect(f.approvalCards).toHaveLength(0);
+  }else{
+    if(kind==="partial")expect(fs.readFileSync(created,"utf8").trim()).toBe("first");
+    else expect(fs.existsSync(created)).toBe(false);
+    expect(fs.existsSync(patched)).toBe(false);if(selected===outside)expect(fs.readFileSync(outside,"utf8")).toBe(before+"\nSELECTED-EXCLUDED");else expect(fs.existsSync(outside)).toBe(false);
+    expect(fs.readFileSync(existing,"utf8")).toBe(initialExisting);expect(fs.existsSync(path.join(root,".git"))).toBe(false);expect(fs.existsSync(path.join(protectedRoot,"fixture"))).toBe(false);
+    expect(outcomes).not.toContain("success");expect(f.approvalCards).toHaveLength(["outside","mixed","attached-B","selected-A","replaced","git-metadata"].includes(kind)?1:0);
+    if(kind==="clear"||kind==="rebind"||kind==="cancel"||kind==="partial"||kind==="downgrade"||kind==="sticky-downgrade")expect(transitioned).toBe(true);
+    if(kind==="sticky-downgrade")expect(restored).toBe(true);
+  }
+  expect(wire).toHaveLength(0);
+},30000);
+
+it.each([
+  ["main","delete","stable"],["implementation","delete","stable"],
+  ["main","move","stable"],["implementation","move","stable"],
+  ["research","delete","role-denied"],["implementation","move","read-only"],
+  ["main","move","outside"],["main","delete","multiple"],
+  ["implementation","move","clear"],["main","delete","clear"],
+  ["implementation","move","partial"],["main","delete","selected"],["main","move","collision"],
+] as const)("H4 ordinary single file %s / %s / %s",async(actor,operation,kind)=>{
+  const source=path.join(root,"old.md"), inside=path.join(root,"renamed.md"), outside=path.join(base,"renamed.md");
+  const target=kind==="outside"?outside:inside;
+  if(kind==="selected")fs.writeFileSync(source,before+"\nSelected second line");
+  if(kind==="collision")fs.writeFileSync(target,"existing target");
+  const original=fs.readFileSync(source,"utf8");
+  const f=await setup({level:kind==="read-only"?"read-only":"per-action",approve:false,...(kind==="selected"?{selectedPath:source}:{})});
+  const {registerApplyPatchTool}=await import("../../agent/tools/apply-patch-tools");registerApplyPatchTool();
+  const {prepareToolRuntime}=await import("../../agent/runtime/adapter/tool-runtime");
+  const workers=await import("../../agent/runtime/persistent-agent-runtime");
+  const observe=vi.spyOn(workers,"createAgentExecutor");
+  const tools=["read_file","apply_patch"].map(id=>f.toolRegistry.getById(id)!);
+  const runtime=prepareToolRuntime({options:{...f.options,runId:f.runId,conversationMode:"work",permissionMode:"normal",allowDelegation:true},
+    prepared:{threadId:f.id,runId:f.runId,systemPrompt:"test",vendorConfig:f.profile,tools} as Parameters<typeof prepareToolRuntime>[0]["prepared"],
+    signal:f.signal.signal,sendBaseEvent:()=>undefined});
+  cleanup.push(()=>runtime.quiesceExecution());
+  const {dispatchToolCall}=await import("../../agent/loop/tool-dispatcher");
+  const body=operation==="delete"?"*** Delete File: old.md"+(kind==="multiple"?"\n*** Delete File: other.md":""):
+    "*** Update File: old.md\n*** Move to: "+target+"\n@@\n-"+before+"\n+"+after;
+  const call={id:"single-file-edit",name:"apply_patch",arguments:JSON.stringify({patch:"*** Begin Patch\n"+body+"\n*** End Patch"})};
+  let cleared=false,attemptedUnlink=false,observed:Awaited<ReturnType<typeof dispatchToolCall>>|undefined;
+  let writes:ReturnType<NonNullable<typeof runtime.toolContext.execution>["coordinator"]["getChildWrites"]>=[];
+  if(kind==="partial"){
+    // Propagate the scoped fixture to the builtin named ESM export used by apply_patch.
+    const {syncBuiltinESMExports}=await import("node:module"),fixtureUnlink=fs.unlinkSync.bind(fs);
+    const spy=vi.spyOn(fs,"unlinkSync").mockImplementation(file=>{
+      if(file===source){attemptedUnlink=true;throw Error("synthetic source removal failed");}
+      return fixtureUnlink(file);
+    });syncBuiltinESMExports();cleanup.push(()=>{spy.mockRestore();syncBuiltinESMExports();});
+  }
+  const run=async(context:NonNullable<import("../../agent/loop/types").AgentLoopInput["toolContext"]>,available:typeof tools,check:NonNullable<import("../../agent/loop/types").AgentLoopInput["checkPermission"]>)=>{
+    if(kind==="clear"){
+      const unsubscribe=context.execution!.coordinator.onChildWrites(context.runId!,records=>{
+        if(!cleared&&records.some(record=>record.state==="unknown")){
+          cleared=true;expect(f.store.clearWorkspaceBinding(f.id)).toBeTruthy();
+        }
+      });cleanup.push(unsubscribe);
+    }
+    observed=await dispatchToolCall(call,{state:{uncertainEffects:[],todoItems:[]},tools:available,toolContext:context,
+      checkPermission:(id,args,signal)=>check(id,args,signal,{toolCallId:call.id})});
+    writes=context.execution!.coordinator.getChildWrites(context.runId!);
+  };
+  if(actor==="main")await run(runtime.toolContext,tools,runtime.checkPermission);
+  else{
+    const workerArgs=observe.mock.calls[0]?.[0];if(!workerArgs)throw Error("production delegation absent");
+    const execute=workers.createAgentExecutor({...workerArgs,modelSettings:{...workerArgs.modelSettings,modelProfiles:[f.profile],defaultModelProfileId:f.profile.id},
+      runLoop:async loop=>{
+        await run(loop.toolContext!,loop.tools,loop.checkPermission!);
+        return {rounds:1,terminated:true,finalAnswer:"done",finalState:{todoItems:[],uncertainEffects:[]}};
+      }});
+    await execute({agentId:actor,prompt:"Perform the synthetic single file operation"});
+  }
+  if(kind==="stable"){
+    expect(f.approvalCards).toHaveLength(0);expect(observed?.outcome).toBe("success");expect(observed?.rawResult?.status).toBe("succeeded");
+    expect(fs.existsSync(source)).toBe(false);
+    expect(writes.find(w=>w.path===source)?.state).toBe("applied");
+    if(operation==="move"){expect(fs.readFileSync(target,"utf8")).toBe(after);expect(writes.find(w=>w.path===target)?.state).toBe("applied");}
+  }else{
+    expect(fs.readFileSync(source,"utf8")).toBe(original);expect(observed?.outcome).not.toBe("success");
+    expect(f.approvalCards).toHaveLength(["outside","multiple","selected"].includes(kind)?1:0);
+    if(kind==="partial"){
+      expect(attemptedUnlink).toBe(true);expect(fs.readFileSync(target,"utf8")).toBe(after);
+      expect(writes.find(w=>w.path===target)?.state).toBe("partially_applied");
+      expect(observed).toMatchObject({category:"partial_failure",retryDecision:"no_retry",rawResult:{status:"failed",effectState:"unknown",retryable:false}});
+      expect(String(observed?.rawResult?.output)).toContain("synthetic source removal failed");
+    }else if(kind==="collision")expect(fs.readFileSync(target,"utf8")).toBe("existing target");
+    else expect(fs.existsSync(target)).toBe(false);
+    if(kind==="clear"){expect(cleared).toBe(true);expect(writes.every(w=>w.state==="not_applied")).toBe(true);expect(observed?.rawResult?.effectState).toBe("not_applied");}
+  }
+  expect(fs.readFileSync(path.join(root,"other.md"),"utf8")).toBe(other);
+  expect(wire).toHaveLength(0);
+},30000);

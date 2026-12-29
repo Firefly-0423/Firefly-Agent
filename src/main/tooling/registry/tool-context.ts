@@ -75,8 +75,9 @@ export interface LocalRetrievalAccess {
   queryDocuments(query:string,max:number):Promise<string>;
 }
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
-type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined;observeHistoricalCandidate?:(id:string,file:string)=>{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean};
- selectSearchView?:(id:string)=>LocalRetrievalAccess|undefined;withdrawnPath?:(file:string)=>boolean;
+type OrdinaryWorkspaceRead = {workspace:WorkspaceRunAuthority;session:string;mode:ConversationMode;file:string};
+type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined;ordinaryWorkspaceRead?:(input:OrdinaryWorkspaceRead)=>boolean;observeHistoricalCandidate?:(id:string,file:string)=>{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean};
+ selectSearchView?:(id:string)=>LocalRetrievalAccess|undefined;withdrawnPath?:(file:string)=>boolean;originalSelection?:(file:string)=>boolean;
  calls?:Map<string,{id:string;args:WeakRef<Record<string,unknown>>;view:LocalRetrievalAccess}>;
 };
 const retrievalCacheScopes=new WeakMap<LocalRetrievalAccess,RetrievalScope>();
@@ -89,9 +90,35 @@ function retrievalScope(access:LocalRetrievalAccess):RetrievalScope{
 export function localRetrievalCacheScope(access:LocalRetrievalAccess):object{return retrievalScope(access).partition;}
 /** Main runtime's original lease only. No structural callback, persisted body
  * or observed overlay may act as its issuer. This stores no permission result. */
-export function installWorkspaceReadIssuer(access:LocalRetrievalAccess,issue:NonNullable<RetrievalScope["issueWorkspaceRead"]>):void{
+export function installWorkspaceReadIssuer(access:LocalRetrievalAccess,issue:NonNullable<RetrievalScope["issueWorkspaceRead"]>,ordinaryRead?:NonNullable<RetrievalScope["ordinaryWorkspaceRead"]>):void{
  const scope=retrievalScope(access);
- if(!scope.issueWorkspaceRead)scope.issueWorkspaceRead=issue;
+ if(!scope.issueWorkspaceRead){scope.issueWorkspaceRead=issue;scope.ordinaryWorkspaceRead=ordinaryRead;}
+}
+/** A fresh host-scope admission for an actual ordinary read. Observed views,
+ * attachment-only grants and historical metadata cannot answer this question. */
+export function isIssuedOrdinaryWorkspaceRead(access:LocalRetrievalAccess,input:OrdinaryWorkspaceRead):boolean{
+ try{return retrievalCacheScopes.get(access)?.ordinaryWorkspaceRead?.(input)===true;}catch{return false;}
+}
+/** Delegate only the live ordinary-file decision. No attachment, history, search or document view is inherited. */
+const delegatedReaders=new WeakMap<LocalRetrievalAccess,{caller:ToolContext["caller"];runId:string;session:string}>();
+export function delegatedFileReadFor(context:ToolContext|undefined):LocalRetrievalAccess|undefined {
+  const view=context?.delegatedFileRead, issuer=view&&delegatedReaders.get(view);
+  return issuer&&context?.caller===issuer.caller&&context.runId===issuer.runId&&context.conversationId===issuer.session?view:undefined;
+}
+export function createDelegatedFileRead(owner:LocalRetrievalAccess, workspace:WorkspaceRunAuthority, session:string, mode:ConversationMode, child:ToolContext, alive:()=>boolean):LocalRetrievalAccess {
+  const current=(id:string)=>id==="read_file"&&alive()&&owner.current(id)&&workspace.directoryCurrent();
+  const candidate=(id:string,file:string)=>current(id)&&isIssuedOrdinaryWorkspaceRead(owner,{workspace,session,mode,file});
+  const view:LocalRetrievalAccess=Object.freeze({current,assertCandidate:candidate,workspaceRoot:()=>undefined,
+    listDocuments:()=>[],document:()=>undefined,queryDocuments:async()=>{throw Error("DELEGATED_READ_ONLY");}});
+  if(typeof child.caller!=="object"||!child.runId||child.conversationId!==session)throw Error("INVALID_DELEGATED_READER");
+  delegatedReaders.set(view,{caller:child.caller,runId:child.runId,session});
+  installWorkspaceReadIssuer(view,id=>{
+    if(!current(id))return undefined;
+    const proof=captureIssuedWorkspaceReadAuthority(owner,id);
+    if(!proof)return undefined;
+    return Object.freeze({...proof,current:(budget?:SearchDisclosureBudget)=>alive()&&proof.current(budget)});
+  },input=>input.workspace===workspace&&input.session===session&&input.mode===mode&&candidate("read_file",input.file));
+  return view;
 }
 export function captureIssuedWorkspaceReadAuthority(access:LocalRetrievalAccess,id:string):WorkspaceReadAuthority|undefined{
  return retrievalCacheScopes.get(access)?.issueWorkspaceRead?.(id);
@@ -127,6 +154,13 @@ export function retrievalSearchView(owner:LocalRetrievalAccess,id:string,args:Re
  if(calls)for(const call of calls.values())if(call.id===id&&call.args.deref()===args)return call.view;
  return owner;
 }
+/** A selected source may constrain ordinary writes; it can never grant them. Reuse the original read selection. */
+export function recordOriginalRetrievalSelection(owner:LocalRetrievalAccess,selected:(file:string)=>boolean):void {
+ const scope=retrievalScope(owner);if(!scope.originalSelection)scope.originalSelection=selected;
+}
+export function isOriginalRetrievalSelection(owner:LocalRetrievalAccess|undefined,file:string):boolean {
+ return !!owner&&retrievalCacheScopes.get(owner)?.originalSelection?.(file)===true;
+}
 export function isWithdrawnSearchPath(view:LocalRetrievalAccess,file:string):boolean {
  return retrievalCacheScopes.get(view)?.withdrawnPath?.(file)===true;
 }
@@ -138,6 +172,9 @@ export function observeLocalRetrievalAccess(owner:LocalRetrievalAccess,overlay:P
 }
 
 export interface ToolContext {
+  /** Host-issued for this child run only. Consulted for read_file, not the child's other tools. */
+  delegatedFileRead?: LocalRetrievalAccess;
+  guardWorkspaceFileResults?:boolean;
   localRetrieval?: LocalRetrievalAccess;
   userQuery: string;
   metadata?: Record<string, unknown>;
@@ -154,7 +191,9 @@ export interface ToolContext {
   workReadScopes?: readonly WorkReadScope[];
   fileAccessLevel?: AgentFileAccessLevel;
   permissionMode?: "normal" | "allow_all";
-  authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string; governedAutoAllow?: boolean; governedVerifiedCwd?: string };
+  /** Host workspace decision for the actual Main or bound Coder, not an attachment. */
+  ownerWorkspaceWriteEligible?:(toolId:string,files:readonly string[])=>boolean;
+  authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string; governedAutoAllow?: boolean; governedVerifiedCwd?: string; ownerWorkspaceWrite?:(files:readonly string[])=>boolean };
   revalidateToolPermission?: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean, governedAutoAllow?: boolean) => boolean;
   strictWorkspacePolicy?: StrictWorkspacePolicy;
   /** Current approved, exact write_file invocation; returns the narrower fixed native root or throws. */

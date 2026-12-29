@@ -49,6 +49,8 @@ interface ParentAccessContext {
   fileAccessLevel?: import("../../platform/permission/permission-policy").AgentFileAccessLevel;
   toolOutputStore?: ToolOutputStore;
   revalidateToolPermission?: import("../../tooling/registry/tool-context").ToolContext["revalidateToolPermission"];
+  bindChildPermissions?: (context: import("../../tooling/registry/tool-context").ToolContext, tools: readonly ToolDefinition[], alive:()=>boolean, requested?:()=>import("../../../shared/side-session-controls").SideFileAccessLevel|undefined) =>
+    Pick<ParentAccessContext,"checkPermission"|"revalidateToolPermission"> & Pick<import("../../tooling/registry/tool-context").ToolContext,"workspaceAuthority"|"delegatedFileRead"|"ownerWorkspaceWriteEligible"> & {guardWorkspaceFileResults?:boolean};
   workReadScopes?: import("../../../shared/chat-types").WorkReadScope[];
 }
 
