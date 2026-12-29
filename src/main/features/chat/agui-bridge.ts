@@ -777,12 +777,13 @@ export function registerAgUiIpc(
     }
 
     const { options: runOptions, latestUserText: userText } = preparation;
-    runOptions.executionMode = executionMode;
+    // Private sides keep their temporary Chat storage identity, but the validated lease owns execution.
+    if (!side) runOptions.executionMode = executionMode;
     const recovery = [runOptions.recoveryContext, request.recoveryContext]
       .filter((fragment): fragment is string => Boolean(fragment?.trim())).join("\n\n");
     if (recovery) runOptions.recoveryContext = recovery;
     runOptions.resumeFromRunId = request.resumeFromRunId;
-    runOptions.conversationMode = conversationMode;
+    if (!side) runOptions.conversationMode = conversationMode;
     runOptions.runId = executionId;
     isControlled = Boolean(runOptions.controlledResponses);
     if (runOptions.controlledResponses) {

@@ -1445,6 +1445,78 @@ it("ordinary AGUI cannot dispatch a known private side session or inspect its pe
 });
 
 describe("private side admitted AGUI", () => {
+    it.each(["work","code"] as const)("preserves the live %s execution lane across the admitted private Chat AGUI entry", async (mode) => {
+        running(true);
+        const { createSideChatOwner, isLiveSideChatLease } = await import("../../platform/interaction/side-chat-owner");
+        const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+        const parent = session("conversation", mode);
+        const sideId = "side-agui-mode-" + mode;
+        const doc = new AbortController(), scope = {};
+        const binding = { workspaceRoot: wire.root, bindingId: "side-workspace-a", displayName: "fixture", boundAt: 23 };
+        const workspaceAuthority = {
+            binding, directoryCurrent: () => !doc.signal.aborted, observedDirectoryKey: () => !doc.signal.aborted,
+        };
+        const memory = {
+            authorizeSideRun: vi.fn((lease: any) => ({ signal: lease.signal, release: vi.fn() })),
+            usesCanonicalUserContent: true, onTurnSucceeded: vi.fn(),
+        };
+        const build = vi.fn(async (_input: any, context: any) => ({
+            ...built({
+                privateSide: context.sideChat, conversationMode: mode, executionMode: "work",
+                resolvedWorkspaceRoot: binding.workspaceRoot, workspaceAuthority,
+                tools: [], capabilities: { mode, tools: [], toolIds: new Set() },
+                allowedBuiltinToolIds: new Set(["update_todo","read_tool_result"]), allowDelegation: false,
+                openMemoryRun: async () => { throw Error("synthetic runner observes the actual AGUI handoff"); },
+            }),
+            boundRunWorkspace: undefined,
+        }));
+        const f = await bridge({ taskRevisionMode: mode, memory, build });
+        const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
+        const owner = createSideChatOwner({
+            targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+            getDocumentSignal: (_caller, key) => key === "page-key" ? doc.signal : undefined,
+            readParent: () => ({ id: parent.id, mode, modelProfileId: "saved-side", scope, selectionRevision: 0 }),
+            readParentWorkspace: () => ({ root: binding.workspaceRoot, bindingId: binding.bindingId, current: workspaceAuthority.directoryCurrent }),
+            parentFileAccessLevel: () => "per-action",
+            createTemporary: modelProfileId => {
+                const s = session(sideId, "chat", [user("side-u", "Read the selected fixture."),
+                    { ...answer("side-a", ""), answersUserMessageId: "side-u" }]);
+                s.modelProfileId = modelProfileId; s.temporary = true; ephemeralConversations.mark(s.id); return s;
+            },
+            acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+            onRevoked() {}, onParentAuthorityChanged: () => () => {},
+        });
+        const caller = { sender: f.sender as never, senderFrame: f.sender.mainFrame as never };
+        const completed = vi.fn(), cancel = new AbortController();
+        try {
+            const lease = owner.open(caller, parent.id, "page-key");
+            expect(isLiveSideChatLease(lease)).toBe(true);
+            expect(lease.mode).toBe(mode);
+            expect(lease.workspaceBindingId).toBe(binding.bindingId);
+            const ack = await f.ingress.startSide(caller, "page-key", {
+                lease, userTurnId: "side-u", assistantTurnId: "side-a", signal: cancel.signal,
+                onPacket: vi.fn(), onSettled: completed,
+            });
+            expect(ack.success).toBe(true);
+            expect(build.mock.calls[0][0]).toMatchObject({ sessionId: lease.sessionId, mode: "chat", executionMode: "chat" });
+            expect(build.mock.calls[0][1].sideChat).toBe(lease);
+            // AGUI must not replace the verified live execution mode with the temporary storage identity.
+            expect(wire.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                conversationId: lease.sessionId, privateSide: lease,
+                conversationMode: mode, executionMode: "work", resolvedWorkspaceRoot: binding.workspaceRoot,
+                workspaceAuthority, allowDelegation: false,
+            }));
+            expect(wire.sessions.get(lease.sessionId)).toMatchObject({ mode: "chat", temporary: true });
+            expect(targets.getActive()).toMatchObject({ sessionId: parent.id, mode });
+        } finally {
+            cancel.abort();
+            await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(1));
+            await f.idle();
+            await owner.dispose();
+            targets.dispose();
+            ephemeralConversations.release(sideId);
+        }
+    });
     it("routes independently via existing guarded AGUI, rejects forged owner, and cannot be stopped by primary cancel-all", async () => {
         wire.keepOpen = true; wire.omitTerminal = true; wire.finishOnAbort = true;
         const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
