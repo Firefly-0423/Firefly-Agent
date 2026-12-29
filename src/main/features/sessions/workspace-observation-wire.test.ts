@@ -78,8 +78,9 @@ beforeEach(async()=>{
         if(index===1)await inspectDenial?.();
         const id=fileReadArgs!==undefined?"h4-read":freshWireStart>=0?"search-fresh":index===0?"search-first":"search-next";
         const search=index===0||(freshWireStart<0&&index===1&&scenario==="changed-ignore");
-        const message=search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:fileReadArgs!==undefined?fileReadTool:activeTool,arguments:fileReadArgs??toolArgs}},...(freshWireStart<0&&index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
-        const finish=search?"tool_calls":"stop";
+        const independent=inspectDenial && index===1;
+        const message=independent?{role:"assistant",tool_calls:[{index:0,id:"independent-todo",type:"function",function:{name:"update_todo",arguments:JSON.stringify({todos:[]})}}]}:search?{role:"assistant",tool_calls:[{index:0,id,type:"function",function:{name:fileReadArgs!==undefined?fileReadTool:activeTool,arguments:fileReadArgs??toolArgs}},...(freshWireStart<0&&index===0&&scenario==="protected-siblings"?[{index:1,id:"search-sibling",type:"function",function:{name:activeTool,arguments:toolArgs}}]:[])]}:{role:"assistant",content:"synthetic W1 complete"};
+        const finish=search||independent?"tool_calls":"stop";
         res.writeHead(200,{"content-type":request.stream?"text/event-stream":"application/json"});
         if(!request.stream){res.end(JSON.stringify({id:"fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{index:0,message,finish_reason:finish}]}));return;}
         res.end([{choices:[{index:0,delta:message,finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:finish}]}].map(event=>"data: "+JSON.stringify(event)+"\n\n").join("")+"data: [DONE]\n\n");
@@ -557,7 +558,9 @@ it.each(["temporary","direct"] as const)("returns the declined AST action to the
   expect(f.approvalCards.map(c=>c.toolId)).toEqual(["ast_grep_search"]);expect(starts).toBe(0);
   const sent=wire.flatMap(w=>(JSON.parse(w) as Wire).messages.filter(m=>m.role==="tool"&&m.tool_call_id==="h4-read").map(m=>m.content));
   expect(atSend).toBeTypeOf("function");expect(()=>atSend!()).toThrow("MEMORY_CONTEXT_TRANSCRIPT_STALE");
-  expect(wire).toHaveLength(2);expect(sent).toEqual(["[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]"]);
+  const todo=(await f.transcript.read(f.id)).entries.find(e=>e.kind==="tool_result"&&e.payload.toolCallId==="independent-todo");
+  expect(todo?.kind==="tool_result"&&todo.payload.outcome).toBe("success");
+  expect(wire).toHaveLength(3);expect(sent).toEqual(Array(2).fill("[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]"));
 },30000);
 
 const h4ReadCases=[

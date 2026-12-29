@@ -336,8 +336,7 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   let observedText:string|undefined;
   const sourceTool=priorName??message.name??"";
   if(message.role==="tool"&&entry.kind==="tool_result"&&(scopedRetrieval===true?isLocalRetrievalId(sourceTool):scopedRetrieval==="workspace-files"&&isOrdinaryWorkspaceReadId(sourceTool))){
-   const denied=!checkpointCapture && lastCallParent===entry.payload.assistantEntryId &&
-     priorName===message.name && priorCall && denial?.(entry,priorCall);
+   const denied=!checkpointCapture && priorName===message.name && priorCall && denial?.(entry,priorCall);
    if(denied){
     attachmentChecks?.add(denied);scopedProofs.set(entry,{state:"denied"});
     return {role:"tool",name:message.name,toolCallId:message.toolCallId,text:RETRIEVAL_DENIED};
