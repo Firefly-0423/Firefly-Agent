@@ -363,5 +363,7 @@ export function validateManifest(input: unknown, options: ValidateManifestOption
   validateUi(c, input);
 
   if (c.errors.length > 0) return { ok: false, errors: c.errors };
-  return { ok: true, manifest: input as unknown as PluginManifestV1, errors: [] };
+  // Validate the old wire field above, but do not publish it to the host.
+  const { recommendedSkills: _retired, ...manifest } = input;
+  return { ok: true, manifest: manifest as unknown as PluginManifestV1, errors: [] };
 }

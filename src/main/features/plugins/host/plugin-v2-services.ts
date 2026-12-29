@@ -1,6 +1,3 @@
-import { resolveRecommendedSkillIds } from "../../../knowledge/skills/skill-recommendations";
-import { skillRegistry } from "../../../knowledge/skills/skill-registry";
-import { loadGeneralSettings } from "../../../platform/settings/settings-facade";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -519,8 +516,6 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
   const toolService: PluginToolService = createPluginToolService({
     ...(deps.toolRegistry ? { registry: deps.toolRegistry } : {}),
     canExecute: (pluginId, toolName) => stateStore.isToolGranted(pluginId, toolName),
-    readToolModeOverrides:()=>loadGeneralSettings().toolModeOverrides,
-    resolveRecommendedSkills: (ids, ctx) => resolveRecommendedSkillIds(skillRegistry,ids,ctx,loadGeneralSettings().skillModeOverrides ?? {}),
     onProgress: deps.onToolProgress,
   });
 

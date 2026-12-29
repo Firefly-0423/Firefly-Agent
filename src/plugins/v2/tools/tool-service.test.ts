@@ -464,8 +464,7 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       toolModeOverrides: overrides,
       activeSearchBackend: "off",
       toolRegistry: registry,
-      skillRegistry: { getEnabledForMode: () => [] },
-    });
+      });
     expect(chatCaps.tools).toEqual([]);
 
     // Executing directly in chat mode is blocked without calling plugin process.
@@ -1359,4 +1358,24 @@ describe("G37 Plugin tools: parameter schemas and explicit results", () => {
     expect(outcome).toMatchObject({ status: "succeeded" });
     expect(JSON.parse(outcome.output)).toEqual(output);
   });
+});
+
+it("preserves structured plugin results and checks the current grant before every host call", async () => {
+  const registry = new ToolRegistry();
+  const granted = vi.fn(() => true);
+  const service = createPluginToolService({ registry, canExecute: granted });
+  const call = vi.fn();
+  const registered = service.registerTool({
+    manifest: makeManifest(),
+    registration: { name: "get_weather", description: "Synthetic results", parameters: { type: "object", properties: {} } },
+    host: { call } as unknown as PluginToolExecuteHost,
+  });
+  const execute = () => registry.getById(registered.toolId)!.execute({}, { userQuery: "", mode: "work" });
+  for (const value of [{ value: 3 }, [1, 2]]) {
+    call.mockResolvedValueOnce({ status: "succeeded", output: Array.isArray(value) ? JSON.stringify(value) : value });
+    expect(await execute()).toBe(JSON.stringify(value));
+  }
+  granted.mockReturnValue(false);
+  await expect(execute()).rejects.toThrow();
+  expect(call).toHaveBeenCalledTimes(2);
 });

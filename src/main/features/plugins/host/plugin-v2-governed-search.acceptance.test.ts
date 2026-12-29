@@ -50,8 +50,7 @@ async function capture(mode:"work"|"code", scenario:Scenario) {
   const settings={...profile,modelProfiles:[profile],defaultModelProfileId:profile.id,chatRequestTimeoutSec:5} as ModelSettings;
   const openRun=vi.fn(async()=>{throw Error("desktop memory is not the plugin run owner");});
   const runtime=createAgentRuntime({loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
-    toolRegistry,skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},
-    getStickerEmbeddingIndex:()=>undefined,getEmbeddingProvider:()=>undefined,socialContextScheduler:{schedule:vi.fn()},
+    toolRegistry,getStickerEmbeddingIndex:()=>undefined,getEmbeddingProvider:()=>undefined,socialContextScheduler:{schedule:vi.fn()},
     chatsStore:{getSessionKind:(id:string)=>id===sessionId?{mode}:null,getWorkspaceBinding:(id:string)=>owner.peek(id),
       captureWorkspaceBindingForRun:(id:string,requestedMode:string)=>captureFixtureWorkspace(owner,id,requestedMode),onWorkspaceBindingChanged:changed},
     socialAtomStore:{listActive:()=>[]},buildPluginPromptContext:async()=>"",publishPluginHostEvent:async()=>{},defaultMemory:{openRun}
