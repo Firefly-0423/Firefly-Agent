@@ -88,7 +88,7 @@ export function bindRetrievalDenial(run:AgentLoopRun,message:ChatMessage,
     const ctx=run.input.toolContext, declared=parent.toolCalls?.filter(c=>c.id===call);
     return run.input===input && input.transcriptSink===sink && !input.signal?.aborted && !ctx?.signal?.aborted && input.runId===runId &&
       run.cache.cacheEpoch===epoch && input.memoryRun?.getAcceptedCompactionGeneration?.()===generation &&
-      ctx?.conversationId===session && (ctx.localRetrieval??delegatedFileReadFor(ctx))===lease &&
+      ctx?.conversationId===session && ctx.runId===runId && (ctx.localRetrieval??delegatedFileReadFor(ctx))===lease &&
       run.rounds>round && parentIndex>=0 && resultIndex>parentIndex &&
       run.messages[parentIndex]===parent && run.messages[resultIndex]===message && declared?.length===1 &&
       declared[0]!.name===name && declared[0]!.arguments===args && receiptBody(message)===expected;
@@ -100,9 +100,11 @@ export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, c
   if (!message.toolCallId || !isLocalRetrievalId(message.name ?? "")) return;
   const bound=liveMessages.get(message),denied=bound?.denied;
   if(denied){
-    if(!parent || bound?.original!==current || !denied.sink || denied.runId!==run)return;
-    // A child uses its parent's workspace authority but owns its private transcript. Match the
-    // transcript to the original host sink, not to the workspace owner's conversation ID.
+    const host=denied.run.input;
+    if(!parent || bound?.original!==current || !denied.sink || host.transcriptSink!==denied.sink ||
+        host.runId!==denied.runId || host.toolContext?.runId!==denied.runId)return;
+    // The tool's logical run and parent workspace stay fixed. The current provider writes through
+    // its own host-created transcript sink, which can own a separate child or model section.
     try {
       const owner=readTranscriptSinkBinding(denied.sink,store);
       if(owner.conversationId!==conversation || owner.runId!==run)return;
