@@ -1,5 +1,5 @@
 import type { SavedModelProfile } from "./model-catalog";
-import { SPECIALIST_AGENTS, type AgentRoutingView, type AgentRoutingUpdate } from "../../../shared/specialist-agents";
+import { SPECIALIST_AGENTS, specialistModelOwner, type AgentRoutingView, type AgentRoutingUpdate } from "../../../shared/specialist-agents";
 
 export interface AgentModelRoutingSettings {
   modelProfiles?: SavedModelProfile[];
@@ -16,8 +16,8 @@ export function normalizeAgentModelProfiles(value: unknown): Record<string, stri
 }
 
 /**
- * A route with its own binding uses that profile; every other route follows the saved default model, so the eleven
- * specialists work as soon as one model is set up and only the ones the user changes run on something else.
+ * A route with its own binding uses that profile; every other route follows the saved default model, so the ordinary
+ * companions work as soon as one model is set up and only the ones the user changes run on something else.
  * Legacy overrides for retired specialist IDs (e.g. "security-governance") are safely ignored.
  * There is no silent "first profile" fallback: without a saved default the route stays unconfigured.
  */
@@ -51,6 +51,7 @@ export function getAgentRoutingView(settings: AgentModelRoutingSettings): AgentR
     profiles: profiles.map(profile => ({ ...profile, label: labelCounts.get(profile.label)! > 1 ? `${profile.label} [${profile.id}]` : profile.label })),
     routes: [...new Set(SPECIALIST_AGENTS.map(agent => agent.modelProfile))].map(id => ({ id, profileId: routes[id] })),
     agents: SPECIALIST_AGENTS.map(agent => {
+      if (specialistModelOwner(agent.id)) return { ...agent };
       const entry = { ...agent, overrideProfileId: overrides[agent.id] };
       try {
         return { ...entry, effectiveProfileId: resolveSpecialistModelProfile(settings, agent.id, agent.modelProfile).id };
@@ -72,6 +73,7 @@ export function updateAgentRouting(settings: AgentModelRoutingSettings, input: u
   const known = update.kind === "agent" ? SPECIALIST_AGENTS.some(agent => agent.id === update.id)
     : SPECIALIST_AGENTS.some(agent => agent.modelProfile === update.id);
   if (!known) throw new Error("UNKNOWN_AGENT_ROUTING_ID");
+  if (update.kind === "agent" && specialistModelOwner(update.id)) throw new Error("SPECIALIST_MODEL_OWNED_ELSEWHERE");
   if (update.profileId !== null) resolveAgentModelProfile({ ...settings, agentModelProfiles: { default: update.profileId } }, "default");
   const field = update.kind === "agent" ? "specialistModelProfiles" : "agentModelProfiles";
   const bindings = normalizeAgentModelProfiles(settings[field]);

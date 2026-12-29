@@ -11,7 +11,7 @@ it("distinguishes equal saved model labels without exposing service addresses or
     baseUrl: `http://127.0.0.1/${id}?private=value`, apiKey: "private-key",
   })) });
   await loadAgentRoutingPanel(root, { getAgentRouting: async () => view });
-  const options = [...root.querySelectorAll('[data-routing-id="review"] option')]
+  const options = [...root.querySelectorAll('[data-routing-id="architecture"] option')]
     .filter(option => (option as HTMLOptionElement).value);
   expect(options.map(option => option.textContent)).toEqual(["Same name [local-first]", "Same name [local-second]"]);
   expect(root.textContent).not.toMatch(/127\.0\.0\.1|private=value|private-key/);
@@ -26,7 +26,7 @@ it("renders eleven agents and saves only one selected identity through the bridg
   };
   const updateAgentRouting = vi.fn(async () => view);
   await loadAgentRoutingPanel(root, { getAgentRouting: async () => view, updateAgentRouting });
-  expect(root.querySelectorAll('[data-routing-kind="agent"]')).toHaveLength(11);
+  expect(root.querySelectorAll('[data-routing-kind="agent"]')).toHaveLength(9);
   expect(root.querySelectorAll('[data-routing-kind="route"]')).toHaveLength(0);
   // 每个角色都带一句简介，且来自共享定义而不是 description（后者是给模型看的职责说明）
   const intros = [...root.querySelectorAll(".agent-routing-intro")].map(node => node.textContent);
@@ -37,10 +37,10 @@ it("renders eleven agents and saves only one selected identity through the bridg
   const refused = root.querySelector<HTMLElement>('[data-routing-state="error"]')!;
   expect(refused.textContent).toBe("还没有默认模型 · 将拒绝执行");
   expect(refused.title).toBe("AGENT_MODEL_ROUTE_UNCONFIGURED");
-  const select = root.querySelector<HTMLSelectElement>('[data-routing-id="review"]')!;
+  const select = root.querySelector<HTMLSelectElement>('[data-routing-id="architecture"]')!;
   select.value = "fixture-model";
   select.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(updateAgentRouting).toHaveBeenCalledWith({ kind: "agent", id: "review", profileId: "fixture-model" }));
+  await vi.waitFor(() => expect(updateAgentRouting).toHaveBeenCalledWith({ kind: "agent", id: "architecture", profileId: "fixture-model" }));
   expect(root.querySelectorAll('input[type="password"]')).toHaveLength(0);
 });
 
@@ -62,12 +62,12 @@ it("announces a saved routing choice and restores focus to its replacement contr
   document.body.append(root);
   const view: AgentRoutingView = { profiles: [{ id: "fixture", label: "Fixture" }], routes: [], agents: SPECIALIST_AGENTS.map(agent => ({ ...agent })) };
   await loadAgentRoutingPanel(root, { getAgentRouting: async () => view, updateAgentRouting: async () => ({ ...view, agents: view.agents.map(agent => ({ ...agent, overrideProfileId: "fixture", effectiveProfileId: "fixture" })) }) });
-  const select = root.querySelector<HTMLSelectElement>('[data-routing-id="review"]')!;
+  const select = root.querySelector<HTMLSelectElement>('[data-routing-id="architecture"]')!;
   select.focus();
   select.value = "fixture";
   select.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(root.querySelector('[data-routing-id="review"]')).not.toBe(select));
-  expect(document.activeElement).toBe(root.querySelector('[data-routing-id="review"]'));
+  await vi.waitFor(() => expect(root.querySelector('[data-routing-id="architecture"]')).not.toBe(select));
+  expect(document.activeElement).toBe(root.querySelector('[data-routing-id="architecture"]'));
   expect(root.querySelector('[role="status"]')?.textContent).toBeTruthy();
   root.remove();
 });
@@ -162,7 +162,7 @@ it("names a saved route binding as the source instead of claiming the role follo
   expect(state(free.id).textContent).toBe("跟随默认模型 · local-default");
 });
 
-it("lists the twelve roles as rows of one section card, with the model select and source inside each row", async () => {
+it("lists eleven roles in one section card with ordinary model controls and dedicated labels", async () => {
   const root = document.createElement("div");
   const view: AgentRoutingView = { profiles: [{ id: "fixture", label: "Fixture" }], routes: [], agents: SPECIALIST_AGENTS.map(agent => ({ ...agent })) };
   await loadAgentRoutingPanel(root, { getAgentRouting: async () => view });
@@ -171,10 +171,22 @@ it("lists the twelve roles as rows of one section card, with the model select an
   const list = heading.nextElementSibling!;
   expect(list.classList.contains("settings-list")).toBe(true);
   expect([...list.children].map(row => [row.tagName, row.classList.contains("setting-row")])).toEqual(SPECIALIST_AGENTS.map(() => ["LABEL", true]));
-  for (const row of list.children) {
-    expect(row.querySelectorAll("select")).toHaveLength(1);
-    expect(row.querySelectorAll("details.agent-routing-source")).toHaveLength(1);
+  for (const [index,row] of Array.from(list.children).entries()) {
+    const dedicated=["review","ui-visual"].includes(SPECIALIST_AGENTS[index].id);
+    expect(row.querySelectorAll("select")).toHaveLength(dedicated?0:1);
+    expect(row.querySelectorAll("details.agent-routing-source")).toHaveLength(dedicated?0:1);
     expect(row.querySelector("strong")?.textContent).toMatch(/·/);
   }
   expect(root.querySelector(".agent-setting-card, .channels-card, .settings-list .settings-list")).toBeNull();
+});
+
+it("describes March 7th and Welt as dedicated owners, without fake global model controls", async () => {
+  const root=document.createElement("div");
+  const view=getAgentRoutingView({modelProfiles:[{id:"fixture",model:"fixture-model",provider:"fixture",baseUrl:"http://127.0.0.1:12345",apiKey:""}],
+    defaultModelProfileId:"fixture",specialistModelProfiles:{review:"fixture","ui-visual":"fixture"}});
+  await loadAgentRoutingPanel(root,{getAgentRouting:async()=>view});
+  expect(root.querySelector("#routing-state-review")?.textContent).toContain("本地规则");
+  expect(root.querySelector("#routing-state-ui-visual")?.textContent).toContain("开发版");
+  expect(root.querySelector('[data-routing-id="review"],[data-routing-id="ui-visual"]')).toBeNull();
+  expect(root.querySelectorAll("select").length).toBe(9);
 });

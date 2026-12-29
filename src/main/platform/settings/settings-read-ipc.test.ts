@@ -129,12 +129,13 @@ it("persists individual routing identities through Main IPC without returning mo
   } as never);
   const update = handlers.get(IPC.SETTINGS_AGENT_ROUTING_UPDATE)!;
   update(undefined, { kind: "route", id: "reasoning", profileId: "public-local" });
-  const result = update(undefined, { kind: "agent", id: "review", profileId: "public-local" });
+  const result = update(undefined, { kind: "agent", id: "architecture", profileId: "public-local" });
   expect(JSON.stringify(result)).not.toMatch(/private-fixture|apiKey|baseUrl/);
-  expect(model.loadModelSettings().specialistModelProfiles).toEqual({ review: "public-local" });
+  expect(model.loadModelSettings().specialistModelProfiles).toEqual({ architecture: "public-local" });
   model.saveModelSettings({ displayName: "unrelated fixture edit" });
-  expect(model.loadModelSettings().specialistModelProfiles).toEqual({ review: "public-local" });
+  expect(model.loadModelSettings().specialistModelProfiles).toEqual({ architecture: "public-local" });
   const before = fs.readFileSync(path.join(state.directory, "model-settings.json"), "utf8");
-  expect(() => update(undefined, { kind: "agent", id: "review", profileId: "missing" })).toThrow();
+  expect(() => update(undefined, { kind: "agent", id: "architecture", profileId: "missing" })).toThrow();
+  expect(()=>update(undefined,{kind:"agent",id:"review",profileId:"public-local"})).toThrow("SPECIALIST_MODEL_OWNED_ELSEWHERE");
   expect(fs.readFileSync(path.join(state.directory, "model-settings.json"), "utf8")).toBe(before);
 });
