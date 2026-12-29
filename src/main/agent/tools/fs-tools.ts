@@ -1,7 +1,7 @@
 import {observeRepairWrite,type RepairWriteObservation} from "./project-repair-observer";
 import { beginWriteBatch, assertOwnerWorkspaceWrite } from "./file-write-evidence";
 import { identifyFileWriteSource } from "./file-write-source";
-import { identifyFileReadSource } from "./file-read-source";
+import { identifyFileReadSource, identifyDirectoryReadSource } from "./file-read-source";
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
@@ -204,7 +204,7 @@ async function executeListDir(args: Record<string, unknown>, context?: ToolConte
   }
   return output.join("\n");
 }
-toolRegistry.register({
+toolRegistry.register(identifyDirectoryReadSource({
   id: "list_dir",   name: "列出目录",
   description: "列出某个目录下的子目录和文件。输出会对图片文件标注 [图片]，并在 count 行汇总图片数量。\n\n" + "何时用：\n" + "- 用户问'我那里有什么文件''看看 D:/小说 下面''有几张图片'\n" + "- 用户提到目录名但不知道里面有什么\n" + "- 想确认某个文件是否存在于某个目录\n\n" + "不要用于：\n" + "- 读具体文件内容 → read_file\n" + "- 用户给了完整文件路径 → 直接 read_file\n\n" + "参数：path (必填，绝对路径)，showHidden (可选，是否显示以 . 开头的隐藏项，默认 false)。",   enabled: true,
   risk: "fs-read",   modes: ["code", "work"],
@@ -212,7 +212,7 @@ toolRegistry.register({
   verificationPolicy: "none" as const,   inputSchema: { type: "object", properties: { response_format: responseFormat, path: { type: "string", description: "要列举的目录绝对路径" }, showHidden: { type: "boolean", description: "是否包含隐藏项（以 . 开头），默认 false" }, }, required: ["path"], },
   fileTargets: absoluteFileTargets,
   execute: executeListDir,
-});
+}));
 
 function resolveWritePath(rawPath: string, workspaceRoot?: string, strict = false): string | null {
   if (!rawPath || rawPath.includes("\0") || rawPath.split(/[\\/]/).includes("..")) return null;

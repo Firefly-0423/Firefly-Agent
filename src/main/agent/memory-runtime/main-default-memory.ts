@@ -523,7 +523,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           try {
             const capture = createDefaultRunCapture({ ...target, context, store: options.store, runReader: options.runReader, actorAuthority, actorToken: state.actor, registry,
               beforeMutation: (kind, entry, ticket) => beforeCanonicalMutation(id, state, kind, entry, ticket), observedEventEpochs: state.eventEpochs,
-              attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop" ? true : run.identity.entry==="child"&&runOptions.guardWorkspaceFileResults ? "read_file" : false,
+              attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop" ? true : run.identity.entry==="child"&&runOptions.guardWorkspaceFileResults ? "workspace-files" : false,
               ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
                 const message = options.getSession(id)?.messages.find(current => current.id === item.userTurnId);
                 if (options.getSession(id)?.mode !== "chat" || !message || message.attachments?.length) return;

@@ -1,7 +1,7 @@
 import { isContinuationOrigin } from "../../model/providers/native-continuation";
 import {createSearchSendFrame,searchTool,type SearchSendFrame} from "../loop/search-observation";
 import { type StoredRetrievalCheck, projectStoredSearch, hasStoredFileObservation, historicalReadOriginDigest, currentStoredRetrievalMessage, RETRIEVAL_RESULT_UNAVAILABLE } from "../loop/scoped-retrieval-evidence";
-import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { isLocalRetrievalId, isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 import { historicalSummaryTurnCount } from "../../model/context/working-context";
 import {createHash,randomUUID} from "node:crypto";
 import type {MainActorAuthority} from "../../memory/core/main-actor-authority";
@@ -20,7 +20,7 @@ import type {RunAdjustmentMessage} from "../loop/types";
 
 interface AdapterOptions {
  enabled?:boolean;
- scopedRetrieval?:boolean|"read_file";
+ scopedRetrieval?:boolean|"workspace-files";
  /** Main's default capture owns one run; later provider recounts must not infer this from a locator. */
  scopedRetrievalRunId?:string;
  /** Detached summary proofs never reserve a running adapter's transcript or view heads. */
@@ -293,7 +293,7 @@ function canonicalUserText(entry:TranscriptEntry):string {
  const payload=entry.kind==="user"?entry.payload:entry.kind==="turn_rewind"?entry.payload.replacementUser:undefined;
  if(!payload||typeof payload.text!=="string")contextFail("MEMORY_CONTEXT_TRANSCRIPT_FORMAT_UNSUPPORTED");return payload.text;
 }
-function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval:boolean|"read_file"=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
+function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:string,revision:number,eventEpochs:Map<string,number>,attachmentProjection?:object,attachmentChecks?:Set<()=>void>,runReader?:TranscriptRunReader,checkpointCapture=false,scopedRetrieval:boolean|"workspace-files"=false,retrievalProof?:(entry:TranscriptEntry,modelSearchProjection?:boolean)=> StoredRetrievalCheck|undefined,searchFrame?:SearchSendFrame):CanonicalTranscript {
  let sequence=0;
  const persistedTools=new Set<object>(), scopedProofs=new Map<TranscriptEntry,{state:"live"|"withheld";historical?:{check:StoredRetrievalCheck;parent:TranscriptEntry}}>();
  for(const entry of snapshot.entries){
@@ -331,7 +331,7 @@ function canonical(snapshot:TranscriptSnapshot,sessionId:string,incarnation:stri
   const priorName=priorCall?.kind==="assistant"?priorCall.payload.toolCalls?.find(call=>call.id===message.toolCallId)?.name:undefined;
   let observedText:string|undefined;
   const sourceTool=priorName??message.name??"";
-  if(message.role==="tool"&&entry.kind==="tool_result"&&(scopedRetrieval===true?isLocalRetrievalId(sourceTool):scopedRetrieval==="read_file"&&sourceTool==="read_file")){
+  if(message.role==="tool"&&entry.kind==="tool_result"&&(scopedRetrieval===true?isLocalRetrievalId(sourceTool):scopedRetrieval==="workspace-files"&&isOrdinaryWorkspaceReadId(sourceTool))){
    const adjacentSearch=!!searchFrame && priorName===message.name && (searchTool(priorName)||priorName==="read_file") && entry.payload.assistantEntryId===lastCallParent && typeof message.content==="string";
    let proof=retrievalProof?.(entry,adjacentSearch||!!searchFrame&&priorName==="read_file");
    if(searchFrame && (searchTool(priorName??message.name)||hasStoredFileObservation(proof))){

@@ -35,7 +35,7 @@ interface Inputs {
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
 }
-import { LOCAL_RETRIEVAL_IDS as governedIds,isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { LOCAL_RETRIEVAL_IDS as governedIds,isLocalRetrievalId,isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 const deny=():never=>{throw new ToolExecutionError("RETRIEVAL_SCOPE_UNAVAILABLE","此会话的检索来源未获授权，或原授权已失效。","permission_denied",false,"not_applied",false)};
 /** Issued by desktop run preparation; model/renderer input cannot supply this object.
  * A mode override can only narrow this lease. The original binding and revoked clocks never rebind. */
@@ -112,11 +112,12 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    const active=workspace();if(!active||!nested(active,actual))return false;
    const observed=fs.lstatSync(actual,{bigint:true});return observed.isDirectory()?"workspace-directory":observed.isFile()&&observed.nlink===1n?"workspace-file":false;
   }catch{return false}};
+ const ordinaryKind=(id:string,kind:ReturnType<typeof candidateKind>)=>id==="read_file"?kind==="workspace-file":id==="list_dir"?kind==="workspace-directory":id==="search_text"&&(kind==="workspace-directory"||kind==="workspace-file");
  const assertCandidate=(id:string,filename:string):boolean=>candidateKind(id,filename)!==false;
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
  function captureWorkspaceReadAuthority(id:string,workspaceOnly=false):WorkspaceReadAuthority|undefined {
   const original=input.workspaceAuthority;
-  if(!input.observeLocalReads||(id!=="read_file"&&id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
+  if(!(input.observeLocalReads||input.ordinarySideWorkspaceRead&&id==="search_text")||(id!=="read_file"&&id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
     (!original?.binding.bindingId&&!input.attachmentGrant))return undefined;
   const policyCurrent=captureProtectedRootObservation();
   let retired=false;
@@ -153,7 +154,8 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    initiallyUnselected&&input.workspaceAuthority?.binding.bindingId&&(mode==="work"||mode==="code")
     ? request=>request.workspace===input.workspaceAuthority&&request.session===input.session&&request.mode===mode
       &&input.workspaceCurrent?.()!==false&&input.workspaceAuthority!.directoryCurrent()
-      &&candidateKind("read_file",request.file,true)==="workspace-file"
+      &&isOrdinaryWorkspaceReadId(request.toolId??"read_file")
+      &&ordinaryKind(request.toolId??"read_file",candidateKind(request.toolId??"read_file",request.file,true))
     : undefined);
  // Only a subsequent independent invocation may narrow to the original
  // workspace, after the original complete selection has already retired.

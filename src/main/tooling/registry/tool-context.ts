@@ -5,6 +5,7 @@ import type { AgentFileAccessLevel } from "../../platform/permission/permission-
 import type { WorkspaceRootIdentity } from "../../platform/schedule/schedule-types";
 import type { ExecutionScope, LeafPermit, RunExecutionCoordinator } from "../execution/execution-coordinator";
 import type { ToolDefinition } from "./tool-registry";
+import {isOrdinaryWorkspaceReadId} from "./local-retrieval-ids";
 
 /** Host-owned original cell captured at admission: undefined is legacy, null a denied isolated scope. */
 export type WorkspaceRunAuthority = Readonly<{binding:{workspaceRoot:string;boundAt:number;bindingId?:string;displayName:string};observedDirectoryKey:(key:string|undefined)=>boolean;directoryCurrent:()=>boolean}>;
@@ -75,7 +76,7 @@ export interface LocalRetrievalAccess {
   queryDocuments(query:string,max:number):Promise<string>;
 }
 // 权限与工作目录由 Main 提供，不能从模型参数恢复。
-type OrdinaryWorkspaceRead = {workspace:WorkspaceRunAuthority;session:string;mode:ConversationMode;file:string};
+type OrdinaryWorkspaceRead = {workspace:WorkspaceRunAuthority;session:string;mode:ConversationMode;file:string;toolId?:string};
 type RetrievalScope={partition:object;issueWorkspaceRead?:(id:string)=>WorkspaceReadAuthority|undefined;ordinaryWorkspaceRead?:(input:OrdinaryWorkspaceRead)=>boolean;observeHistoricalCandidate?:(id:string,file:string)=>{allowed:boolean;ordinary:boolean;stillOrdinary?:()=>boolean};
  selectSearchView?:(id:string)=>LocalRetrievalAccess|undefined;withdrawnPath?:(file:string)=>boolean;originalSelection?:(file:string)=>boolean;
  calls?:Map<string,{id:string;args:WeakRef<Record<string,unknown>>;view:LocalRetrievalAccess}>;
@@ -99,25 +100,26 @@ export function installWorkspaceReadIssuer(access:LocalRetrievalAccess,issue:Non
 export function isIssuedOrdinaryWorkspaceRead(access:LocalRetrievalAccess,input:OrdinaryWorkspaceRead):boolean{
  try{return retrievalCacheScopes.get(access)?.ordinaryWorkspaceRead?.(input)===true;}catch{return false;}
 }
-/** Delegate only the live ordinary-file decision. No attachment, history, search or document view is inherited. */
+/** Only the child's live ordinary workspace decision. No attachment, history or document view is inherited. */
 const delegatedReaders=new WeakMap<LocalRetrievalAccess,{caller:ToolContext["caller"];runId:string;session:string}>();
 export function delegatedFileReadFor(context:ToolContext|undefined):LocalRetrievalAccess|undefined {
   const view=context?.delegatedFileRead, issuer=view&&delegatedReaders.get(view);
   return issuer&&context?.caller===issuer.caller&&context.runId===issuer.runId&&context.conversationId===issuer.session?view:undefined;
 }
-export function createDelegatedFileRead(owner:LocalRetrievalAccess, workspace:WorkspaceRunAuthority, session:string, mode:ConversationMode, child:ToolContext, alive:()=>boolean):LocalRetrievalAccess {
-  const current=(id:string)=>id==="read_file"&&alive()&&owner.current(id)&&workspace.directoryCurrent();
-  const candidate=(id:string,file:string)=>current(id)&&isIssuedOrdinaryWorkspaceRead(owner,{workspace,session,mode,file});
-  const view:LocalRetrievalAccess=Object.freeze({current,assertCandidate:candidate,workspaceRoot:()=>undefined,
+export function createDelegatedFileRead(owner:LocalRetrievalAccess, workspace:WorkspaceRunAuthority, session:string, mode:ConversationMode, child:ToolContext, alive:()=>boolean, permits:(id:string)=>boolean=id=>id==="read_file"):LocalRetrievalAccess {
+  const current=(id:string)=>isOrdinaryWorkspaceReadId(id)&&permits(id)&&alive()&&owner.current(id)&&workspace.directoryCurrent();
+  const candidate=(id:string,file:string)=>current(id)&&isIssuedOrdinaryWorkspaceRead(owner,{workspace,session,mode,file,toolId:id});
+  const view:LocalRetrievalAccess=Object.freeze({current,assertCandidate:candidate,
+    workspaceRoot:(id:string)=>id==="search_text"&&candidate(id,workspace.binding.workspaceRoot)?workspace.binding.workspaceRoot:undefined,
     listDocuments:()=>[],document:()=>undefined,queryDocuments:async()=>{throw Error("DELEGATED_READ_ONLY");}});
   if(typeof child.caller!=="object"||!child.runId||child.conversationId!==session)throw Error("INVALID_DELEGATED_READER");
   delegatedReaders.set(view,{caller:child.caller,runId:child.runId,session});
   installWorkspaceReadIssuer(view,id=>{
-    if(!current(id))return undefined;
+    if(!current(id)||id==="search_text"&&!candidate(id,workspace.binding.workspaceRoot))return undefined;
     const proof=captureIssuedWorkspaceReadAuthority(owner,id);
     if(!proof)return undefined;
-    return Object.freeze({...proof,current:(budget?:SearchDisclosureBudget)=>alive()&&proof.current(budget)});
-  },input=>input.workspace===workspace&&input.session===session&&input.mode===mode&&candidate("read_file",input.file));
+    return Object.freeze({...proof,current:(budget?:SearchDisclosureBudget)=>current(id)&&proof.current(budget)});
+  },input=>input.workspace===workspace&&input.session===session&&input.mode===mode&&candidate(input.toolId??"read_file",input.file));
   return view;
 }
 export function captureIssuedWorkspaceReadAuthority(access:LocalRetrievalAccess,id:string):WorkspaceReadAuthority|undefined{
@@ -172,8 +174,10 @@ export function observeLocalRetrievalAccess(owner:LocalRetrievalAccess,overlay:P
 }
 
 export interface ToolContext {
-  /** Host-issued for this child run only. Consulted for read_file, not the child's other tools. */
+  /** Host-issued for this child run only. Consulted only for the exact ordinary workspace read IDs. */
   delegatedFileRead?: LocalRetrievalAccess;
+  /** Actor-bound private side/child search accepts complete current workspace targets only. */
+  workspaceSearchOnly?:boolean;
   guardWorkspaceFileResults?:boolean;
   localRetrieval?: LocalRetrievalAccess;
   userQuery: string;

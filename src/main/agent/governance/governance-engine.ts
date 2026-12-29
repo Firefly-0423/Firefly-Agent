@@ -15,7 +15,7 @@ import { delegatedFileReadFor, isIssuedOrdinaryWorkspaceRead, type ToolContext }
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import { isPlanReadOnly } from "../tools/plan-mode";
-import { isFileReadSource } from "../tools/file-read-source";
+import { isOrdinaryFileReadSource } from "../tools/file-read-source";
 import { isFileWriteSource } from "../tools/file-write-source";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 import { isCatastrophicCommand } from "../tools/shell-execution-policy";
@@ -130,23 +130,23 @@ function buildPolicyTarget(tool: Pick<ToolDefinition, "risk" | "risks" | "plugin
  * 硬拒绝（受保护路径、只读档位写入、计划只读模式、灾难性命令）永不降级为弹窗或软拒绝。
  */
 /** This is the ordinary foreground workspace selection, not sandbox Auto Allow.
- * Only a live registered host read of one current file may use the existing
+ * Only a live registered host read of one current file or directory may use the existing
  * Main-issued authority. All hard denials and classifier tightening still apply. */
 function isOwnerWorkspaceRead(input:GovernanceToolInput):boolean{
   const {tool,toolContext:ctx,args}=input;
   const access=ctx?.caller==="firefly"?ctx.localRetrieval:delegatedFileReadFor(ctx);
-  if(tool.id!=="read_file"||!access||!ctx?.workspaceAuthority
+  if((tool.id!=="read_file"&&tool.id!=="list_dir")||!access||!ctx?.workspaceAuthority
     ||(ctx.mode!=="work"&&ctx.mode!=="code")||!ctx.conversationId||!ctx.runId||!ctx.signal||ctx.signal.aborted||!ctx.revalidateToolPermission
     ||(input.conversationId!==undefined&&input.conversationId!==ctx.conversationId)
     ||ctx.strictWorkspacePolicy||ctx.codeWritePilot||ctx.workReadScopes?.length)return false;
   try{
-    const registered=toolRegistry.getById("read_file");
-    if(!registered||registered!==tool||!isFileReadSource(registered)||!registered.enabled||registered.deprecated||registered.isAvailable
+    const registered=toolRegistry.getById(tool.id);
+    if(!registered||registered!==tool||!isOrdinaryFileReadSource(registered)||!registered.enabled||registered.deprecated||registered.isAvailable
       ||registered.mcpServerId||registered.pluginMeta||registered.risk!=="fs-read"||registered.risks?.length
       ||registered.effectKind!=="read"||registered.effectResolver||!registered.fileTargets)return false;
     const targets=registered.fileTargets(args,ctx);
     return targets.length===1&&isIssuedOrdinaryWorkspaceRead(access,{workspace:ctx.workspaceAuthority,
-      session:ctx.conversationId,mode:ctx.mode,file:targets[0]});
+      session:ctx.conversationId,mode:ctx.mode,file:targets[0],toolId:tool.id});
   }catch{return false;}
 }
 const writePathKey=(file:string)=>process.platform==="win32"?path.resolve(file).toLowerCase():path.resolve(file);

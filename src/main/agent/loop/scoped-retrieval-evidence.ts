@@ -10,7 +10,7 @@ import type { ConversationTranscriptStore } from "../../conversation/transcript/
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
 import type { ChatMessage } from "../../model/providers/types";
 import { contextFail } from "../../model/context/context-contracts";
-import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { isLocalRetrievalId, isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 
 export const RETRIEVAL_RESULT_UNAVAILABLE = "[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
 
@@ -62,7 +62,7 @@ function bind(current: Current): Current {
 export function bindLiveRetrievalMessage(message: ChatMessage, current: Current, run?:AgentLoopRun): void {
   let binding: DirectBinding|undefined;
   const name=message.name,call=message.toolCallId,scope=run?.input.toolContext;
-  const lease=scope?.localRetrieval??(name==="read_file"?delegatedFileReadFor(scope):undefined);
+  const lease=scope?.localRetrieval??(name&&isOrdinaryWorkspaceReadId(name)?delegatedFileReadFor(scope):undefined);
   if(run && lease && scope?.conversationId && run.input.runId && call && name && (searchTool(name)||name==="read_file"&&searchSource(current)?.fileRead) && typeof message.content==="string"){
     const parent=lastNonTool(run.messages);
     const declared=parent?.role==="assistant" ? parent.toolCalls?.filter(c=>c.id===call) : undefined;
@@ -125,11 +125,11 @@ export function historicalReadOriginDigest(check:StoredRetrievalCheck,entry:Tran
  }catch{return undefined;}
 }
 
-export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true, direct?:{run:AgentLoopRun;frame:SearchSendFrame},fileReadOnly=false): { messages: ChatMessage[]; checks: Current[] } {
+export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true, direct?:{run:AgentLoopRun;frame:SearchSendFrame},workspaceFilesOnly=false): { messages: ChatMessage[]; checks: Current[] } {
   const checks: Current[] = [];
   const parent=direct ? lastNonTool(messages) : undefined;
   const projected=messages.map(message=>{
-    if (message.role !== "tool" || (fileReadOnly?message.name!=="read_file":!isLocalRetrievalId(message.name ?? ""))) return message;
+    if (message.role !== "tool" || (workspaceFilesOnly?!isOrdinaryWorkspaceReadId(message.name??""):!isLocalRetrievalId(message.name ?? ""))) return message;
     const witness = liveMessages.get(message);
     if(searchTool(message.name)||message.name==="read_file"&&witness&&searchSource(witness.original)?.fileRead){
       const bound=witness?.binding;

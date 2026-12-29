@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { AgentProfile } from "../../../shared/agent-profile";
 import type { ChatMessage, ToolCall } from "../../model/providers/types";
+import { isNativeSearchTextSource } from "../tools/search-code-tools";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { DelegationCapability, DelegationRouting } from "../loop/run-ports";
 import { tryParseToolCallArgs } from "../loop/types";
@@ -13,13 +14,13 @@ const capabilityBindings = [
 const localReadTools: ReadonlySet<string> = new Set(["read_file", "list_dir", "search_code", "search_text", "ast_grep_search"]);
 const localWriteTools: ReadonlySet<string> = new Set(["write_file", "apply_patch", "str_replace"]);
 export function selectCapabilityProfiles(
-  profiles: readonly AgentProfile[], tools: readonly ToolDefinition[],
+  profiles: readonly AgentProfile[], tools: readonly ToolDefinition[], selectedDesktopWorkspace=false,
 ): { capabilities: DelegationCapability[]; profiles: AgentProfile[]; representativeByCapability: ReadonlyMap<string, string> } {
   const capabilities: DelegationCapability[] = [], selected: AgentProfile[] = [];
   const representativeByCapability = new Map<string, string>();
   const write = tools.filter(tool => !tool.pluginMeta && tool.risk === "fs-write" && localWriteTools.has(tool.id));
   const read = tools.filter(tool => !tool.pluginMeta && tool.effectKind === "read"
-    && tool.risk === "fs-read" && localReadTools.has(tool.id));
+    && localReadTools.has(tool.id) && (tool.risk === "fs-read" || selectedDesktopWorkspace&&tool.id==="search_text"&&tool.risk==="safe"&&isNativeSearchTextSource(tool)));
   for (const { id, representative, description } of capabilityBindings) {
     const profile = profiles.find(item => item.id === representative);
     if (!profile || id === "coder" && write.length === 0) continue;
