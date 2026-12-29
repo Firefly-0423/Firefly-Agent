@@ -352,6 +352,10 @@ export function createManualBrowserWorkspace(options: {
     if (!entry) return null;
     return entry.lease.isCurrent() ? entry.lease : null;
   }
+  function endRun(conversationId: string, runId: string): void {
+    for (const host of hosts.values()) host.entry.cancel(conversationId, runId);
+    releaseRunLease(runKey(conversationId, runId));
+  }
   function revokeConversation(conversationId: string): void {
     for (const host of hosts.values()) host.entry.cancel(conversationId);
     for (const [key, entry] of [...runLeases.entries()]) {
@@ -374,7 +378,7 @@ export function createManualBrowserWorkspace(options: {
     hosts.clear(); tabsByOwner.clear(); browserTabs.clear();
     return replies.every(reply => reply.ok) ? { ok: true, value: null } : fail("cleanup_failed");
   }
-  return Object.freeze({ dispatch, dispatchWorkspace, dispatchPermission, executeAgent, getRunLease, revokeConversation, revoke, revokeAll, closeHost, dispose,
+  return Object.freeze({ dispatch, dispatchWorkspace, dispatchPermission, executeAgent, getRunLease, endRun, revokeConversation, revoke, revokeAll, closeHost, dispose,
     registerHost(host: BrowserHostPort, resolveOwner: Host["resolve"]) {
       if (stopping || hosts.has(host) || host.isDestroyed()) throw Error("browser host unavailable");
       const entry=createBrowserTaskEntry(()=>{const owner=hosts.get(host)?.owner; if(owner) options.onTaskEntryChanged?.(owner);});

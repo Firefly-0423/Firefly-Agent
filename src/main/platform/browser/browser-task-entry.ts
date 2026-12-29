@@ -18,8 +18,9 @@ type Pending = {
 export function createBrowserTaskEntry(notify: () => void) {
   let pending: Pending | undefined;
 
-  function cancel(sessionId?: string) {
-    if (pending && (!sessionId || pending.dto.sessionId === sessionId)) pending.finish(null);
+  function cancel(sessionId?: string, runId?: string) {
+    if (pending && (!sessionId || pending.dto.sessionId === sessionId)
+      && (!runId || pending.dto.runId === runId)) pending.finish(null);
   }
 
   function request(input: Request): Promise<string | null> {

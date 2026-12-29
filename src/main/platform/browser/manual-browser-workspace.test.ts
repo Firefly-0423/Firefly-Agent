@@ -214,6 +214,22 @@ it("runs executeAgent against the single granted public tab and blocks account p
   void run;
 });
 
+it("retires only the finished shared browser run lease, preserving the user's tab and takeover", async () => {
+  const f = fixture(), tabId = await firstTab(f);
+  await f.permission({ kind: "request", tabId, scope: { mode: "manual", web: true, hosts: [], actions: ["navigate"] } });
+  expect(await f.command({ kind: "enable-agent", tabId })).toMatchObject({ ok: true });
+  const run = { conversationId: "work", runId: "finished", signal: new AbortController().signal, isCurrent: () => true };
+  expect(await f.service.executeAgent(f.currentOwner(), { operation: "open", url: "https://example.com/" }, run)).toMatchObject({ ok: true });
+  const lease = f.service.getRunLease(run.conversationId, run.runId)!;
+  expect(lease).toBeTruthy();
+  f.service.endRun(run.conversationId, "different-run");
+  expect(lease.signal.aborted).toBe(false);
+  f.service.endRun(run.conversationId, run.runId);
+  expect(lease.signal.aborted).toBe(true);
+  expect(f.service.getRunLease(run.conversationId, run.runId)).toBeNull();
+  expect(await f.command({ kind: "get", tabId })).toMatchObject({ ok: true, value: { url: "https://example.com/", closed: false, agentControlled: true } });
+});
+
 it("returns ok with closed page when browser_workspace close succeeds and clears agentTabId", async () => {
   const f = fixture(), a = await firstTab(f);
   await f.permission({ kind: "request", tabId: a, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } });

@@ -41,6 +41,7 @@ describe("shared foreground browser task entry", () => {
   it("another conversation ending does not dismiss the active page request", async () => {
     const f = fixture(), pending = f.ask();
     f.slot.cancel("another-chat");
+    f.slot.cancel("s", "different-run");
     const entry = f.slot.present("tabA", "same-page");
     expect(entry).not.toBeNull();
     f.slot.cancel("s");
