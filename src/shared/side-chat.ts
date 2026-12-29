@@ -1,3 +1,5 @@
+import type { LiveTaskView, SideControlPatch, SideSessionControls } from "./side-session-controls";
+
 /** Narrow renderer/preload contract: the real temporary ChatSession.id never crosses this wire. */
 export interface SideChatKey {
   readonly sideId: string;
@@ -27,7 +29,9 @@ export interface SideChatMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
 }
+export type SideTaskIdentity = { readonly taskId: string; readonly childRunId: string };
 export interface SideSnapshot extends SideChatKey {
+  readonly controls?: SideSessionControls;
   readonly phase: "idle" | "running" | "terminal" | "unavailable";
   readonly seq: number;
   readonly messages: readonly SideChatMessage[];
@@ -41,6 +45,9 @@ export interface SideSnapshot extends SideChatKey {
   readonly safeCode?: string;
 }
 export interface SideChatApi {
+  configure(request: SideChatKey & SideControlPatch): Promise<SideSnapshot>;
+  taskStatus(request: SideChatKey & SideTaskIdentity): Promise<LiveTaskView>;
+  configureTask(request: SideChatKey & SideTaskIdentity & SideControlPatch): Promise<LiveTaskView>;
   open(parentSessionId: string): Promise<SideSnapshot>;
   send(request: SideIntent & { text: string }): Promise<SideRunIdentity>;
   status(request: SideChatKey): Promise<SideSnapshot>;

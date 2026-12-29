@@ -38,15 +38,19 @@ it("only exposes the seven bounded terminal methods plus its metadata subscripti
   ]);
 });
 
-it("only exposes the five side-chat methods plus the text event subscription; uses a separate private page key", async () => {
+it("only exposes side-scoped chat and task controls plus the text event subscription; uses a separate private page key", async () => {
   const ipc=fixture(), pageKey="main-document-key";
   const api=createSideChatApi(ipc,pageKey);
-  expect(Object.keys(api).sort()).toEqual(["cancel","close","onEvent","open","send","status"]);
+  expect(Object.keys(api).sort()).toEqual(["cancel","close","configure","configureTask","onEvent","open","send","status","taskStatus"]);
   const parent="parent", key={sideId:"side-1",generation:1};
   const send={...key,intentId:"intent",text:"private side-only question"};
   const cancel={...key,intentId:"intent",runId:"run"};
+  const patch={...key,modelProfileId:'model-b'};
+  const task={...key,taskId:'task-1',childRunId:'run-2'};
+  await api.configure(patch);await api.taskStatus(task);await api.configureTask({...task,modelProfileId:'model-c'});
   await api.open(parent);await api.send(send);await api.status(key);await api.cancel(cancel);await api.close(key);
   expect(ipc.invoke.mock.calls).toStrictEqual([
+    [IPC.SIDE_CHAT_CONFIGURE,pageKey,patch],[IPC.SIDE_TASK_STATUS,pageKey,task],[IPC.SIDE_TASK_CONFIGURE,pageKey,{...task,modelProfileId:'model-c'}],
     [IPC.SIDE_CHAT_OPEN,pageKey,parent],[IPC.SIDE_CHAT_SEND,pageKey,send],
     [IPC.SIDE_CHAT_STATUS,pageKey,key],[IPC.SIDE_CHAT_CANCEL,pageKey,cancel],[IPC.SIDE_CHAT_CLOSE,pageKey,key],
   ]);

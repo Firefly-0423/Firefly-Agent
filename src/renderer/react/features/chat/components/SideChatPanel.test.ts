@@ -33,6 +33,7 @@ function apiFixture(initial = empty("side-one", 1)) {
   const listeners = new Set<(event: SideEvent) => void>();
   let status = initial;
   const api = {
+    configure: vi.fn(async () => status), taskStatus: vi.fn(async (): Promise<never> => {throw Error("no live task");}), configureTask: vi.fn(async (): Promise<never> => {throw Error("no live task");}),
     open: vi.fn(async () => { order.push("open"); return status; }),
     send: vi.fn(async (request: any) => ({ sideId: request.sideId, generation: request.generation, intentId: request.intentId, runId: "side-run-1", assistantTurnId: "answer-1" })),
     status: vi.fn(async () => status), cancel: vi.fn(async () => ({ ok: true })), close: vi.fn(async () => ({ ok: true })),

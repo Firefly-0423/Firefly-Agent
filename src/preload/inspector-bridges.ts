@@ -80,6 +80,9 @@ export function createWorkspaceTerminalApi(ipcRenderer:InspectorIpcRenderer,page
 }
 export function createSideChatApi(ipcRenderer:InspectorIpcRenderer,pageTargetKey:string):SideChatApi {
   return {
+    configure:request=>ipcRenderer.invoke(IPC.SIDE_CHAT_CONFIGURE,pageTargetKey,request),
+    taskStatus:request=>ipcRenderer.invoke(IPC.SIDE_TASK_STATUS,pageTargetKey,request),
+    configureTask:request=>ipcRenderer.invoke(IPC.SIDE_TASK_CONFIGURE,pageTargetKey,request),
     open:parentSessionId=>ipcRenderer.invoke(IPC.SIDE_CHAT_OPEN,pageTargetKey,parentSessionId),
     send:request=>ipcRenderer.invoke(IPC.SIDE_CHAT_SEND,pageTargetKey,request),
     status:request=>ipcRenderer.invoke(IPC.SIDE_CHAT_STATUS,pageTargetKey,request),

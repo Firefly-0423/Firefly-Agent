@@ -3,10 +3,13 @@ import { IPC } from "./ipc-channels";
 
 it("defines exactly the bounded side-chat and user-terminal wire channels, without a generic execution channel", () => {
   const channels = Object.fromEntries(Object.entries(IPC).filter(([key]) =>
-    key.startsWith("SIDE_CHAT_") || key.startsWith("USER_TERMINAL_")));
+    key.startsWith("SIDE_CHAT_") || key.startsWith("SIDE_TASK_") || key.startsWith("USER_TERMINAL_")));
   expect(channels).toStrictEqual({
     SIDE_CHAT_CANCEL: "side-chat:cancel",
     SIDE_CHAT_CLOSE: "side-chat:close",
+    SIDE_CHAT_CONFIGURE: "side-chat:configure",
+    SIDE_TASK_STATUS: "side-task:status",
+    SIDE_TASK_CONFIGURE: "side-task:configure",
     SIDE_CHAT_EVENT: "side-chat:event",
     SIDE_CHAT_OPEN: "side-chat:open",
     SIDE_CHAT_SEND: "side-chat:send",
