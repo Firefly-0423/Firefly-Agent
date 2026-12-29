@@ -211,3 +211,38 @@ it("joins a trusted ordinary-link DOM navigation fact with exactly one native st
     expect(await guest.act!({ kind: "click", url: source, snapshotId: "three", ref: "1" })).toBe(true);
   } finally { guest.destroy(); }
 });
+
+it("retains native isolation and navigation denial after installing the ordinary-link document hook", async () => {
+  const f = nativeFixture(), guest = createElectronBrowserGuest(f.session as any);
+  const allowed = "https://example.com/";
+  const execute = vi.fn(async () => true);
+  (f.contents as any).executeJavaScriptInIsolatedWorld = execute;
+  const blocked = vi.fn(), certificate = vi.fn();
+  try {
+    guest.installCallbacks({ allowsNavigation: url => url === allowed, started() {}, changed() {}, failed() {}, destroyed() {} });
+    await guest.loadURL(allowed);
+    f.contents.emit("dom-ready");
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    expect(execute).toHaveBeenCalledOnce();
+    // Allowing an ordinary same-tab link never authorizes a new native window or a
+    // navigation outside the service's existing scope.
+    expect(f.popup()).toEqual({ action: "deny" });
+    f.contents.emit("will-navigate", { url: allowed, preventDefault: blocked });
+    expect(blocked).not.toHaveBeenCalled();
+    f.contents.emit("will-navigate", { url: "https://unlisted.example/", preventDefault: blocked });
+    f.contents.emit("will-redirect", { url: "https://unlisted.example/", preventDefault: blocked });
+    f.contents.emit("will-attach-webview", { preventDefault: blocked });
+    f.contents.emit("content-bounds-updated", { preventDefault: blocked });
+    expect(blocked).toHaveBeenCalledTimes(4);
+    f.contents.emit("certificate-error", { preventDefault: blocked }, allowed, "bad-cert", {}, certificate);
+    expect(certificate).toHaveBeenCalledWith(false);
+    // Revoking the native callback's authority takes effect even when the fixed
+    // document hook remains installed.
+    guest.installCallbacks({ allowsNavigation: () => false, started() {}, changed() {}, failed() {}, destroyed() {} });
+    blocked.mockClear();
+    f.contents.emit("will-navigate", { url: allowed, preventDefault: blocked });
+    expect(blocked).toHaveBeenCalledOnce();
+    expect(f.popup()).toEqual({ action: "deny" });
+    expect(f.trace.filter(entry => entry === "load")).toHaveLength(1);
+  } finally { guest.destroy(); }
+});

@@ -29,14 +29,14 @@ const hash = (file: string) => createHash("sha256").update(fs.readFileSync(path.
 // each diff against the previous preimage was checked to contain import lines only before the hashes were refreshed.
 const unchangedBoundaries = {
   "src/main/platform/browser/browser-request-policy.ts": "9ce32fdba4722e49b7c96d27ad7a2058fae3d62a4186d44aac98e49d7e62bdf1",
-  // Reviewed window-browser tools change: browser-startup-config only forwards the optional acceptDownload callback, and
-  // electron-browser-guest only attaches the per-page tools object. No navigation, network or sandbox setting changed here;
+  // Reviewed window-browser tools change: browser-startup-config only forwards the optional acceptDownload callback;
   // downloads stay refused unless Main's service sees a current ordinary-browsing page (see docs/browser-tools.md).
   "src/main/platform/browser/browser-startup-config.ts": "08b61ff4e0f654f1bb236bcf19d6f09d3ddcc8d9b2c21d6052fdb55e800f2701",
-  // Also reviewed: renderer-crash cancellation and safe native failure/redirect forwarding; native preferences, routing,
-  // certificate denial and fixed isolated-world scripts retain their boundaries.
-  // See docs/browser-reference-audit.md (boundary preimage review).
-  "src/main/platform/browser/electron-browser-guest.ts": "07b25a7a1d40e085c4aef4381767e3a89c254c79ed60fd192294bb4825d17a6b",
+  // The rewritten electron-browser-guest boundary is now tested by behavior in
+  // electron-browser-guest.test.ts (exact native preferences, denied popup/webview/certificate,
+  // current navigation authority, isolated-world scripts, and crash/teardown cancellation),
+  // browser-service.test.ts and the authorization/IPC/lifecycle cases below.
+  // See docs/browser-reference-audit.md for the scope of this boundary maintenance.
   // Three-level permissions (2026-11-21, docs/superpowers/specs/plugin-sdk-1-2-0.md §7.2): removed legacy
   // project-read-only and scoped levels from AgentFileAccessLevel, keeping read-only, per-action, and full,
   // and falling back legacy persisted values to default read-only.
