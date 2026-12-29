@@ -6,7 +6,6 @@ import { useCompactDock, useElementWidth } from "./useCompactDock";
 import { useInspectorPanelVisibility } from "./useInspectorPanelVisibility";
 import { CHANGES_TAB_PREFIX, changesTabId, collectWorkspaceOutputs, createWorkspaceResultRevealer, workspaceFileRevision, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { WorkspaceResultsIndex } from "../workspace/WorkspaceRunResults";
-import { useBrowserWorkspaceActivation } from "../workspace/useBrowserWorkspaceActivation";
 import { advanceAgentBrowserActivity, type AgentBrowserActivity } from "../workspace/agent-browser-activity";
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
 import { ComposerSlot } from "../components/ComposerSlot";
@@ -1359,11 +1358,6 @@ export function ChatPage() {
   // A cached conversation may be visible before Main acknowledges the mode/session switch.
   const browserOwnerStatus = browserOwner && browserOwner.sessionId === activeSessionId && browserOwner.mode === mode
     ? (browserOwner.accepted ? "ready" : "unavailable") : "pending";
-  useBrowserWorkspaceActivation(browserOwnerStatus === "ready" ? activeSessionId : undefined, () => {
-    // The explicit tool owns activation for this view; a recovered/late page must not reclaim focus.
-    if (sessionBrowserActivity) return;
-    setBrowserTabOpen(true); setActiveTabId("browser"); setInspectorHidden(false);
-  });
   const workspaceOutputs = useMemo(() => collectWorkspaceOutputs(activeSessionId ?? "", messages), [activeSessionId, messages]);
   const refreshRevision = `${workspaceRevisionBySession[activeSessionId ?? ""] ?? 0}:${workspaceFileRevision(activeSessionId ?? "", messages)}`;
   const resultTabs = workspaceOutputs.filter(output => resultTabIds.includes(output.id));

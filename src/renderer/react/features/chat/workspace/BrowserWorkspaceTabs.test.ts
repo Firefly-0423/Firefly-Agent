@@ -31,6 +31,18 @@ it("keeps each tab component and address draft across tab selection and conversa
   await render("new-conversation"); expect(input.value).toBe("draft-a"); expect(input.dataset.active).toBe("true");
   await render("new-conversation",false); expect(input.dataset.active).toBe("false");
 });
+it("shows an unavailable shared browser without falling back to a legacy single-page bridge", async () => {
+  delete window.manualBrowserWorkspace;
+  const oldExecute = vi.fn();
+  window.manualBrowser = { getAvailability: vi.fn(), getPermission: vi.fn(), requestPermission: vi.fn(), revokePermission: vi.fn(), execute: oldExecute, onChanged: () => () => {} };
+  try {
+    await render("work");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.stateUnavailable");
+    expect(host.querySelector('[data-tab]')).toBeNull();
+    expect(oldExecute).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.disabled).toBe(true);
+  } finally { delete window.manualBrowser; }
+});
 it("plays the closing tab's exit before asking Main, and only closes the selected tab", async () => {
   await render(); const input=host.querySelector('[data-tab="a"]');
   await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.click());

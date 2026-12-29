@@ -119,7 +119,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
   fireflyScheduler: ["add", "confirmPluginProposal", "delete", "fireNow", "getHistory", "getTools", "list", "listPluginProposals", "rejectPluginProposal", "toggle", "update"],
   fireflyTheme: ["get", "getColors", "onChanged", "onColorsChanged"],
   live2dWork: ["getWorking", "onChanged"],
-  manualBrowser: ["execute", "getAvailability", "getPermission", "onChanged", "requestPermission", "revokePermission"],
   manualBrowserWorkspace: [
     "closeTab",
     "execute",
@@ -128,8 +127,10 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "getTabs",
     "newTab",
     "onChanged",
+    "onTaskEntryChanged",
     "onToolsChanged",
     "requestPermission",
+    "respondTaskEntry",
     "revokePermission",
     "selectTab",
     "tool",
@@ -300,9 +301,9 @@ describe("preload exposure surface", () => {
     await import("../preload/index");
   });
 
-  it("exposes the exact 33 window namespaces once each via contextBridge.exposeInMainWorld", () => {
+  it("exposes the exact 32 window namespaces once each via contextBridge.exposeInMainWorld", () => {
     const expectedNamespaces = Object.keys(EXPECTED_NAMESPACE_KEYS).sort();
-    expect(expectedNamespaces).toHaveLength(33);
+    expect(expectedNamespaces).toHaveLength(32);
     expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expectedNamespaces);
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
   });

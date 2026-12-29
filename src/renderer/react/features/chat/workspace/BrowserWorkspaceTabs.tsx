@@ -34,7 +34,7 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
   const focusRequest = scopedActivity?.runId === agentFocusRequest ? agentFocusRequest : undefined;
   const [exiting, setExiting] = useState<string | null>(null);
   const current = useRef<BrowserWorkspaceStateDto | null>(null), busy = useRef(false);
-  const scopeRef = useRef<object | null>(null), agentRef = useRef<ManualBrowserTabHandle>(null);
+  const scopeRef = useRef<object | null>(null);
   const api = typeof window === "undefined" ? undefined : window.manualBrowserWorkspace;
   function adopt(next: BrowserWorkspaceStateDto) { current.current = next; setState(next); }
   const readGeneration = useRef(0);
@@ -79,7 +79,7 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     return null;
   }
   async function close(): Promise<boolean> {
-    if (!api) return await agentRef.current?.close() ?? false;
+    if (!api) { if (current.current) return false; onClose(); return true; }
     if (!current.current) { onClose(); return true; }
     if (busy.current || !scopeRef.current) return false;
     const scope = scopeRef.current;
@@ -110,16 +110,6 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
     ? <p className="ff-browser-workspace__state" role={ownerStatus === "unavailable" ? "alert" : "status"}>
         {t(ownerStatus === "unavailable" ? "browserWorkspace.stateUnavailable" : "browserWorkspace.checking")}
       </p> : null;
-  // Compatibility for an older preload and static rendering. No window grant is
-  // translated into a conversation identity; production uses the dedicated API.
-  if (!api) return <div className="ff-browser-window">
-    {paneClose && <div className="ff-browser-window__strip">
-      <span className="ff-browser-window__strip-spacer" aria-hidden="true" />
-      <button type="button" aria-label={t("browserWorkspace.closePanel")} title={t("browserWorkspace.closePanel")} data-browser-close-pane disabled={pending}
-        onClick={() => void close()}><X size={15} aria-hidden="true" /></button>
-    </div>}
-    {ownerNotice ?? <ManualBrowserTab ref={agentRef} sessionId={boundSessionId} active={active} onClose={onClose} />}
-  </div>;
   return <div className="ff-browser-window">
     <div className="ff-browser-window__strip">
       <div className="ff-browser-window__tabs" role="tablist" aria-label={t("browserWorkspace.tabs")}>
@@ -141,8 +131,9 @@ export function BrowserWorkspaceTabs({ sessionId, ownerStatus = "ready", active 
       {paneClose && <button type="button" aria-label={t("browserWorkspace.closePanel")} title={t("browserWorkspace.closePanel")} data-browser-close-pane disabled={pending}
         onClick={() => void close()}><X size={15} aria-hidden="true" /></button>}
     </div>
+    {!api && ownerNotice}
     {error && <p className="ff-browser-window__alert" role="alert">{t(error === "tab_limit" ? "browserWorkspace.tabLimit" : error === "cleanup_failed" ? "browserWorkspace.cleanupFailed" : "browserWorkspace.stateUnavailable")}</p>}
-    {state?.tabs.map(tab => {
+    {api && state?.tabs.map(tab => {
       const isAgentTab = !!state.agentTabId && state.agentTabId === tab.tabId;
       return <div key={tab.tabId} hidden={state.activeTabId !== tab.tabId} className="ff-browser-window__page">
         <ManualBrowserTab workspaceId={state.workspaceId} tabId={tab.tabId} active={active && state.activeTabId === tab.tabId}

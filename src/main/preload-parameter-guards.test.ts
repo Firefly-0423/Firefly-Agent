@@ -260,25 +260,23 @@ describe("preload parameter filtering, normalization, defaults, and error guards
       expect(harness.invoke.mock.calls[4]).toEqual([IPC.CHANNELS_LOG_GET, 0]);
     });
 
-    it("omits optional tabId/conversationId keys on manualBrowser* and defaults codeGit.switchBranch create=false", async () => {
-      const manualBrowser = harness.exposed.get("manualBrowser")!;
+    it("omits optional tabId and conversationId keys on the shared browser bridge and defaults codeGit.switchBranch create=false", async () => {
+      expect(harness.exposed.has("manualBrowser")).toBe(false);
       const workspaceBrowser = harness.exposed.get("manualBrowserWorkspace")!;
       const codeGit = harness.exposed.get("codeGit")!;
 
-      await manualBrowser.revokePermission();
       await workspaceBrowser.getPermission();
       await workspaceBrowser.revokePermission("ws-1");
       await workspaceBrowser.execute({ kind: "get" });
       await codeGit.switchBranch("s-1", "main");
 
       expect(harness.invoke.mock.calls).toEqual([
-        [IPC.BROWSER_PERMISSION, { kind: "revoke" }],
         [MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "get" }],
         [MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "revoke", workspaceId: "ws-1" }],
         [MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "get" }],
         [IPC.CODE_GIT_SWITCH_BRANCH, { sessionId: "s-1", branch: "main", create: false }],
       ]);
-      for (const call of harness.invoke.mock.calls.slice(0, 4)) {
+      for (const call of harness.invoke.mock.calls.slice(0, 3)) {
         const payload = call[1] as Record<string, unknown>;
         expect(Object.prototype.hasOwnProperty.call(payload, "tabId")).toBe(false);
         expect(Object.prototype.hasOwnProperty.call(payload, "conversationId")).toBe(false);

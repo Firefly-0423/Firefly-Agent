@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { getOfflineBrowserAvailability } from "../browser/browser-availability-ipc";
+import { MANUAL_BROWSER_WORKSPACE_IPC as browserChannels } from "../../../shared/manual-browser";
 const fixture = vi.hoisted(() => ({ exposed: new Map<string, any>(), listeners: new Map<string, Set<(...args: any[]) => void>>(), invoke: vi.fn(), send: vi.fn() }));
 vi.mock("electron", () => ({
   contextBridge: { exposeInMainWorld: (name: string, value: unknown) => fixture.exposed.set(name, value) },
@@ -21,52 +22,52 @@ it("exposes snapshot reads and removes the exact connection event listener", asy
   for (const listener of fixture.listeners.get("model-connection:changed") ?? []) listener({}, snapshot);
   expect(seen).toHaveLength(1);
 });
-it("binds browser cleanup to its conversation while preserving explicit current-owner revocation", async () => {
-  const api = fixture.exposed.get("manualBrowser");
-  await api.revokePermission("s");
-  expect(fixture.invoke).toHaveBeenLastCalledWith("browser:permission", { kind: "revoke", conversationId: "s" });
+it("binds browser cleanup to its workspace while preserving explicit current-owner revocation", async () => {
+  const api = fixture.exposed.get("manualBrowserWorkspace");
+  await api.revokePermission("w", "tab");
+  expect(fixture.invoke).toHaveBeenLastCalledWith(browserChannels.permission, { kind: "revoke", workspaceId: "w", tabId: "tab" });
   await api.revokePermission();
-  expect(fixture.invoke).toHaveBeenLastCalledWith("browser:permission", { kind: "revoke" });
+  expect(fixture.invoke).toHaveBeenLastCalledWith(browserChannels.permission, { kind: "revoke" });
 });
 it("preserves the sidebar settings action", () => {
   const sidebar = fixture.exposed.get("sidebar"); sidebar.openSettings("api");
   expect(fixture.send.mock.calls).toEqual([["sidebar:open-settings", "api"]]);
 });
 it("exposes manual commands and Main-confirmed permission requests, preserving offline availability", async () => {
-  const api = fixture.exposed.get("manualBrowser");
-  expect(Object.keys(api).sort()).toEqual(["getAvailability", "execute", "onChanged", "getPermission", "requestPermission", "revokePermission"].sort());
+  const api = fixture.exposed.get("manualBrowserWorkspace");
+  expect(Object.keys(api).sort()).toEqual(["getAvailability", "execute", "onChanged", "getPermission", "requestPermission", "revokePermission", "respondTaskEntry", "onTaskEntryChanged", "getTabs", "newTab", "selectTab", "closeTab", "tool", "onToolsChanged"].sort());
   fixture.invoke.mockImplementation(async (channel: string) => {
-    expect(channel).toBe("browser:availability");
+    expect(channel).toBe(browserChannels.availability);
     return getOfflineBrowserAvailability();
   });
   expect(await api.getAvailability()).toEqual({ available: false, reason: "network_unavailable" });
-  expect(fixture.invoke).toHaveBeenCalledWith("browser:availability");
+  expect(fixture.invoke).toHaveBeenCalledWith(browserChannels.availability);
   expect(fixture.send).not.toHaveBeenCalled();
 });
 
 it("passes manual command data unchanged and unsubscribes the exact browser DTO listener", async () => {
-  const api = fixture.exposed.get("manualBrowser");
+  const api = fixture.exposed.get("manualBrowserWorkspace");
   const command = { kind: "layout", browserId: "main-minted-id", bounds: null };
   fixture.invoke.mockResolvedValue({ ok: true, value: null });
   expect(await api.execute(command)).toEqual({ ok: true, value: null });
-  expect(fixture.invoke).toHaveBeenCalledWith("browser:command", command);
+  expect(fixture.invoke).toHaveBeenCalledWith(browserChannels.command, command);
   const seen: unknown[] = []; const off = api.onChanged((value: unknown) => seen.push(value));
-  const dto = { conversationId: "s", browserId: "b", requestId: 4, closed: true };
-  for (const listener of fixture.listeners.get("browser:changed") ?? []) listener({}, dto);
+  const dto = { conversationId: null, workspaceId: "w", tabId: "tab", browserId: "b", requestId: 4, closed: true };
+  for (const listener of fixture.listeners.get(browserChannels.changed) ?? []) listener({}, dto);
   expect(seen).toEqual([dto]); off();
-  for (const listener of fixture.listeners.get("browser:changed") ?? []) listener({}, dto);
+  for (const listener of fixture.listeners.get(browserChannels.changed) ?? []) listener({}, dto);
   expect(seen).toHaveLength(1); expect(fixture.send).not.toHaveBeenCalled();
 });
 
 it("routes permission requests to Main without exposing a renderer grant switch", async () => {
-  const api = fixture.exposed.get("manualBrowser");
+  const api = fixture.exposed.get("manualBrowserWorkspace");
   const scope = { hosts: ["example.com"], actions: ["navigate"] };
   fixture.invoke.mockResolvedValue({ ok: false, code: "permission_denied" });
   await api.getPermission(); await api.requestPermission(scope); await api.revokePermission();
   expect(fixture.invoke.mock.calls).toEqual([
-    ["browser:permission", { kind: "get" }],
-    ["browser:permission", { kind: "request", scope }],
-    ["browser:permission", { kind: "revoke" }],
+    [browserChannels.permission, { kind: "get" }],
+    [browserChannels.permission, { kind: "request", scope }],
+    [browserChannels.permission, { kind: "revoke" }],
   ]);
   expect(api.grant).toBeUndefined();
 });
