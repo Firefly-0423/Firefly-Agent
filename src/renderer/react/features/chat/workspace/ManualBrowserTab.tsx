@@ -37,7 +37,7 @@ interface Scope {
 export interface ManualBrowserTabHandle { close(): Promise<boolean> }
 
 /** Main owns the active conversation, permission decisions and guest. DTOs are presentation only. */
-export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true, isAgentTab, onAgentControlChanged, taskEntry, onTaskEntry, isTabRemoved, onClose, ref }: { sessionId?: string; workspaceId?: string; tabId?: string; active?: boolean; isAgentTab?: boolean; onAgentControlChanged?: () => void; taskEntry?: BrowserTaskEntryDto; onTaskEntry?(id: string, allow: boolean): void; isTabRemoved?(): boolean; onClose(): void; ref?: Ref<ManualBrowserTabHandle> }) {
+export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true, isAgentTab, onAgentControlChanged, taskEntry, onTaskEntry, isTabRemoved, testFixtureApi, onClose, ref }: { /** Historical safety fixtures only; never a product bridge. */ testFixtureApi?: ManualBrowserApi; sessionId?: string; workspaceId?: string; tabId?: string; active?: boolean; isAgentTab?: boolean; onAgentControlChanged?: () => void; taskEntry?: BrowserTaskEntryDto; onTaskEntry?(id: string, allow: boolean): void; isTabRemoved?(): boolean; onClose(): void; ref?: Ref<ManualBrowserTabHandle> }) {
   const ownerSessionId = workspaceId ? undefined : sessionId;
   const ownerKey = workspaceId && tabId ? workspaceId : ownerSessionId;
   const { t } = useTranslation();
@@ -84,7 +84,7 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
       requestPermission: proposal => workspace.requestPermission(proposal, tabId),
       revokePermission: () => workspace.revokePermission(workspaceId, tabId),
       execute: input => workspace.execute(input, tabId), onChanged: callback => workspace.onChanged(callback),
-    } : window.manualBrowser;
+    } : import.meta.env.MODE === "test" ? testFixtureApi : undefined;
     const scope: Scope = {
       sessionId: ownerSessionId, workspaceId, tabId, ownerKey, api, disposed: false, closed: false, opening: false, commandRevision: 0, permissionRevision: 0, preserveAddress: false, permissionBusy: false, permission: null, page: null,
       addressDirty: false, addressRevision: 0, commandPending: false, agentTogglePending: false, closing: false, cleaned: false, cleanupFailed: false, refresh() {},

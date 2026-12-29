@@ -2,7 +2,7 @@
 import { act, createElement, useImperativeHandle } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import type { BrowserWorkspaceStateDto } from "../../../../../shared/manual-browser";
+import type { BrowserWorkspaceStateDto, ManualBrowserApi } from "../../../../../shared/manual-browser";
 vi.mock("../../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 let agentClose: ReturnType<typeof vi.fn>;
 vi.mock("./ManualBrowserTab", () => ({ ManualBrowserTab: (p: any) => { useImperativeHandle(p.ref, () => ({ close: () => agentClose() })); return createElement("input", { "data-tab": p.tabId ?? "agent", "data-active": p.active, defaultValue: "", "aria-label": "address" }); } }));
@@ -34,14 +34,15 @@ it("keeps each tab component and address draft across tab selection and conversa
 it("shows an unavailable shared browser without falling back to a legacy single-page bridge", async () => {
   delete window.manualBrowserWorkspace;
   const oldExecute = vi.fn();
-  window.manualBrowser = { getAvailability: vi.fn(), getPermission: vi.fn(), requestPermission: vi.fn(), revokePermission: vi.fn(), execute: oldExecute, onChanged: () => () => {} };
+  const legacyWindow = window as Window & { manualBrowser?: ManualBrowserApi };
+  legacyWindow.manualBrowser = { getAvailability: vi.fn(), getPermission: vi.fn(), requestPermission: vi.fn(), revokePermission: vi.fn(), execute: oldExecute, onChanged: () => () => {} };
   try {
     await render("work");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.stateUnavailable");
     expect(host.querySelector('[data-tab]')).toBeNull();
     expect(oldExecute).not.toHaveBeenCalled();
     expect(host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.disabled).toBe(true);
-  } finally { delete window.manualBrowser; }
+  } finally { delete legacyWindow.manualBrowser; }
 });
 it("plays the closing tab's exit before asking Main, and only closes the selected tab", async () => {
   await render(); const input=host.querySelector('[data-tab="a"]');
