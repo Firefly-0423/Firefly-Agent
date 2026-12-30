@@ -37,33 +37,21 @@ import { registerSettingsIpc } from "./settings-ipc";
 import * as windows from "../../platform/windows/window-state";
 import { DEFAULT_UI_FONT } from "../../../shared/ui-font";
 
-it("runs only a saved primary's explicitly requested classifier probe using a fixed harmless input", async () => {
+it("旧客户端请求分类试跑时只测试主连接", async () => {
   fixture.testConnection.mockResolvedValue({ok:true, latency:1});
   const primary = {id:"first", provider:"openai", model:"gpt-4o", baseUrl:"https://primary.invalid/v1", apiKey:"", explicitTransport:"openai", classifierProfileId:"second"};
   const classifier = {...primary, id:"second", classifierProfileId:undefined, baseUrl:"https://classifier.invalid/v1", apiKey:"synthetic-classifier-key"};
   model.modelProfiles = [primary,classifier];
-  const network = vi.fn(async (input: string | Request, init?: RequestInit) => {
-    const sent = new Request(input, init);
-    expect(new URL(sent.url).hostname).toBe("classifier.invalid");
-    expect(sent.headers.get("authorization")).toBe("Bearer synthetic-classifier-key");
-    expect(JSON.stringify(await sent.json())).toContain("Organize already-public book titles alphabetically.");
-    return Response.json({choices:[{message:{content:"routine"}, finish_reason:"stop"}]});
-  });
+  const network = vi.fn();
   vi.stubGlobal("fetch", network);
   try {
-    const draft = {profileId:primary.id, provider:primary.provider, model:primary.model, baseUrl:primary.baseUrl, explicitTransport:primary.explicitTransport, apiKey:""};
-    await invoke(IPC.SETTINGS_TEST_CONNECTION,draft);
+    const draft = { profileId: primary.id, provider: primary.provider, model: primary.model,
+      baseUrl: primary.baseUrl, explicitTransport: primary.explicitTransport, apiKey: "" };
+    const result = await invoke(IPC.SETTINGS_TEST_CONNECTION, { ...draft, classifierProbeProfileId: "second" });
+    expect(result).toMatchObject({ ok: true });
+    expect(result).not.toHaveProperty("classifierProbe");
+    expect(fixture.testConnection).toHaveBeenCalledTimes(1);
     expect(network).not.toHaveBeenCalled();
-    expect(await invoke(IPC.SETTINGS_TEST_CONNECTION,{...draft, classifierProbeProfileId:"forged"})).toMatchObject({classifierProbe:"unavailable"});
-    expect(network).not.toHaveBeenCalled();
-    expect(await invoke(IPC.SETTINGS_TEST_CONNECTION,{...draft, classifierProbeProfileId:"second"})).toMatchObject({ok:true,classifierProbe:"passed"});
-    expect(network).toHaveBeenCalledTimes(1);
-    fixture.testConnection.mockImplementationOnce(async () => {
-      model.modelProfiles = [primary, {...classifier, baseUrl:"https://rotated.invalid/v1"}];
-      return {ok:true, latency:1};
-    });
-    expect(await invoke(IPC.SETTINGS_TEST_CONNECTION,{...draft, classifierProbeProfileId:"second"})).toMatchObject({ok:true,classifierProbe:"unavailable"});
-    expect(network).toHaveBeenCalledTimes(1);
   } finally { vi.unstubAllGlobals(); }
 });
 type Handler = (...args: any[]) => any;

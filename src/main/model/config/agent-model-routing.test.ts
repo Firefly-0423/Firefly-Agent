@@ -90,3 +90,17 @@ describe("agent model routing", () => {
       .toThrow("AGENT_MODEL_PROFILE_INCOMPLETE");
   });
 });
+
+it("三个伙伴独立使用主配置中的 Claude、GPT 和 DeepSeek，恢复跟随后不改其他伙伴", () => {
+  const models = ["Claude", "GPT", "DeepSeek"].map(model => ({ ...profiles[0], id: model, model }));
+  const roles = ["strategy-planning", "architecture", "research"];
+  const settings = { modelProfiles: models, defaultModelProfileId: "DeepSeek" };
+  for (const [index, id] of roles.entries()) {
+    Object.assign(settings, updateAgentRouting(settings, { kind: "agent", id, profileId: models[index].id }));
+  }
+  const resolved = () => roles.map(id => resolveSpecialistModelProfile(settings, id, "reasoning").model);
+  expect(resolved()).toEqual(["Claude", "GPT", "DeepSeek"]);
+  Object.assign(settings, updateAgentRouting(settings, { kind: "agent", id: roles[0], profileId: null }));
+  expect(resolved()).toEqual(["DeepSeek", "GPT", "DeepSeek"]);
+  expect(settings.defaultModelProfileId).toBe("DeepSeek");
+});

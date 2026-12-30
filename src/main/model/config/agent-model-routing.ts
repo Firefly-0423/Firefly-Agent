@@ -44,7 +44,11 @@ export function resolveSpecialistModelProfile(
 export function getAgentRoutingView(settings: AgentModelRoutingSettings): AgentRoutingView {
   const routes = normalizeAgentModelProfiles(settings.agentModelProfiles);
   const overrides = normalizeAgentModelProfiles(settings.specialistModelProfiles);
-  const profiles = (settings.modelProfiles ?? []).map(profile => ({ id: profile.id, label: profile.displayName || `${profile.provider} / ${profile.model}` }));
+  const profiles = (settings.modelProfiles ?? []).map(profile => {
+    const name = profile.displayName || profile.provider;
+    const label = !name || name === profile.model ? profile.model : [name, profile.model].filter(Boolean).join(" · ");
+    return { id: profile.id, label };
+  });
   const labelCounts = new Map<string, number>();
   for (const profile of profiles) labelCounts.set(profile.label, (labelCounts.get(profile.label) ?? 0) + 1);
   return {

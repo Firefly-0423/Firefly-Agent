@@ -135,7 +135,7 @@ export function createDesktopConversationCompaction(options: Options) {
     const [primary, duplicate] = profiles.filter(profile => profile.id === profileId);
     if (!primary || duplicate || !primary.summarizerProfileId) return;
     const [summary, repeated] = profiles.filter(profile => profile.id === primary.summarizerProfileId);
-    if (!summary || repeated || !resolveSecondaryModel({ ...settings, summarizerProfileId: summary.id }, "summarizer")) return;
+    if (!summary || repeated || !resolveSecondaryModel({ ...settings, summarizerProfileId: summary.id })) return;
     return { id: summary.id, fingerprint: digest(JSON.stringify([primary, summary, settings.contextWindowTokens, options.getSession(id)?.mode])) };
   }
   function usable(id: string, proof: readonly string[], profileId: string) {

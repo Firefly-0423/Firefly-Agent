@@ -114,11 +114,13 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
       source.className = "agent-routing-source";
       const summary = document.createElement("summary");
       summary.textContent = t("settings.agentRouting.source");
+      const profileName = (id?: string) => view.profiles.find(profile => profile.id === id)?.label
+        ?? t("settings.agentRouting.unconfigured");
       const sourceText = document.createElement("p");
       sourceText.textContent = t("settings.agentRouting.sourceDescription", {
         route: agent.modelProfile,
-        selected: agent.overrideProfileId ?? t("settings.agentRouting.roleDefault"),
-        effective: agent.effectiveProfileId ?? t("settings.agentRouting.unconfigured"),
+        selected: agent.overrideProfileId ? profileName(agent.overrideProfileId) : t("settings.agentRouting.roleDefault"),
+        effective: profileName(agent.effectiveProfileId),
       });
       source.append(summary, sourceText);
       select.addEventListener("change", async () => {

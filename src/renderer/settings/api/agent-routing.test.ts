@@ -13,7 +13,7 @@ it("distinguishes equal saved model labels without exposing service addresses or
   await loadAgentRoutingPanel(root, { getAgentRouting: async () => view });
   const options = [...root.querySelectorAll('[data-routing-id="architecture"] option')]
     .filter(option => (option as HTMLOptionElement).value);
-  expect(options.map(option => option.textContent)).toEqual(["Same name [local-first]", "Same name [local-second]"]);
+  expect(options.map(option => option.textContent)).toEqual(["Same name · same-model [local-first]", "Same name · same-model [local-second]"]);
   expect(root.textContent).not.toMatch(/127\.0\.0\.1|private=value|private-key/);
 });
 
@@ -97,7 +97,7 @@ it("presents one primary role state and keeps configuration source in inspectabl
   expect(rows[0].querySelector('[data-routing-state]')?.textContent?.match(/AGENT_MODEL_PROFILE_NOT_FOUND/g)).toHaveLength(1);
   for (const row of rows) {
     expect(row.querySelector('details summary')).not.toBeNull();
-    expect(row.querySelector('details')?.textContent).toContain("fixture");
+    expect(row.querySelector('details')?.textContent).toContain("Fixture");
   }
 });
 
@@ -189,4 +189,18 @@ it("describes March 7th and Welt as dedicated owners, without fake global model 
   expect(root.querySelector("#routing-state-ui-visual")?.textContent).toContain("开发版");
   expect(root.querySelector('[data-routing-id="review"],[data-routing-id="ui-visual"]')).toBeNull();
   expect(root.querySelectorAll("select").length).toBe(9);
+});
+
+it("同一供应商的不同模型显示在角色选项和配置来源中", async () => {
+  const root = document.createElement("div");
+  const view = getAgentRoutingView({ modelProfiles: ["flash", "pro"].map(model => ({
+    id: "private-id-" + model, displayName: "DeepSeek", provider: "DeepSeek", model,
+    baseUrl: "https://example.invalid", apiKey: "fixture",
+  })), specialistModelProfiles: { architecture: "private-id-pro" } });
+  await loadAgentRoutingPanel(root, { getAgentRouting: async () => view });
+  const select = root.querySelector<HTMLSelectElement>('[data-routing-id="architecture"]')!;
+  expect([...select.options].slice(1).map(o => o.text)).toEqual(["DeepSeek · flash", "DeepSeek · pro"]);
+  const source = select.closest("label")!.querySelector("details")!;
+  expect(source.textContent).toContain("DeepSeek · pro");
+  expect(source.textContent).not.toContain("private-id");
 });

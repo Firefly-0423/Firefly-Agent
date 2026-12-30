@@ -9,8 +9,8 @@ export interface SavedProfileLite {
   googleContextCaching?: boolean;
   responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;
-  summarizerProfileId?: string; classifierProfileId?: string;
-  id: string; provider: string;
+  summarizerProfileId?: string;
+  id: string; provider: string; connectionId?: string; availableModels?: string[];
   displayName?: string; baseUrl: string;
   model: string; apiKey: string; hasApiKey?: boolean;
   explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;
