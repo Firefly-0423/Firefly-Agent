@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { projectBatchTurnSnapshot, projectTranscriptRewindAnchor } from "./conversation-transcript-settlement";
 import { userRevisionKey, type TranscriptEntry, type TranscriptSnapshot } from "./conversation-transcript-types";
@@ -88,5 +89,36 @@ describe("projectBatchTurnSnapshot", () => {
     const crosslink = {...b.marker, id: "crosslink", seq: 7, runId: a.marker.runId, turnId: a.marker.turnId};
     expect(projectBatchTurnSnapshot(snapshot([a.user, a.assistant, a.marker, b.user, b.assistant, b.marker, crosslink]), incarnation))
       .toEqual({incarnation, throughSeq: 7, turns: []});
+  });
+});
+
+describe("ordinary canonical batch proof",()=>{
+  const entries = (withTool:boolean):TranscriptEntry[] => {
+    const rows:TranscriptEntry[]=[{kind:"user",id:"user-u",seq:1,at:1,turnId:"u",revision:1,payload:{text:"synthetic user"}}];
+    if(withTool){
+      rows.push({kind:"assistant",id:"run-ordinary:assistant:round-0",seq:2,at:2,runId:"run-ordinary",turnId:"answer-u",roundId:"round-0",
+        payload:{role:"assistant",content:"",toolCalls:[{id:"call-a",name:"read_fixture",arguments:"{}"}]}});
+      rows.push({kind:"tool_result",id:"run-ordinary:tool:call-a",seq:3,at:3,runId:"run-ordinary",roundId:"round-0",
+        payload:{assistantEntryId:"run-ordinary:assistant:round-0",toolCallId:"call-a",outcome:"success",message:{role:"tool",content:"ok",toolCallId:"call-a",name:"read_fixture"}}});
+    }
+    const tail=withTool?"round-1":"n0";
+    rows.push({kind:"assistant",id:"run-ordinary:assistant:"+tail,seq:rows.length+1,at:4,runId:"run-ordinary",turnId:"answer-u",
+      ...(withTool?{roundId:tail}:{}),payload:{role:"assistant",content:"synthetic final"}});
+    return rows;
+  };
+  it.each([false,true])("accepts the actual final ordinary turn, tools=%s, only with matching durable owner proof",(withTool)=>{
+    const rows=entries(withTool),last=rows.at(-1)!;
+    const proof={userTurnId:"u",revision:1,userEntryId:"user-u",assistantEntryId:last.id,
+      digest:createHash("sha256").update(JSON.stringify([rows[0],last])).digest("hex"),
+      ...(withTool?{toolCalls:[{toolCallId:"call-a",toolName:"read_fixture",status:"committed" as const}]}:{})};
+    const read=()=>proof;
+    expect(projectBatchTurnSnapshot(snapshot(rows),incarnation,read).turns).toEqual([
+      {userTurnId:"u",userRevision:1,assistantEntryId:last.id,settlementSeq:last.seq}
+    ]);
+    expect(projectBatchTurnSnapshot(snapshot(rows),incarnation).turns).toEqual([]);
+    expect(projectBatchTurnSnapshot(snapshot(rows),incarnation,()=>({...proof,revision:2})).turns).toEqual([]);
+    if(withTool)expect(projectBatchTurnSnapshot(snapshot(rows),incarnation,()=>({...proof,toolCalls:[{toolCallId:"call-a",toolName:"read_fixture",status:"started" as const}]})).turns).toEqual([]);
+    const rewind:TranscriptEntry={kind:"turn_rewind",id:"edit-u",seq:rows.length+1,at:5,turnId:"u",revision:2,payload:{anchorUserTurnId:"u",disposition:"replace_user",reason:"edit",replacementUser:{text:"new"}}};
+    expect(projectBatchTurnSnapshot(snapshot([...rows,rewind]),incarnation,read).turns).toEqual([]);
   });
 });

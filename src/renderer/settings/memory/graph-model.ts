@@ -48,11 +48,15 @@ export function buildMemoryGraph(state: MemoryPanelState, label: (key: string) =
     }
   };
   for (const fact of state.facts) {
+    // Sensitive content is deliberately confined to the owner's explicit review
+    // and management cards, not duplicated in automatic graph nodes or sources.
+    if(fact.sensitiveCategory)continue;
     const key = categoryOf(fact.attribute), parent = category(key), id = add({ id: `fact:${fact.factId}`, kind: "fact", label: fact.assertion, itemId: fact.factId, category: key, ...(fact.recall?{recall:{...fact.recall}}:{}) });
     links.push({ source: parent, target: id, kind: "item" });
     surroundings(id, fact);
   }
   for (const candidate of state.candidates) {
+    if(candidate.reason==="sensitive-explicit-confirmation")continue;
     const key = categoryOf(candidate.attribute), parent = category(key), id = add({ id: `candidate:${candidate.candidateId}`, kind: "candidate", label: candidate.assertion, itemId: candidate.candidateId, category: key });
     links.push({ source: parent, target: id, kind: "item" });
     surroundings(id, candidate);

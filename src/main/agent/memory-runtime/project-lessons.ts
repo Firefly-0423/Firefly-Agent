@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {countLocalTokens} from "../../model/prompt/local-token-count";
 import {createEvidenceProjector,formatUntrustedMemory,type PreparedEvidenceV1,type EvidenceRefV1} from "../../../shared/evidence/untrusted-memory";
 import {createVerificationResolver} from "../../../shared/evidence/verification-receipt";
+import {MAX_FIRST_PASS_FACTS,type FirstPassFact} from "../../memory/recall/project-journal";
 import type {ProjectJournal,JournalEntry,ProjectEpochRequest,ProjectEpochSnapshot} from "../../memory/recall/project-journal";
 import {inspectRepairRoot,makeScopedRepairFiles} from "../tools/project-repair-files";
 import {repairGuidance,isRepairLessonKind,type RepairLessonKind} from "../../memory/recall/project-lesson-kinds";
@@ -74,7 +75,8 @@ export function createProjectLessons(o:Options){
  let closed=false;const active=new Map<string,ProjectJournal>(),changing=new Set<string>(),queued=new Map<string,LessonSession>(),runs=new Map<string,{key:string;seal:Promise<ProjectEpochSnapshot|null>}>();
  // Volatile staging cannot be reconstructed from tool JSON after a process loss.
  // Recovery starts only after the real SQLite owner records one admitted candidate.
- const staged=new Map<string,{candidate:RepairCandidate;s:LessonSession;epoch:number;rootKey:string}>();
+ type Staged={s:LessonSession;epoch:number;rootKey:string}&({candidate:RepairCandidate}|{fact:FirstPassFact;producerSignal?:AbortSignal});
+ const staged=new Map<string,Staged>();
  const get=(id:string)=>{try{const session=closed?null:o.session(id);return session?{...session}:null}catch{return null}};
  const load=async(project:string)=>{const j=await o.read(project);const seen=active.get(project);if(!seen||j.revision>=seen.revision)active.set(project,j);return active.get(project)!};
  const save=async(s:LessonSession,j:ProjectJournal,n:ProjectJournal,check?:()=>void)=>{const next=await o.cas(s.project,j.revision,{...n,revision:j.revision+1},check);const seen=active.get(s.project);if(!seen||next.revision>=seen.revision)active.set(s.project,next);return next};
@@ -131,7 +133,7 @@ export function createProjectLessons(o:Options){
    const unchangedRoot=j.rootKey===root.key;
    const writeEpoch=(j.writeEpoch??0)+(!unchangedRoot||op==="write"&&j.write!==on?1:0);
    const next={...j,epoch:j.epoch+1,rootKey:root.key,writeEpoch,write:op==="write"?on:unchangedRoot&&j.write,readProfile:op==="read"?(on?s.destination:null):(unchangedRoot?j.readProfile:null),
-    entries:unchangedRoot?j.entries:[],fileDigest:unchangedRoot?j.fileDigest:null,pendingDigest:unchangedRoot?j.pendingDigest:null,
+    entries:unchangedRoot?j.entries:[],...(j.firstPassFacts?{firstPassFacts:unchangedRoot?j.firstPassFacts:[]}:{}),fileDigest:unchangedRoot?j.fileDigest:null,pendingDigest:unchangedRoot?j.pendingDigest:null,
     fileStamp:unchangedRoot?j.fileStamp??null:null,pendingStamp:unchangedRoot?j.pendingStamp??null:null,
     pendingWriter:unchangedRoot?j.pendingWriter??null:null};
    const saved=await save(s,j,next,()=>{check();if(!same(get(id),s)||inspectRepairRoot(s.root)?.key!==root.key)throw Error("MEMORY_PROJECT_STALE")});check();return grantDTO(saved,s);
@@ -147,6 +149,10 @@ export function createProjectLessons(o:Options){
   const files=makeScopedRepairFiles(root,valid,id);
   const host:RepairHost={binding:{accountKey:s.account,actorKey:s.actor,projectKey:s.project,workspaceRootKey:root.key,sessionKey:id,runId:run},
    isCurrent:valid,acceptsDirectory:cwd=>inspectRepairRoot(cwd)?.key===root.key,sample:files.sampleSource,
+   enqueueFirstPass(fact){
+    if(!valid()||staged.size>=64||fact.sessionId!==id||fact.runId!==run)return;
+    staged.set(JSON.stringify([id,run,fact.callId]),{fact,s,epoch,rootKey:root.key,producerSignal:ctx.signal});o.hint();
+   },
    enqueue(candidate){
     if(!valid()||staged.size>=64)return;
     staged.set(candidate.row.receiptId,{candidate,s,epoch,rootKey:root.key});o.hint();
@@ -156,11 +162,22 @@ export function createProjectLessons(o:Options){
  async function drainOne(signal:AbortSignal){
   const prior=queued.size?undefined:staged.entries().next().value;
   if(prior&&!signal.aborted&&!closed){
-   const [id,value]=prior,{candidate:e,s,epoch,rootKey}=value;staged.delete(id);
+   const [id,value]=prior,{s,epoch,rootKey}=value;staged.delete(id);
    const valid=()=>!signal.aborted&&live(s,epoch,rootKey,true);
    try{
     const row=await load(s.project),root=inspectRepairRoot(s.root);
-    if(!valid()||row.epoch!==epoch||!root||root.key!==rootKey||row.entries.some(x=>x.row.receiptId===id||
+    if(!valid()||row.epoch!==epoch||!root||root.key!==rootKey)return hasQueued();
+    if("fact" in value){
+     const {fact,producerSignal}=value, facts=row.firstPassFacts??[];
+     if(producerSignal?.aborted||facts.some(x=>x.sessionId===fact.sessionId&&x.runId===fact.runId)||
+      row.entries.some(x=>x.row.binding.sessionKey===fact.sessionId&&x.row.binding.runId===fact.runId&&x.row.binding.callId===fact.callId))return hasQueued();
+     await save(s,row,{...row,firstPassFacts:[...facts,fact].slice(-MAX_FIRST_PASS_FACTS)},()=>{
+      if(!valid()||producerSignal?.aborted)throw Error("MEMORY_PROJECT_STALE");
+     });
+     return hasQueued();
+    }
+    const e=value.candidate;
+    if(row.entries.some(x=>x.row.receiptId===id||
      x.row.binding.runId===e.row.binding.runId&&x.row.binding.callId===e.row.binding.callId))return hasQueued();
     const files=makeScopedRepairFiles(root,valid,s.sessionId);
     if(files.sourceStamp(e.file)!==e.sourceStamp||await files.sourceVersion(e.file)!==e.row.binding.repairFingerprint||

@@ -1,3 +1,4 @@
+import {createRequire} from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import {DatabaseSync} from "node:sqlite";
@@ -15,10 +16,10 @@ import {createMainActorAuthority} from "../core/main-actor-authority";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 const roots:string[]=[],repos:ReturnType<typeof openMemoryRepository>[]=[];
 afterEach(()=>{for(const r of repos.splice(0))r.close();for(const root of roots.splice(0))fs.rmSync(root,{recursive:true,force:true})});
-function fixture(fault?:(stage:"after-record"|"before-receipt")=>void){
+function fixture(fault?:(stage:"after-record"|"before-receipt")=>void,openInitial:typeof openMemoryRepository=openMemoryRepository){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"policy-b2-"));roots.push(root);
  const key=randomBytes(32),databasePath=path.join(root,"memory.sqlite");
- let repo=openMemoryRepository({databasePath,key,fault});repos.push(repo);
+ let repo=openInitial({databasePath,key,fault});repos.push(repo);
  const provider=new SyntheticSourceProvider(path.join(root,"provider.json"),"scope-a");
  let beforePolicy:((c:any)=>Promise<void>)|undefined;
  const transport={sourceCommand:async(c:unknown)=>repo.sourceCommand(c),policyCommand:async(c:unknown)=>{await beforePolicy?.(c);return repo.policyCommand(c)}};
@@ -214,9 +215,11 @@ it("an existing automatic origin cannot masquerade as independent confirmation",
 });
 
 it("real v5 automatic provenance bootstraps, unverifiable legacy confirmation stays pending",async()=>{
- const f=fixture(),automatic=await f.input("I prefer bash"),candidate=await f.input("I prefer English","history");
- const confirmed=await f.policy.act(f.actor,await f.event("confirm",{candidateId:candidate.result.candidateId,revision:1}));
- f.repo.close();const db=new DatabaseSync(path.join(f.root,"memory.sqlite"));db.exec("DROP TABLE dream_state; DROP TABLE dream_use_dependency; DROP TABLE dream_unindexed_use; DROP INDEX dream_policy_page; DROP TABLE history_origins; DROP TABLE shadow_records; DROP TABLE history_records; DROP TABLE recall_records; DROP TABLE context_records; DROP TABLE fact_supports; DROP TABLE fact_reviews; PRAGMA user_version=5");db.close();f.reopen();
+ const legacy=createRequire(import.meta.url)(path.join(__dirname,"../history/fixtures/v8-writer/v8-writer.cjs"));
+ const f=fixture(undefined,legacy.openMemoryRepository),automatic=await f.input("I prefer bash"),candidate=await f.input("I prefer English","history");
+ const confirmation=await f.source("I confirm the selected fact");
+ const confirmed=f.repo.policyCommand({kind:"event",scopeKey:"scope-a",commandId:"v8-user-confirm",body:{actorKey:"opaque-human-a",generation:0,kind:"confirm",nonce:randomUUID(),candidateId:candidate.result.candidateId,revision:1,sourceRef:confirmation.ref}}) as {factId:string};
+ f.repo.close();const db=new DatabaseSync(path.join(f.root,"memory.sqlite"));db.exec("DROP TABLE recall_records; DROP TABLE context_records; DROP TABLE fact_supports; DROP TABLE fact_reviews; PRAGMA user_version=5");db.close();f.reopen();
  expect((await f.policy.recall(f.actor)).map(r=>r.factId)).toEqual([automatic.result.factId]);
  expect((await f.policy.audit(f.actor,confirmed.factId!)).status).toBe("pending-review");expect(f.repo.current("scope-a")).toHaveLength(2);
  const proof=await f.source("I confirm the selected preference again");await f.policy.act(f.actor,await f.event("confirmFact",{factId:confirmed.factId,revision:1,sourceRef:proof.ref}));
@@ -373,4 +376,34 @@ it.each(["ingest","integrate"] as const)("temporary Main actor cannot %s into pe
  expect(f.repo.readRows("evidence","scope-a")).toEqual([]);
  expect(f.repo.readRows("candidates","scope-a")).toEqual([]);
  f.reopen();expect(f.repo.current("scope-a")).toEqual([]);
+});
+
+it("a revised candidate keeps both evidence bodies until explicit forget, then loses only its known evidence",async()=>{
+ const f=fixture(),initial=await f.input("I prefer bash","history"),unrelated=await f.input("I prefer English");
+ const fresh=await f.source("I prefer cmd");
+ await f.policy.act(f.actor,await f.event("revise",{candidateId:initial.result.candidateId,revision:1,sourceRef:fresh.ref}));
+ const active=await f.policy.act(f.actor,await f.event("confirm",{candidateId:initial.result.candidateId,revision:2}));
+ const evidence=()=>JSON.stringify(f.repo.readRows("evidence","scope-a").map(r=>r.payload));
+ expect(evidence()).toMatch(/I prefer bash/);expect(evidence()).toMatch(/I prefer cmd/);
+ await f.policy.act(f.actor,await f.event("forget",{factId:active.factId,revision:1}));
+ for(let i=0;i<2;i++){
+  expect(evidence()).not.toMatch(/I prefer bash|I prefer cmd/);expect(evidence()).toContain("I prefer English");
+  expect((await f.policy.recall(f.actor)).some(c=>c.factId===unrelated.result.factId)).toBe(true);
+  if(!i)f.reopen();
+ }
+});
+
+it("forgets Python from a two-item confirmation without keeping it inside the independently supported Rust fact",async()=>{
+ const f=fixture(),both=await integrate(f,"I know Python and Rust",1000);
+ expect(both.result.items).toHaveLength(2);
+ await integrate(f,"I know Rust",2000);
+ const [python,rust]=both.result.items;
+ await f.policy.act(f.actor,await f.event("forget",{factId:python.factId,revision:1}));
+ for(let i=0;i<2;i++){
+  const survivor=(await f.policy.recall(f.actor)).find(v=>v.factId===rust.factId)!;
+  expect(survivor.assertion).toBe("I know Rust");
+  expect(f.repo.history("scope-a",rust.factId!).map(v=>v.assertion)).toEqual(["I know Rust"]);
+  expect(JSON.stringify(f.repo.readRows("evidence","scope-a"))).not.toMatch(/Python/i);
+  if(!i)f.reopen();
+ }
 });

@@ -1,13 +1,18 @@
+import {isolateOverlappingEvidence} from "../core/overlapping-evidence";
+import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "./explicit-command";
+import {parseSensitiveDirective,sensitiveConfirmationStatement,SENSITIVE_PENDING_REASON,SENSITIVE_SETTINGS_SESSION,type SensitiveCategory,type SensitiveDirective} from "./sensitive-directive";
+import {singleClaimText} from "./maintenance-extractor";
 import {MemoryBatchRepository} from "./memory-batch-repository";
 import {extractMaintenance,MAINTENANCE_VERSION,type MaintenanceClaim,type ContextKey,type MaintenanceExtraction} from "./maintenance-extractor";
-import {createHash,randomUUID} from "node:crypto";
+import {createHash,createHmac,randomUUID} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
-import type {BoundSourceRef,FactDraft,SourceRef,TypedUserFact} from "../../../shared/memory-contracts";
+import type {BoundSourceRef,FactDraft,FactView,SourceRef,TypedUserFact} from "../../../shared/memory-contracts";
 import type {NaturalAutomationConfig} from "../../../shared/memory-automation-contracts";
 import {objectFields,parseInternalId,parseSourceRef,positiveRevision,textField} from "../core/command-validation";
 import {canonicalJson} from "../core/repository-types";
 import {RecordCodec} from "../core/record-codec";
 import {SourceLedger} from "../core/source-ledger";
+import {subjectIndex} from "../core/subject-index";
 import {Suppression} from "../core/suppression";
 import {FactRepository} from "../core/fact-repository";
 import {executeTransaction,type TransactionFault} from "../core/command-transactions";
@@ -20,6 +25,8 @@ import {isProjectKey,projectForClaim} from "./project-scope";
 import {policySubjectKey as subject} from "./fact-identity";
 import {NATURAL_VERSION,assertTypedUserFact,factDigest,naturalAssertion,parseNaturalEdit,tentativeLanguagePreference,typedUserFact,validateNaturalResponse,type NaturalProposal} from "./natural-protocol";
 import {NaturalJobRepository} from "./natural-job-repository";
+import {eligibleNaturalSource} from "./natural-event-intake";
+import {workspacePersonalAttribute} from "./workspace-personal-preference";
 import {automaticNaturalProposal} from "./natural-automation";
 import {canCoalesceTypedPeers,canReplaceEarlierInference} from "./typed-consolidation";
 
@@ -31,8 +38,10 @@ interface Candidate {
  sourceRef:BoundSourceRef;extraction:Exclude<Extraction,{kind:"rejected"}>;
  contextKey?:ContextKey;cardinality?:"one"|"many";projectKey?:string;
  fact:FactDraft;evidenceId:string|null;reason:string;factId:string|null;
+ sensitive?:{category:SensitiveCategory;again:boolean;replacement?:{factId:string;revision:number;subjectKey:string}};
  mergedFrom?:string[];typed?:TypedUserFact;evidenceSpan?:{start:number;end:number};replaces?:{candidateId:string;revision:number};resolvedBy?:string[];
 }
+type ForgottenPolicyRecord=Pick<Candidate,"id"|"revision"|"actorKey"|"factId"|"sourceRef"|"generation">&{state:"forgotten"};
 interface BatchPendingRecord {
  actor:string;origin:{batchId:string;epoch:number;sessionId:string};ref:BoundSourceRef;
  proposal:NaturalProposal;baseline:string;generation:number;
@@ -70,7 +79,7 @@ export class PolicyRepository {
   this.supports=new FactSupports(db,key);
  }
  /** Context worker reuses policy eligibility in its own transaction; no nested BEGIN. */
- eligibleFactsWithinTransaction(scope:string,actor:string,now:number,period?:import("../../../shared/memory-contracts").FactTime|null|"management"):import("../../../shared/memory-contracts").FactView[] {
+ eligibleFactsWithinTransaction(scope:string,actor:string,now:number,period?:import("../../../shared/memory-contracts").FactTime|null|"management",includeSensitive=false):import("../../../shared/memory-contracts").FactView[] {
   if(now!==transactionNow(this.db))throw new Error("MEMORY_TRANSACTION_CLOCK_INVALID");
   if(period===null)return [];
   const owners=this.records(scope).filter(r=>r.actorKey===actor&&r.factId!==null);
@@ -78,8 +87,9 @@ export class PolicyRepository {
    const owner=owners.find(r=>r.factId===f.factId);
    const current=isFactEffectiveAt(f.time,now),effective=period==="management"?true:period?f.time.validFrom!==null&&f.time.validTo!==null&&f.time.validFrom<period.validTo!&&period.validFrom!<f.time.validTo:current;
    if(!owner||!effective||this.supports.audit(scope,actor,f.factId,f).status!=="eligible")return [];
-   if(owner.typed){try{this.source(scope,owner.sourceRef)}catch{return []}}
-   return [{...f,...(owner.typed?{typed:owner.typed}:{})}];
+   if(owner.sensitive&&(period!=="management"||!includeSensitive))return [];
+   if(owner.typed||owner.sensitive){try{this.source(scope,owner.sourceRef)}catch{return []}}
+   return [{...f,...(owner.typed?{typed:owner.typed}:{}),...(owner.sensitive?{sensitiveCategory:owner.sensitive.category}:{})}];
   });
  }
  /** Capture on the same writer and transaction as the future batch send claim. No text leaves the policy. */
@@ -174,11 +184,13 @@ export class PolicyRepository {
   }).slice(0,limit);
  }
 
- private records(scope:string):Candidate[] {
+ private records(scope:string):Candidate[]{return this.allRecords(scope).filter((r):r is Candidate=>r.state!=="forgotten")}
+ private allRecords(scope:string):(Candidate|ForgottenPolicyRecord)[] {
   return this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? ORDER BY id").all(scope).map(row=>this.decodeRow(scope,row));
  }
- private decodeRow(scope:string,row:Record<string,unknown>):Candidate{
-   const record=this.codec.open<Candidate>("policy-record",scope,row.id as string,row.payload);
+ private decodeRow(scope:string,row:Record<string,unknown>):Candidate|ForgottenPolicyRecord{
+   const record=this.codec.open<Candidate|ForgottenPolicyRecord>("policy-record",scope,row.id as string,row.payload);
+   if(record.state==="forgotten"){if(record.id!==row.id||record.revision!==row.revision||!record.actorKey||!record.sourceRef.sourceId)throw Error("MEMORY_DATA_INVALID");return record;}
    if(record.id!==row.id||record.revision!==row.revision||record.fact.subjectKey!==subject(record.actorKey,record.extraction.attribute,record.contextKey,record.cardinality,record.extraction.value,record.projectKey))throw new Error("MEMORY_DATA_INVALID");
    if(record.typed){assertTypedUserFact(record.actorKey,record.typed);if(record.projectKey!==undefined||record.typed.slotKey!==record.fact.subjectKey||record.typed.legacyAttribute!==record.extraction.attribute||record.typed.canonicalValue!==record.extraction.value)throw Error("MEMORY_DATA_INVALID")}
    return record;
@@ -199,7 +211,7 @@ export class PolicyRepository {
   if(!Array.isArray(ids)||ids.length>8||ids.some(x=>typeof x!=="string"))throw Error("MEMORY_DATA_INVALID");
   let changes=0;const kept:string[]=[];
   for(const otherId of ids){if(otherId===r.id)continue;const row=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id=?").get(scope,otherId);if(!row)continue;
-   const o=this.decodeRow(scope,row);if(!o.typed||slot(r)!==slot(o)||!current(o))continue;kept.push(o.id);
+   const o=this.decodeRow(scope,row);if(o.state==="forgotten"||!o.typed||slot(r)!==slot(o)||!current(o))continue;kept.push(o.id);
    if(r.state==="invalidated" as Candidate["state"]||r.sourceRef.sourceId===o.sourceRef.sourceId)continue;
    const sameValue=r.typed!.assertionKey===o.typed.assertionKey;
    let strong:Candidate|undefined,weak:Candidate|undefined;
@@ -225,7 +237,7 @@ export class PolicyRepository {
   let consolidated=0;const ids=new Set<string>();const items=rows.flatMap(({id})=>{
    // The earlier item in this bounded page may have already consolidated this row.
    const row=latest.get(scope,id);if(!row)return [];
-   const r=this.decodeRow(scope,row);if(r.actorKey!==actor)return [];consolidated+=this.consolidateTyped(scope,r,now);if(!r.factId||r.state!=="active"||ids.has(r.factId))return [];
+   const r=this.decodeRow(scope,row);if(r.state==="forgotten"||r.actorKey!==actor)return [];consolidated+=this.consolidateTyped(scope,r,now);if(r.sensitive||!r.factId||r.state!=="active"||ids.has(r.factId))return [];
    const f=this.facts.currentById(scope,r.factId);if(!f||f.subjectKey!==r.fact.subjectKey||!isFactEffectiveAt(f.time,now))return [];
    for(const table of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+table+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,f.factId))return [];
    if(r.typed){try{this.source(scope,r.sourceRef)}catch{return []}}
@@ -247,14 +259,17 @@ export class PolicyRepository {
   const value=generation(expected);if(value!==this.suppression.generation(scope))throw new Error("MEMORY_POLICY_SUPPRESSED");return value;
  }
  private candidate(scope:string,actor:string,id:unknown,revision:unknown):Candidate {
-  const record=this.records(scope).find(c=>c.id===parseInternalId(id)&&c.actorKey===actor);
+  const record=this.allRecords(scope).find(c=>c.id===parseInternalId(id)&&c.actorKey===actor);
+  if(record?.state==="forgotten")throw Error("MEMORY_POLICY_SUPPRESSED");
   if(!record)throw new Error("MEMORY_CANDIDATE_NOT_FOUND");
   this.currentGeneration(scope,record.generation);
   if(record.revision!==positiveRevision(revision))throw new Error("MEMORY_REVISION_CONFLICT");
   if(record.state!=="candidate")throw new Error("MEMORY_CANDIDATE_NOT_FOUND");
-  this.source(scope,record.sourceRef);return record;
+  this.source(scope,record.sourceRef);
+  if(record.sensitive&&!this.sensitivePendingCurrent(scope,record))throw Error("MEMORY_CONFIRMATION_STALE");
+  return record;
  }
- private contentHash(scope:string,r:Candidate):string {return factDigest({version:2,scope,actor:r.actorKey,id:r.id,revision:r.revision,sourceRef:r.sourceRef,fact:r.fact,typed:r.typed??null,project:r.projectKey??null})}
+ private contentHash(scope:string,r:Candidate):string {return factDigest({version:2,scope,actor:r.actorKey,id:r.id,revision:r.revision,sourceRef:r.sourceRef,fact:r.fact,typed:r.typed??null,project:r.projectKey??null,...(r.sensitive?{sensitive:r.sensitive}:{})})}
  private invalidateCandidate(scope:string,r:Candidate,resolvedBy:string[]):void {
   r.state="invalidated";r.revision++;r.resolvedBy=resolvedBy;this.save(scope,r);
   this.db.prepare("UPDATE candidates SET state='invalidated' WHERE scope_key=? AND id=?").run(scope,r.id);
@@ -266,7 +281,10 @@ export class PolicyRepository {
   this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId,sourceRef:ref,text:proposal.quote});
   this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:id,evidenceId,fact});
   const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:inference?{kind:"candidate",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:"",reason:"tentative-language"}:{kind:"direct",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:assertion,reason:NATURAL_VERSION},contextKey:"default",cardinality:typed.cardinality,fact,evidenceId,reason:inference?"tentative-language":"model-needs-confirmation",factId:null,typed,evidenceSpan:proposal.span,...(old?{replaces:{candidateId:old.id,revision:old.revision}}:{})};
-  this.save(scope,record);return record;
+  this.save(scope,record);
+  const sourceCandidates=this.db.prepare("SELECT p.id,p.revision,p.payload FROM candidates c JOIN policy_records p ON p.id=c.id AND p.scope_key=c.scope_key WHERE c.scope_key=? AND c.source_id=?").all(scope,ref.sourceId);
+  isolateOverlappingEvidence(this.db,this.codec,scope,sourceCandidates.map(row=>this.decodeRow(scope,row)).filter((r):r is Candidate=>r.state!=="forgotten"&&r.actorKey===actor));
+  return record;
  }
  private naturalSnapshot(scope:string,actor:string,value:unknown):object {
   const ref=this.source(scope,value),head=this.ledger.assertCurrent(scope,ref)!;
@@ -324,8 +342,9 @@ export class PolicyRepository {
  private draft(actor:string,parsed:Exclude<Extraction,{kind:"rejected"}>,context:ContextKey="default",cardinality:"one"|"many"="one",referenceTime:number|null=null,validFrom:number|null=null,project?:string):FactDraft {
   return {subjectKey:subject(actor,parsed.attribute,context,cardinality,parsed.value,project),assertion:parsed.kind==="direct"?parsed.text:"",assertionKind:parsed.kind==="direct"?"user-statement":"inference",time:{validFrom,validTo:null,referenceTime}};
  }
- private insert(scope:string,actor:string,gen:number,ref:BoundSourceRef,parsed:Exclude<Extraction,{kind:"rejected"}>,reason:string,context:ContextKey="default",cardinality:"one"|"many"="one",referenceTime:number|null=null,project?:string):Candidate {
+ private insert(scope:string,actor:string,gen:number,ref:BoundSourceRef,parsed:Exclude<Extraction,{kind:"rejected"}>,reason:string,context:ContextKey="default",cardinality:"one"|"many"="one",referenceTime:number|null=null,project?:string,projection?:{assertion:string;typed?:TypedUserFact}):Candidate {
   const id=randomUUID(),evidenceId=parsed.kind==="direct"?randomUUID():null,fact=this.draft(actor,parsed,context,cardinality,referenceTime,null,project);
+  if(projection)fact.assertion=projection.assertion;
   if(evidenceId!==null){
    this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId,sourceRef:ref,text:parsed.text});
    this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:id,evidenceId,fact});
@@ -333,7 +352,7 @@ export class PolicyRepository {
   // Unknown/sensitive/free-form text may contain an unlabelled secret. Keep a
   // review reference and reason, never a second copy of its arbitrary body.
   const stored=parsed.kind==="direct"?parsed:{...parsed,text:""};
-  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:stored,contextKey:context,cardinality,...(project!==undefined?{projectKey:project}:{}),fact,evidenceId,reason,factId:null};this.save(scope,record);return record;
+  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:stored,contextKey:context,cardinality,...(project!==undefined?{projectKey:project}:{}),fact,evidenceId,reason,factId:null,...(projection?.typed?{typed:projection.typed}:{})};this.save(scope,record);return record;
  }
  private active(scope:string,record:Candidate,reason:"policyAccepted"|"explicitUserConfirmed",event:SourceRef,support?:{sourceRef:BoundSourceRef;proof:ConfirmationProof},policyVersion=POLICY_VERSION):PolicyOutcome {
   if(record.extraction.kind!=="direct")throw new Error("MEMORY_POLICY_UNRESOLVED");
@@ -346,6 +365,219 @@ export class PolicyRepository {
   else{if(!support)throw new Error("MEMORY_EVENT_DENIED");this.supports.add(scope,record.actorKey,view,support.sourceRef,"explicitUserConfirmed",support.proof);}
   return {status:"active",candidateId:record.id,candidateRevision:record.revision,factId:result.id,factRevision:result.revision};
  }
+ private forgetOwned(scope:string,actor:string,commandId:string,owner:Candidate,factId:string,revision:number):PolicyOutcome {
+     const ref=this.eventSource(scope,commandId,"forget",{factId});
+     const owned=new Set(this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey&&r.factId).map(r=>r.factId));
+     for(const sibling of this.facts.current(scope).filter(f=>owned.has(f.factId))){
+      this.facts.applyWithinTransaction(scope,"forgetFact",{factId:sibling.factId,expectedRevision:sibling.revision,sourceRef:ref});
+      this.suppression.includeOrigins(scope,sibling.factId,this.supports.forget(scope,actor,sibling.factId));
+     }
+     const related=this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey);
+     const savedSources=this.forgetSaved(scope,actor,owner.fact.subjectKey,this.suppression.generation(scope));
+     const prior=this.facts.forgetInputs(scope,related.map(r=>({candidateId:r.id,evidenceId:r.evidenceId})));
+     this.suppression.includeOrigins(scope,factId,[...related.map(r=>r.sourceRef),...savedSources,...prior]);
+     for(const r of related){
+      const tombstone:ForgottenPolicyRecord={id:r.id,revision:r.revision+1,state:"forgotten",actorKey:r.actorKey,factId:r.factId,sourceRef:r.sourceRef,generation:r.generation};
+      this.db.prepare("UPDATE policy_records SET revision=?,payload=? WHERE scope_key=? AND id=?")
+       .run(tombstone.revision,this.codec.seal("policy-record",scope,r.id,tombstone),scope,r.id);
+     }
+     return {status:"forgotten",factId,factRevision:revision};
+ }
+ /** Explicitly admitted natural statements still use the ordinary fact-selection
+  * vocabulary. Keep exact user quotes as evidence, separate from this fact projection.
+  * Project/context-specific tools retain their existing legacy scoped subject identity. */
+ private explicitProjection(actor:string,claim:MaintenanceClaim,project:string|undefined,clause:string,key:string):{assertion:string;typed?:TypedUserFact}{
+  const attr=claim.attribute==="shell"?"tool":claim.attribute;
+  if(project===undefined&&claim.context==="default"&&(attr==="address"||attr==="language"||attr==="response-style"||attr==="tool"||attr==="preference")){
+   const typed=typedUserFact(actor,{attribute:attr,value:claim.value,polarity:"positive"});
+   if(typed.slotKey!==key||typed.legacyAttribute!==claim.attribute||typed.cardinality!==claim.cardinality||typed.canonicalValue!==claim.value)throw Error("MEMORY_DATA_INVALID");
+   return {assertion:naturalAssertion(typed),typed};
+  }
+  // A label-based explicit shell command is not itself a maintenance phrase.
+  // Generate only a recognized, finite shell statement, never an arbitrary assertion.
+  const recognized=extractMaintenance(clause);
+  if(recognized.kind==="claims"&&recognized.claims.length===1)return {assertion:clause};
+  if(claim.attribute==="shell"&&claim.context==="default"&&["bash","cmd","powershell"].includes(claim.value))return {assertion:"I prefer "+claim.value};
+  throw Error("MEMORY_POLICY_UNRESOLVED");
+ }
+ /** Stable opaque slot for a narrowly supported sensitive value. Pending rows
+  * must not contain its actual text, not even in the encrypted extraction body. */
+ private sensitiveToken(actor:string,category:SensitiveCategory,value:string):string{
+  return "sensitive-"+createHmac("sha256",this.key).update(canonicalJson(["sensitive-v1",actor,category,value])).digest("hex");
+ }
+ private sensitiveKey(actor:string,d:SensitiveDirective,value=d.value):string{
+  return subject(actor,"preference","default","many",this.sensitiveToken(actor,d.category,value));
+ }
+ /** The independent Settings approval does not replace the fact's original
+  * statement. Both must still be current for an active fact to be a target. */
+ private sensitiveOwnerCurrent(scope:string,actor:string,owner:Candidate,fact:FactView):boolean{
+  if(owner.actorKey!==actor||owner.projectKey!==undefined||owner.state!=="active"||!owner.sensitive||owner.factId!==fact.factId||
+    owner.fact.subjectKey!==fact.subjectKey||canonicalJson(owner.sourceRef)!==canonicalJson(fact.sourceRef)||
+    !isFactEffectiveAt(fact.time,transactionNow(this.db)))return false;
+  try{
+   const ref=this.source(scope,owner.sourceRef),published=this.ledger.assertCurrent(scope,ref)!.published;
+   if(!published||published.role!=="user"||published.trust!=="direct-user-event"||this.suppression.sourceBlocked(scope,ref)||
+     published.occurredAt!==undefined&&published.occurredAt>transactionNow(this.db))return false;
+   const audit=this.supports.audit(scope,actor,fact.factId,fact);
+   return audit.status==="eligible"&&audit.supports.some(s=>s.factRevision===fact.revision&&s.kind==="explicitUserConfirmed"&&s.proof&&s.validity==="valid");
+  }catch{return false}
+ }
+ private sensitiveReplacementTarget(scope:string,actor:string,category:SensitiveCategory,target:NonNullable<NonNullable<Candidate["sensitive"]>["replacement"]>){
+  const owner=this.records(scope).find(o=>o.actorKey===actor&&o.state==="active"&&o.factId===target.factId&&o.sensitive?.category===category);
+  const fact=this.facts.currentById(scope,target.factId);
+  return owner&&fact&&fact.revision===target.revision&&fact.subjectKey===target.subjectKey&&this.sensitiveOwnerCurrent(scope,actor,owner,fact)?{owner,fact}:null;
+ }
+ private sensitivePendingCurrent(scope:string,r:Candidate):boolean{
+  if(!r.sensitive||r.state!=="candidate"||r.projectKey!==undefined||r.generation!==this.suppression.generation(scope))return false;
+  try{
+   const ref=this.source(scope,r.sourceRef),head=this.ledger.assertCurrent(scope,ref)!,published=head.published;
+   return !!published&&published.role==="user"&&published.trust==="direct-user-event"&&head.observedSuppressionGeneration===r.generation&&
+    (published.occurredAt===undefined||published.occurredAt<=transactionNow(this.db))&&!this.sensitiveBlocked(scope,r)&&
+    (!r.sensitive.replacement||!!this.sensitiveReplacementTarget(scope,r.actorKey,r.sensitive.category,r.sensitive.replacement));
+  }catch{return false}
+ }
+ private stageSensitive(scope:string,actor:string,commandId:string,ref:BoundSourceRef,d:SensitiveDirective,gen:number,at:number|null):ExplicitCommandResult{
+  const key=this.sensitiveKey(actor,d),records=this.records(scope).filter(r=>r.actorKey===actor&&r.sensitive&&r.fact.subjectKey===key);
+  const current=records.find(r=>r.state==="active"&&r.factId!==null),fact=current?.factId?this.facts.currentById(scope,current.factId):undefined;
+  for(const stale of records.filter(r=>r.state==="candidate"&&!this.sensitivePendingCurrent(scope,r))){
+   stale.reason="sensitive-source-stale";this.invalidateCandidate(scope,stale,[]);
+  }
+  const pending=records.find(r=>r.state==="candidate"&&r.generation===gen);
+  if(d.kind==="forget"){
+   if(current&&fact){this.forgetOwned(scope,actor,commandId,current,fact.factId,fact.revision);return {status:"forgotten"}}
+   if(pending){pending.state="rejected";pending.revision++;this.save(scope,pending);return {status:"forgotten"}}
+   return {status:"needs-clarification",reason:"exact-fact"};
+  }
+  if(current){
+   if(!fact||!this.sensitiveOwnerCurrent(scope,actor,current,fact))return {status:"needs-clarification",reason:"sensitive-source-stale"};
+   return d.kind==="correct"?{status:"needs-confirmation",reason:"conflict"}:{status:"already-current"};
+  }
+  let replacement:NonNullable<Candidate["sensitive"]>["replacement"];
+  if(d.kind==="correct"){
+   const oldKey=this.sensitiveKey(actor,d,d.previousValue),old=this.records(scope).find(r=>r.actorKey===actor&&r.state==="active"&&r.sensitive?.category===d.category&&r.fact.subjectKey===oldKey&&r.factId);
+   const oldFact=old?.factId?this.facts.currentById(scope,old.factId):undefined;
+   if(!old||!oldFact)return {status:"needs-clarification",reason:"exact-fact"};
+   if(!this.sensitiveOwnerCurrent(scope,actor,old,oldFact))return {status:"needs-clarification",reason:"sensitive-source-stale"};
+   replacement={factId:oldFact.factId,revision:oldFact.revision,subjectKey:oldKey};
+  }
+  const blocked=this.suppression.subjectBlocked(scope,key);
+  if(blocked&&d.kind!=="again")return {status:"needs-confirmation",reason:"explicitly-remember-again"};
+  if(blocked&&(this.ledger.assertCurrent(scope,ref)!.firstObservedSuppressionGeneration!==gen||
+    this.allRecords(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen)))return {status:"not-stored",reason:"stale-source"};
+  if(pending)return {status:"needs-confirmation",reason:canonicalJson(pending.sensitive?.replacement??null)===canonicalJson(replacement??null)?SENSITIVE_PENDING_REASON:"fact-under-review"};
+  const extraction={kind:"candidate" as const,attribute:"preference" as const,value:this.sensitiveToken(actor,d.category,d.value),reason:SENSITIVE_PENDING_REASON,text:""};
+  const record:Candidate={id:randomUUID(),revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,
+   extraction,contextKey:"default",cardinality:"many",fact:{subjectKey:key,assertion:"",assertionKind:"inference",time:{validFrom:null,validTo:null,referenceTime:at}},
+   evidenceId:null,factId:null,reason:SENSITIVE_PENDING_REASON,sensitive:{category:d.category,again:d.kind==="again",...(replacement?{replacement}:{})}};
+  this.save(scope,record);
+  return {status:"needs-confirmation",reason:SENSITIVE_PENDING_REASON};
+ }
+ private sensitiveBlocked(scope:string,r:Candidate):boolean{
+  return this.suppression.sourceBlocked(scope,r.sourceRef)||this.suppression.subjectBlocked(scope,r.fact.subjectKey)&&!(r.sensitive?.again&&this.ledger.assertCurrent(scope,r.sourceRef)!.firstObservedSuppressionGeneration===r.generation);
+ }
+ private verifySensitiveSource(scope:string,actor:string,r:Candidate,text:unknown):SensitiveDirective{
+  if(!r.sensitive||typeof text!=="string"||!this.sensitivePendingCurrent(scope,r))throw Error("MEMORY_CONFIRMATION_STALE");
+  const source=this.source(scope,r.sourceRef,text),head=this.ledger.assertCurrent(scope,source)!,p=head.published;
+  const d=parseSensitiveDirective(text);
+  if(!p||p.role!=="user"||p.trust!=="direct-user-event"||head.observedSuppressionGeneration!==r.generation||
+    p.occurredAt!==undefined&&p.occurredAt>transactionNow(this.db)||!d||d.kind==="forget"||
+    d.category!==r.sensitive.category||this.sensitiveKey(actor,d)!==r.fact.subjectKey||
+    (d.kind==="again")!==r.sensitive.again||
+    (d.kind==="correct")!==!!r.sensitive.replacement||
+    (r.sensitive.replacement&&this.sensitiveKey(actor,d,d.previousValue)!==r.sensitive.replacement.subjectKey))throw Error("MEMORY_CONFIRMATION_STALE");
+  return d;
+ }
+ private confirmSensitive(scope:string,actor:string,commandId:string,r:Candidate,nonce:string,input:Record<string,unknown>):PolicyOutcome{
+  if(input.scopeBinding!==scope||input.contentHash!==this.contentHash(scope,r))throw Error("MEMORY_CONFIRMATION_STALE");
+  const s=this.verifySensitiveSource(scope,actor,r,input.sourceText),approvalText=sensitiveConfirmationStatement(r.id,r.revision,input.contentHash as string);
+  if(input.approvalText!==approvalText)throw Error("MEMORY_CONFIRMATION_STALE");
+  const approval=this.source(scope,input.sourceRef,approvalText),approved=this.ledger.assertCurrent(scope,approval)!.published;
+  if(approval.sourceId===r.sourceRef.sourceId||approval.binding.sessionId!==SENSITIVE_SETTINGS_SESSION||approved?.role!=="user"||approved.trust!=="direct-user-event"||
+    this.suppression.sourceBlocked(scope,approval))throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
+  if(this.facts.current(scope).some(f=>f.subjectKey===r.fact.subjectKey))throw Error("MEMORY_FACT_CONFLICT");
+  const gen=this.suppression.generation(scope),newFact:FactDraft={...r.fact,assertion:s.assertion,assertionKind:"user-statement"};
+  const replacement=r.sensitive!.replacement;
+  if(replacement){
+   const target=this.sensitiveReplacementTarget(scope,actor,s.category,replacement);
+   if(!target||this.suppression.subjectBlocked(scope,newFact.subjectKey))throw Error("MEMORY_CONFIRMATION_STALE");
+   const {owner,fact:previous}=target;
+   const edited=this.facts.applyWithinTransaction(scope,"correctFact",{factId:previous.factId,expectedRevision:previous.revision,sourceRef:r.sourceRef,fact:newFact});
+   owner.fact=newFact;owner.extraction={...r.extraction,kind:"direct"};owner.sourceRef=r.sourceRef;owner.revision++;owner.generation=gen;this.save(scope,owner);
+   this.supports.add(scope,actor,this.facts.currentById(scope,edited.id)!,approval,"explicitUserConfirmed",{nonce,targetId:previous.factId,targetRevision:previous.revision,action:"correct",contentHash:input.contentHash as string,scopeBinding:scope});
+   r.state="invalidated";r.revision++;this.save(scope,r);
+   return {status:"active",factId:edited.id,factRevision:edited.revision};
+  }
+  const revision=r.revision;
+  r.fact=newFact;r.extraction={...r.extraction,kind:"direct"};r.evidenceId=randomUUID();
+  // Only now, after independent confirmation, retain the explicitly approved
+  // fact and its exact source quote using the existing transactional evidence.
+  this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId:r.evidenceId,sourceRef:r.sourceRef,text:s.quote});
+  this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:r.id,evidenceId:r.evidenceId,fact:newFact});
+  this.save(scope,r);
+  return this.active(scope,r,"explicitUserConfirmed",this.eventSource(scope,commandId,r.sensitive!.again?"remember":"confirmation",{candidateId:r.id}),
+   {sourceRef:approval,proof:{nonce,targetId:r.id,targetRevision:revision,action:r.sensitive!.again?"remember":"confirm",contentHash:input.contentHash as string,scopeBinding:scope}});
+ }
+ /** Resolve exact subject, project and revision inside the same SQLite transaction as
+  * the mutation. No fuzzy global lookup and no caller-selected user identity. */
+ private explicitDirective(scope:string,actor:string,commandId:string,input:Record<string,unknown>):ExplicitCommandResult{
+  const b=objectFields(input,["actorKey","kind","nonce","sourceRef","sourceText"],["projectKey"]);
+  if(typeof b.sourceText!=="string"||b.sourceText.length>4000||b.projectKey!==undefined&&!isProjectKey(b.projectKey))throw Error("MEMORY_INPUT_INVALID");
+  const ref=this.source(scope,b.sourceRef,b.sourceText),head=this.ledger.assertCurrent(scope,ref)!,observed=head.published!;
+  if(observed.role!=="user"||observed.trust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
+  const gen=this.suppression.generation(scope),at=observed.occurredAt??null,now=transactionNow(this.db);
+  if(this.suppression.sourceBlocked(scope,ref)||head.observedSuppressionGeneration!==gen||at!==null&&at>now)return {status:"not-stored",reason:"stale-source"};
+  const d=classifyExplicitMemoryCommand(b.sourceText);
+  if(!d||"result" in d)throw Error("MEMORY_EVENT_DENIED");
+  if("sensitive" in d)return this.stageSensitive(scope,actor,commandId,ref,d.sensitive,gen,at);
+  const {claim,kind}=d,project=projectForClaim(claim,b.projectKey as string|undefined);
+  const key=subject(actor,claim.attribute,claim.context,claim.cardinality,claim.value,project);
+  const matches=this.db.prepare("SELECT id FROM current_facts WHERE scope_key=? AND subject_index=? AND state='active' LIMIT 2").all(scope,subjectIndex(this.key,key));
+  if(matches.length>1)return {status:"needs-clarification",reason:"multiple-revisions"};
+  const fact=matches[0]?this.facts.currentById(scope,String(matches[0].id)):undefined;
+  if(fact&&fact.subjectKey!==key)throw Error("MEMORY_DATA_INVALID");
+  const records=this.records(scope).filter(r=>r.actorKey===actor&&r.projectKey===project&&r.fact.subjectKey===key);
+  const owner=fact&&records.find(r=>r.state==="active"&&r.factId===fact.factId);
+  if(fact&&!owner||claim.previousValue&&claim.previousValue!==owner?.extraction.value)return {status:"needs-clarification",reason:"exact-fact"};
+  if(kind==="forget"){
+   if(!owner||!fact||d.matchValue&&(owner.extraction.value!==claim.value||owner.typed?.polarity==="negative"))return {status:"needs-clarification",reason:"exact-fact"};
+   this.forgetOwned(scope,actor,commandId,owner,fact.factId,fact.revision);
+   return {status:"forgotten"};
+  }
+  const nonce=parseInternalId(b.nonce),parsed={kind:"direct" as const,attribute:claim.attribute,value:claim.value,text:d.clause,reason:"explicit-user-statement"};
+  if(owner&&fact){
+   if(!isFactEffectiveAt(fact.time,now)||this.supports.audit(scope,actor,fact.factId,fact).status!=="eligible")
+    return {status:"needs-confirmation",reason:"fact-under-review"};
+   if(owner.extraction.value===claim.value&&owner.typed?.polarity!=="negative")return {status:"already-current"};
+   if(kind!=="correct"||claim.cardinality!=="one")return {status:"needs-confirmation",reason:"conflict"};
+   const projection=this.explicitProjection(actor,claim,project,d.clause,key);
+   const next=this.draft(actor,parsed,claim.context,claim.cardinality,at,null,project);
+   next.assertion=projection.assertion;
+   // Preserve any pre-existing validity range; correction is not a new duration.
+   next.time={...fact.time,referenceTime:at};
+   this.facts.applyWithinTransaction(scope,"correctFact",{factId:fact.factId,expectedRevision:fact.revision,sourceRef:ref,fact:next});
+   owner.fact=next;owner.sourceRef=ref;owner.extraction=parsed;owner.revision++;
+   if(projection.typed)owner.typed=projection.typed;
+   else delete owner.typed;
+   // An older natural span refers to another source. The exact full authenticated
+   // sourceRef, not that old span, now supports the correction.
+   delete owner.evidenceSpan;
+   this.save(scope,owner);
+   this.supports.add(scope,actor,this.facts.currentById(scope,fact.factId)!,ref,"explicitUserConfirmed",{nonce,targetId:fact.factId,targetRevision:fact.revision,action:"correct"});
+   return {status:"corrected"};
+  }
+  if(kind==="correct")return {status:"needs-clarification",reason:"exact-fact"};
+  if(records.some(r=>r.state==="candidate"))return {status:"needs-confirmation",reason:"fact-under-review"};
+  const blocked=this.suppression.subjectBlocked(scope,key);
+  if(blocked&&kind!=="again")return {status:"needs-confirmation",reason:"explicitly-remember-again"};
+  if(blocked&&(head.firstObservedSuppressionGeneration!==gen||this.allRecords(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen)))return {status:"not-stored",reason:"stale-source"};
+  const projection=this.explicitProjection(actor,claim,project,d.clause,key);
+  const row=this.insert(scope,actor,gen,ref,parsed,blocked?"explicit-remember":"explicit-first-add",claim.context,claim.cardinality,at,project,projection);
+  // A Main action receipt is not a second user message. The originating authenticated
+  // utterance remains the fact's source and confirmation proof in both branches.
+  this.active(scope,row,"explicitUserConfirmed",this.eventSource(scope,commandId,blocked?"remember":"confirmation",{candidateId:row.id}),
+    {sourceRef:ref,proof:{nonce,targetId:row.id,targetRevision:1,action:"remember"}});
+  return {status:"recorded"};
+ }
  private eventSource(scope:string,commandId:string,intent:string,target?:{candidateId?:string;factId?:string}):SourceRef {
   const sourceRef={sourceId:commandId,revision:1};
   this.facts.applyWithinTransaction(scope,"registerSource",{sourceRef,kind:"user",intent,...target});return sourceRef;
@@ -354,7 +586,8 @@ export class PolicyRepository {
   const b=objectFields(input,["actorKey","generation","sourceRef","extraction","baseline","policyVersion"],["projectKey"]);
   if(b.projectKey!==undefined&&!isProjectKey(b.projectKey))throw new Error("MEMORY_PROJECT_INVALID");
   const project=b.projectKey as string|undefined;
-  if(b.policyVersion!==MAINTENANCE_VERSION)throw new Error("MEMORY_POLICY_VERSION_INVALID");
+  const desktop=b.policyVersion==="desktop-preferences-v1";
+  if(!desktop&&b.policyVersion!==MAINTENANCE_VERSION)throw new Error("MEMORY_POLICY_VERSION_INVALID");
   const e=objectFields(b.extraction,["kind"],["reason","attribute","value","text","claims"]);
   let parsed:MaintenanceExtraction;
   if(e.kind==="rejected"){const rejected=extraction(b.extraction);if(rejected.kind!=="rejected")throw new Error("MEMORY_INPUT_INVALID");parsed=rejected;}
@@ -364,6 +597,16 @@ export class PolicyRepository {
   const baseline=parseBaseline(b.baseline);
   if(parsed.kind==="rejected")return {items:[{status:"rejected",reason:"secret"}]};
   if(parsed.kind==="candidate"){
+   // Unclassified workspace text is not a global user fact or a project convention;
+   // true personal statements can separately enter the bounded natural queue.
+   if(desktop&&!eligibleNaturalSource(parsed.text))return {items:[]};
+   if(desktop&&project!==undefined){
+    if(!this.suppression.sourceBlocked(scope,ref)&&!workspacePersonalAttribute(parsed.text)){
+     const pending=this.insert(scope,actor,gen,ref,parsed,parsed.reason,"default","one",null,project);
+     return {items:[{status:"candidate",candidateId:pending.id,candidateRevision:pending.revision,reason:pending.reason}]};
+    }
+    return {items:[]};
+   }
    if(this.suppression.sourceBlocked(scope,ref))return {items:[{status:"suppressed",reason:"forgotten"}]};
    const origin=this.ledger.assertCurrent(scope,ref)?.published,at=origin?.occurredAt??null;
    const tentative=project===undefined&&origin?.role==="user"&&origin.trust==="direct-user-event"&&at!==null&&at<=transactionNow(this.db)
@@ -373,9 +616,10 @@ export class PolicyRepository {
    return {items:[{status:"candidate",candidateId:record.id,candidateRevision:1,reason:record.reason}]};
   }
   const observed=this.ledger.assertCurrent(scope,ref)!.published!;
-  return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project))};
+  const consent=desktop?this.naturalJobs().controlsForPolicy(scope,actor):undefined;
+  return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.claims.length>1?singleClaimText(claim,parsed.text):parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project,consent))};
  }
- private integrateClaim(scope:string,actor:string,gen:number,ref:BoundSourceRef,text:string,claim:MaintenanceClaim,at:number|null,trusted:boolean,baseline:PolicyBaseline[],projectOfSession?:string):PolicyOutcome {
+ private integrateClaim(scope:string,actor:string,gen:number,ref:BoundSourceRef,text:string,claim:MaintenanceClaim,at:number|null,trusted:boolean,baseline:PolicyBaseline[],projectOfSession?:string,consent?:NaturalAutomationConfig):PolicyOutcome {
   const parsed:Exclude<Extraction,{kind:"rejected"}>={kind:"direct",attribute:claim.attribute,value:claim.value,reason:"direct-preference",text};
   const project=projectForClaim(claim,projectOfSession);
   const key=subject(actor,claim.attribute,claim.context,claim.cardinality,claim.value,project);
@@ -383,6 +627,12 @@ export class PolicyRepository {
   const sameSlot=this.facts.current(scope).filter(f=>f.subjectKey===key),previous=sameSlot.find(f=>isFactEffectiveAt(f.time,transactionNow(this.db)));
   const owner=previous?this.records(scope).find(r=>r.actorKey===actor&&r.factId===previous.factId&&r.state==="active"):undefined;
   const candidate=(reason:string):PolicyOutcome=>{const record=this.insert(scope,actor,gen,ref,parsed,reason,claim.context,claim.cardinality,at,project);return {status:"candidate",candidateId:record.id,candidateRevision:1,reason}};
+  if(consent){
+   const enabled=claim.attribute==="language"?consent.language:claim.attribute==="response-style"?consent.responseStyle:false;
+   // Display names, tools and workspace conventions stay review-only. A category grant
+   // never authorizes silent correction, denial, or replacement of a competing fact.
+   if(!enabled||claim.operation!=="assert"||previous&&owner?.extraction.value!==claim.value)return candidate("confirmation-required");
+  }
   if(!previous&&sameSlot.length)return candidate("temporal-conflict");
   if(!trusted)return candidate("untrusted-origin");
   if(at===null)return candidate("unknown-time");
@@ -419,13 +669,19 @@ export class PolicyRepository {
   const record=this.insert(scope,actor,gen,ref,parsed,"direct-preference",claim.context,claim.cardinality,at,project);
   return this.active(scope,record,"policyAccepted",ref,undefined,MAINTENANCE_VERSION);
  }
- execute(value:unknown):unknown {
-  const cmd=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(cmd.scopeKey);
-  if(cmd.kind==="naturalJob")return new NaturalJobRepository(this.db,this.key,{
+ private naturalJobs():NaturalJobRepository{
+  return new NaturalJobRepository(this.db,this.key,{
    snapshot:(scope,actor,ref)=>this.naturalSnapshot(scope,actor,ref),
    apply:(scope,actor,binding,text,proposals,current)=>this.proposeNatural(scope,actor,binding.generation,{actorKey:actor,generation:binding.generation,sourceRef:binding.sourceRef,sourceText:text,predecessor:binding.predecessor,policyVersion:NATURAL_VERSION,raw:JSON.stringify({facts:proposals.map(p=>({subject:"user",attribute:p.attribute==="address"?"form-of-address":p.attribute,value:p.value,polarity:p.polarity,quote:p.quote,status:"asserted",reason:"Validated saved user proposal"}))})},{captured:binding.consent,current}),
-  },this.fault,this.clock).execute(value);
-  const input=objectFields(cmd.body,["actorKey"],["generation","sourceRef","extraction","policyVersion","kind","nonce","candidateId","factId","revision","limit","after","baseline","projectKey","contentHash","scopeBinding","sourceText","raw","predecessor","naturalEdit"]),actor=parseInternalId(input.actorKey);
+  },this.fault,this.clock);
+ }
+ forgetSaved(scope:string,actor:string,slot:string,generation:number):BoundSourceRef[]{
+  return this.naturalJobs().forgetSaved(scope,actor,slot,generation);
+ }
+ execute(value:unknown):unknown {
+  const cmd=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(cmd.scopeKey);
+  if(cmd.kind==="naturalJob")return this.naturalJobs().execute(value);
+  const input=objectFields(cmd.body,["actorKey"],["generation","sourceRef","extraction","policyVersion","kind","nonce","candidateId","factId","revision","limit","after","baseline","projectKey","contentHash","scopeBinding","sourceText","raw","predecessor","naturalEdit","approvalText","settingsReview"]),actor=parseInternalId(input.actorKey);
   if(cmd.kind==="generation"){objectFields(input,["actorKey"]);return this.suppression.generation(scope);}
   if(cmd.kind==="naturalSnapshot"||cmd.kind==="candidateBinding"||cmd.kind==="editBinding"){
    objectFields(input,cmd.kind==="naturalSnapshot"?["actorKey","sourceRef"]:cmd.kind==="candidateBinding"?["actorKey","candidateId","revision"]:["actorKey","revision"],["candidateId","factId"]);
@@ -438,11 +694,16 @@ export class PolicyRepository {
       const record=this.checkedBatchPending(scope,actor,id);
       if(positiveRevision(input.revision)!==1)throw Error("MEMORY_REVISION_CONFLICT");
       result={contentHash:this.pendingHash(scope,id,record),scopeBinding:scope};
-     }else result={contentHash:this.contentHash(scope,this.candidate(scope,actor,id,input.revision)),scopeBinding:scope};
+     }else {
+      const r=this.candidate(scope,actor,id,input.revision);
+      const replacement=r.sensitive?.replacement?this.sensitiveReplacementTarget(scope,actor,r.sensitive.category,r.sensitive.replacement):null;
+      result={contentHash:this.contentHash(scope,r),scopeBinding:scope,...(r.sensitive?{sensitiveSource:r.sourceRef}:{}) ,...(replacement?{sensitiveReplacementSource:replacement.owner.sourceRef}:{})};
+     }
     }
     else{
      const owner=input.candidateId?this.candidate(scope,actor,input.candidateId,input.revision):this.records(scope).find(r=>r.actorKey===actor&&r.state==="active"&&r.factId===parseInternalId(input.factId));
      if(!owner)throw Error("MEMORY_FACT_NOT_FOUND");
+     if(owner.sensitive)throw Error("MEMORY_POLICY_UNRESOLVED");
      if(input.factId&&!this.facts.current(scope).some(f=>f.factId===owner.factId&&f.revision===positiveRevision(input.revision)))throw Error("MEMORY_REVISION_CONFLICT");
      result={typed:owner.typed??null};
     }
@@ -458,32 +719,37 @@ export class PolicyRepository {
    });}catch(error){this.db.exec("ROLLBACK");throw error}
   }
   if(cmd.kind==="recall"||cmd.kind==="manage"||cmd.kind==="audit"){
-   objectFields(input,["actorKey",...(cmd.kind==="audit"?["factId"]:[])]);
+   objectFields(input,["actorKey",...(cmd.kind==="audit"?["factId"]:[])],cmd.kind==="manage"?["settingsReview"]:[]);
    this.db.exec("BEGIN IMMEDIATE");
    try{return withTransactionClock(this.db,this.clock,()=>{
     const owners=this.records(scope).filter(r=>r.actorKey===actor&&r.factId!==null),facts=this.facts.current(scope);
     let result:unknown;
-    if(cmd.kind==="audit"){const id=parseInternalId(input.factId);if(!owners.some(r=>r.factId===id))throw new Error("MEMORY_FACT_NOT_FOUND");result=this.supports.audit(scope,actor,id,facts.find(f=>f.factId===id));}
+    if(cmd.kind==="audit"){const id=parseInternalId(input.factId);if(!owners.some(r=>r.factId===id)&&!this.allRecords(scope).some(r=>r.actorKey===actor&&r.factId===id&&r.state==="forgotten"))throw new Error("MEMORY_FACT_NOT_FOUND");result=this.supports.audit(scope,actor,id,facts.find(f=>f.factId===id),true);}
     // Management also names each fact's category (from the extraction that produced it) for the settings view.
-    else result=this.eligibleFactsWithinTransaction(scope,actor,transactionNow(this.db),cmd.kind==="manage"?"management":undefined).map(f=>{const owner=owners.find(r=>r.factId===f.factId),attribute=owner?.typed?.legacyAttribute??owner?.extraction.attribute;
+    else result=this.eligibleFactsWithinTransaction(scope,actor,transactionNow(this.db),cmd.kind==="manage"?"management":undefined,cmd.kind==="manage"&&input.settingsReview===true).map(f=>{const owner=owners.find(r=>r.factId===f.factId),attribute=owner?.typed?.legacyAttribute??owner?.extraction.attribute;
      return {...f,scope:(owner?.projectKey!==undefined?"project":"global") as "global"|"project",...(owner?.projectKey!==undefined?{projectKey:owner.projectKey}:{}),...(cmd.kind==="manage"&&attribute&&attribute!=="unclassified"?{attribute}:{})}});
     this.db.exec("COMMIT");return result;
    });}catch(error){this.db.exec("ROLLBACK");throw error}
   }
   if(cmd.kind==="candidates"||cmd.kind==="batchCandidates"){
-   const body=objectFields(input,["actorKey","generation","limit","after"]),gen=this.currentGeneration(scope,body.generation);
+   const body=objectFields(input,["actorKey","generation","limit","after"],cmd.kind==="candidates"?["settingsReview"]:[]),gen=this.currentGeneration(scope,body.generation);
    if(!Number.isSafeInteger(body.limit)||(body.limit as number)<1||(body.limit as number)>101||typeof body.after!=="string")throw new Error("MEMORY_INPUT_INVALID");
    if(body.after)parseInternalId(body.after);
    if(cmd.kind==="batchCandidates")return this.batchCandidates(scope,actor,body.after as string,body.limit as number);
-   // Hide pending/stale/deleted records. Confirmed M recall is unchanged.
-   return this.records(scope).filter(r=>r.actorKey===actor&&r.generation===gen&&r.state==="candidate"&&r.id>(body.after as string)).flatMap(r=>{
+   // Read the review list and any sensitive replacement's current support on
+   // the same transaction clock. Ordinary review semantics remain unchanged.
+   this.db.exec("BEGIN IMMEDIATE");
+   try{return withTransactionClock(this.db,this.clock,()=>{
+   const result=this.records(scope).filter(r=>r.actorKey===actor&&r.generation===gen&&r.state==="candidate"&&(!r.sensitive||body.settingsReview===true)&&r.id>(body.after as string)).flatMap(r=>{
     try {
      this.source(scope,r.sourceRef);
-     if(this.suppression.subjectBlocked(scope,r.fact.subjectKey)||this.suppression.sourceBlocked(scope,r.sourceRef))return [];
+     if(r.sensitive?!this.sensitivePendingCurrent(scope,r):this.suppression.subjectBlocked(scope,r.fact.subjectKey)||this.suppression.sourceBlocked(scope,r.sourceRef))return [];
      // Metadata comes from the current authenticated source, never a model or the read clock.
      return [{record:r,occurredAt:this.ledger.assertCurrent(scope,r.sourceRef)?.published?.occurredAt??null}];
     } catch { return []; } // One stale/pending/deleted source must not take down the panel.
-   }).slice(0,body.limit as number).map(({record:r,occurredAt}):PolicyCandidate=>({candidateId:r.id,revision:r.revision,attribute:r.extraction.attribute,value:r.typed?.value??r.extraction.value,reason:r.reason,sourceRef:r.sourceRef,assertion:r.fact.assertion,reviewState:r.extraction.kind==="direct"&&r.fact.assertion.trim()?"ready":"reference-only",occurredAt,...(r.fact.time.validFrom!==null||r.fact.time.validTo!==null?{time:r.fact.time}:{}),contentHash:this.contentHash(scope,r),...(r.typed?{typed:r.typed}:{}),...(r.projectKey!==undefined?{projectKey:r.projectKey}:{})}));
+   }).slice(0,body.limit as number).map(({record:r,occurredAt}):PolicyCandidate=>({candidateId:r.id,revision:r.revision,attribute:r.extraction.attribute,value:r.sensitive?null:r.typed?.value??r.extraction.value,reason:r.reason,sourceRef:r.sourceRef,assertion:r.fact.assertion,reviewState:r.extraction.kind==="direct"&&r.fact.assertion.trim()?"ready":"reference-only",occurredAt,...(r.fact.time.validFrom!==null||r.fact.time.validTo!==null?{time:r.fact.time}:{}),contentHash:this.contentHash(scope,r),...(r.typed?{typed:r.typed}:{}),...(r.projectKey!==undefined?{projectKey:r.projectKey}:{})}));
+   this.db.exec("COMMIT");return result;
+   })}catch(error){this.db.exec("ROLLBACK");throw error}
   }
   if(cmd.kind!=="ingest"&&cmd.kind!=="event"&&cmd.kind!=="reconcileSupports"&&cmd.kind!=="integrate"&&cmd.kind!=="proposeNatural")throw new Error("MEMORY_INPUT_INVALID");
   const commandId=parseInternalId(cmd.commandId);
@@ -491,7 +757,16 @@ export class PolicyRepository {
   // replay the durable receipt across Main restarts rather than attach old input to a new revision.
   const {baseline:ignoredBaseline,...intentBody}=input;
   const request=cmd.kind==="ingest"||cmd.kind==="integrate"?{...cmd,body:intentBody}:value;
-  return executeTransaction({db:this.db,key:this.key,scope,commandId,request,fault:this.fault,clock:this.clock,apply:()=>{
+  const explicit=cmd.kind==="event"&&input.kind==="explicitDirective";
+  const admit=explicit?()=>{
+   // Receipt replay still requires live evidence. Never acknowledge a forgotten
+   // assertion merely because an old successful command receipt exists.
+   if(typeof input.sourceText!=="string")throw Error("MEMORY_INPUT_INVALID");
+   const ref=this.source(scope,input.sourceRef,input.sourceText);
+   if(this.suppression.sourceBlocked(scope,ref)||this.records(scope).some(r=>r.actorKey===actor&&r.sensitive&&(r.state==="rejected"||r.state==="invalidated"&&r.reason==="sensitive-source-stale")&&canonicalJson(r.sourceRef)===canonicalJson(ref)))throw Error("MEMORY_EXPLICIT_SOURCE_SUPPRESSED");
+  }:undefined;
+  return executeTransaction({db:this.db,key:this.key,scope,commandId,request,fault:this.fault,clock:this.clock,admit,apply:()=>{
+   if(explicit)return this.explicitDirective(scope,actor,commandId,input);
    const gen=this.currentGeneration(scope,input.generation);
    if(cmd.kind==="proposeNatural")return this.proposeNatural(scope,actor,gen,input);
    if(cmd.kind==="reconcileSupports"){objectFields(input,["actorKey","generation"]);const ids=new Set(this.records(scope).filter(r=>r.actorKey===actor&&r.factId!==null).map(r=>r.factId));const facts=this.facts.current(scope).filter(f=>ids.has(f.factId));this.supports.reconcile(scope,actor,facts);return {reconciled:facts.length};}
@@ -521,7 +796,7 @@ export class PolicyRepository {
    }
    const kind=input.kind,nonce=parseInternalId(input.nonce);
    if(kind==="confirm"||kind==="reject"||kind==="revise"||kind==="resolve"){
-    objectFields(input,["actorKey","generation","kind","nonce","candidateId","revision",...(kind==="confirm"?["sourceRef"]:[])],["revise","resolve"].includes(kind as string)?["sourceRef","extraction","naturalEdit","sourceText"]:kind==="confirm"?["contentHash","scopeBinding"]:[]);
+    objectFields(input,["actorKey","generation","kind","nonce","candidateId","revision",...(kind==="confirm"?["sourceRef"]:[])],["revise","resolve"].includes(kind as string)?["sourceRef","extraction","naturalEdit","sourceText"]:kind==="confirm"?["contentHash","scopeBinding","sourceText","approvalText"]:kind==="reject"?["settingsReview"]:[]);
     if(typeof input.candidateId==="string"&&input.candidateId.startsWith("bp-")){
      const id=input.candidateId,review=this.checkedBatchPending(scope,actor,id);
      if(positiveRevision(input.revision)!==1)throw Error("MEMORY_REVISION_CONFLICT");
@@ -543,6 +818,10 @@ export class PolicyRepository {
      return result;
     }
     const record=this.candidate(scope,actor,input.candidateId,input.revision);
+    if(record.sensitive){
+     if(kind==="confirm")return this.confirmSensitive(scope,actor,commandId,record,nonce,input);
+     if(kind!=="reject"||input.settingsReview!==true)throw Error("MEMORY_EVENT_DENIED");
+    }else if(input.approvalText!==undefined||kind==="confirm"&&input.sourceText!==undefined)throw Error("MEMORY_INPUT_INVALID");
     if(kind==="confirm"&&(record.typed||input.contentHash!==undefined)&&(input.scopeBinding!==scope||input.contentHash!==this.contentHash(scope,record)))throw Error("MEMORY_CONFIRMATION_STALE");
     if(kind==="confirm"){if(record.fact.time.referenceTime!==null&&record.fact.time.referenceTime>transactionNow(this.db))throw new Error("MEMORY_POLICY_FUTURE");const ref=this.source(scope,input.sourceRef);if(ref.sourceId===record.sourceRef.sourceId)throw new Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");return this.active(scope,record,"explicitUserConfirmed",this.eventSource(scope,commandId,"confirmation",{candidateId:record.id}),{sourceRef:ref,proof:{nonce,targetId:record.id,targetRevision:record.revision,action:"confirm",contentHash:this.contentHash(scope,record),scopeBinding:scope}});}
     if(kind==="reject"){
@@ -569,8 +848,9 @@ export class PolicyRepository {
     if(parsed.attribute!==record.extraction.attribute)throw new Error("MEMORY_POLICY_ATTRIBUTE_MISMATCH");
     if(this.suppression.sourceBlocked(scope,ref)||this.suppression.subjectBlocked(scope,record.fact.subjectKey))throw new Error("MEMORY_POLICY_SUPPRESSED");
     record.revision++;record.sourceRef=ref;record.extraction=parsed;record.fact=this.draft(actor,parsed,record.contextKey,record.cardinality,observed.occurredAt??null,null,record.projectKey);record.reason="explicit-revision";if(record.typed)record.typed=typedUserFact(actor,{attribute:record.typed.attribute,value:parsed.value!,polarity:"positive"});
+    const priorEvidence=this.facts.retainReplacedEvidence(scope,record.id,record.evidenceId);
     record.evidenceId=randomUUID();this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId:record.evidenceId,sourceRef:ref,text:parsed.text});
-    this.db.prepare("UPDATE candidates SET revision=?,source_id=?,parent_id=?,payload=? WHERE scope_key=? AND id=?").run(record.revision,ref.sourceId,record.evidenceId,this.codec.seal("candidates",scope,record.id,{sourceRef:ref,fact:record.fact}),scope,record.id);
+    this.db.prepare("UPDATE candidates SET revision=?,source_id=?,parent_id=?,payload=? WHERE scope_key=? AND id=?").run(record.revision,ref.sourceId,record.evidenceId,this.codec.seal("candidates",scope,record.id,{sourceRef:ref,fact:record.fact,priorEvidence}),scope,record.id);
     this.save(scope,record);return {status:"candidate",candidateId:record.id,candidateRevision:record.revision};
    }
    if(kind==="correct"||kind==="forget"||kind==="confirmFact"||kind==="deny"){
@@ -578,6 +858,7 @@ export class PolicyRepository {
     const factId=parseInternalId(input.factId),revision=positiveRevision(input.revision);
     const owner=this.records(scope).find(r=>r.actorKey===actor&&r.factId===factId&&r.state==="active");
     if(!owner)throw new Error("MEMORY_FACT_NOT_FOUND");
+    if(owner.sensitive&&kind!=="forget")throw Error("MEMORY_POLICY_UNRESOLVED");
     const previous=this.facts.current(scope).find(f=>f.factId===factId);if(!previous)throw new Error("MEMORY_FACT_NOT_FOUND");
     if(previous.revision!==revision)throw new Error("MEMORY_REVISION_CONFLICT");
     if(kind==="confirmFact"||kind==="deny"){
@@ -585,16 +866,7 @@ export class PolicyRepository {
      if(kind==="deny"){this.supports.deny(scope,actor,previous,ref,nonce);return {status:"pending-review",factId,factRevision:revision,reason:"explicit-denial"};}
      this.supports.add(scope,actor,previous,ref,"explicitUserConfirmed",{nonce,targetId:factId,targetRevision:revision,action:"confirmFact"});return {status:"active",factId,factRevision:revision,reason:"explicit-support"};
     }
-    if(kind==="forget"){
-     const ref=this.eventSource(scope,commandId,"forget",{factId});
-     const owned=new Set(this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey&&r.factId).map(r=>r.factId));
-     for(const sibling of this.facts.current(scope).filter(f=>owned.has(f.factId))){
-      this.facts.applyWithinTransaction(scope,"forgetFact",{factId:sibling.factId,expectedRevision:sibling.revision,sourceRef:ref});
-      this.suppression.includeOrigins(scope,sibling.factId,this.supports.forget(scope,actor,sibling.factId));
-     }
-     for(const r of this.records(scope)){if(r.fact.subjectKey===owner.fact.subjectKey){r.state="invalidated";r.revision++;this.save(scope,r);this.db.prepare("UPDATE candidates SET state='invalidated' WHERE scope_key=? AND id=?").run(scope,r.id);}}
-     return {status:"forgotten",factId,factRevision:revision};
-    }
+    if(kind==="forget")return this.forgetOwned(scope,actor,commandId,owner,factId,revision);
     if(input.naturalEdit!==undefined){
      if(!owner.typed||typeof input.sourceText!=="string"||input.extraction!==undefined)throw Error("MEMORY_POLICY_UNRESOLVED");
      const proposal=parseNaturalEdit(input.sourceText,owner.typed.attribute);if(canonicalJson(input.naturalEdit)!==canonicalJson(proposal))throw Error("MEMORY_INPUT_INVALID");
@@ -621,7 +893,7 @@ export class PolicyRepository {
     const parsed=extraction(input.extraction);if(parsed.kind!=="direct")throw new Error("MEMORY_POLICY_UNRESOLVED");
     const ref=this.source(scope,input.sourceRef,parsed.text),observation=this.ledger.assertCurrent(scope,ref)!.published!;
     if(observation.role!=="user"||observation.trust!=="direct-user-event")throw new Error("MEMORY_EVENT_DENIED");
-    if(!this.suppression.subjectBlocked(scope,subject(actor,parsed.attribute))||this.suppression.sourceBlocked(scope,ref)||this.ledger.assertCurrent(scope,ref)!.observedSuppressionGeneration!==gen||this.records(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen))throw new Error("MEMORY_POLICY_SUPPRESSED");
+    if(!this.suppression.subjectBlocked(scope,subject(actor,parsed.attribute))||this.suppression.sourceBlocked(scope,ref)||this.ledger.assertCurrent(scope,ref)!.observedSuppressionGeneration!==gen||this.allRecords(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen))throw new Error("MEMORY_POLICY_SUPPRESSED");
     const record=this.insert(scope,actor,gen,ref,parsed,"explicit-remember");
     return this.active(scope,record,"explicitUserConfirmed",this.eventSource(scope,commandId,"remember",{candidateId:record.id}),{sourceRef:ref,proof:{nonce,targetId:record.id,targetRevision:1,action:"remember"}});
    }

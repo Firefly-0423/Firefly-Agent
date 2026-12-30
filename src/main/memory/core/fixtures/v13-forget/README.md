@@ -1,0 +1,3 @@
+This fixture was written with the original Firefly v13 repository writer at 4c17cf33167ff081303b27d2bfecd2b373520c85. It is entirely synthetic. The key in fixture.json applies only to this test fixture. No real user file, API call, or model participated.
+
+Using the recallFixture test provider, ingest "I prefer English" and "I prefer bash", correct the first to "I prefer Chinese", then explicitly forget that first fact. Close the writer, verify user_version=13, and gzip the SQLite bytes along with their original .auth sidecar. The surviving fact's IDs and expected history were recorded before closure. Do not regenerate this fixture using a v14 writer.

@@ -10,7 +10,7 @@ import { IPC } from "../../../shared/ipc-channels";
 const wire = vi.hoisted(() => ({
     root: "", handlers: new Map<string, any>(), notifications: new Map<string, any>(), sessions: new Map<string, any>(),
     run: vi.fn(), ask: vi.fn(), pending: vi.fn(), mark: vi.fn(), reset: vi.fn(), reads: [] as unknown[], events: [] as any[],
-    terminal: undefined as any, duplicate: false, failure: null as Error | null, lateFailure: false, omitTerminal: false, keepOpen: false, finishOnAbort: false, subscriptions: [] as any[],
+    terminal: undefined as any, localSettlement:false, duplicate: false, failure: null as Error | null, lateFailure: false, omitTerminal: false, keepOpen: false, finishOnAbort: false, subscriptions: [] as any[],
     commitInsertion: vi.fn(), writeCheckpoint: vi.fn(), terminalWrites: vi.fn(), holdTerminal:false, savedCallback:undefined as any, beginSettlement: vi.fn(), registerRun: vi.fn(), getRunStatus: vi.fn(), replaceTail: vi.fn(),
 }));
 vi.mock("fs", async () => {
@@ -24,7 +24,7 @@ vi.mock("../../platform/interaction/user-choice", () => ({ requestUserClarificat
 vi.mock("../../platform/permission/permission", () => ({ cancelPendingApprovalsForRun: vi.fn(), checkPermission: vi.fn(), getCurrentLevel: () => "read-only" }));
 vi.mock("../../agent/tools/history-tools", () => ({ indexConversationTurn: vi.fn() }));
 vi.mock("../../agent/runtime/firefly-agent", () => ({ FireflyAgent: class {
-        lastResult = { reply: "A helpful response", toolResults: [] };
+        lastResult = { reply: "A helpful response", toolResults: [],...(wire.localSettlement?{localSettlement:"memory-forget"}:{}) };
         runWithEvents(options: any) {
             wire.run(options);
             return new Observable(subscriber => {
@@ -64,6 +64,7 @@ beforeEach(() => {
     wire.reads = [];
     wire.subscriptions = [];
     wire.terminal = undefined;
+    wire.localSettlement = false;
     wire.duplicate = false;
     wire.failure = null;
     wire.lateFailure = false;
@@ -269,6 +270,28 @@ describe("stream content and interactions", () => {
         expect(wire.ask).toHaveBeenCalledTimes(1);
         expect(f.sent).toContainEqual(expect.objectContaining({ type: "CUSTOM", name: "firefly.choice", value: expect.objectContaining({ interactionId: "format-choice", runId: expect.any(String), revision: 1 }) }));
         expect(f.sent).toContainEqual(expect.objectContaining({ type: "CUSTOM", name: "firefly.choice.dismiss", value: expect.objectContaining({ id: "format-choice", runId: expect.any(String), revision: 1, reason: "timeout" }) }));
+    });
+    it("completes local memory forget without opening an old Code plan or waking normal learner completion",async()=>{
+        session("plan-session", "code");
+        const plan=await import("../../agent/tools/plan-mode");
+        plan.enterPlanDiscussing("plan-session",wire.root);
+        plan.markPlanWritten("plan-session");
+        const file=plan.getPlanPath("plan-session");
+        fs.mkdirSync(dirname(file),{recursive:true});
+        fs.writeFileSync(file,"# Prior synthetic plan\n");
+        wire.localSettlement=true;
+        wire.terminal={status:"success",externalEffectsMayContinue:false};
+        wire.ask.mockResolvedValue({requestId:"unused",answers:[]});
+        const onTurnSucceeded=vi.fn(async()=>{});
+        const f=await bridge({memory:{authorizeRun:()=>undefined,afterTranscript:async()=>{},onTurnSucceeded}});
+        const ack=await f.run("plan-session");
+        await f.idle();
+        expect(f.sent).toContainEqual(expect.objectContaining({type:"RUN_FINISHED",runId:ack.runId,result:{status:"success",externalEffectsMayContinue:false}}));
+        expect(onTurnSucceeded).toHaveBeenCalledExactlyOnceWith({sessionId:"plan-session",runId:ack.runId,localSettlement:"memory-forget"});
+        expect(plan.getPlanState("plan-session")).toBe("PLAN_DISCUSSING");
+        expect(plan.hasPlanWrittenThisRun("plan-session")).toBe(true);
+        expect(wire.ask).not.toHaveBeenCalled();
+        expect(f.sent.some(event=>event.name==="firefly.plan.review")).toBe(false);
     });
     it.each([false, true])("tags post-run plan cards and their timeout dismissal=%s", async (dismiss) => {
         session("plan-session", "code");

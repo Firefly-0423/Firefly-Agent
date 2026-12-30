@@ -110,7 +110,7 @@ function moveOwnedHistoryFixture(leaf:string,fixtureRoot:string){
   walk(leaf);fs.renameSync(leaf,target);assertFixturePathAbsent(leaf);
 }
 
-async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trustedHistory?:boolean; reopenedSqlite?:boolean; lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
+async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trustedHistory?:boolean; reopenedSqlite?:boolean; sqliteAtStorageRoot?:boolean; lifecycleHooks?: import("../loop/lifecycle-hooks").RunLifecycleHooks; nativeProvider?: "responses" | "google-genai" | "ollama-native"; localAuto?: boolean; withoutRunReader?: boolean; withoutShadow?: boolean; batchJournal?: boolean; batchSimulationModel?: import("./main-batch-recovery").BatchSimulationModel; batchPreviewUseModel?: boolean; batchPreviewRestrictLoopback?: boolean; clock?: () => number;
     projectWire?: {
       prepared(count:number):void|Promise<void>;
       committed(state:Readonly<{revision:number;pending:boolean;witnessed:boolean;finalized:boolean}>):void;
@@ -163,7 +163,9 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     ? { provider: getCustomEndpointProvider("local"), model: "local-ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", explicitTransport: "openai" as const }
     : { provider: "OpenRouter", model: "openai/gpt-6-luna", baseUrl: "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" as const };
   const settings = { ...config, contextWindowTokens: 128000, chatRequestTimeoutSec: 300, modelProfiles: [{ id: "luna", ...config }], defaultModelProfileId: "luna" } as ModelSettings;
-  const transcriptData=options.reopenedSqlite&&!paired?path.join(root,"transcript-fixture"):storage.dataRoot;
+  // Native cross-session evidence must share the same synthetic storage root as its SQLite owner.
+  if(options.sqliteAtStorageRoot)assertFixturePathAbsent(ownHistoryLeaf);
+  const transcriptData=options.reopenedSqlite&&!paired&&!options.sqliteAtStorageRoot?path.join(root,"transcript-fixture"):storage.dataRoot;
   if(options.reopenedSqlite)fs.mkdirSync(transcriptData,{recursive:true});
   let store=new ConversationTranscriptStore(transcriptData), runStore=new AgentRunStore(root);
   const openOwner=()=>store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:transcriptData});
@@ -171,10 +173,13 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   let opened = 0, closed = 0, nativeStarts = 0;
   let unavailable = false, nativeError: string | undefined;
   const sent: string[] = [], sentSignals: AbortSignal[] = [], probes: string[] = [];
+  let naturalProbeOffline=false,beforeNaturalProbe:(()=>Promise<void>)|undefined;
   let respond = async (_request?:Request) => Response.json({ choices: [{ message: { role: "assistant", content: "synthetic answer" }, finish_reason: "stop" }] });
   vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => { const request = new Request(url, init);
     if (options.localAuto && new URL(request.url).pathname === "/api/ps") {
       probes.push(request.url);
+      await beforeNaturalProbe?.();
+      if(naturalProbeOffline)throw Error("synthetic offline capacity probe");
       return Response.json({ models: [{ name: config.model, context_length: 8192 }] });
     }
     sentSignals.push(request.signal); sent.push(await request.clone().text()); return respond(request); });
@@ -190,7 +195,11 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
       }}:{}),
       clock:options.clock,lifecycleHooks:options.lifecycleHooks,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}) as any,
     getSettingsWindow: () => settingsWindow as any, targets, getSession, getSessionModelSelectionRevision: id => trustedStore?.getSessionModelSelectionRevision(id)??modelSelectionRevision,
-    ...(trustedStore?{getSessionKind:trustedStore.getSessionKind,getSessionForWorkspaceAccess:trustedStore.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:trustedStore.captureWorkspaceBindingForRun}:{}),
+    ...(trustedStore?{getSessionKind:(id:string)=>{
+      const current=trustedStore.getSessionKind(id);if(current)return current;
+      // Only legacy volatile fixtures may exist outside the real persisted store.
+      const tmp=sessions.get(id);return tmp?.mode==="chat"&&tmp.temporary===true?{mode:"chat" as const,temporary:true}:null;
+    },getSessionForWorkspaceAccess:trustedStore.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:trustedStore.captureWorkspaceBindingForRun}:{}),
     lookupSessionTitles: ids => trustedStore?.lookupSessionTitles(ids)??new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => trustedHistoryOrder??trustedStore?.listSessions().map(x=>x.id)??[...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand:async (command:unknown)=>{
@@ -282,7 +291,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   };
   const clearTrusted=(id:string)=>{if(!trustedStore)throw Error("trusted history fixture required");return trustedStore.clearWorkspaceBinding(id);};
   cleanups.push(async () => {
-    if(!trustedStore){try{await memory.close();}finally{sqlite?.close();repo.close();if(!paired)fs.rmSync(root,{recursive:true,force:true});}return;}
+    if(!trustedStore){try{await memory.close();}finally{sqlite?.close();repo.close();if(options.sqliteAtStorageRoot)moveOwnedHistoryFixture(ownHistoryLeaf,root);if(!paired)fs.rmSync(root,{recursive:true,force:true});}return;}
     let completed=false;
     try{
       await memory.close();ipcScope?.dispose();
@@ -298,7 +307,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   await registerTrusted();
   async function user(id = "session-a", content = "I prefer PowerShell", messageId = "u1", at = 1000) {
     const message = { id: messageId, role: "user" as const, content };
-    if(trustedStore)expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
+    if(trustedStore&&sessions.get(id)?.temporary!==true)expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
     else await memory.appendUser(event, id, message, () => { sessions.get(id).messages.push(message); });
     await store.append(id, { id: messageId, kind: "user", turnId: messageId, revision: 1, at, payload: { text: content } });
   }
@@ -316,10 +325,10 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
     memory=makeMemory();await registerTrusted();
   }
-  return { ...f, getSession, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
+  return { ...f, getSession, invoke, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
-    pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, restart: async () => { await memory.close(); memory = makeMemory(); },
+    pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, stopProbe:()=>{naturalProbeOffline=true;}, holdProbe:(hold?:()=>Promise<void>)=>{beforeNaturalProbe=hold;}, restart: async () => { await memory.close(); memory = makeMemory(); },
     nativeFailure: (code: string) => { nativeError = code; }, unavailable: () => { unavailable = true; }, respond: (fn: typeof respond) => { respond = fn; },
     get opened() { return opened; }, get closed() { return closed; }, get nativeStarts() { return nativeStarts; } };
 }
@@ -1038,11 +1047,15 @@ it('settings confirmation creates an independent canonical direct-user support a
  const action={kind:'confirm' as const,id:c.outcome.candidateId!,expectedRevision:c.outcome.candidateRevision!,contentHash:c.contentHash};
  const [first,second]=await Promise.all([f.memory.settingsHost.applyAction(f.settingsEvent,action),f.memory.settingsHost.applyAction(f.settingsEvent,{...action})]);
  expect(first).toEqual(second);expect(first.status).toBe('active');
- const audit=await f.memory.settingsHost.auditSource(f.settingsEvent,first.factId!);
+ const ipc=createMemorySettingsIpc({getSettingsWindow:()=>f.settingsWindow,host:f.memory.settingsHost});
+ const audit=await ipc.auditMemoryPanelSource(f.settingsEvent,first.factId!);
  expect(audit.sources).toHaveLength(1);expect(audit.sources[0]).toMatchObject({kind:'explicitUserConfirmed',validity:'valid'});
  expect(audit.sources[0].sourceId).not.toBe(c.ref.sourceId);
  const settingsSources=f.commands.filter(command=>command.kind==='finish'&&command.body.observation.sessionId==='memory-settings-user-events-v1');
  expect(new Set(settingsSources.map(command=>command.body.observation.messageId)).size).toBe(1);
+ expect(settingsSources[0].body.observation.occurredAt).toEqual(expect.any(Number));
+ expect(audit.sources[0].occurredAt).toBe(settingsSources[0].body.observation.occurredAt);
+ expect(JSON.stringify(audit)).not.toContain("I prefer English");
  expect((await f.store.read('memory-settings-user-events-v1')).entries).toHaveLength(1);
  const after=await f.memory.settingsHost.getState(f.settingsEvent);expect(after.facts).toHaveLength(1);expect(after.candidates).toEqual([]);expect(f.opened).toBe(1);
  await f.user('session-a','Which language do I prefer?');f.memory.authorizeRun(f.event,'session-a');
@@ -1062,12 +1075,12 @@ it('settings correction and forget update real policy revisions; stale submissio
  expect((await f.memory.settingsHost.auditSource(f.settingsEvent,confirmed.factId!)).status).toBe('forgotten');
 });
 it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in %s after forget without reacquiring unbound history',async id=>{
- const f=await fixture();await f.user('session-a','I prefer PowerShell');
+ const f=await fixture();await f.user('session-a','请叫我小林');
  const admission=f.memory.authorizeRun(f.event,'session-a'),first=await f.memory.openRun(f.input());
  await first.call(f.call());await first.close();admission.release();await f.store.checkpoint('session-a');
  const c=await candidate(f,'I prefer English');
  await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:'confirm',id:c.outcome.candidateId!,expectedRevision:c.outcome.candidateRevision!,contentHash:c.contentHash});
- const state=await f.memory.settingsHost.getState(f.settingsEvent),forgotten=state.facts.find(fact=>fact.assertion==='I prefer PowerShell')!;
+ const state=await f.memory.settingsHost.getState(f.settingsEvent),forgotten=state.facts.find(fact=>fact.attribute==='address'&&fact.assertion.includes('小林'))!;
  expect(forgotten).toBeDefined();
  await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:'forget',id:forgotten.factId,expectedRevision:forgotten.revision});
  if(id==='session-b')f.sessions.set(id,{id,mode:'chat',messages:[],modelProfileId:'luna'});f.select(id);
@@ -1077,7 +1090,7 @@ it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in
  await expect(run.call(f.call())).resolves.toMatchObject({text:'synthetic answer'});
  const request=f.sent.at(-1)!;
  expect(request).toContain('Which language do I prefer?');expect(request).toContain('I prefer English');
- expect(request).not.toContain('I prefer PowerShell');
+ expect(request).not.toContain('小林');
  expect(f.nativeStarts).toBeGreaterThanOrEqual(reads);expect(f.historyCommands.filter(command=>command.kind==='put')).toHaveLength(puts);
  // This fixture has legacy, non-SQLite source history: it is excluded before
  // F2 acquisition, not a partial result from an admitted historical source.
@@ -1086,7 +1099,7 @@ it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in
  await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:'assistant',content:'new permitted answer'}});await run.close();
  await f.user(id,'Continue our new conversation','next-user');
  const next=await f.memory.openRun(f.input(id,'next-after-forget'));await next.call(f.call());
- expect(f.sent.at(-1)).toContain('new permitted answer');expect(f.sent.at(-1)).not.toContain('I prefer PowerShell');await next.close();
+ expect(f.sent.at(-1)).toContain('new permitted answer');expect(f.sent.at(-1)).not.toContain('小林');await next.close();
 });
 it('settings reject retains historical source data and cannot accept injected actors or source references',async()=>{
  const f=await fixture(),c=await candidate(f);
@@ -1288,7 +1301,8 @@ it("denies a reentrant cancellation inside the retained attachment session check
  expect(materialized).toBe(0);expect(f.sent).toHaveLength(0);
 });
 it('admits an authorized attachment projection into S while only the original user text can become M',async()=>{
- const f=await fixture();await attachmentUser(f);f.memory.authorizeRun(f.event,'session-a');
+ const f=await fixture();await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:0,language:true,responseStyle:false});
+ await attachmentUser(f);f.memory.authorizeRun(f.event,'session-a');
  expect(f.memory.usesCanonicalUserContent).toBe(true);
  const grant=await f.memory.prepareAttachmentGrant(f.event,'session-a',{userTurnId:'attachment-user'});
  const {prepareMainAttachmentProjection,readMainAttachmentGrant}=await import('../../memory/context/main-attachment-projection');let reads=0;
@@ -1748,19 +1762,22 @@ it("routes ordinary successful Chat through opt-in F1 intake without calling the
 // ---- Natural extraction after a successful desktop Chat turn ----
 const MEMORY_SCOPE = "desktop-local-profile-v1", MEMORY_ACTOR = "desktop-local-user-v1";
 const extractionAnswer = (quote: string) => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute: "tool", value: "VS Code", polarity: "positive", status: "asserted", quote, reason: "stated directly" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } });
-async function finishTurn(f: Awaited<ReturnType<typeof fixture>>, text: string, runId = "run-a", id = "session-a") {
+async function finishTurn(f: Awaited<ReturnType<typeof fixture>>, text: string, runId = "run-a", id = "session-a", settlement:"success"|"interrupted"|"pending"="success",userId="u1") {
   const quote = text;
-  f.sessions.get(id).messages.push({ id: "a0", role: "model", content: "你一般用什么编辑器？" });
-  await f.user(id, text);
+  f.sessions.get(id).messages.push({ id: "a0-"+runId, role: "model", content: "你一般用什么编辑器？" });
+  await f.user(id, text,userId);
   f.memory.authorizeRun(f.event, id);
   const input = f.input(id, runId), run = await f.memory.openRun(input);
-  await run.call(f.call()); await run.bindSink(input.transcriptSink!).appendAssistant({ message: { role: "assistant", content: "synthetic answer" } });
+  await run.call(f.call());
+  const binding={runId,assistantTurnId:"assistant-"+runId,userTurnId:userId,userRevision:1};
+  const assistantEntryId=await input.transcriptSink!.appendSAssistant({binding,message:{role:"assistant",content:"synthetic answer"}});
+  if(settlement!=="pending")await input.transcriptSink!.settleSAssistant({binding:{...binding,assistantEntryId},result:settlement,safeReason:settlement==="success"?"completed":"cancelled"});
   f.respond(async () => extractionAnswer(quote));
   return run;
 }
 
 it.each(["live", "restart"] as const)("uses auto-detected local context for natural extraction (%s)", async phase => {
-  const f = await fixture("chat", { localAuto: true }), quote = "我平时用 VS Code";
+  const f = await fixture("chat", { localAuto: true, reopenedSqlite:true }), quote = "我平时用 VS Code";
   if (phase === "restart") f.pauseNatural("dispatch");
   const run = await finishTurn(f, quote);
   const before = f.sent.length;
@@ -1778,8 +1795,105 @@ it.each(["live", "restart"] as const)("uses auto-detected local context for natu
   expect(f.settings.modelProfiles![0].contextWindowTokens).toBeUndefined();
 });
 
+it.each(["success","interrupted","pending"] as const)("journaled authenticated capture recovers after a missed success callback (%s)",async settlement=>{
+  const f=await fixture("chat",{localAuto:true,reopenedSqlite:true}),quote="My editor is Vim";
+  const run=await finishTurn(f,quote,"run-a","session-a",settlement),before=f.sent.length;
+  const list=()=>f.repo.policyCommand({kind:"naturalJob",scopeKey:MEMORY_SCOPE,body:{actorKey:MEMORY_ACTOR,operation:"list"}}) as {jobs:import("../../../shared/memory-automation-contracts").NaturalJobView[]};
+  expect(list().jobs).toMatchObject([{phase:"unsent",capture:{runId:"run-a"}}]);expect(list().jobs[0].capture?.proof).toBeUndefined();
+  const budget=()=>f.repo.policyCommand({kind:"naturalJob",scopeKey:MEMORY_SCOPE,body:{actorKey:MEMORY_ACTOR,operation:"state"}}) as import("../../../shared/memory-automation-contracts").MemoryAutomationState;
+  expect(budget().budget.requests).toBe(0);
+  await run.close();await f.reopenPhysicalOwners();await f.memory.settingsHost.getState(f.settingsEvent);
+  await Promise.all([f.memory.onTurnSucceeded({sessionId:"session-a",runId:"wake-1"}),f.memory.onTurnSucceeded({sessionId:"session-a",runId:"wake-2"})]);
+  expect(f.sent.length-before).toBe(settlement==="success"?1:0);expect(budget().budget.requests).toBe(settlement==="success"?1:0);
+});
+it("commits the exact settlement before awaiting a local model capacity probe; restart can resume",async()=>{
+  const f=await fixture("chat",{localAuto:true,reopenedSqlite:true}),quote="My editor is Vim",run=await finishTurn(f,quote);
+  const before=f.sent.length;let entered!:()=>void,release!:()=>void;
+  const started=new Promise<void>(resolve=>{entered=resolve}),gate=new Promise<void>(resolve=>{release=resolve});
+  f.holdProbe(async()=>{entered();await gate});f.pauseNatural("dispatch");
+  const pending=f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  try{
+    await started;
+    const list=f.repo.policyCommand({kind:"naturalJob",scopeKey:MEMORY_SCOPE,body:{actorKey:MEMORY_ACTOR,operation:"list"}}) as {jobs:import("../../../shared/memory-automation-contracts").NaturalJobView[]};
+    expect(list.jobs).toMatchObject([{phase:"unsent",capture:{runId:"run-a",proof:{assistantEntryId:expect.any(String),settlementSeq:expect.any(Number)}}}]);expect(f.sent.length).toBe(before);
+  }finally{release();await pending;await run.close()}
+  f.holdProbe();f.pauseNatural();await f.reopenPhysicalOwners();await f.memory.settingsHost.getState(f.settingsEvent);
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"recovery-wake"});
+  expect(f.sent.length).toBe(before+1);
+});
+it("a normal user-message edit can finish concurrently with settlement recovery without sending stale text",async()=>{
+  const f=await fixture("chat",{localAuto:true,reopenedSqlite:true}),id="session-a",run=await finishTurn(f,"My editor is Vim");
+  const before=f.sent.length;await run.close();
+  let readStarted!:()=>void,continueRead!:()=>void,edited!:()=>void;
+  const entered=new Promise<void>(resolve=>{readStarted=resolve}),readGate=new Promise<void>(resolve=>{continueRead=resolve}),
+    changed=new Promise<void>(resolve=>{edited=resolve});
+  const read=f.store.withDurableBatchReadLease.bind(f.store);
+  let paused=false;
+  const spy=vi.spyOn(f.store,"withDurableBatchReadLease").mockImplementation((session,operation)=>read(session,async(snapshot,incarnation)=>{
+    if(session===id&&!paused){paused=true;readStarted();await readGate}
+    return operation(snapshot,incarnation);
+  }));
+  const recovering=f.memory.onTurnSucceeded({sessionId:id,runId:"run-a"});
+  let edit:Promise<unknown>|undefined;
+  try{
+    await entered;
+    const message=f.sessions.get(id).messages.find((m:{id:string})=>m.id==="u1")!;
+    edit=(async()=>{
+      await f.memory.mutate(f.event,id,["u1"],()=>{message.content="My editor is Emacs";edited()});
+      await f.store.append(id,{id:"natural-edit",kind:"turn_rewind",turnId:"u1",revision:2,
+        payload:{anchorUserTurnId:"u1",disposition:"replace_user",reason:"edit",replacementUser:{text:message.content}}});
+      const admission=f.memory.authorizeRun(f.event,id)!;
+      try{await f.memory.afterTranscript(id,{userTurnId:"u1",transcriptRewind:{disposition:"replace_user"}})}
+      finally{admission.release()}
+    })();
+    try{await Promise.race([changed,edit])}finally{continueRead()}
+    await Promise.all([recovering,edit]);
+    expect(f.sent.length).toBe(before);
+    const state=f.repo.policyCommand({kind:"naturalJob",scopeKey:MEMORY_SCOPE,body:{actorKey:MEMORY_ACTOR,operation:"state"}}) as import("../../../shared/memory-automation-contracts").MemoryAutomationState;
+    expect(state.budget.requests).toBe(0);
+    expect((await f.store.read(id)).entries.some(e=>e.kind==="turn_rewind"&&e.revision===2)).toBe(true);
+  }finally{continueRead();spy.mockRestore()}
+});
+it("a configured cloud Chat still works but its successful first durable statement does not grant background cloud egress",async()=>{
+  const f=await fixture("chat",{reopenedSqlite:true}),run=await finishTurn(f,"My editor is Vim"),before=f.sent.length;
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  expect(f.sent.length).toBe(before);
+  expect(f.commands.filter(c=>c.kind==="naturalJob" && ["capture","enqueue","dispatch"].includes(c.body.operation))).toHaveLength(0);
+  await run.close();
+});
+
+it("four ordinary small-talk turns do not bind or dispatch any natural extraction",async()=>{
+  const f=await fixture("chat",{localAuto:true,reopenedSqlite:true});
+  for(const [i,text] of ["你好","哦哦","好啦","thanks!"].entries()){
+    const id="session-a";
+    const run=await finishTurn(f,text,"run-small-"+i,id,"success","small-user-"+i),before=f.sent.length;
+    await f.memory.onTurnSucceeded({sessionId:id,runId:"run-small-"+i});
+    expect(f.sent.length).toBe(before);await run.close();
+  }
+  expect(f.commands.filter(c=>c.kind==="naturalJob" && ["profile","capture","enqueue","dispatch"].includes(c.body.operation))).toHaveLength(0);
+});
+
+it.each(["success","interrupted"] as const)("supplemental wakes use the exact authenticated SQLite settlement (%s), never its assistant text",async result=>{
+  const id="session-a",runId="proof-1",quote="我平时用 VS Code",f=await fixture("chat",{localAuto:true,reopenedSqlite:true});
+  await f.user(id,quote,"proof-user");
+  const admission=f.memory.authorizeRun(f.event,id)!,input=f.input(id,runId),run=await f.memory.openRun(input);
+  try{
+    await run.call(f.call());
+    const binding={runId,assistantTurnId:"assistant-"+runId,userTurnId:"proof-user",userRevision:1};
+    const assistantEntryId=await input.transcriptSink!.appendSAssistant({binding,message:{role:"assistant",content:"assistant-private-fixture"}});
+    // An unrelated notification cannot manufacture a successful reply.
+    const wake=()=>f.memory.onTurnSucceeded({sessionId:id,runId:"other-settled-run"});
+    const before=f.sent.length;await wake();expect(f.sent.length).toBe(before);
+    await input.transcriptSink!.settleSAssistant({binding:{...binding,assistantEntryId},result,safeReason:result==="success"?"completed":"cancelled"});
+    f.respond(async()=>extractionAnswer(quote));
+    await Promise.all([wake(),wake(),wake()]);
+    expect(f.sent.length-before).toBe(result==="success"?1:0);
+    if(result==="success"){expect(f.sent.at(-1)).toContain(quote);expect(f.sent.at(-1)).not.toContain("assistant-private-fixture");}
+  }finally{await run.close();admission.release();}
+});
+
 it("ordinary Chat proposes a new natural fact after retirement, then settings confirmation reaches another session's request", async () => {
-  const f = await fixture("chat"), run = await finishTurn(f, "我平时用 VS Code");
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true,sqliteAtStorageRoot:true}), run = await finishTurn(f, "我平时用 VS Code");
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
   const pending = await f.memory.settingsHost.getState(f.settingsEvent);
   expect(pending.facts).toEqual([]);
@@ -1801,7 +1915,7 @@ it("ordinary Chat proposes a new natural fact after retirement, then settings co
 });
 
 it.each(["unsent", "result-unknown", "result-saved"] as const)("new Main owner recovers journal %s using only the owned authenticated source", async phase => {
-  const f = await fixture("chat"), quote = "我平时用 VS Code";
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}), quote = "我平时用 VS Code";
   if (phase !== "result-unknown") f.pauseNatural(phase === "unsent" ? "dispatch" : "apply");
   const run = await finishTurn(f, quote);
   const answer = () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute: "tool", value: "VS Code", polarity: "positive", status: "asserted", quote, reason: "direct user statement" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } });
@@ -1810,15 +1924,15 @@ it.each(["unsent", "result-unknown", "result-saved"] as const)("new Main owner r
   const list = () => f.repo.policyCommand({ kind: "naturalJob", scopeKey: MEMORY_SCOPE, body: { actorKey: MEMORY_ACTOR, operation: "list" } }) as { jobs: Array<{ phase: string }> };
   expect(list().jobs).toMatchObject([{ phase }]); f.pauseNatural(); const before = f.sent.length;
   let arrived!: () => void, release!: () => void; const started = new Promise<void>(resolve => { arrived = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
-  f.respond(async () => { arrived(); await gate; return answer(); }); await f.restart();
+  f.respond(async () => { arrived(); await gate; return answer(); }); if(phase==="result-saved")f.stopProbe();const probes=f.probes.length;await f.restart();
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   if (phase === "unsent") { await started; expect(state.backendStatus.available).toBe(true); expect(list().jobs).toMatchObject([{ phase: "result-unknown" }]); release(); await expect.poll(async () => (await f.memory.settingsHost.getState(f.settingsEvent)).candidates.some(c => c.assertion === "用户使用工具：VS Code")).toBe(true); }
-  else { expect(f.sent.length).toBe(before); expect(state.candidates.some(c => c.assertion === "用户使用工具：VS Code")).toBe(phase === "result-saved"); }
+  else { expect(f.probes.length).toBe(probes);expect(f.sent.length).toBe(before); expect(state.candidates.some(c => c.assertion === "用户使用工具：VS Code")).toBe(phase === "result-saved"); }
   expect(f.sent.length - before).toBe(phase === "unsent" ? 1 : 0);
 });
 
 it("new Main owner fences a saved result when host profile configuration changed while closed", async () => {
-  const f = await fixture("chat"); f.pauseNatural("apply"); const run = await finishTurn(f, "我平时用 VS Code");
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}); f.pauseNatural("apply"); const run = await finishTurn(f, "我平时用 VS Code");
   f.respond(async () => { const response = await extractionAnswer("我平时用 VS Code"), body = await response.json(); return Response.json({ ...body, usage: { prompt_tokens: 50, completion_tokens: 10 } }); });
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close(); f.pauseNatural(); const before = f.sent.length;
   await f.memory.close(); f.settings.modelProfiles![0].apiKey = "synthetic-replaced-key"; await f.restart();
@@ -1834,7 +1948,7 @@ it.each([
   ["preference", "I like tea", "tea", "coffee", "用户喜好：tea", "用户喜好：coffee", "positive"],
   ["tool", "I don't use Vim", "Vim", "Emacs", "用户使用工具（否定）：Vim", "用户使用工具（否定）：Emacs", "negative"],
 ] as const)("settings prefilled %s edit preserves typed value and identity through UI/IPC/SQLite (%s)", async (attribute, text, value, replacement, before, after, polarity) => {
-  const f = await fixture("chat"), run = await finishTurn(f, text);
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}), run = await finishTurn(f, text);
   f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute, value, polarity, status: "asserted", quote: text, reason: "direct self statement" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
   const ipc = createMemorySettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.settingsHost });
@@ -1870,7 +1984,7 @@ it.each([
 });
 
 it.each(["用户使用工具：＂Emacs＂", "用户使用工具：如果我用 Emacs", "用户喜好：tea"])("prefilled settings edit rejects quoted, hypothetical or foreign-category input: %s", async text => {
-  const f = await fixture("chat"), run = await finishTurn(f, "我平时用 VS Code");
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}), run = await finishTurn(f, "我平时用 VS Code");
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
   const ipc = createMemorySettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.settingsHost }), c = (await ipc.getMemoryPanelState(f.settingsEvent)).candidates[0];
   const accepted = await ipc.applyMemoryPanelAction(f.settingsEvent, { kind: "confirm", id: c.candidateId, expectedRevision: c.revision, contentHash: c.contentHash });
@@ -1880,7 +1994,7 @@ it.each(["用户使用工具：＂Emacs＂", "用户使用工具：如果我用 
 });
 
 it("a successful Chat turn ignores old enabled shadow control, calls only natural extraction, and preserves old rows", async () => {
-  const f = await fixture(), db = new DatabaseSync(f.databasePath);
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}), db = new DatabaseSync(f.databasePath);
   const scope = MEMORY_SCOPE, actorKey = MEMORY_ACTOR, kind = "control";
   // Exact pre-retirement control identity and encrypted payload, including the enabled switch.
   const id = "shadow-control-" + createHmac("sha256", f.key).update("FireflyShadowRecord-v1")
@@ -1916,7 +2030,7 @@ it.each(["work", "code"] as const)("a successful %s turn makes no extraction cal
 });
 
 it("a turn without a matching success makes no extraction call", async () => {
-  const f = await fixture(), run = await finishTurn(f, "My editor is Vim");
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}), run = await finishTurn(f, "My editor is Vim","run-a","session-a","pending");
   const before = f.sent.length;
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "other-run" });
   await run.close(); await f.memory.close();
@@ -1924,7 +2038,7 @@ it("a turn without a matching success makes no extraction call", async () => {
 });
 
 it("a profile changed after the run prevents extraction", async () => {
-  const f = await fixture(), run = await finishTurn(f, "My editor is Vim");
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}), run = await finishTurn(f, "My editor is Vim");
   const before = f.sent.length;
   f.settings.modelProfiles![0].apiKey = "synthetic-replaced-key";
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
@@ -2005,11 +2119,8 @@ it("a temporary session must be a Chat session", async () => {
 });
 
 it("a temporary chat bound to a workspace still reads and writes no project or global facts", async () => {
-  const f = await fixture("code");
-  const alpha = { workspaceRoot: "C:\\work\\alpha", displayName: "alpha", boundAt: 1 };
-  f.sessions.set("learn", { id: "learn", mode: "code", messages: [], modelProfileId: "luna", workspaceBinding: alpha }); f.select("learn");
-  await f.user("learn", "I prefer bash", "u-learn"); f.memory.authorizeRun(f.event, "learn");
-  const learn = await f.memory.openRun(f.input("learn", "run-learn")); await learn.call(f.call()); await learn.close();
+  const f = await fixture("code",{trustedHistory:true});
+  const seeded=await confirmScopedShell(f,"alpha"),alpha=f.getSession(seeded)!.workspaceBinding;
   const id = await temporarySession(f, "tmp-alpha"); f.sessions.get(id).workspaceBinding = alpha;
   const before = f.commands.length;
   const request = await temporaryTurn(f, id, "run-t", "u-t", "give me a terminal command");
@@ -2045,7 +2156,8 @@ it("remember, recall in a new session, correct, forget, and keep chatting withou
   expect(stated).toBeTruthy();
 
   const recalled = await turn("story-2", "你好");
-  expect(recalled).toContain(MEMORY_MARKER); expect(recalled).toContain("请叫我小林");
+  // Recall the saved address as data, not the original imperative as a new instruction.
+  expect(recalled).toContain(MEMORY_MARKER); expect(stated.assertion).toContain("小林"); expect(recalled).toContain(stated.assertion);
 
   const corrected = await f.memory.settingsHost.applyAction(f.settingsEvent, { kind: "correct", id: stated.factId, expectedRevision: stated.revision, text: "请叫我小萤" });
   expect(corrected).toMatchObject({ status: "active" });
@@ -2053,7 +2165,7 @@ it("remember, recall in a new session, correct, forget, and keep chatting withou
   expect(unrelated).toContain('harbor sapphire independent note');expect(unrelated).toContain('harbor emerald independent note');expect(unrelated).not.toContain(stated.assertion);
   // Correction retires only dependent or unproved H while the corrected fact remains usable.
   const afterCorrect = await turn("story-3", "请叫我什么");
-  expect(afterCorrect).toContain("请叫我小萤");
+  expect(afterCorrect).toContain("用户称呼：小萤");
   expect(afterCorrect).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN"); expect(afterCorrect).not.toContain(stated.assertion);
 
   expect(await f.memory.settingsHost.applyAction(f.settingsEvent, { kind: "forget", id: stated.factId, expectedRevision: corrected.factRevision! })).toMatchObject({ status: "forgotten" });
@@ -2081,6 +2193,22 @@ async function turnIn(f: Awaited<ReturnType<typeof fixture>>, id: string, mode: 
 }
 const MEMORY_MARKER = "User-stated memory with source and time metadata";
 
+// These memory-boundary tests use the existing picker/Main owner, not metadata standing in for a folder grant.
+async function trustedPreferenceTurn(f:Awaited<ReturnType<typeof fixture>>,mode:"chat"|"code",workspace:string|null,text:string){
+ const id=f.createTrusted(mode);
+ if(workspace&&mode==="code")await f.bindTrusted(id,mode,path.join(f.root,workspace));
+ f.select(id);await f.user(id,text,"u-"+id);
+ const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun({...f.input(id,"run-"+id),conversationMode:mode});
+ try{await run.call(f.call());return {id,request:f.sent.at(-1)!}}finally{await run.close();admission.release()}
+}
+async function confirmScopedShell(f:Awaited<ReturnType<typeof fixture>>,workspace:string){
+ const result=await trustedPreferenceTurn(f,"code",workspace,"I prefer bash");
+ const panel=await f.memory.settingsHost.getState(f.settingsEvent),pending=panel.candidates.find(x=>x.attribute==="shell"&&x.reviewState==="ready"&&x.sourceRef.binding?.sessionId===result.id);
+ expect(pending).toBeDefined();
+ const outcome=await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:"confirm",id:pending!.candidateId,expectedRevision:pending!.revision,contentHash:pending!.contentHash!});
+ expect(outcome).toMatchObject({status:"active"});return result.id;
+}
+
 it("automation settings require the current settings frame and strict CAS before recording consent", async () => {
   const f = await fixture(); expect(f.memory.automationHost).toBeDefined();
   await expect(f.memory.automationHost.state(f.event)).rejects.toThrow(exactly("MEMORY_SETTINGS_FORBIDDEN")); expect(f.opened).toBe(0);
@@ -2103,7 +2231,7 @@ it("a settings frame revoked during consent preflight cannot write a new consent
 });
 
 it("the actual automation checkbox crosses IPC/Main/SQLite and an opted-in ADD reaches another session as user data", async () => {
-  const f = await fixture("chat"); expect(f.memory.automationHost).toBeDefined();
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true,sqliteAtStorageRoot:true}); expect(f.memory.automationHost).toBeDefined();
   const ipc = createMemoryAutomationSettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.automationHost });
   const dom = new JSDOM("<section></section>"), root = dom.window.document.querySelector("section")!;
   try {
@@ -2121,7 +2249,7 @@ it("the actual automation checkbox crosses IPC/Main/SQLite and an opted-in ADD r
 });
 
 it("settings off/on remains responsive during a blocked send and removes that result's automatic authority", async () => {
-  const f = await fixture("chat"); expect(f.memory.automationHost).toBeDefined();
+  const f = await fixture("chat",{localAuto:true,reopenedSqlite:true}); expect(f.memory.automationHost).toBeDefined();
   await f.memory.automationHost.configure(f.settingsEvent, { expectedRevision: 0, language: true, responseStyle: false });
   const quote = "I always prefer English for our chats", run = await finishTurn(f, quote);
   let arrived!: () => void, release!: () => void; const started = new Promise<void>(resolve => { arrived = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
@@ -2135,34 +2263,34 @@ it("settings off/on remains responsive during a blocked send and removes that re
 });
 
 it("a tool preference stated in one project is injected only into that project's sessions", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  const same = await turnIn(f, "ask-alpha", "code", "alpha", "give me a terminal command");
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  const {request:same}=await trustedPreferenceTurn(f,"code","alpha","give me a terminal command");
   expect(same).toContain(MEMORY_MARKER); expect(same).toContain("I prefer bash");
-  const other = await turnIn(f, "ask-beta", "code", "beta", "give me a terminal command");
+  const {request:other}=await trustedPreferenceTurn(f,"code","beta","give me a terminal command");
   expect(other).not.toContain(MEMORY_MARKER); expect(other).not.toContain("I prefer bash");
-  const chat = await turnIn(f, "ask-chat", "chat", null, "give me a terminal command");
+  const {request:chat}=await trustedPreferenceTurn(f,"chat",null,"give me a terminal command");
   expect(chat).not.toContain(MEMORY_MARKER); expect(chat).not.toContain("I prefer bash");
 });
 
 it("a global preference stated in Chat still reaches every project", async () => {
-  const f = await fixture("chat");
-  await turnIn(f, "learn-chat", "chat", null, "请叫我小林");
-  const alpha = await turnIn(f, "ask-alpha", "code", "alpha", "hello there");
-  expect(alpha).toContain(MEMORY_MARKER); expect(alpha).toContain("请叫我小林");
+  const f = await fixture("chat",{trustedHistory:true});
+  await trustedPreferenceTurn(f, "chat", null, "请叫我小林");
+  const {request:alpha}=await trustedPreferenceTurn(f, "code", "alpha", "hello there");
+  expect(alpha).toContain(MEMORY_MARKER); expect(alpha).toContain("用户称呼：小林");
 });
 
 it("rebinding a session to another workspace changes which project facts it sees", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  f.sessions.set("mover", { id: "mover", mode: "code", messages: [], modelProfileId: "luna", workspaceBinding: binding("beta") });
-  f.select("mover"); await f.user("mover", "give me a terminal command", "u-mover-1"); let admission = f.memory.authorizeRun(f.event, "mover");
-  let run = await f.memory.openRun(f.input("mover", "run-mover-1")); await run.call(f.call());
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  const mover=f.createTrusted("code");await f.bindTrusted(mover,"code",path.join(f.root,"beta"));
+  f.select(mover); await f.user(mover, "give me a terminal command", "u-mover-1"); let admission = f.memory.authorizeRun(f.event, mover);
+  let run = await f.memory.openRun(f.input(mover, "run-mover-1")); await run.call(f.call());
   expect(f.sent.at(-1)).not.toContain(MEMORY_MARKER);
   await run.close(); admission.release();
-  f.sessions.get("mover").workspaceBinding = binding("alpha");
-  await f.user("mover", "give me a terminal command", "u-mover-2"); admission = f.memory.authorizeRun(f.event, "mover");
-  run = await f.memory.openRun(f.input("mover", "run-mover-2")); await run.call(f.call());
+  await f.bindTrusted(mover,"code",path.join(f.root,"alpha"));
+  await f.user(mover, "give me a terminal command", "u-mover-2"); admission = f.memory.authorizeRun(f.event, mover);
+  run = await f.memory.openRun(f.input(mover, "run-mover-2")); await run.call(f.call());
   expect(f.sent.at(-1)).toContain(MEMORY_MARKER); expect(f.sent.at(-1)).toContain("I prefer bash");
   await run.close(); admission.release();
 });
@@ -2197,9 +2325,9 @@ it("an unbound session never reads project history", async () => {
 
 // ── The settings view says where a memory applies and which project it belongs to ──
 it("settings state labels a project fact with its project name and a global fact as global, without exposing the project key", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  await turnIn(f, "learn-chat", "chat", null, "请叫我小林");
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  await trustedPreferenceTurn(f, "chat", null, "请叫我小林");
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   const byText = (text: string) => state.facts.find((fact: any) => fact.assertion.includes(text)) as any;
   expect(byText("bash")).toMatchObject({ scope: "project", projectName: "alpha", attribute: "shell" });
@@ -2208,9 +2336,9 @@ it("settings state labels a project fact with its project name and a global fact
 });
 
 it("settings state tells two same-named projects apart by an opaque reference that is not the project key", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-work", "code", "app", "I prefer bash", "C:\\work\\app");
-  await turnIn(f, "learn-home", "code", "app", "I prefer bash", "C:\\personal\\app");
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,path.join("work","app"));
+  await confirmScopedShell(f,path.join("personal","app"));
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   const projectFacts = state.facts.filter((fact: any) => fact.scope === "project") as any[];
   expect(projectFacts.map(fact => fact.projectName)).toEqual(["app", "app"]);
@@ -2223,20 +2351,24 @@ it("settings state tells two same-named projects apart by an opaque reference th
 });
 
 it("settings state names the conversation a fact came from, and leaves it out when the session is gone or untitled", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-title", "chat", null, "请叫我小林");
-  await turnIn(f, "learn-untitled", "code", "alpha", "I prefer bash");
-  f.sessions.get("learn-title").title = "  周末聊天  ";
+  const f = await fixture("code",{trustedHistory:true});
+  const named=await trustedPreferenceTurn(f, "chat", null, "请叫我小林");
+  const project=await confirmScopedShell(f,"alpha");
+  const sessionStore=await import("../../features/sessions/chats-store");sessionStore.renameSession(named.id,"  周末聊天  ");
+  // Older stores may have an empty display title; only that metadata is replaced.
+  const realRead=sessionStore.getSession;const display=vi.spyOn(sessionStore,"getSession").mockImplementation(id=>{
+    const current=realRead(id);return current&&id===project?{...current,title:""}:current;
+  });
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   const byText = (text: string) => state.facts.find((fact: any) => fact.assertion.includes(text)) as any;
   expect(byText("小林").sourceTitle).toBe("周末聊天"); expect(byText("bash")).not.toHaveProperty("sourceTitle");
-  f.sessions.delete("learn-title");
+  display.mockRestore();sessionStore.deleteSession(named.id);
   expect(((await f.memory.settingsHost.getState(f.settingsEvent)).facts.find((fact: any) => fact.assertion.includes("小林")) as any)).not.toHaveProperty("sourceTitle");
 });
 it("a project fact keeps its scope but loses the name once no session is bound to that project any more", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  f.sessions.delete("learn-alpha");
+  const f = await fixture("code",{trustedHistory:true});
+  const id=await confirmScopedShell(f,"alpha");
+  (await import("../../features/sessions/chats-store")).deleteSession(id);
   const fact = (await f.memory.settingsHost.getState(f.settingsEvent)).facts.find((item: any) => item.assertion.includes("bash")) as any;
   expect(fact.scope).toBe("project"); expect(fact.projectName).toBeUndefined();
 });
@@ -2252,12 +2384,14 @@ it("settings state reads only the listed memories' own source sessions when none
   expect(new Set(get.mock.calls.map(([id]) => id))).toEqual(new Set(["learn-chat"]));
 });
 it("a session that cannot be read never fails the settings list; the project fact just has no name", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  vi.spyOn(f.sessions, "get").mockImplementation(() => { throw new Error("SESSION_READ_FAILED"); });
-  const state = await f.memory.settingsHost.getState(f.settingsEvent);
-  const fact = state.facts.find((item: any) => item.assertion.includes("bash")) as any;
-  expect(fact).toMatchObject({ scope: "project" }); expect(fact.projectName).toBeUndefined();
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  const unavailable=vi.spyOn(await import("../../features/sessions/chats-store"), "getSession").mockImplementation(() => { throw new Error("SESSION_READ_FAILED"); });
+  try {
+    const state = await f.memory.settingsHost.getState(f.settingsEvent);
+    const fact = state.facts.find((item: any) => item.assertion.includes("bash")) as any;
+    expect(fact).toMatchObject({ scope: "project" }); expect(fact.projectName).toBeUndefined();
+  } finally { unavailable.mockRestore(); }
 });
 
 
@@ -4172,4 +4306,314 @@ it.each(["exhausted","not-sent","revoked"] as const)("H3 actual pure Chat termin
    expect(usage.at(-1)?.evidenceDelivery).toEqual({wireRequests:kind==="exhausted"?3:0,sources:[]});
   }
  }finally{await run.close();admission.release()}
+});
+
+it.each(["chat","work","code"] as const)("uses existing consent at the actual %s desktop user-source entrance",async mode=>{
+ const f=await fixture(mode,{localAuto:true,reopenedSqlite:true});
+ const run=await finishTurn(f,"I use PowerShell");
+ try{
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  const panel=await f.memory.settingsHost.getState(f.settingsEvent);
+  expect(panel.facts).toEqual([]);
+  expect(panel.candidates).toMatchObject([{attribute:"shell",reason:"confirmation-required"}]);
+  expect(f.commands.filter(c=>c.kind==="naturalJob"&&c.body.operation==="dispatch")).toHaveLength(0);
+ }finally{await run.close()}
+});
+it.each(["work","code"] as const)("settles the durable local personal preference queue in %s without exposing assistant text",async mode=>{
+ const f=await fixture(mode,{localAuto:true,reopenedSqlite:true}),text="I always prefer English for our chats";
+ const run=await finishTurn(f,text);const before=f.sent.length;
+ try{
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  const capture=f.commands.find(c=>c.kind==="naturalJob"&&c.body.operation==="capture");
+  expect(capture?.body.capture.workspaceContext).toMatch(new RegExp("^"+mode+"-[a-f0-9]{64}$"));
+  expect(f.sent.length-before).toBe(1);
+  expect(f.sent.at(-1)).toContain(text);
+ }finally{await run.close()}
+});
+
+it.each(["chat","work","code"] as const)("handles explicit remember at authenticated %s append and never enqueues that command",async mode=>{
+ const f=await fixture(mode,{localAuto:true,reopenedSqlite:true});
+ await f.user("session-a","Remember: I prefer English","explicit-source");
+ const saved=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(saved.facts).toMatchObject([{revision:1}]);expect(saved.candidates).toEqual([]);
+ const admission=f.memory.authorizeRun(f.event,"session-a"),run=await f.memory.openRun(f.input("session-a","explicit-test"));
+ try{
+  await run.call(f.call());expect(f.sent.at(-1)).toContain("MEMORY_COMMAND_RECORDED");
+  expect(f.commands.filter(c=>c.kind==="naturalJob"&&["capture","dispatch"].includes(c.body.operation))).toHaveLength(0);
+  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(1);
+ }finally{await run.close();admission.release()}
+});
+it.each(["chat","work","code"] as const)("settles a successful explicit forget locally in %s, then continues without the old value",async mode=>{
+ const f=await fixture(mode,{reopenedSqlite:true}),id="session-a";
+ const {FireflyAgent}=await import("../runtime/firefly-agent");
+ await f.user(id,"Remember: I prefer English","remember-lang");
+ const firstAdmission=f.memory.authorizeRun(f.event,id),firstInput=f.input(id,"remember-lang-run"),first=await f.memory.openRun(firstInput);
+ try{
+  await first.call(f.call());
+  expect(f.sent.at(-1)).toContain("MEMORY_COMMAND_RECORDED");
+  await first.bindSink(firstInput.transcriptSink!).appendAssistant({message:{role:"assistant",content:"preference remembered in English"}});
+ }finally{await first.close();firstAdmission.release();}
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toMatchObject([{attribute:"language"}]);
+
+ const reply=mode==="chat"?"已忘记这项长期记忆。":"I've forgotten that long-term memory.";
+ await f.user(id,mode==="chat"?"忘记回复语言":"Forget my reply language","forget-lang");
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+ const forgetAdmission=f.memory.authorizeRun(f.event,id),sentBefore=f.sent.length;
+ const agent=new FireflyAgent({threadId:"forget-local-"+mode}),events:any[]=[];
+ try{
+  await new Promise<void>((resolve,reject)=>agent.runWithEvents({...f.input(id,"forget-lang-run"),executionMode:mode==="chat"?"chat":"work",
+    tools:[],openMemoryRun:current=>f.memory.openRun(current)}).subscribe({next:event=>events.push(event),error:reject,complete:resolve}));
+  expect(agent.lastResult).toMatchObject({reply,toolResults:[],localSettlement:"memory-forget",terminal:{status:"success"}});
+  expect(f.sent).toHaveLength(sentBefore);
+  expect(events).toContainEqual(expect.objectContaining({type:"TEXT_MESSAGE_CONTENT",delta:reply}));
+  expect(events).toContainEqual(expect.objectContaining({type:"RUN_FINISHED",result:expect.objectContaining({status:"success"})}));
+  expect((await f.store.read(id)).entries).toContainEqual(expect.objectContaining({kind:"assistant",runId:"forget-lang-run",
+    payload:{role:"assistant",content:reply}}));
+  const beforeCleanup=f.commands.length;
+  await f.memory.onTurnSucceeded({sessionId:id,runId:"forget-lang-run",localSettlement:"memory-forget"});
+  // This completion clears local bookkeeping, but must not wake/recover another learner.
+  expect(f.commands.slice(beforeCleanup)).toEqual([]);
+  expect(f.sent).toHaveLength(sentBefore);
+ }finally{forgetAdmission.release();}
+ await f.user(id,"Continue with a new topic","after-forget-lang");
+ const laterAdmission=f.memory.authorizeRun(f.event,id),later=await f.memory.openRun(f.input(id,"after-forget-lang-run"));
+ try{
+  await expect(later.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+  expect(f.sent).toHaveLength(sentBefore+1);
+  expect(f.sent.at(-1)).toContain("Continue with a new topic");
+  expect(f.sent.at(-1)).not.toContain("English");
+  expect((await f.store.read(id)).entries).toContainEqual(expect.objectContaining({kind:"user",turnId:"remember-lang",
+    payload:{text:"Remember: I prefer English"}}));
+ }finally{await later.close();laterAdmission.release();}
+});
+
+it("does not publish a local forget confirmation if the original run is revoked",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),id="session-a";
+ await f.user(id,"Remember: I prefer English","remember-before-revoke");
+ await f.user(id,"Forget my reply language","forget-before-revoke");
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+ const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"revoked-forget"));
+ try{
+  admission.release();
+  await expect(run.settleExplicitForget?.()).rejects.toThrow();
+  expect(f.sent).toEqual([]);
+  expect((await f.store.read(id)).entries.filter(e=>e.kind==="assistant")).toEqual([]);
+ }finally{await run.close();admission.release();}
+});
+
+it("never uses a successful forget receipt for a different authenticated turn",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),id="session-a";
+ await f.user(id,"Remember: I prefer English","remember-before-race");
+ await f.user(id,"Forget my reply language","forget-before-race");
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+ await f.user(id,"Continue with something else","different-user");
+ const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"different-run"));
+ try{
+  expect(await run.settleExplicitForget?.()).toBeUndefined();
+  expect(f.sent).toEqual([]);
+  await expect(run.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+  expect(f.sent.at(-1)).not.toContain("English");
+  expect(f.sent.at(-1)).toContain("Continue with something else");
+ }finally{await run.close();admission.release();}
+});
+
+it("retains unrelated native origins on a real Chat replace-tail and canonical no-attachment revision",async()=>{
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat"),b=f.createTrusted("chat");
+ const {prepareTranscriptDispatch}=await import("../../conversation/transcript/conversation-transcript-coordinator");
+ const {historyOriginEvent}=await import("../../memory/history/history-origins");
+ f.select(a);await f.user(a,"Earlier independent note","keep-original");await primeHistory(f,a);
+ f.select(b);await f.user(b,"Unrelated session note","other-original");await primeHistory(f,b);
+ f.select(a);await f.user(a,"Original editable note","edit-original");await primeHistory(f,a);
+ const original=(await f.store.read(a)).entries.find(e=>e.turnId==="edit-original")!;
+ const earlier=(await f.store.read(a)).entries.find(e=>e.turnId==="keep-original")!;
+ const other=(await f.store.read(b)).entries.find(e=>e.turnId==="other-original")!;
+ const eventStatus=(sessionId:string,entry:import("../../conversation/transcript/conversation-transcript-types").TranscriptEntry)=>
+   f.repo.historyCommand({kind:"originStatus",scopeKey:MEMORY_SCOPE,body:{actorKey:MEMORY_ACTOR,providerId:"desktop-chat-user-v1",sessionId,event:historyOriginEvent(entry)}});
+ expect(eventStatus(a,original)).toEqual({valid:true});
+ expect(eventStatus(a,earlier)).toEqual({valid:true});
+ expect(eventStatus(b,other)).toEqual({valid:true});
+ const session=f.getSession(a),last=session.messages.findIndex((m:any)=>m.id==="edit-original"),text="Revised editable note";
+ const replacement={...session.messages[last],content:text};
+ expect(await f.invoke(IPC.CHATS_REPLACE_TAIL,{id:a,startIndex:last,messages:[replacement,{id:"assistant-edit-run",role:"model",content:"",answersUserMessageId:"edit-original",at:2000}]})).toMatchObject({id:a});
+ const admission=f.memory.authorizeRun(f.event,a);
+ try{
+  const dispatch={store:f.store,session:f.getSession(a),userTurnId:"edit-original",assistantTurnId:"assistant-edit-run",runId:"edit-run",forceUserContent:true,
+    rewind:{anchorUserTurnId:"edit-original",disposition:"replace_user" as const}};
+  await prepareTranscriptDispatch(dispatch);
+  await f.memory.afterTranscript(a,{userTurnId:"edit-original",transcriptRewind:{disposition:"replace_user"}});
+  const entries=(await f.store.read(a)).entries,rewind=entries.find(e=>e.kind==="turn_rewind"&&e.turnId==="edit-original")!;
+  expect(rewind).toMatchObject({kind:"turn_rewind",revision:2,payload:{anchorUserTurnId:"edit-original",disposition:"replace_user",reason:"edit",replacementUser:{text}}});
+  expect(rewind.kind==="turn_rewind"&&rewind.payload.replacementUser?.attachments).toBeUndefined();
+  const retired=f.historyCommands.filter(c=>c.kind==="retireOrigins"&&c.body.sessionId===a);
+  expect(retired.at(-1)?.body.entry).toEqual({kind:"turn_rewind",payload:{anchorUserTurnId:"edit-original",disposition:"replace_user"}});
+  expect(eventStatus(a,original)).toEqual({valid:false});
+  expect(eventStatus(a,earlier)).toEqual({valid:true});
+  expect(eventStatus(b,other)).toEqual({valid:true});
+  const run=await f.memory.openRun(f.input(a,"edit-run"));
+  try{
+   await expect(run.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+   expect(f.sent.at(-1)).toContain(text);
+   expect(f.sent.at(-1)).not.toContain("Original editable note");
+  }finally{await run.close();}
+ }finally{admission.release();}
+});
+
+it.each(["retain","remove"] as const)("retires only the edited origin and preserves canonical %s attachment data in actual transcript dispatch",async keep=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),id="session-a";
+ const {message,attachment}=await attachmentUser(f,"Original synthetic attachment question");
+ const {prepareTranscriptDispatch}=await import("../../conversation/transcript/conversation-transcript-coordinator");
+ const {prepareMainAttachmentProjection,readMainAttachmentGrant}=await import("../../memory/context/main-attachment-projection");
+ const firstAdmission=f.memory.authorizeRun(f.event,id);
+ try{
+  const oldGrant=await f.memory.prepareAttachmentGrant(f.event,id,{userTurnId:message.id});
+  expect(readMainAttachmentGrant(oldGrant!)).toMatchObject({userRevision:1,userText:message.content});
+  const replacement={...message,content:"Revised synthetic attachment question",attachments:keep==="retain"?[attachment]:undefined};
+  await f.memory.mutate(f.event,id,[message.id],()=>{f.sessions.get(id).messages=[replacement,{id:"assistant-attachment-edit",role:"model",content:"",answersUserMessageId:message.id,at:2000}];return true});
+  expect(()=>readMainAttachmentGrant(oldGrant!)).toThrow(/MEMORY_/);
+ }finally{firstAdmission.release();}
+ const admission=f.memory.authorizeRun(f.event,id);
+ try{
+  await prepareTranscriptDispatch({store:f.store,session:f.getSession(id),userTurnId:message.id,assistantTurnId:"assistant-attachment-edit",runId:"attachment-edit",
+    forceUserContent:true,rewind:{anchorUserTurnId:message.id,disposition:"replace_user"}});
+  await f.memory.afterTranscript(id,{userTurnId:message.id,transcriptRewind:{disposition:"replace_user"}});
+  const entry=(await f.store.read(id)).entries.find(e=>e.kind==="turn_rewind")!;
+  expect(entry).toMatchObject({kind:"turn_rewind",revision:2,payload:{replacementUser:{text:"Revised synthetic attachment question"}}});
+  if(entry.kind!=="turn_rewind")throw Error("missing rewind");
+  const expected=keep==="retain"?[{kind:"image",name:attachment.name,filePath:attachment.filePath,mime:attachment.mime}]:undefined;
+  expect(entry.payload.replacementUser?.attachments).toEqual(expected);
+  expect(f.historyCommands.filter(c=>c.kind==="retireOrigins").at(-1)?.body.entry).toEqual({kind:"turn_rewind",payload:{anchorUserTurnId:message.id,disposition:"replace_user"}});
+  const grant=await f.memory.prepareAttachmentGrant(f.event,id,{userTurnId:message.id});
+  if(keep==="retain"){
+   expect(readMainAttachmentGrant(grant!)).toMatchObject({userRevision:2,userText:"Revised synthetic attachment question"});
+   await prepareMainAttachmentProjection(grant!,async()=>[{type:"text",text:"synthetic attachment projection"}]);
+  }else expect(grant).toBeUndefined();
+  const run=await f.memory.openRun(f.input(id,"attachment-edit"));
+  try{
+   await expect(run.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+   expect(f.sent.at(-1)).toContain("Revised synthetic attachment question");
+   expect(f.sent.at(-1)).not.toContain("Original synthetic attachment question");
+   expect(f.sent.at(-1)?.includes("synthetic attachment projection")).toBe(keep==="retain");
+  }finally{await run.close();}
+ }finally{admission.release();}
+});
+
+it("holds an ambiguous explicit request and does not treat it as an ordinary preference",async()=>{
+ const f=await fixture("code",{localAuto:true,reopenedSqlite:true}),run=await finishTurn(f,"Forget it");
+ try{
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  expect(f.sent[0]).toContain("MEMORY_COMMAND_NEEDS_CLARIFICATION");
+  expect(f.commands.filter(c=>c.kind==="integrate"||c.kind==="naturalJob"&&c.body.operation==="capture")).toHaveLength(0);
+ }finally{await run.close()}
+});
+
+it.each(["work","code"] as const)("carries a real workspace selection from %s IPC only into its own explicit project facts",async mode=>{
+ const f=await fixture(mode,{trustedHistory:true,localAuto:true,reopenedSqlite:true,sqliteAtStorageRoot:true});
+ const a=f.createTrusted(mode),b=f.createTrusted(mode);
+ await f.bindTrusted(a,mode,path.join(f.root,"project-a"));await f.user(a,"Remember: I use PowerShell","a-shell");
+ await f.bindTrusted(b,mode,path.join(f.root,"project-b"));await f.user(b,"Forget my preferred shell","b-shell");
+ const before=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(before.facts).toHaveLength(1);
+ f.select(a);await f.user(a,"Forget my preferred shell","a-forget");
+ const after=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(after.facts).toHaveLength(0);
+ expect(f.sent).toEqual([]);
+ expect(f.commands.some(c=>c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
+});
+
+it.each(["explicit","enabled","disabled"] as const)("isolates an authenticated %s caption from the attached projection",async kind=>{
+ const f=await fixture("chat",{localAuto:true,reopenedSqlite:true});
+ if(kind==="enabled")await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:0,language:true,responseStyle:false});
+ await attachmentUser(f,kind==="explicit"?"Remember: I prefer English":"I prefer English");
+ const admission=f.memory.authorizeRun(f.event,"session-a");
+ try{
+  const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user"});
+  const {prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+  await prepareMainAttachmentProjection(grant!,async()=>[{type:"text",text:"Remember: I prefer bash"}]);
+  const run=await f.memory.openRun(f.input());
+  try{
+   await run.call(f.call());const panel=await f.memory.settingsHost.getState(f.settingsEvent);
+   expect(panel.facts.map(item=>item.assertion)).toEqual(kind==="disabled"?[]:kind==="explicit"?["用户回复语言：en"]:["I prefer English"]);
+   expect(panel.candidates.map(item=>item.attribute)).toEqual(kind==="disabled"?["language"]:[]);
+   expect(f.commands.some(c=>c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
+  }finally{await run.close()}
+ }finally{admission.release()}
+});
+
+it.each(["explicit","ordinary","natural"] as const)("accepts only the committed %s replacement revision at the desktop Main entrance",async kind=>{
+ const f=await fixture("work",{localAuto:true,reopenedSqlite:true}),id="session-a",turn="original-source";
+ if(kind==="ordinary")await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:0,language:true,responseStyle:false});
+ await f.user(id,"synthetic original note",turn);
+ const user=f.sessions.get(id).messages[0],text=kind==="explicit"?"Remember: I prefer English":kind==="ordinary"?"I prefer English":"I always prefer English for our chats";
+ await f.memory.mutate(f.event,id,[turn],()=>{user.content=text;return true});
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(0);
+ await f.store.append(id,{id:"committed-replacement",kind:"turn_rewind",turnId:turn,revision:2,payload:{anchorUserTurnId:turn,disposition:"replace_user",reason:"edit",replacementUser:{text}}});
+ const admission=f.memory.authorizeRun(f.event,id);
+ try{
+  await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
+  if(kind==="explicit")expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toMatchObject([{assertion:"用户回复语言：en",sourceRef:{binding:{messageId:turn,contentRevision:2}}}]);
+  await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
+  const run=await f.memory.openRun(f.input(id,"replacement-run"));
+  try{
+   await run.call(f.call());
+   const facts=(await f.memory.settingsHost.getState(f.settingsEvent)).facts;
+   expect(facts.map(fact=>fact.assertion)).toEqual(kind==="natural"?[]:kind==="explicit"?["用户回复语言：en"]:["I prefer English"]);
+   expect(f.commands.filter(c=>c.kind==="naturalJob"&&c.body.operation==="capture").map(c=>c.body.sourceRef.binding.contentRevision)).toEqual(kind==="natural"?[2]:[]);
+   expect(f.commands.filter(c=>c.kind==="event"&&c.body.kind==="explicitDirective")).toHaveLength(kind==="explicit"?1:0);
+  }finally{await run.close()}
+ }finally{admission.release()}
+});
+
+it("accepts a same-run explicit user adjustment only after its authenticated canonical commit",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true});await f.user("session-a","baseline question");
+ const admission=f.memory.authorizeRun(f.event,"session-a"),a=await adjustment(f,{failure:"false"});
+ a.queue[0].rawContent=a.queue[0].visibleContent="Remember: I prefer English";
+ const input={...f.input(),pollRunAdjustments:a.poller},run=await f.memory.openRun(input);
+ try{
+  await completeToolRound(f,run,input);await expect(a.poller()).resolves.toMatchObject({delivered:[]});
+  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(0);
+  a.recover();await expect(a.poller()).resolves.toMatchObject({delivered:[{id:"adjust-user",rawContent:"Remember: I prefer English"}]});
+  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toMatchObject([{assertion:"用户回复语言：en",sourceRef:{binding:{messageId:"adjust-user"}}}]);
+  expect(f.commands.filter(c=>c.kind==="event"&&c.body.kind==="explicitDirective")).toHaveLength(1);
+ }finally{await run.close();admission.release()}
+});
+
+it("does not recognize a historical replacement without a current authenticated user edit",async()=>{
+ const f=await fixture("work",{localAuto:true,reopenedSqlite:true}),id="session-a",turn="original-source",text="Remember: I prefer English";
+ await f.user(id,"synthetic original note",turn);
+ f.sessions.get(id).messages[0].content=text;
+ await f.store.append(id,{id:"historic-replacement",kind:"turn_rewind",turnId:turn,revision:2,payload:{anchorUserTurnId:turn,disposition:"replace_user",reason:"edit",replacementUser:{text}}});
+ const admission=f.memory.authorizeRun(f.event,id);
+ try{
+  await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
+  const run=await f.memory.openRun(f.input(id,"historic-replacement-run"));
+  try{await run.call(f.call());expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(0);
+   expect(f.commands.some(c=>c.kind==="event"&&c.body.kind==="explicitDirective"||c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
+  }finally{await run.close()}
+ }finally{admission.release()}
+});
+
+it("keeps a sensitive request pending until an actual Settings confirmation, without copying it into the confirmation event or the next conversation",async()=>{
+ const f=await fixture();await f.user("session-a","请记住：我不能吃花生","sensitive-u1");
+ const before=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(before.facts).toEqual([]);
+ expect(before.candidates).toHaveLength(1);
+ const c=before.candidates[0];expect(c).toMatchObject({reason:"sensitive-explicit-confirmation",assertion:"饮食禁忌：花生",reviewState:"ready"});
+ expect(c.sourceTitle).toBeUndefined();expect(f.sent).toEqual([]);
+ const action={kind:"confirm" as const,id:c.candidateId,expectedRevision:c.revision,contentHash:c.contentHash};
+ await expect(f.memory.settingsHost.applyAction(f.settingsEvent,{...action,contentHash:"0".repeat(64)})).rejects.toThrow(exactly("MEMORY_CONFIRMATION_STALE"));
+ expect((await f.store.read("memory-settings-user-events-v1")).entries).toHaveLength(0);
+ const saved=await f.memory.settingsHost.applyAction(f.settingsEvent,action);
+ expect(saved.status).toBe("active");
+ const events=(await f.store.read("memory-settings-user-events-v1")).entries;
+ expect(events).toHaveLength(1);expect(JSON.stringify(events)).toContain(c.contentHash);expect(JSON.stringify(events)).not.toContain("花生");
+ const after=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(after.candidates).toEqual([]);expect(after.facts).toHaveLength(1);
+ expect(after.facts[0]).toMatchObject({sensitiveCategory:"dietary-restriction",assertion:"饮食禁忌：花生"});
+ expect(after.facts[0].sourceTitle).toBeUndefined();expect(after.facts[0].recall).toBeUndefined();
+ // The ordinary model fixture is completely synthetic; another conversation has no sensitive M fact projection.
+ f.sessions.set("session-b",{id:"session-b",mode:"chat",messages:[],modelProfileId:"luna"});f.select("session-b");await f.user("session-b","请继续讲解数学","sensitive-u2");
+ const admission=f.memory.authorizeRun(f.event,"session-b"),run=await f.memory.openRun(f.input("session-b","sensitive-verify"));
+ await run.call(f.call());expect(f.sent).toHaveLength(1);expect(f.sent[0]).not.toContain("花生");await run.close();admission.release();
+ expect(await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:"forget",id:saved.factId!,expectedRevision:saved.factRevision!})).toMatchObject({status:"forgotten"});
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
 });

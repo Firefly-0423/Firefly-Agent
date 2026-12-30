@@ -32,6 +32,7 @@ const SENSITIVE_SHAPE=new RegExp([
  * 说的是别人：不信模型的 subject 标注，独立检查引用所在的整句。宁可多丢。
  * 中文排除"其他""吉他"里的"他"。
  */
+export function isSensitiveFactText(text:string):boolean {const n=text.normalize("NFKC");return SENSITIVE.test(n)||SENSITIVE_SHAPE.test(n)}
 const OTHER_PERSON=/朋友|同事|同学|室友|老板|领导|上司|客户|妈|爸|父亲|母亲|爷爷|奶奶|外公|外婆|老婆|老公|妻子|丈夫|男朋友|女朋友|对象|伴侣|孩子|儿子|女儿|哥哥|姐姐|弟弟|妹妹|别人|他人|(?<![其吉])他|她|\bmy\s+(?:friends?|wife|husband|partner|boyfriend|girlfriend|mom|mother|dad|father|son|daughter|kids?|child|children|brother|sister|boss|colleague|co-?worker|roommate|manager|client)\b|\b(?:he|she|his|her|him|they|their|them)\b/i;
 const TEMPORARY=/临时|暂时|今天|今晚|明天|这次|本次|这周|本周|这会儿|for now|today|tonight|tomorrow|this time|this week|right now/i;
 /** 用户整句只是附和，不能据此确定任何事实。 */
@@ -75,7 +76,7 @@ export function validateExtractionResponse(raw:unknown,turn:ExtractionTurn):Extr
   const sentence=sentenceAround(userText,quote).normalize('NFKC');
   if(OTHER_PERSON.test(sentence)){dropped['about-other']++;continue}
   // reason 也会被保存和导出：模型可能把助手语境里的敏感内容写进理由，一并检查。
-  if([value,quote,sentence,reason].some(t=>{const n=t.normalize('NFKC');return SENSITIVE.test(n)||SENSITIVE_SHAPE.test(n)})){dropped.sensitive++;continue}
+  if([value,quote,sentence,reason].some(isSensitiveFactText)){dropped.sensitive++;continue}
   if(TEMPORARY.test(sentence)){dropped.temporary++;continue}
   const key=`${item.attribute}\u0000${item.polarity}\u0000${value.toLowerCase()}`;
   if(seen.has(key)){dropped.duplicate++;continue}

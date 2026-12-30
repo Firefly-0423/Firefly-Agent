@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   assertValidTranscriptDraft, copySAssistantBinding, copySAssistantSettlementBinding,
   copySAssistantSettlementPayload, type SAssistantBinding, type SAssistantSettlementBinding,
@@ -179,9 +180,74 @@ export interface BatchTurnSnapshot {
   readonly turns: readonly BatchTurnProof[];
 }
 
+/** Main's existing finished run presentation and, for Harness, its terminal tool ledger.
+ * The text-only Chat path has no AgentRunStore ledger. No owner receipt means no proof. */
+export interface OrdinaryBatchRunProof {
+  readonly userTurnId: string;
+  readonly revision: number;
+  readonly userEntryId: string;
+  readonly assistantEntryId: string;
+  readonly digest: string;
+  readonly toolCalls?: readonly {toolCallId: string; toolName: string; status: string}[];
+}
+export type ReadOrdinaryBatchRunProof = (runId: string, assistantTurnId: string) => OrdinaryBatchRunProof | undefined;
+
+function ordinaryTurn(
+  user: Extract<ActiveNode, {kind: "user"}>, answer: TranscriptEntry,
+  entries: readonly TranscriptEntry[], byRun: ReadonlyMap<string, readonly TranscriptEntry[]>,
+  read: ReadOrdinaryBatchRunProof,
+): BatchTurnProof | undefined {
+  if (answer.kind !== "assistant" || !answer.runId || !answer.turnId || answer.runId.startsWith("side-run-")
+    || answer.turnId === user.turnId || Object.hasOwn(answer, "sSettlement") || answer.payload.role !== "assistant"
+    || typeof answer.payload.content !== "string" || !answer.payload.content.trim() || answer.payload.toolCalls?.length) return;
+  const source=entries[user.seq-1];
+  if (!source || source.kind!=="user" && source.kind!=="turn_rewind" || source.turnId!==user.turnId || source.revision!==user.revision
+    || source.kind==="user" && source.runId!==undefined
+    || source.kind==="turn_rewind" && (source.runId!==answer.runId || source.payload.disposition!=="replace_user")) return;
+  const receipt=read(answer.runId,answer.turnId);
+  if(!receipt || receipt.userEntryId!==source.id || receipt.userTurnId!==user.turnId || receipt.revision!==user.revision
+    || receipt.assistantEntryId!==answer.id || receipt.digest!==createHash("sha256").update(JSON.stringify([source,answer])).digest("hex")) return;
+  const physical=entries.slice(user.seq,answer.seq);
+  // A single uninterrupted physical segment of this run. A superseded attempt,
+  // inserted user, earlier/later assistant or interruption cannot be re-bound.
+  const own=byRun.get(answer.runId);
+  if(!own || own.length!==physical.length+(source.runId===answer.runId?1:0)
+    || physical.some(row=>row.runId!==answer.runId))return;
+  if(answer.roundId===undefined){
+    if(physical.length!==1 || answer.id!==answer.runId+":assistant:n0" || receipt.toolCalls!==undefined)return;
+  }else{
+    if(!receipt.toolCalls)return;
+    const receipts=new Map(receipt.toolCalls.map(call=>[call.toolCallId,call]));
+    if(receipts.size!==receipt.toolCalls.length)return;
+    let round=0,previous:AssistantEntry|undefined;
+    const pending=new Map<string,string>(),used=new Set<string>();
+    for(const row of physical){
+      if(row.kind==="assistant"){
+        if(pending.size || previous && !previous.payload.toolCalls?.length || row.turnId!==answer.turnId
+          || row.roundId!=="round-"+round++ || row.id!==answer.runId+":assistant:"+row.roundId
+          || Object.hasOwn(row,"sSettlement") || row.payload.role!=="assistant")return;
+        previous=row;
+        for(const call of row.payload.toolCalls??[]){
+          if(!call.id||!call.name||used.has(call.id))return;
+          used.add(call.id);pending.set(call.id,call.name);
+        }
+      }else if(row.kind==="tool_result"){
+        const p=row.payload,name=pending.get(p.toolCallId),record=receipts.get(p.toolCallId);
+        if(!previous || !name || p.assistantEntryId!==previous.id || row.roundId!==previous.roundId
+          || p.message.role!=="tool" || p.message.toolCallId!==p.toolCallId || p.message.name!==name
+          || !record || record.toolName!==name
+          || (p.outcome==="not_executed"?record.status!=="not_executed":
+            (p.outcome!=="success"&&p.outcome!=="failure")||record.status!=="committed"))return;
+        pending.delete(p.toolCallId);
+      }else return;
+    }
+    if(pending.size||used.size!==receipts.size)return;
+  }
+  return {userTurnId:user.turnId,userRevision:user.revision,assistantEntryId:answer.id,settlementSeq:answer.seq};
+}
 /** Read a complete, owner-provided transcript snapshot. Its incarnation must be supplied by the
  * same trusted owner; a sequence number alone cannot distinguish a deleted/recreated transcript. */
-export function projectBatchTurnSnapshot(snapshot: TranscriptSnapshot, incarnation: string): BatchTurnSnapshot {
+export function projectBatchTurnSnapshot(snapshot: TranscriptSnapshot, incarnation: string, readOrdinary?: ReadOrdinaryBatchRunProof): BatchTurnSnapshot {
   if (typeof incarnation !== "string" || !incarnation.trim() || snapshot.schemaVersion !== 1
     || !Array.isArray(snapshot.entries) || snapshot.throughSeq !== snapshot.entries.length
     || snapshot.throughSeq !== (snapshot.entries.at(-1)?.seq ?? 0))
@@ -190,6 +256,7 @@ export function projectBatchTurnSnapshot(snapshot: TranscriptSnapshot, incarnati
   const {entries, throughSeq} = snapshot;
   assertOrderedEntries(entries);
   const active = activeNodes(entries), positions = new Map<string, number>();
+  const byRun=new Map<string, TranscriptEntry[]>();
   const byAssistant = new Map<string, SettlementEntry | null>(), byRunTurn = new Map<string, SettlementEntry | null>();
   const runTurnKey = (run: string, turn: string) => JSON.stringify([run, turn]);
   const remember = (map: Map<string, SettlementEntry | null>, key: string, marker: SettlementEntry) => {
@@ -197,6 +264,7 @@ export function projectBatchTurnSnapshot(snapshot: TranscriptSnapshot, incarnati
   };
   for (const [index, entry] of entries.entries()) {
     positions.set(entry.id, index);
+    if(readOrdinary&&entry.runId){const rows=byRun.get(entry.runId)??[];rows.push(entry);byRun.set(entry.runId,rows);}
     if (entry.kind !== "assistant_settlement") continue;
     const assistantId = entry.payload?.binding?.assistantEntryId;
     if (typeof assistantId === "string") remember(byAssistant, assistantId, entry);
@@ -214,7 +282,18 @@ export function projectBatchTurnSnapshot(snapshot: TranscriptSnapshot, incarnati
     // Its successful settlement must also be the very next physical row, just as in the point read.
     const entry = verifiedSettlement(entries[positions.get(assistant.id)!], reply => boundToPrecedingUser(reply, user), markerFor,
       (marker, binding) => entries[positions.get(marker.id)! - 1]?.id === binding.assistantEntryId);
-    if (typeof entry === "string" || entry.payload.result !== "success") continue;
+    if (typeof entry === "string" || entry.payload.result !== "success") {
+      if(entry==="legacy"&&readOrdinary){
+        let end=i;
+        while(active[end+1]?.kind==="assistant")end++;
+        const tail=active[end];
+        if(tail.kind==="assistant"){
+          const proof=ordinaryTurn(user,entries[positions.get(tail.id)!],entries,byRun,readOrdinary);
+          if(proof)turns.push(proof);
+        }
+      }
+      continue;
+    }
     const binding = entry.payload.binding;
     turns.push({userTurnId: binding.userTurnId, userRevision: binding.userRevision,
       assistantEntryId: binding.assistantEntryId, settlementSeq: entry.seq});

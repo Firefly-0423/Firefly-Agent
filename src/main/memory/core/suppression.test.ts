@@ -1,3 +1,4 @@
+import {revisionAudit,storeRevisionBody} from "./revision-bodies";
 import {randomBytes} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {afterEach,beforeEach,describe,expect,it} from "vitest";
@@ -13,14 +14,16 @@ let suppression:Suppression;
 
 function createTables(database:DatabaseSync):void{
  database.exec(`
+  CREATE TABLE fact_revision_bodies(scope_key TEXT,id TEXT,fact_id TEXT,payload BLOB);
   CREATE TABLE fact_revisions(id TEXT NOT NULL,scope_key TEXT NOT NULL,fact_id TEXT,event_kind TEXT,payload BLOB NOT NULL,PRIMARY KEY(id,scope_key));
   CREATE TABLE deletion_markers(id TEXT NOT NULL,scope_key TEXT NOT NULL,revision INTEGER NOT NULL,source_id TEXT,parent_id TEXT,state TEXT,payload BLOB NOT NULL,PRIMARY KEY(id,scope_key));
   CREATE TABLE scope_suppression(scope_key TEXT PRIMARY KEY,generation INTEGER NOT NULL,payload BLOB NOT NULL);
  `);
 }
 function addAssertion(scope:string,id:string,factId:string,subjectKey:string,sourceId:string,revision=1):void{
- const payload={factId,subjectKey,sourceRef:{sourceId,revision},provenance:{activationSourceRef:{sourceId:`activation-${sourceId}`,revision}}};
- db.prepare("INSERT INTO fact_revisions(id,scope_key,fact_id,event_kind,payload) VALUES(?,?,?,'assertion',?)").run(id,scope,factId,codec.seal("fact_revisions",scope,id,payload));
+ const payload=view({factId,subjectKey,revision,sourceRef:{sourceId,revision},provenance:{candidateId:null,evidenceId:null,activationSourceRef:{sourceId:`activation-${sourceId}`,revision}}});
+ db.prepare("INSERT INTO fact_revisions(id,scope_key,fact_id,event_kind,payload) VALUES(?,?,?,'assertion',?)").run(id,scope,factId,codec.seal("fact_revisions",scope,id,revisionAudit(payload)));
+ storeRevisionBody(db,codec,scope,id,payload);
 }
 function addMarker(scope:string,id:string,value:Record<string,unknown>):void{
  db.prepare("INSERT INTO deletion_markers(id,scope_key,revision,payload) VALUES(?,?,1,?)").run(id,scope,codec.seal("deletion_markers",scope,id,value));
@@ -136,6 +139,8 @@ describe("Suppression.forget",()=>{
    return suppression.generation(SCOPE);
   });
   expect(generation).toBe(1);
+  const sealed=db.prepare("SELECT id,payload FROM deletion_markers WHERE scope_key=?").get(SCOPE)!;
+  expect(JSON.stringify(codec.open("deletion_markers",SCOPE,sealed.id as string,sealed.payload))).not.toContain("coffee");
   expect(suppression.sourceBlocked(SCOPE,{sourceId:"source-a",revision:1})).toBe(true);
   expect(suppression.sourceBlocked(SCOPE,{sourceId:"source-b",revision:2})).toBe(true);
   expect(suppression.sourceBlocked(SCOPE,{sourceId:"activation-source-b",revision:2})).toBe(true);

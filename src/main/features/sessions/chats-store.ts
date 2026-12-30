@@ -1,4 +1,4 @@
-import type { RunPresentationIdentity, RunPresentationRecord, RunStatusItem } from "../../../shared/run-status";
+import type { OrdinaryRunSettlement, RunPresentationIdentity, RunPresentationRecord, RunStatusItem } from "../../../shared/run-status";
 import * as path from "path";
 import * as fs from "fs";
 import { randomUUID } from "crypto";
@@ -1045,7 +1045,7 @@ export function beginRunSettlement(identity: RunPresentationIdentity): boolean {
 }
 
 /** Two atomic writes form a recoverable outbox. Retrying always uses the first frozen value. */
-export function commitRunTerminal(identity: RunPresentationIdentity, message: ChatMessage): boolean {
+export function commitRunTerminal(identity: RunPresentationIdentity, message: ChatMessage, proof?: OrdinaryRunSettlement): boolean {
   const session = read(identity.sessionId);
   const record = session?.runPresentations?.[identity.assistantTurnId];
   if (!session || !record || record.version !== 1 || record.profileId !== RUN_PRESENTATION_PROFILE_ID
@@ -1056,6 +1056,16 @@ export function commitRunTerminal(identity: RunPresentationIdentity, message: Ch
   if (record.phase === "finished") return true;
   if (!record.pendingMessage) {
     record.pendingMessage = structuredClone(message);
+    // Persist only the proof of this actual Main-owned reply alongside the first
+    // immutable outbox value. UI status writes after settlement cannot mint it.
+    if(proof && message.runSnapshot.terminalStatus==="success" && proof.runId===identity.runId
+      && proof.assistantTurnId===identity.assistantTurnId && message.answersUserMessageId===proof.userTurnId
+      && session.messages.filter(row=>row.id===proof.userTurnId&&row.role==="user").length===1
+      && Number.isSafeInteger(proof.revision)&&proof.revision>0 && Number.isSafeInteger(proof.throughSeq)&&proof.throughSeq>0
+      && proof.userEntryId && proof.assistantEntryId && /^[a-f0-9]{64}$/.test(proof.digest)){
+      record.ordinaryTurnSettlement={runId:proof.runId,userTurnId:proof.userTurnId,assistantTurnId:proof.assistantTurnId,
+        userEntryId:proof.userEntryId,assistantEntryId:proof.assistantEntryId,revision:proof.revision,throughSeq:proof.throughSeq,digest:proof.digest};
+    }
     record.phase = "settling"; record.seq += 1;
     write(session);
     liveRunPresentations.set(identity.runId, structuredClone(record));
@@ -1102,13 +1112,13 @@ export function recoverPendingRunTerminals(): void {
 }
 
 /** Retry only the immutable display write. Session deletion clears scheduled retries. */
-export function retryRunTerminal(identity: RunPresentationIdentity, message: ChatMessage, completed?: (saved: boolean) => void): void {
+export function retryRunTerminal(identity: RunPresentationIdentity, message: ChatMessage, completed?: (saved: boolean) => void, proof?: OrdinaryRunSettlement): void {
   const existing = terminalRetryTimers.get(identity.runId);
   if (existing) clearTimeout(existing.timer);
   const retry = (): void => {
     terminalRetryTimers.delete(identity.runId);
     let saved: boolean;
-    try { saved = commitRunTerminal(identity, message); }
+    try { saved = commitRunTerminal(identity, message, proof); }
     catch {
       const timer = setTimeout(retry, 1000);
       timer.unref?.();

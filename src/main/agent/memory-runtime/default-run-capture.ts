@@ -45,11 +45,13 @@ export interface DefaultRunCaptureOptions {
   facts?: {
     currentUserSource(binding: { userTurnId: string; userRevision: number }): Promise<BoundSourceRef>;
     coordinator: ReturnType<typeof createMainUserFactCoordinator>;
+    /** Main-only status text; does not contain user content or authorize storage. */
+    sourceNotice?(ref:BoundSourceRef):string|undefined;
     selector: ReturnType<typeof createMainFactSelector>;
     limits: { maxFacts: number };
   };
   /** Called with the verified current user source of a persistent desktop run; carries no authority. */
-  onUserSource?: (input: { sourceRef: BoundSourceRef; userTurnId: string; userRevision: number; userText: string }) => void;
+  onUserSource?: (input: { sourceRef: BoundSourceRef; userTurnId: string; userRevision: number; userText: string }) => void | Promise<void>;
   /** A derived desktop checkpoint still needs a fresh canonical lease in this run. */
   checkpointProjection?: (proofs: readonly string[], eligiblePrefix: number) => { prefix: number; message: import("../../model/providers/types").ChatMessage } | undefined;
   /** Main injects its bound budget's protected turn count. Threshold/counting stay inside context. */
@@ -213,13 +215,18 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           if(payload&&!payload.attachments?.length)await context.recordHistoryUser(actorToken,verified.sourceRef,entry);
           current.assertCurrent();check(signal);
         });
-        try { options.onUserSource?.({ sourceRef: verified.sourceRef, userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }); } catch { /* Observers cannot alter the run. */ }
         await options.facts.coordinator.onCommittedUserSource(actorToken, currentUserSourceRef, signal); check(signal);
+        // The synchronous fact path owns the predecessor; intake must observe its committed result.
+        try { await options.onUserSource?.({ sourceRef: verified.sourceRef, userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }); } catch { /* Observers cannot alter the run. */ }
+        check(signal);
         factRefs = (await options.facts.selector.selectFactRefs(actorToken, currentUserSourceRef, options.facts.limits, signal)).map(({ factId, revision }) => ({ factId, revision }));
       }
       const historyResult = options.history ? await options.history.query({ userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }, signal) : undefined;
       const tokens = Array.isArray(historyResult) ? historyResult : historyResult?.tokens;
-      const contextNotice = Array.isArray(historyResult) ? undefined : historyResult?.notice;
+      const historyNotice = Array.isArray(historyResult) ? undefined : historyResult?.notice;
+      if(historyNotice!==undefined&&typeof historyNotice!=="string")contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+      const sourceNotice=currentUserSourceRef&&options.facts?.sourceNotice?.(currentUserSourceRef);
+      const contextNotice=[sourceNotice,historyNotice].filter(Boolean).join("\n")||undefined;
       if (historyResult !== undefined && (!Array.isArray(tokens) || contextNotice !== undefined && typeof contextNotice !== "string")) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
       const historyCoverage = Array.isArray(historyResult) ? undefined : historyResult?.coverage;
       const historyTokens = tokens?.slice();

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CommittedVerificationV1, VerificationBindingV1 } from "../../../shared/evidence/verification-receipt";
+import type { FirstPassFact } from "../../memory/recall/project-journal";
 import type { RepairLessonKind } from "../../memory/recall/project-lesson-kinds";
 
 type Kind = VerificationBindingV1["verificationType"];
@@ -17,10 +18,11 @@ export interface RepairHost {
   sample(file: string): RepairFileObservation | null;
   /** A bounded synchronous queue; the verified native admission and persistence happen only when idle. */
   enqueue(candidate: RepairCandidate): void;
+  enqueueFirstPass?(fact: FirstPassFact): void;
 }
 interface Step {stepId:string;type:Kind;cwd:string;exitCode:number|null;passed:boolean;skipped:boolean;timedOut:boolean}
 export type RepairEditTool = "write_file" | "str_replace";
-type Pending = {tool:RepairEditTool|"run_verification";apply:(verifiedAt?:number)=>boolean};
+type Pending = {tool:RepairEditTool|"run_verification";apply:(verifiedAt?:number,firstInRun?:boolean)=>boolean};
 export function createRepairCapture(owner: RepairHost) {
   let seq=0;
   let edit:{id:string;tool:RepairEditTool;claimed:boolean}|undefined;
@@ -66,6 +68,15 @@ export function createRepairCapture(owner: RepairHost) {
           }});
           return;
         }
+        if(!incident&&step.passed&&step.exitCode===0&&step.stepId==="run_verification_"+kind){
+          stage(id,{tool:"run_verification",apply:(verifiedAt,firstInRun)=>{
+            if(!firstInRun||verifiedAt===undefined||!owner.isCurrent()||!owner.enqueueFirstPass)return false;
+            owner.enqueueFirstPass({sessionId:owner.binding.sessionKey,runId:owner.binding.runId,callId:id,verificationType:kind,
+              stepId:step.stepId,verifiedAt});
+            return true;
+          }});
+          return;
+        }
         if(!step.passed||step.exitCode!==0||!incident||incident.recipe!==recipe||!repair||start!==repair.sourceStamp||
           failed!==incident||fix!==repair||owner.sample(repair.file)?.stamp!==start)return;
         stage(id,{tool:"run_verification",apply:verifiedAt=>{
@@ -90,8 +101,8 @@ export function createRepairCapture(owner: RepairHost) {
         return false;
       }});
     },
-    committed(id:string,tool:string,verifiedAt?:number){
-      const p=pending.get(id);pending.delete(id);return p?.tool===tool&&owner.isCurrent()?p.apply(verifiedAt):false;
+    committed(id:string,tool:string,verifiedAt?:number,firstInRun=false){
+      const p=pending.get(id);pending.delete(id);return p?.tool===tool&&owner.isCurrent()?p.apply(verifiedAt,firstInRun):false;
     },
     discard(id:string){pending.delete(id)},
   };

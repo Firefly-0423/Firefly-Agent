@@ -1,7 +1,7 @@
 import { normalizeOllamaNativeOptions } from "../../../shared/api-endpoint";
 import type { DatabaseSync } from "node:sqlite";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
-import type { NaturalAutomationConfig, NaturalJobPhase, NaturalJobReason, NaturalRequestLimits } from "../../../shared/memory-automation-contracts";
+import type { NaturalAutomationConfig, NaturalJobPhase, NaturalJobReason, NaturalRequestLimits, NaturalCapture } from "../../../shared/memory-automation-contracts";
 import { objectFields, parseInternalId, parseSourceRef, positiveRevision } from "../core/command-validation";
 import { executeTransaction, type TransactionFault } from "../core/command-transactions";
 import { RecordCodec } from "../core/record-codec";
@@ -9,8 +9,9 @@ import { canonicalJson } from "../core/repository-types";
 import { SourceLedger } from "../core/source-ledger";
 import { Suppression } from "../core/suppression";
 import { transactionNow, withTransactionClock } from "../core/transaction-clock";
+import {workspacePersonalAttribute,workspacePersonalProposals} from "./workspace-personal-preference";
 import { NATURAL_JOB_LIMITS as limits } from "./natural-automation";
-import { factDigest, validateNaturalResponse, type NaturalProposal } from "./natural-protocol";
+import { factDigest, typedUserFact, validateNaturalResponse, type NaturalProposal } from "./natural-protocol";
 import type {TemporalSource} from "./fact-temporal";
 import type { IntegrationResult } from "./policy-contracts";
 
@@ -22,10 +23,10 @@ type StoredProposal = Omit<NaturalProposal, "quote"|"time">;
 type Predecessor = { candidateId: string; revision: number } | null;
 interface Binding { sourceRef: BoundSourceRef; fingerprint: string; generation: number; profile: Profile; consent: NaturalAutomationConfig; predecessor: Predecessor }
 interface Base { protocol: typeof PROTOCOL; actorKey: string; revision: number; updatedAt: number }
-interface Job extends Base { kind: "extraction"; phase: NaturalJobPhase; binding: Binding; createdAt: number; reservation?: { token: string; day: number; units: number; limits: NaturalRequestLimits }; result?: StoredProposal[]; outcome?: IntegrationResult; reason?: NaturalJobReason }
+interface Job extends Base { kind: "extraction"; phase: NaturalJobPhase; binding: Binding; createdAt: number; capture?: NaturalCapture; reservation?: { token: string; day: number; units: number; limits: NaturalRequestLimits }; result?: StoredProposal[]; outcome?: IntegrationResult; reason?: NaturalJobReason }
 interface Control extends Base { kind: "consent"; config: NaturalAutomationConfig; proof: BoundSourceRef }
 interface Budget extends Base { kind: "budget"; day: number; requests: number; units: number; closed: boolean; nextExpiryAt: number | null }
-interface ProfileRecord extends Base { kind: "profile"; profileId: string; fingerprint: string }
+interface ProfileRecord extends Base { kind: "profile"; profileId: string; fingerprint: string; configured?: true }
 type RecordValue = Job | Control | Budget | ProfileRecord;
 interface Hooks {
   snapshot(scope: string, actor: string, ref: BoundSourceRef): { generation?: number; predecessor?: Predecessor; done?: IntegrationResult };
@@ -38,6 +39,15 @@ const integer = (value: unknown, max = Number.MAX_SAFE_INTEGER): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) throw Error("MEMORY_INPUT_INVALID"); return value;
 };
 function profile(value: unknown): Profile { const p = objectFields(value, ["id", "revision"]); return { id: parseInternalId(p.id), revision: positiveRevision(p.revision) }; }
+function capture(value:unknown):NaturalCapture {
+  const c=objectFields(value,["runId","incarnation"],["proof","workspaceContext"]);
+  if(c.workspaceContext!==undefined&&(typeof c.workspaceContext!=="string"||!/^(work|code)-[a-f0-9]{64}$/.test(c.workspaceContext)))throw Error("MEMORY_INPUT_INVALID");
+  const origin=c.workspaceContext===undefined?{}:{workspaceContext:c.workspaceContext as string};
+  if(c.proof===undefined)return {...origin,runId:parseInternalId(c.runId),incarnation:parseInternalId(c.incarnation)};
+  const p=objectFields(c.proof,["assistantEntryId","settlementSeq"]);
+  if(typeof p.assistantEntryId!=="string"||!p.assistantEntryId.trim()||p.assistantEntryId.length>256||/[\r\n]/.test(p.assistantEntryId))throw Error("MEMORY_INPUT_INVALID");
+  return {...origin,runId:parseInternalId(c.runId),incarnation:parseInternalId(c.incarnation),proof:{assistantEntryId:p.assistantEntryId,settlementSeq:positiveRevision(p.settlementSeq)}};
+}
 function config(value: unknown): NaturalAutomationConfig {
   const c = objectFields(value, ["revision", "language", "responseStyle"]); if (typeof c.language !== "boolean" || typeof c.responseStyle !== "boolean") throw Error("MEMORY_INPUT_INVALID");
   return { revision: integer(c.revision), language: c.language, responseStyle: c.responseStyle };
@@ -79,7 +89,7 @@ export class NaturalJobRepository {
   private id(scope: string, actor: string, ref: BoundSourceRef): string { return this.prefix(actor) + factDigest({ scope, actor, ref, protocol: PROTOCOL }); }
   private controlId(actor: string): string { return "nc-" + factDigest(actor); }
   private budgetId(actor: string): string { return "nb-" + factDigest(actor); }
-  private profileId(actor: string, id: string): string { return "np-" + factDigest({ actor, id }); }
+  private profileId(actor: string, id: string, configured=false): string { return "np-" + factDigest({ actor, id, ...(configured?{configured:true}:{}) }); }
   private source(scope: string, value: unknown, text?: unknown): { ref: BoundSourceRef; fingerprint: string; generation: number } {
     const ref = parseSourceRef(value); if (!ref.binding || ref.span) throw Error("MEMORY_SOURCE_INVALID");
     const head = this.ledger.assertCurrent(scope, ref), observed = head?.published;
@@ -93,7 +103,7 @@ export class NaturalJobRepository {
   private decode(scope: string, actor: string, id: string, row: Record<string, unknown>): RecordValue {
     try {
       const value = this.codec.open<RecordValue>("jobs", scope, id, row.payload);
-      objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt"], ["phase", "binding", "createdAt", "reservation", "result", "outcome", "reason", "config", "proof", "day", "requests", "units", "closed", "nextExpiryAt", "profileId", "fingerprint"]);
+      objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt"], ["phase", "binding", "createdAt", "reservation", "result", "outcome", "reason", "config", "proof", "day", "requests", "units", "closed", "nextExpiryAt", "profileId", "fingerprint", "capture", "configured"]);
       if (value.protocol !== PROTOCOL || value.actorKey !== actor || value.revision !== positiveRevision(row.revision)) throw Error("MEMORY_DATA_INVALID"); integer(value.updatedAt);
       if (value.kind === "consent") {
         objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt", "config", "proof"]); config(value.config);
@@ -102,10 +112,11 @@ export class NaturalJobRepository {
         objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt", "day", "requests", "units", "closed", "nextExpiryAt"]); integer(value.day); integer(value.requests, limits.requestsPerDay); integer(value.units, limits.reservedUnitsPerDay); if (value.nextExpiryAt !== null) integer(value.nextExpiryAt);
         if (id !== this.budgetId(actor) || row.state !== "complete" || row.source_id !== null || typeof value.closed !== "boolean" || value.day !== Math.floor(value.updatedAt / DAY)) throw Error("MEMORY_DATA_INVALID");
       } else if (value.kind === "profile") {
-        objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt", "profileId", "fingerprint"]); parseInternalId(value.profileId);
-        if (id !== this.profileId(actor, value.profileId) || row.state !== "complete" || row.source_id !== null || typeof value.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(value.fingerprint)) throw Error("MEMORY_DATA_INVALID");
+        objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt", "profileId", "fingerprint"],["configured"]); parseInternalId(value.profileId);
+        if ((value.configured!==undefined&&value.configured!==true) || id !== this.profileId(actor, value.profileId,value.configured) || row.state !== "complete" || row.source_id !== null || typeof value.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(value.fingerprint)) throw Error("MEMORY_DATA_INVALID");
       } else if (value.kind === "extraction") {
-        objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt", "phase", "binding", "createdAt"], ["reservation", "result", "outcome", "reason"]);
+        objectFields(value, ["protocol", "kind", "actorKey", "revision", "updatedAt", "phase", "binding", "createdAt"], ["reservation", "result", "outcome", "reason", "capture"]);
+        if(value.capture!==undefined){const c=capture(value.capture);if(!c.proof&&!["unsent","blocked"].includes(value.phase))throw Error("MEMORY_DATA_INVALID");}
         integer(value.createdAt); if (value.updatedAt < value.createdAt || !Object.hasOwn(states, value.phase) || row.state !== states[value.phase]) throw Error("MEMORY_DATA_INVALID");
         const b = objectFields(value.binding, ["sourceRef", "fingerprint", "generation", "profile", "consent", "predecessor"]), ref = parseSourceRef(b.sourceRef);
         if (!ref.binding || ref.span || row.source_id !== ref.sourceId || id !== this.id(scope, actor, ref as BoundSourceRef) || typeof b.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(b.fingerprint)) throw Error("MEMORY_DATA_INVALID");
@@ -134,6 +145,25 @@ export class NaturalJobRepository {
       const id = row.id as string, value = this.decode(scope, actor, id, row); if (value.kind !== "extraction") throw Error("MEMORY_DATA_INVALID"); return { id, job: value };
     });
   }
+  /** Scrub pre-forget saved bodies only in this actor's exact slot; never retry a request. */
+  forgetSaved(scope:string, actor:string, slot:string, generation:number):BoundSourceRef[]{
+    if(!this.db.isTransaction)throw Error("MEMORY_TRANSACTION_REQUIRED");
+    const refs:BoundSourceRef[]=[];
+    for(const {id,job} of this.jobs(scope,actor)){
+      if(job.phase!=="result-saved"||job.binding.generation>=generation)continue;
+      const keep=job.result!.filter(p=>typedUserFact(actor,p).slotKey!==slot);
+      if(keep.length===job.result!.length)continue;
+      // A storage upgrade has no user event clock; retain the authenticated journal time.
+      withTransactionClock(this.db,()=>job.updatedAt,()=>{
+        if(!keep.length){this.blocked(scope,id,job,"suppressed");return}
+        job.result=keep;this.put(scope,id,job,job.binding.sourceRef.sourceId);
+      });
+      refs.push(job.binding.sourceRef);
+    }
+    return refs;
+  }
+  /** Read only inside an already open policy writer transaction. */
+  controlsForPolicy(scope:string,actor:string):NaturalAutomationConfig {return this.control(scope,actor)}
   private control(scope: string, actor: string): NaturalAutomationConfig {
     const value = this.record(scope, actor, this.controlId(actor)); if (!value) return { revision: 0, language: false, responseStyle: false }; if (value.kind !== "consent") throw Error("MEMORY_DATA_INVALID"); return value.config;
   }
@@ -153,7 +183,7 @@ export class NaturalJobRepository {
     this.db.prepare("INSERT INTO jobs(id,scope_key,revision,source_id,parent_id,state,payload) VALUES(?,?,?,?,NULL,?,?) ON CONFLICT(id,scope_key) DO UPDATE SET revision=excluded.revision,source_id=excluded.source_id,state=excluded.state,payload=excluded.payload")
       .run(id, scope, value.revision, sourceId, value.kind === "extraction" ? states[value.phase] : "complete", this.codec.seal("jobs", scope, id, value)); this.fault?.("after-record");
   }
-  private view(id: string, job: Job): object { return { id, revision: job.revision, phase: job.phase, sourceRef: job.binding.sourceRef, profile: job.binding.profile, createdAt: job.createdAt, updatedAt: job.updatedAt, ...(job.reason ? { reason: job.reason } : {}), ...(job.outcome ? { outcome: job.outcome } : {}) }; }
+  private view(id: string, job: Job): object { return { id, revision: job.revision, phase: job.phase, sourceRef: job.binding.sourceRef, profile: job.binding.profile, ...(job.capture?{capture:job.capture}:{}), createdAt: job.createdAt, updatedAt: job.updatedAt, ...(job.reason ? { reason: job.reason } : {}), ...(job.outcome ? { outcome: job.outcome } : {}) }; }
   private job(scope: string, actor: string, id: string): Job { const job = this.record(scope, actor, id); if (!job) throw Error("MEMORY_NATURAL_JOB_NOT_FOUND"); if (job.kind !== "extraction") throw Error("MEMORY_DATA_INVALID"); return job; }
   private blocked(scope: string, id: string, job: Job, reason: NaturalJobReason): object { job.phase = "blocked"; job.reason = reason; delete job.result; delete job.outcome; this.put(scope, id, job, job.binding.sourceRef.sourceId); return this.view(id, job); }
   private recheck(scope: string, job: Job, currentProfile: Profile, text?: unknown): NaturalJobReason | null {
@@ -170,9 +200,9 @@ export class NaturalJobRepository {
     return { config: this.control(scope, actor), budget: { day: budget.day, requests: budget.requests, units: budget.units, closed: budget.closed }, counts };
   }
   execute(value: unknown): unknown {
-    const cmd = objectFields(value, ["kind", "scopeKey", "body"], ["commandId"]), scope = parseInternalId(cmd.scopeKey), base = objectFields(cmd.body, ["actorKey", "operation"], ["expectedRevision", "language", "responseStyle", "sourceRef", "sourceText", "profile", "jobId", "token", "limits", "result", "reason", "profileId", "definition"]), actor = parseInternalId(base.actorKey), operation = base.operation;
+    const cmd = objectFields(value, ["kind", "scopeKey", "body"], ["commandId"]), scope = parseInternalId(cmd.scopeKey), base = objectFields(cmd.body, ["actorKey", "operation"], ["expectedRevision", "language", "responseStyle", "sourceRef", "sourceText", "profile", "jobId", "token", "limits", "result", "reason", "profileId", "definition", "capture"]), actor = parseInternalId(base.actorKey), operation = base.operation;
     if (cmd.kind !== "naturalJob" || typeof operation !== "string") throw Error("MEMORY_INPUT_INVALID");
-    const fields: Record<string, string[]> = { state: [], profile: ["profileId", "definition"], configure: ["expectedRevision", "language", "responseStyle", "sourceRef", "sourceText"], enqueue: ["sourceRef", "sourceText", "profile"], dispatch: ["jobId", "profile", "token", "limits"], save: ["jobId", "profile", "token", "sourceText", "result"], block: ["jobId", "reason"], get: ["jobId"], lookup: ["sourceRef"], list: [], apply: ["jobId", "profile", "sourceText"] };
+    const fields: Record<string, string[]> = { state: [], profile: ["profileId", "definition"], profileCheck:["profileId","definition","expectedRevision"], configure: ["expectedRevision", "language", "responseStyle", "sourceRef", "sourceText"], enqueue: ["sourceRef", "sourceText", "profile"], capture: ["sourceRef", "sourceText", "profile", "capture"], settle: ["jobId","profile","capture"], dispatch: ["jobId", "profile", "token", "limits"], save: ["jobId", "profile", "token", "sourceText", "result"], block: ["jobId", "reason"], get: ["jobId"], lookup: ["sourceRef"], list: [], apply: ["jobId", "profile", "sourceText"] };
     if (!Object.hasOwn(fields, operation)) throw Error("MEMORY_INPUT_INVALID"); const body = objectFields(cmd.body, ["actorKey", "operation", ...fields[operation]]);
     if (["state", "get", "list", "lookup"].includes(operation)) {
       this.db.exec("BEGIN"); try { return withTransactionClock(this.db, this.clock, () => {
@@ -185,7 +215,7 @@ export class NaturalJobRepository {
       }); } catch (e) { this.db.exec("ROLLBACK"); throw e; }
     }
     parseInternalId(cmd.commandId);
-    const ref = operation === "enqueue" ? parseSourceRef(body.sourceRef) : undefined;
+    const ref = ["capture","enqueue"].includes(operation) ? parseSourceRef(body.sourceRef) : undefined;
     // Once-per-source intent survives retention; caller profile/consent changes cannot re-enqueue it.
     const commandId = ref ? "natural-enqueue-" + factDigest({ scope, actor, ref, protocol: PROTOCOL }) : cmd.commandId as string;
     let result: Record<string, unknown> | undefined;
@@ -194,14 +224,15 @@ export class NaturalJobRepository {
       if (r.ok === true) { objectFields(r, ["ok", "text"], ["usage"]); if (typeof r.text !== "string") throw Error("MEMORY_INPUT_INVALID"); result = { ok: true, text: r.text, usage: usage(r.usage) }; }
       else { objectFields(r, ["ok", "kind"]); if (r.ok !== false || !["quota", "rate-limit", "timeout", "network", "http", "cancelled", "limits"].includes(r.kind as string)) throw Error("MEMORY_INPUT_INVALID"); result = r; }
     }
-    const request = ref ? { operation, scope, actor, ref } : result ? { ...cmd, body: { ...body, result: { ...result, ...(typeof result.text === "string" ? { text: factDigest(result.text) } : {}) } } } : value;
+    const request = ref ? { operation:"enqueue", scope, actor, ref } : result ? { ...cmd, body: { ...body, result: { ...result, ...(typeof result.text === "string" ? { text: factDigest(result.text) } : {}) } } } : value;
     return executeTransaction({ db: this.db, key: this.key, scope, commandId, request, fault: this.fault, clock: this.clock, apply: () => {
       const now = transactionNow(this.db);
-      if (operation === "profile") {
+      if (operation === "profile" || operation==="profileCheck") {
         const profileId = parseInternalId(body.profileId), definition = objectFields(body.definition, ["provider", "baseUrl", "model", "apiKey", "window"], ["explicitTransport", "reasoning", "reasoningLevels", "timeout",
-          "profileId", "googleContextCaching", "ollamaNative", "anthropicNative", "responsesNativeCompaction"]);
+          "profileId", "configured", "googleContextCaching", "ollamaNative", "anthropicNative", "responsesNativeCompaction"]);
         for (const name of ["provider", "baseUrl", "model", "apiKey"]) if (typeof definition[name] !== "string") throw Error("MEMORY_INPUT_INVALID");
-        positiveRevision(definition.window); if (definition.timeout !== undefined) integer(definition.timeout);
+        if(definition.configured!==undefined&&definition.configured!==true)throw Error("MEMORY_INPUT_INVALID");
+        if(definition.configured===true)integer(definition.window);else positiveRevision(definition.window); if (definition.timeout !== undefined) integer(definition.timeout);
         if (definition.profileId !== undefined && typeof definition.profileId !== "string") throw Error("MEMORY_INPUT_INVALID");
         for (const flag of ["googleContextCaching", "responsesNativeCompaction"]) {
           if (definition[flag] !== undefined && typeof definition[flag] !== "boolean") throw Error("MEMORY_INPUT_INVALID");
@@ -222,10 +253,17 @@ export class NaturalJobRepository {
         }
         const bytes = Buffer.from(canonicalJson({ scope, actor, profileId, definition })); let fingerprint: string;
         try { if (bytes.length > limits.requestBytes) throw Error("MEMORY_INPUT_INVALID"); fingerprint = createHmac("sha256", this.key).update("FireflyNaturalProfile-v1").update(bytes).digest("hex"); } finally { bytes.fill(0); }
-        const id = this.profileId(actor, profileId), previous = this.record(scope, actor, id);
+        const id = this.profileId(actor, profileId, definition.configured===true), previous = this.record(scope, actor, id);
         if (previous && previous.kind !== "profile") throw Error("MEMORY_DATA_INVALID");
+        if(operation==="profileCheck"){
+          // The older profile fingerprint may include a transient physical context window.
+          // Missing proof is not grounds to change or retire a saved result.
+          if(previous?.kind!=="profile"||previous.revision!==positiveRevision(body.expectedRevision)||previous.fingerprint!==fingerprint)
+            throw Error("MEMORY_NATURAL_LEGACY_PROFILE_UNPROVEN");
+          return {id:profileId,revision:previous.revision};
+        }
         if (previous?.kind === "profile" && previous.fingerprint === fingerprint) return { id: profileId, revision: previous.revision };
-        const record: ProfileRecord = { protocol: PROTOCOL, kind: "profile", actorKey: actor, revision: previous?.revision ?? 0, updatedAt: now, profileId, fingerprint };
+        const record: ProfileRecord = { protocol: PROTOCOL, kind: "profile", actorKey: actor, revision: previous?.revision ?? 0, updatedAt: now, profileId, fingerprint, ...(definition.configured===true?{configured:true}:{}) };
         this.put(scope, id, record, null); return { id: profileId, revision: record.revision };
       }
       if (operation === "configure") {
@@ -235,9 +273,12 @@ export class NaturalJobRepository {
         if (checked.ref.binding.sessionId !== SETTINGS || body.sourceText !== naturalConsentStatement(expected, body.language, body.responseStyle)) throw Error("MEMORY_NATURAL_CONSENT_DENIED");
         this.put(scope, this.controlId(actor), { protocol: PROTOCOL, kind: "consent", actorKey: actor, revision: current.revision, config: { revision: current.revision + 1, language: body.language, responseStyle: body.responseStyle }, proof: checked.ref, updatedAt: now }, checked.ref.sourceId); return this.state(scope, actor);
       }
-      if (operation === "enqueue") {
+      if (operation === "enqueue" || operation === "capture") {
         if (typeof body.sourceText !== "string" || !body.sourceText.trim() || body.sourceText.length > limits.userChars) throw Error("MEMORY_INPUT_INVALID");
         const checked = this.source(scope, ref, body.sourceText), p = profile(body.profile), id = this.id(scope, actor, checked.ref);
+        const intake=operation==="capture"?capture(body.capture):undefined;
+        if(intake?.proof)throw Error("MEMORY_INPUT_INVALID");
+        if(intake?.workspaceContext&&!workspacePersonalAttribute(body.sourceText))return {id:null};
         if (checked.ref.binding.sessionId === SETTINGS) throw Error("MEMORY_USER_SOURCE_DENIED");
         // An existing journal is authoritative even if its enqueue receipt was damaged.
         // Never overwrite a sent/saved phase with a new unsent record.
@@ -255,15 +296,23 @@ export class NaturalJobRepository {
         const counts = this.counts(scope, actor); if (counts.total >= limits.rowsPerActor || counts.pending >= limits.nonterminalJobs) throw Error("MEMORY_NATURAL_QUEUE_FULL");
         const expiry = now + limits.retentionMs; if (!Number.isSafeInteger(expiry)) throw Error("MEMORY_NATURAL_CLOCK_INVALID");
         budget.nextExpiryAt = Math.min(budget.nextExpiryAt ?? expiry, expiry); this.put(scope, this.budgetId(actor), budget, null);
-        const job: Job = { protocol: PROTOCOL, kind: "extraction", actorKey: actor, revision: 0, createdAt: now, updatedAt: now, phase: "unsent", binding: { sourceRef: checked.ref, fingerprint: checked.fingerprint, generation: checked.generation, profile: p, consent: this.control(scope, actor), predecessor: snapshot.predecessor ?? null } };
+        const job: Job = { protocol: PROTOCOL, kind: "extraction", actorKey: actor, revision: 0, createdAt: now, updatedAt: now, phase: "unsent", ...(intake?{capture:intake}:{}), binding: { sourceRef: checked.ref, fingerprint: checked.fingerprint, generation: checked.generation, profile: p, consent: this.control(scope, actor), predecessor: snapshot.predecessor ?? null } };
         this.put(scope, id, job, checked.ref.sourceId); return this.view(id, job);
       }
       const id = parseInternalId(body.jobId), job = this.job(scope, actor, id);
+      if(operation==="settle"){
+        const c=capture(body.capture);
+        if(!c.proof||!job.capture||c.runId!==job.capture.runId||c.incarnation!==job.capture.incarnation||c.workspaceContext!==job.capture.workspaceContext)throw Error("MEMORY_NATURAL_JOB_STATE");
+        if(job.phase!=="unsent"||job.capture.proof)return this.view(id,job);
+        const changed=this.recheck(scope,job,profile(body.profile));if(changed)return this.blocked(scope,id,job,changed);
+        job.capture=c;this.put(scope,id,job,job.binding.sourceRef.sourceId);return this.view(id,job);
+      }
       if (operation === "block") { if (!reasons.includes(body.reason as NaturalJobReason)) throw Error("MEMORY_INPUT_INVALID"); return job.phase === "applied" || job.phase === "blocked" ? this.view(id, job) : this.blocked(scope, id, job, body.reason as NaturalJobReason); }
-      if (operation === "apply" && job.phase === "applied") return this.view(id, job);
+      if (operation === "apply" && (job.phase === "applied" || (job.phase === "blocked" && job.reason === "suppressed"))) return this.view(id, job);
       if (job.phase !== (operation === "dispatch" ? "unsent" : operation === "save" ? "result-unknown" : "result-saved")) throw Error("MEMORY_NATURAL_JOB_STATE");
       const currentProfile = profile(body.profile), changed = this.recheck(scope, job, currentProfile, operation === "dispatch" ? undefined : body.sourceText); if (changed) return this.blocked(scope, id, job, changed);
       if (operation === "dispatch") {
+        if(job.capture&&!job.capture.proof)throw Error("MEMORY_NATURAL_JOB_STATE");
         const requested = requestLimits(body.limits), token = parseInternalId(body.token), budget = this.budget(scope, actor), units = requested.requestBytes + 1024 + requested.outputTokens;
         if (budget.closed || budget.requests >= limits.requestsPerDay || budget.units + units > limits.reservedUnitsPerDay) return this.blocked(scope, id, job, "budget");
         budget.requests++; budget.units += units; this.put(scope, this.budgetId(actor), budget, null);
@@ -285,7 +334,7 @@ export class NaturalJobRepository {
         this.put(scope, id, job, job.binding.sourceRef.sourceId); return this.view(id, job);
       }
       const text = body.sourceText as string, checked = restore(text, job.result!, job.binding.sourceRef.binding.messageId,this.ledger.assertCurrent(scope,job.binding.sourceRef)!.published!);
-      job.outcome = this.hooks.apply(scope, actor, job.binding, text, checked, this.control(scope, actor)); job.phase = "applied"; delete job.result; delete job.reason;
+      job.outcome = this.hooks.apply(scope, actor, job.binding, text, job.capture?.workspaceContext?workspacePersonalProposals(text,checked):checked, this.control(scope, actor)); job.phase = "applied"; delete job.result; delete job.reason;
       this.put(scope, id, job, job.binding.sourceRef.sourceId); return this.view(id, job);
     } });
   }

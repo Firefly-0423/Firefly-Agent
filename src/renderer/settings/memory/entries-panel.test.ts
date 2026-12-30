@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryEntriesPanel, showMemoryView } from "./entries-panel";
+import { t } from "../i18n";
+import { formatDateTime } from "../shared/format";
 import type { FactView } from "../../../shared/memory-contracts";
 import type { MemoryPanelAction, MemoryPanelState, MemoryPolicyPanelApi } from "../../../shared/memory-panel-contracts";
 
@@ -201,4 +203,53 @@ describe("memory entries panel", () => {
 it('shows the effective period before candidate confirmation',async()=>{
  const f=fixture();f.state.candidates[0].time={validFrom:Date.parse('2026-01-01Z'),validTo:Date.parse('2026-02-01Z'),referenceTime:Date.parse('2026-03-09Z')};
  await f.panel.load();expect(f.root.textContent).toContain('生效于');expect(f.root.textContent).toContain('有效至');expect(f.root.querySelector('[data-memory-action="confirm"]')).not.toBeNull();
+});
+
+
+it("shows actual candidate source and pending reason without exposing raw identifiers or unknown values", async () => {
+ const f=fixture();Object.assign(f.state.candidates[0],{sourceTitle:"Synthetic conversation",reason:"conflict",occurredAt:Date.UTC(2026,0,2,9,15)});
+ await f.panel.load();const card=f.root.querySelector("article")!;
+ expect(card.textContent).toContain(t("settings.panel.memory.entries.source.conversation",{title:"Synthetic conversation"}));
+ expect(card.textContent).toContain(t("settings.panel.memory.entries.pendingReason.conflict"));
+ expect(card.textContent).toContain(formatDateTime(Date.UTC(2026,0,2,9,15)));
+ Object.assign(f.state.candidates[0],{sourceTitle:undefined,reason:"private-raw-reason",occurredAt:null});
+ await f.panel.load();expect(f.root.textContent).toContain(t("settings.panel.memory.entries.source.unknownConversation"));
+ expect(f.root.textContent).toContain(t("settings.panel.memory.entries.source.unknownTime"));
+ expect(f.root.textContent).toContain(t("settings.panel.memory.entries.pendingReason.unknown"));
+ expect(f.root.textContent).not.toContain("private-raw-reason");expect(f.root.textContent).not.toContain("source-1");
+});
+it("explains explicit sensitive confirmation without adding a second source title or a new control",async()=>{
+ const f=fixture();Object.assign(f.state.candidates[0],{reason:"sensitive-explicit-confirmation",sourceTitle:"PRIVATE_TITLE"});
+ await f.panel.load();expect(f.root.textContent).toContain(t("settings.panel.memory.entries.pendingReason.sensitive"));
+ expect(f.root.textContent).not.toContain("PRIVATE_TITLE");
+ expect([...f.root.querySelectorAll("[data-memory-action]")].map(item=>(item as HTMLElement).dataset.memoryAction)).toEqual(["confirm","reject"]);
+});
+it("reports actual and unknown source times and category labels without leaking raw status",async()=>{
+ const f=fixture();f.state.facts=[fact()];f.api.auditSource=async id=>({factId:id,revision:2,status:"pending-review",reason:"no-valid-support",sources:[
+  {sourceId:"review-raw",revision:1,kind:"review",validity:"recorded",occurredAt:Date.UTC(2026,0,3,10)},
+  {sourceId:"old-raw",revision:1,kind:"automatic",validity:"stale",occurredAt:null},
+  {sourceId:"other-raw",revision:1,kind:"automatic",validity:"PRIVATE_RAW",occurredAt:null}
+ ]});
+ await f.panel.load();click(f.root,"source");await vi.waitFor(()=>expect(f.root.textContent).toContain(t("settings.panel.memory.entries.source.validity.stale")));
+ expect(f.root.textContent).toContain(formatDateTime(Date.UTC(2026,0,3,10)));
+ expect(f.root.textContent).toContain(t("settings.panel.memory.entries.source.unknownTime"));
+ expect(f.root.textContent).toContain(t("settings.panel.memory.entries.source.validity.unknown"));
+ expect(f.root.textContent).not.toMatch(/review-raw|old-raw|other-raw|PRIVATE_RAW/);
+});
+it("on confirmation conflict it leaves both records intact, offers edit or reject and shows no success",async()=>{
+ const f=fixture();f.state.facts=[fact("Existing choice")];f.api.applyAction=async action=>{f.actions.push(action);return {status:"rejected",reason:"MEMORY_FACT_CONFLICT"}};
+ await f.panel.load();click(f.root,"confirm");
+ await vi.waitFor(()=>expect(f.root.textContent).toContain(t("settings.panel.memory.entries.reason.factConflict")));
+ expect(f.actions.map(action=>action.kind)).toEqual(["confirm"]);expect(f.state.facts[0].assertion).toBe("Existing choice");
+ expect(f.root.querySelector('[data-memory-action="correct"]')).not.toBeNull();expect(f.root.querySelector('[data-memory-action="reject"]')).not.toBeNull();
+ expect(f.root.textContent).not.toContain(t("settings.panel.memory.entries.saved.confirm"));
+});
+
+
+it("keeps active sensitive items local: no free edit, recall controls or extra source title",async()=>{
+ const f=fixture();f.state.candidates=[];const sensitive={...fact("Synthetic allowed item"),sensitiveCategory:"dietary-restriction",sourceTitle:"PRIVATE_TITLE",recall:{generation:1,projectionRevision:1,visibilityRevision:1,visibility:"normal" as const,pinned:false,strength:1}};
+ f.state.facts=[sensitive];await f.panel.load();expect(f.root.textContent).toContain(t("settings.panel.memory.entries.sensitiveLocal"));
+ expect([...f.root.querySelectorAll("[data-memory-action]")].map(item=>(item as HTMLElement).dataset.memoryAction)).toEqual(["forget","source"]);
+ click(f.root,"source");await vi.waitFor(()=>expect(f.root.textContent).toContain(t("settings.panel.memory.entries.source.statusEligible")));
+ expect(f.root.textContent).not.toContain("PRIVATE_TITLE");
 });

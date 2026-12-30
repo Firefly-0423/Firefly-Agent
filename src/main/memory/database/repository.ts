@@ -86,7 +86,7 @@ export function openMemoryRepository(input:{databasePath:string;key:Uint8Array;f
  const key=Buffer.from(input.key);let db:DatabaseSync|undefined;
  try{
   db=new DatabaseSync(input.databasePath,{enableForeignKeyConstraints:true,allowExtension:false});
-  initializeSchema(db,databaseId);db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
+  initializeSchema(db,databaseId,key);db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
    return new MemoryRepository(db,key,input.databasePath,databaseId,input.fault,input.clock,input.enableBatchJournal===true);
  }catch(error){db?.close();key.fill(0);throw error}
 }

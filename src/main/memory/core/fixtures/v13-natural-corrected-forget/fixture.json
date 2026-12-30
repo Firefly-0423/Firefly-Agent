@@ -1,0 +1,98 @@
+{
+  "testOnlyKey": "678e7422eb4630163a83366b1e766a37329df59fce3e9e48488c934e2d220bb4",
+  "forgotten": "1e2a9452-1f47-4b75-98e5-552def799b85",
+  "active": "75a0af72-68de-4c97-b7cd-d3667580813b",
+  "independent": "46a575c6-6ba3-4f46-a20f-3c0825251eeb",
+  "oldEvidenceSource": {
+    "sourceId": "71d6994d-5b9c-413c-ac45-6e51f77feb27",
+    "revision": 1,
+    "binding": {
+      "messageId": "2fcc6fb2-cd28-4292-ad86-6eb0706ef417",
+      "providerId": "synthetic",
+      "sessionId": "session-a",
+      "contentRevision": 1,
+      "generation": "105260bf-7e55-4d68-aac4-d6012dc9ea35"
+    }
+  },
+  "activeHistory": [
+    {
+      "acceptedAt": 1700000000000,
+      "activationReason": "explicitUserConfirmed",
+      "assertion": "用户使用工具：Vim",
+      "assertionKind": "user-statement",
+      "factId": "75a0af72-68de-4c97-b7cd-d3667580813b",
+      "policyVersion": null,
+      "provenance": {
+        "activationSourceRef": {
+          "revision": 1,
+          "sourceId": "policy-event-cca4c3854e89519819102822ff288e1043206a0cf14eba770f4b7c5a2936e7bf"
+        },
+        "candidateId": "e560eb65-9bf9-4fec-9628-c7625c5aa7b2",
+        "evidenceId": "6b1b2e17-b79d-41f8-9844-3e49f60c63ed"
+      },
+      "recordedAt": 1700000000000,
+      "revision": 1,
+      "sourceRef": {
+        "binding": {
+          "contentRevision": 1,
+          "generation": "105260bf-7e55-4d68-aac4-d6012dc9ea35",
+          "messageId": "2fcc6fb2-cd28-4292-ad86-6eb0706ef417",
+          "providerId": "synthetic",
+          "sessionId": "session-a"
+        },
+        "revision": 1,
+        "sourceId": "71d6994d-5b9c-413c-ac45-6e51f77feb27"
+      },
+      "subjectKey": "actor-attribute-37d762fb63125cfb8aa7449e84c1d0d6ffd65ce496ef5d8116045f1bd67dd912",
+      "supersededAt": 1700000000000,
+      "time": {
+        "referenceTime": null,
+        "validFrom": null,
+        "validTo": null
+      }
+    },
+    {
+      "acceptedAt": 1700000000000,
+      "activationReason": "explicitUserConfirmed",
+      "assertion": "用户使用工具：Emacs",
+      "assertionKind": "user-statement",
+      "factId": "75a0af72-68de-4c97-b7cd-d3667580813b",
+      "policyVersion": null,
+      "provenance": {
+        "activationSourceRef": {
+          "binding": {
+            "contentRevision": 1,
+            "generation": "95724709-4173-42b9-a540-cf7b0ccca837",
+            "messageId": "c5a9e65f-e9ce-4bf6-8e0c-07725d4d7cbc",
+            "providerId": "synthetic",
+            "sessionId": "session-a"
+          },
+          "revision": 1,
+          "sourceId": "08c692f4-4778-4f6e-b36d-0df6014789b2"
+        },
+        "candidateId": null,
+        "evidenceId": null
+      },
+      "recordedAt": 1700000000000,
+      "revision": 2,
+      "sourceRef": {
+        "binding": {
+          "contentRevision": 1,
+          "generation": "95724709-4173-42b9-a540-cf7b0ccca837",
+          "messageId": "c5a9e65f-e9ce-4bf6-8e0c-07725d4d7cbc",
+          "providerId": "synthetic",
+          "sessionId": "session-a"
+        },
+        "revision": 1,
+        "sourceId": "08c692f4-4778-4f6e-b36d-0df6014789b2"
+      },
+      "subjectKey": "actor-attribute-8e30f6d17a363acaeb6c8e10c3512f671bf3bb00671b0d49b5829ea7395d67e0",
+      "supersededAt": null,
+      "time": {
+        "referenceTime": null,
+        "validFrom": null,
+        "validTo": null
+      }
+    }
+  ]
+}

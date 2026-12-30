@@ -1,0 +1,50 @@
+{
+  "testOnlyKey": "767591addf62b882b0a6dbadee04fb077a78c846d20beae1f8f98d7615693cb0",
+  "forgotten": "3de96d6a-8d60-4c20-8919-3673ee01a54d",
+  "active": "c25aee2b-11e5-40d3-a4f8-c3b53cadee8f",
+  "activeHistory": [
+    {
+      "acceptedAt": 1798601957829,
+      "activationReason": "policyAccepted",
+      "assertion": "I prefer bash",
+      "assertionKind": "user-statement",
+      "factId": "c25aee2b-11e5-40d3-a4f8-c3b53cadee8f",
+      "policyVersion": "main-preferences-v1",
+      "provenance": {
+        "activationSourceRef": {
+          "binding": {
+            "contentRevision": 1,
+            "generation": "b3717d0a-6afc-4b66-87fd-12ff0acbc7d5",
+            "messageId": "b45dae83-228e-4fbe-94fd-287faf814ca9",
+            "providerId": "synthetic",
+            "sessionId": "session-a"
+          },
+          "revision": 1,
+          "sourceId": "285a0123-5b78-4c46-98b8-e70b0434c892"
+        },
+        "candidateId": "28e4f27f-0a0a-484e-944d-44dc3b637c67",
+        "evidenceId": "3befdc87-1f5f-43a0-a3ef-f5e3f53bb5b8"
+      },
+      "recordedAt": 1798601957829,
+      "revision": 1,
+      "sourceRef": {
+        "binding": {
+          "contentRevision": 1,
+          "generation": "b3717d0a-6afc-4b66-87fd-12ff0acbc7d5",
+          "messageId": "b45dae83-228e-4fbe-94fd-287faf814ca9",
+          "providerId": "synthetic",
+          "sessionId": "session-a"
+        },
+        "revision": 1,
+        "sourceId": "285a0123-5b78-4c46-98b8-e70b0434c892"
+      },
+      "subjectKey": "actor-attribute-062d21e79bca28939f11f35fee37b7cf6318a284a091e09522ef7ec7e79532ab",
+      "supersededAt": null,
+      "time": {
+        "referenceTime": null,
+        "validFrom": null,
+        "validTo": null
+      }
+    }
+  ]
+}

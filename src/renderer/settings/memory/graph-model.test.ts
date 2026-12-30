@@ -59,3 +59,11 @@ it("keeps two same-named projects apart by their reference, and joins memories o
   expect(projectOf("fact:f3")).not.toBe(projectOf("fact:f1"));
   expect(projectNodeId({ projectName: "legacy" })).toBe("project:legacy");
 });
+
+it("never duplicates sensitive review or managed content in the automatically rendered graph",()=>{
+ const state={facts:[fact("private","SENSITIVE_FACT_CANARY",{sensitiveCategory:"dietary-restriction",sourceTitle:"PRIVATE_TITLE",sourceRef:{sourceId:"s1",revision:1,binding:binding("private-session")}}),fact("ordinary","ordinary",{attribute:"language"})],
+  candidates:[{candidateId:"secret",revision:1,reason:"sensitive-explicit-confirmation",reviewState:"ready",assertion:"PENDING_CANARY",attribute:"preference",sourceRef:{sourceId:"s2",revision:1,binding:binding("secret-session")}}]} as unknown as MemoryPanelState;
+ const graph=buildMemoryGraph(state,key=>key);
+ expect(graph.nodes.map(n=>n.id)).toEqual(["self","category:language","fact:ordinary"]);
+ expect(JSON.stringify(graph)).not.toMatch(/CANARY|PRIVATE_TITLE|private-session|secret-session/);
+});

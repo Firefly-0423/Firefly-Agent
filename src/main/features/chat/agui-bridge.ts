@@ -15,6 +15,7 @@ import { queryRunStatus } from "./run-status-query";
 import { publicRunFailure } from "../../../shared/run-failure";
 import {readMainAttachmentGrant,type MainAttachmentGrant} from "../../memory/context/main-attachment-projection";
 import type {MainDesktopMemory} from "../../agent/memory-runtime/main-desktop-memory";
+import type {CommittedWorkspacePreferenceEdit} from "../../agent/memory-runtime/main-default-memory";
 import * as fs from "fs";
 import { app, IpcMainInvokeEvent, WebContents } from "electron";
 import { getAgentRunStore } from "../../agent/loop/run-store";
@@ -311,13 +312,14 @@ export function registerAgUiIpc(
   lifecycle?: AguiConversationLifecycle,
   ipcOption?: IpcScope,
   pendingTurns?: PendingTurnLifecycle,
-  memory?:Pick<MainDesktopMemory,"authorizeRun"|"afterTranscript"> & {
+  memory?:Pick<MainDesktopMemory,"authorizeRun"> & {
+    afterTranscript(id:string,input:Parameters<MainDesktopMemory["afterTranscript"]>[1],edit?:CommittedWorkspacePreferenceEdit):Promise<void>;
     authorizeSideRun?:(lease:SideChatLease)=>ReturnType<MainDesktopMemory["authorizeRun"]>;
     readonly usesCanonicalUserContent?:boolean;
     readonly retiresLegacyHistoryIndex?:boolean;
     canSkipEmptyHistoryBackfill?(id:string,userTurnId:string,authorization?:object):boolean;
     // 成功后的记忆处理独立执行，不把失败带回聊天。
-    onTurnSucceeded?:(input:{sessionId:string;runId:string})=>Promise<void>;
+    onTurnSucceeded?:(input:{sessionId:string;runId:string;localSettlement?:FireflyRunResult["localSettlement"]})=>Promise<void>;
     prepareAttachmentGrant?:(event:Electron.IpcMainInvokeEvent,sessionId:string,input:{userTurnId:string;authorization?:object})=>Promise<MainAttachmentGrant|undefined>;
   },
   ttsAutoRead?: AguiTtsAutoReadHook,
@@ -687,16 +689,31 @@ export function registerAgUiIpc(
           } : {}),
         });
         canonicalUserEntryId=canonicalUser?.id;
+        let committedEdit:CommittedWorkspacePreferenceEdit|undefined;
         if (editProjection) {
           assertCurrentEdit();
           const saved = chatsStore.replaceMessagesTail(conversationId, editProjection.index, [editProjection.user, editProjection.answer]);
           if (!saved || saved.messages.at(-1)?.id !== editProjection.answer.id) throw Error("WORK_CODE_TURN_EDIT_PROJECTION_FAILED");
           storedSession = saved;
           editProjected = true;
+          // Only this Main route witnessed both the canonical rewind and the exact visible user edit.
+          // A recovered display, request-shaped flag or legacy workspace metadata is not that evidence.
+          const bindingId=originScope?.binding.bindingId,revised=canonicalUser?.kind==="turn_rewind"?canonicalUser.payload.replacementUser:undefined;
+          const savedUser=saved.messages[editProjection.index];
+          if(!side&&bindingId&&originalEditProof&&originScope&&turnAttempt&&canonicalUser?.kind==="turn_rewind"&&
+             canonicalUser.turnId===canonicalUserTurnId&&canonicalUser.revision&&canonicalUser.payload.disposition==="replace_user"&&
+             revised?.text===editProjection.user.content&&savedUser?.role==="user"&&savedUser.id===canonicalUserTurnId&&savedUser.content===revised.text){
+            committedEdit={event:invocation,sessionId:conversationId,turnId:canonicalUserTurnId,revision:canonicalUser.revision,text:revised.text,bindingId,
+              current:()=>{try{return !abortSource.signal.aborted&&runsByConversation.get(conversationId)?.runId===executionId&&
+                turnAttempt?.current()===true&&turnAttempt.previous===originalEditProof&&originScope.directoryCurrent()&&!!assertEditTarget()}catch{return false}}};
+          }
           request.messages = saved.messages.slice(0, -1).map(({ role, content, at, modelContext }) => ({ role, content: modelContext?.trim() || content, at }));
           broadcastChatsChanged(origin);
         }
-        if (!side) await memory?.afterTranscript(conversationId, request);
+        if (!side && memory) {
+          if(committedEdit)await memory.afterTranscript(conversationId, request, committedEdit);
+          else await memory.afterTranscript(conversationId, request);
+        }
       } catch (failure) {
         abandonPreparedRun();
         throw failure;
@@ -811,7 +828,7 @@ export function registerAgUiIpc(
       conversationId,
       runId: executionId,
       ...(request.assistantTurnId ? { assistantTurnId: request.assistantTurnId } : {}),
-      ...(turnAttempt?{onAssistantCommitted:(id:string)=>{canonicalAssistantEntryId=id;}}:{}),
+      ...(!side?{onAssistantCommitted:(id:string)=>{canonicalAssistantEntryId=id;}}:{}),
     }) : undefined;
     if (runOptions.controlledResponses && runOptions.transcriptSink) settlementPort = runOptions.transcriptSink;
     runOptions.signal = abortSource.signal;
@@ -1054,8 +1071,8 @@ export function registerAgUiIpc(
     };
 
     let explicitSuccessfulTerminal=false,ordinaryCompleted=false;
-    async function publishCurrentTurnProof():Promise<void>{
-      if(!conversationId||!storedSession||!turnAttempt?.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult
+    async function captureCurrentTurnProof(){
+      if(side||!conversationId||!storedSession||turnAttempt&&!turnAttempt.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult||runner.lastResult.localSettlement!==undefined
         ||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId
         ||!identity||!request.userTurnId||!request.assistantTurnId||!canonicalUserEntryId||!canonicalAssistantEntryId||!runOptions.transcriptSink
         ||request.resumeFromRunId||request.takeoverFromRunId||request.workspaceBindingSessionId!==undefined||request.channel||request.promptSource||request.promptChannel
@@ -1063,12 +1080,12 @@ export function registerAgUiIpc(
         ||runOptions.workspaceAutoPermit||runOptions.channelToolsOnly||runOptions.usagePluginId||storedSession.temporary||storedSession.purpose)return;
       const sink=readTranscriptSinkBinding(runOptions.transcriptSink,transcriptStore);
       if(sink.conversationId!==conversationId||sink.runId!==executionId||sink.assistantTurnId!==identity.assistantTurnId)return;
-      await transcriptStore.withReadLease(conversationId,async read=>{
+      return transcriptStore.withReadLease(conversationId,async read=>{
         const snapshot=await read();
-        if(!turnAttempt?.current()||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId)return;
+        if(turnAttempt&&!turnAttempt.current()||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId)return;
         const proof=canonicalTurnProof(snapshot,{runId:executionId,userTurnId:request.userTurnId!,assistantTurnId:identity.assistantTurnId,
           userEntryId:canonicalUserEntryId!,assistantEntryId:canonicalAssistantEntryId!});
-        if(proof)turnAttempt.publish(proof);
+        return proof;
       });
     }
     let sideSettled = false;
@@ -1077,7 +1094,7 @@ export function registerAgUiIpc(
       sideSettled = true;
       try { side.onSettled({ runId: executionId, status, saved }); } catch { /* no callback can reopen admission */ }
     };
-    const persistMainTerminal = (): void => {
+    const persistMainTerminal = (proof?: NonNullable<Awaited<ReturnType<typeof captureCurrentTurnProof>>>): void => {
       if (!identity || !display) { endLifecycle(); notifySideSettled("runtime_error", false); return; }
       const outcome = gate.get();
       if (!outcome) {
@@ -1090,9 +1107,12 @@ export function registerAgUiIpc(
       chatsStore.retryRunTerminal(identity, frozen, (saved) => {
         if (saved) {
           activePendingTurns?.confirmPersistence(executionId, { finalMessageId: identity.assistantTurnId });
+          if(!side&&ordinaryCompleted&&runner.lastResult&&!runner.lastResult.localSettlement&&outcome.status==="success"&&!runOptions.codeWritePilot&&!runOptions.controlledResponses){
+            void runWithUsageAttribution({feature:"memory"},async()=>memory?.onTurnSucceeded?.({sessionId:conversationId,runId:executionId})).catch(()=>undefined);
+          }
           if(turnAttempt&&outcome.status==="success"){
             // Retain the existing session owner until the Main-only canonical proof is published.
-            void publishCurrentTurnProof().catch(()=>undefined).finally(()=>{broadcastChatsChanged();endLifecycle();});
+            void captureCurrentTurnProof().then(proof=>{if(proof&&turnAttempt?.current())turnAttempt.publish(proof);}).catch(()=>undefined).finally(()=>{broadcastChatsChanged();endLifecycle();});
             return;
           }
           if (!side) broadcastChatsChanged();
@@ -1101,7 +1121,7 @@ export function registerAgUiIpc(
         }
         endLifecycle();
         notifySideSettled(saved ? outcome.status : "runtime_error", saved);
-      });
+      },proof);
     };
     const beginMainSettlement = (): void => {
       clearCheckpoint();
@@ -1346,16 +1366,20 @@ export function registerAgUiIpc(
               runId: executionId,
               modelProfileId: request.modelProfileId,
             }));
-            if (!runOptions.codeWritePilot) void runWithUsageAttribution(
-              { feature: "memory" }, async () => memory?.onTurnSucceeded?.({ sessionId: conversationId, runId: executionId }),
+            // The local receipt only clears this run's learning route, and the
+            // older controlled S route keeps its existing receipt callback.
+            // An ordinary reply is notified by the durable saved callback below.
+            if (!runOptions.codeWritePilot && (response.localSettlement||runOptions.controlledResponses)) void runWithUsageAttribution(
+              { feature: "memory" }, async () => memory?.onTurnSucceeded?.({ sessionId: conversationId, runId: executionId,
+                ...(response.localSettlement?{localSettlement:response.localSettlement}:{}) }),
             ).catch(() => undefined);
             if (conversationMode !== "code" && extras?.sticker !== undefined) {
               emit({ type: "CUSTOM", name: "firefly.sticker", value: extras.sticker, threadId: threadKey, runId: executionId });
             }
-            if (!isControlled && !runOptions.codeWritePilot && memory?.retiresLegacyHistoryIndex !== true) {
+            if (!response.localSettlement && !isControlled && !runOptions.codeWritePilot && memory?.retiresLegacyHistoryIndex !== true) {
               void indexConversationTurn(request.sessionId || "default", userText, response.reply);
             }
-            if (learningSpace && (!learnWorkspaceCurrent||learnWorkspaceCurrent())) {
+            if (!response.localSettlement && learningSpace && (!learnWorkspaceCurrent||learnWorkspaceCurrent())) {
               const learningAdapter = getAdapterForConfig({
                 provider: runOptions.settings.provider,
                 baseUrl: runOptions.settings.baseUrl,
@@ -1401,10 +1425,11 @@ export function registerAgUiIpc(
           emit(deferredTerminal);
           deferredTerminal = null;
         }
-        if (conversationMode === "code" && succeeded) {
+        if (conversationMode === "code" && succeeded && runner.lastResult?.localSettlement!=="memory-forget") {
           startPlanReviewFlow({ sessionId: conversationId, threadId: threadKey, runId: executionId, authority:originScope,send: emit });
         }
-        persistMainTerminal();
+        const proof=succeeded?await captureCurrentTurnProof().catch(()=>undefined):undefined;
+        persistMainTerminal(proof);
         telemetry.dump();
       },
     });
