@@ -1812,6 +1812,39 @@ it("commits the exact settlement before awaiting a local model capacity probe; r
   await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"recovery-wake"});
   expect(f.sent.length).toBe(before+1);
 });
+it("a normal user-message edit can finish concurrently with settlement recovery without sending stale text",async()=>{
+  const f=await fixture("chat",{localAuto:true,reopenedSqlite:true}),id="session-a",run=await finishTurn(f,"My editor is Vim");
+  const before=f.sent.length;await run.close();
+  let readStarted!:()=>void,continueRead!:()=>void,edited!:()=>void;
+  const entered=new Promise<void>(resolve=>{readStarted=resolve}),readGate=new Promise<void>(resolve=>{continueRead=resolve}),
+    changed=new Promise<void>(resolve=>{edited=resolve});
+  const read=f.store.withDurableBatchReadLease.bind(f.store);
+  let paused=false;
+  const spy=vi.spyOn(f.store,"withDurableBatchReadLease").mockImplementation((session,operation)=>read(session,async(snapshot,incarnation)=>{
+    if(session===id&&!paused){paused=true;readStarted();await readGate}
+    return operation(snapshot,incarnation);
+  }));
+  const recovering=f.memory.onTurnSucceeded({sessionId:id,runId:"run-a"});
+  let edit:Promise<unknown>|undefined;
+  try{
+    await entered;
+    const message=f.sessions.get(id).messages.find((m:{id:string})=>m.id==="u1")!;
+    edit=(async()=>{
+      await f.memory.mutate(f.event,id,["u1"],()=>{message.content="My editor is Emacs";edited()});
+      await f.store.append(id,{id:"natural-edit",kind:"turn_rewind",turnId:"u1",revision:2,
+        payload:{anchorUserTurnId:"u1",disposition:"replace_user",reason:"edit",replacementUser:{text:message.content}}});
+      const admission=f.memory.authorizeRun(f.event,id)!;
+      try{await f.memory.afterTranscript(id,{userTurnId:"u1",transcriptRewind:{disposition:"replace_user"}})}
+      finally{admission.release()}
+    })();
+    try{await Promise.race([changed,edit])}finally{continueRead()}
+    await Promise.all([recovering,edit]);
+    expect(f.sent.length).toBe(before);
+    const state=f.repo.policyCommand({kind:"naturalJob",scopeKey:MEMORY_SCOPE,body:{actorKey:MEMORY_ACTOR,operation:"state"}}) as import("../../../shared/memory-automation-contracts").MemoryAutomationState;
+    expect(state.budget.requests).toBe(0);
+    expect((await f.store.read(id)).entries.some(e=>e.kind==="turn_rewind"&&e.revision===2)).toBe(true);
+  }finally{continueRead();spy.mockRestore()}
+});
 it("a configured cloud Chat still works but its successful first durable statement does not grant background cloud egress",async()=>{
   const f=await fixture("chat",{reopenedSqlite:true}),run=await finishTurn(f,"My editor is Vim"),before=f.sent.length;
   await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});

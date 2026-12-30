@@ -744,6 +744,9 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const intake=job.capture;
       try{
         await core.policy.naturalSource(state.actor,job.sourceRef,ownerLifetime.signal);
+        // Resolve the coordinated source and job before the transcript lease. Only
+        // the final proof comparison and its single-writer acknowledgement run inside.
+        const commit=intake.proof?undefined:await core.policy.prepareNaturalSettlement(state.actor,job,ownerLifetime.signal);
         const receipt=await options.store.withDurableBatchReadLease(id,async(snapshot,incarnation)=>{
           if(incarnation!==intake.incarnation)return "source-changed" as const;
           if(snapshot.entries.length>10000)throw Error("MEMORY_NATURAL_PROOF_UNAVAILABLE");
@@ -759,11 +762,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const proof={assistantEntryId:turn.assistantEntryId,settlementSeq:turn.settlementSeq};
           if(intake.proof&&canonicalJson(intake.proof)!==canonicalJson(proof))return "source-changed" as const;
           if(intake.proof)return true;
-          const updated=await core.policy.naturalCommand<NaturalJobView>(state.actor,"settle",{jobId:job.id,profile:job.profile,capture:{...intake,proof}},ownerLifetime.signal,()=>{
+          const updated=await commit!(proof,()=>{
             assertNaturalSession(id,job.profile.id);
             if(options.store.historyOriginIncarnation(id)!==incarnation)throw Error("MEMORY_SOURCE_STALE");
           });
-          return updated.capture?.proof&&updated.phase==="unsent"?true:null;
+          return updated.capture?.proof&&canonicalJson(updated.capture.proof)===canonicalJson(proof)&&updated.phase==="unsent"?true:null;
         });
         if(receipt===true)proved.add(job.id);
         else if(receipt)await core.policy.naturalCommand(state.actor,"block",{jobId:job.id,reason:receipt});

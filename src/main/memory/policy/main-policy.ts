@@ -16,7 +16,7 @@ import {NATURAL_VERSION,parseNaturalEdit} from "./natural-protocol";
 import {prepareExtractionRequest} from "../core/extraction-prompt";
 import type {ExtractionModel} from "../core/extraction-model-call";
 import {resolveProject} from "./project-scope";
-import type {NaturalJobView} from "../../../shared/memory-automation-contracts";
+import type {NaturalCapture,NaturalJobView} from "../../../shared/memory-automation-contracts";
 
 export const POLICY_VERSION="main-preferences-v1";
 const digest=(value:unknown)=>createHash("sha256").update(canonicalJson(value)).digest("hex");
@@ -59,11 +59,34 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
     body.sourceRef=ref;
     if(operation==="enqueue"||operation==="capture"||operation==="configure")body.sourceText=await read(actor,ref);
    }
-   if(["settle","dispatch","save","apply"].includes(operation)){
+   if(operation==="settle")throw Error("MEMORY_NATURAL_PROOF_REQUIRED");
+   if(["dispatch","save","apply"].includes(operation)){
     const job=await command<NaturalJobView>(actor,"naturalJob",{operation:"get",jobId:parseInternalId(body.jobId)});
     boundSource(actor,job.sourceRef);
    }
    return command<T>(actor,"naturalJob",{operation,...body},randomUUID(),signal,current);
+  },
+  /** Prepare the source/job under normal coordination *before* Main acquires the transcript
+   * read lease. Only the exact local settlement write may run under that lease; the SQLite
+   * writer rechecks the source head and suppression generation in its own transaction. */
+  async prepareNaturalSettlement(token:object,expected:NaturalJobView,signal?:AbortSignal){
+   const actor=naturalActor(token),job=await command<NaturalJobView>(actor,"naturalJob",{operation:"get",jobId:parseInternalId(expected.id)});
+   if(!job.capture||!expected.capture||job.capture.runId!==expected.capture.runId||job.capture.incarnation!==expected.capture.incarnation||
+      canonicalJson(job.sourceRef)!==canonicalJson(expected.sourceRef))throw Error("MEMORY_SOURCE_STALE");
+   const intake=job.capture;
+   const current=()=>{
+    if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");
+    naturalActor(token);
+    const ref=boundSource(actor,job.sourceRef),source=requireMainAccess(actor.access).verifySource(ref);
+    if(source.kind!=="user"||source.sourceTrust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
+   };
+   current();
+   return async (proof:NonNullable<NaturalCapture["proof"]>,assertAuthority:()=>void):Promise<NaturalJobView>=>{
+    current();assertAuthority();
+    // Like the batch proof handoff, no source/provider or actor queue acquisition here.
+    return options.transport.policyCommand({kind:"naturalJob",scopeKey:actor.scopeKey,commandId:randomUUID(),
+      body:{actorKey:actor.actorKey,operation:"settle",jobId:job.id,profile:job.profile,capture:{...intake,proof}}}) as Promise<NaturalJobView>;
+   };
   },
   async naturalJobs(token:object,all=false):Promise<NaturalJobView[]> {
    const actor=naturalActor(token);if(all&&actor.sessionId!=="memory-settings-user-events-v1")throw Error("MEMORY_ACTOR_DENIED");
