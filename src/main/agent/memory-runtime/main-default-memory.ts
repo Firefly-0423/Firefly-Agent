@@ -15,7 +15,7 @@ import type {WorkspaceRunAuthority} from "../../tooling/registry/tool-context";
 import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from "../../../shared/memory-panel-contracts";
 import type { MemorySettingsHost } from "../../memory/policy/memory-settings-ipc";
 import { parseMemoryAutomationConfigure, type MemoryAutomationSettingsHost } from "../../memory/policy/memory-automation-settings-ipc";
-import { projectBatchTurnSnapshot } from "../../conversation/transcript/conversation-transcript-settlement";
+import { projectBatchTurnSnapshot, classifySAssistantSettlement } from "../../conversation/transcript/conversation-transcript-settlement";
 import { eligibleNaturalSource, requireNaturalLoopback } from "../../memory/policy/natural-event-intake";
 import { naturalConsentStatement } from "../../memory/policy/natural-job-repository";
 import { objectFields, parseInternalId, positiveRevision, textField } from "../../memory/core/command-validation";
@@ -74,7 +74,7 @@ import { createTemporaryRunCapture } from "./temporary-run-capture";
 import { createExtractionModel, type ExtractionModel } from "../../memory/core/extraction-model-call";
 import {createNaturalExtractionRunner} from "../../memory/policy/natural-extraction-runner";
 import {NATURAL_JOB_LIMITS} from "../../memory/policy/natural-automation";
-import type {NaturalModelProfile, MemoryAutomationState} from "../../../shared/memory-automation-contracts";
+import type {NaturalJobView, NaturalModelProfile, MemoryAutomationState} from "../../../shared/memory-automation-contracts";
 import { recordRequest, recordUsage } from "../../base/storage/token-usage-store";
 import { queryScopedHistory } from "../../memory/context/scoped-history-query";
 import { parseHistoryTimeIntent } from "../../memory/core/history-time-intent";
@@ -241,8 +241,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   const captureTargets = new Map<object, { conversationId: string; runId: string; assistantTurnId: string }>();
   const runCaptures = new Map<object, ReturnType<typeof createDefaultRunCapture>>();
   const adjustmentReleases = new Map<object, () => void>();
-  // Verified user sources wait here until their run succeeds before natural extraction.
-  interface NaturalPending { runId:string; incarnation?:string; sourceRef: BoundSourceRef; profile: { id: string; revision: number } }
+  // The preview batch route alone retains its process-local handoff; ordinary intake is journaled.
+  interface NaturalPending { sourceRef: BoundSourceRef }
   const naturalPending = new Map<string, NaturalPending>();
   let naturalIdleDirty=false;
   // Journal recovery and new calls remain owned until their actual transport settles.
@@ -366,6 +366,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const registry = createMainSourceRegistry(backend.transport, { coordinate: actorAuthority.coordinate }), access = registry.authority.access(SCOPE);
       const settingsActor = actorAuthority.bindActor(access, router.token, { providerId: PROVIDER, sessionId: SETTINGS_SESSION, messageId: "main-actor-binding" });
       const policy = createMainPolicy({ registry, transport: backend.transport, actorAuthority, resolveActor });
+      const capturePolicy=policy;
       const recall = createMainRecall({ actorAuthority, transport: backend.transport });
       const history = createMainHistory({ actorAuthority, registry, transport: backend.transport, localRetrieval: backend.localRetrieval, onBudgetStats: createHistoryBudgetStatsRecorder(() => getStorageContext().files.historyBudgetStats).record });
       const coordinator = createMainUserFactCoordinator({ actorAuthority, registry, policy });
@@ -527,16 +528,27 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             const capture = createDefaultRunCapture({ ...target, context, store: options.store, runReader: options.runReader, actorAuthority, actorToken: state.actor, registry,
               beforeMutation: (kind, entry, ticket) => beforeCanonicalMutation(id, state, kind, entry, ticket), observedEventEpochs: state.eventEpochs,
               attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop" ? true : run.identity.entry==="child"&&runOptions.guardWorkspaceFileResults ? "workspace-files" : false,
-              ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
+              ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: async (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
                 const message = options.getSession(id)?.messages.find(current => current.id === item.userTurnId);
                 if (options.getSession(id)?.mode !== "chat" || !message || message.role !== "user" || message.attachments?.length || message.modelContext) return;
                 const key = naturalKey(id, run.identity.runId);
                 // The opt-in smoke journal still proves all settled turns; it is not production natural intake.
                 const route=learningRoutes.get(key);
-                if (route==="blocked" || (route?.kind!=="batch" && !eligibleNaturalSource(item.userText))) return;
-                naturalPending.delete(key); naturalIdleDirty=true; naturalPending.set(key, { runId:run.identity.runId, incarnation:options.store.historyOriginIncarnation(id), sourceRef: item.sourceRef, profile: { id: run.identity.modelProfileId, revision: run.profileRevision } });
-                // Runs that never succeed leave their entry behind; keep only the newest few.
-                while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
+                if(route==="blocked" || (backend.batchJournal && !route))return;
+                if(route?.kind==="batch"){
+                  naturalPending.delete(key);naturalPending.set(key,{sourceRef:item.sourceRef});
+                  while(naturalPending.size>32)naturalPending.delete(naturalPending.keys().next().value!);
+                  return;
+                }
+                if(!eligibleNaturalSource(item.userText)||projectOf(id)!==undefined)return;
+                const incarnation=options.store.historyOriginIncarnation(id);if(!incarnation)return;
+                // Only a currently authenticated direct-user reference is persisted; no model probe.
+                // Await the writer receipt before the provider can settle the foreground turn.
+                const profile=await configuredNaturalProfile({models,policy:capturePolicy},state.actor,id,run.identity.modelProfileId,run.profileRevision);
+                const current=()=>{profile.assertCurrent();runAuthority.require(grantsByContext.get(run)!);
+                  if(options.store.historyOriginIncarnation(id)!==incarnation)throw Error("MEMORY_SOURCE_STALE")};
+                await capturePolicy.naturalCommand(state.actor,"capture",{sourceRef:item.sourceRef,profile:profile.profile,capture:{runId:run.identity.runId,incarnation}},ownerLifetime.signal,current);
+                naturalIdleDirty=true;
               } } : {}),
               ...(run.identity.entry === "desktop" ? { checkpointProjection: (proofs: readonly string[], eligible: number) =>
                 compaction.projection(id, run.identity.modelProfileId, proofs, eligible) } : {}),
@@ -676,10 +688,21 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     return state;
   }
   async function record(id: string) {return recordOwned(await resources(),id)}
-  async function naturalModel(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,liveRevision?:number,mode:"natural"|"saved"|"preview-local"|"preview"="natural",sessionId?:string):Promise<ExtractionModel> {
+  function assertNaturalSession(id:string,profileId:string) {
+    if(closing || !owned(id) || isTemporary(id) || options.getSession(id)?.mode!=="chat" || projectOf(id)!==undefined || selectedProfile(id)!==profileId)
+      throw Error("MEMORY_RUN_PROFILE_CHANGED");
+  }
+  async function configuredNaturalProfile(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,profileId:string,liveRevision?:number){
+    assertNaturalSession(id,profileId);
+    const binding=core.models.extractionDefinition(profileId,liveRevision);
+    requireNaturalLoopback(binding.definition.baseUrl);
+    const assertCurrent=()=>{ownerLifetime.signal.throwIfAborted();assertNaturalSession(id,profileId);binding.assertCurrent()};
+    const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId,definition:binding.definition},ownerLifetime.signal,assertCurrent);
+    assertCurrent();return {profile,assertCurrent};
+  }
+  async function naturalModel(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,liveRevision?:number,mode:"natural"|"saved"|"preview-local"|"preview"="natural",sessionId?:string,captured?:NaturalJobView):Promise<ExtractionModel> {
     const checkSession=()=>{
-      if(sessionId && (closing || !owned(sessionId) || isTemporary(sessionId) || options.getSession(sessionId)?.mode!=="chat" ||
-        projectOf(sessionId)!==undefined || selectedProfile(sessionId)!==id)) throw Error("MEMORY_RUN_PROFILE_CHANGED");
+      if(sessionId)assertNaturalSession(sessionId,id);
     };
     checkSession();
     const requireLoopbackTrial=(address:string)=>{
@@ -688,12 +711,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     };
     // A cloud profile or preference-category checkbox is not permission to send an extra request.
     let naturalOrigin:string|undefined;
-    const boundProfile=options.settings().modelProfiles?.find(profile=>profile.id===id);
-    const localSaved=mode==="saved" && boundProfile && (()=>{try{return !!requireNaturalLoopback(vendorConfigFromSettings(boundProfile).baseUrl)}catch{return false}})();
-    const binding=mode==="saved"&&!localSaved ? core.models.bind(id) : await core.models.bindForExtraction(id,liveRevision,mode==="preview-local" ? requireLoopbackTrial :
-      mode==="natural"||localSaved ? address=>{naturalOrigin=requireNaturalLoopback(address)} : undefined);
-    const checkCurrent=()=>{ownerLifetime.signal.throwIfAborted();checkSession();binding.assertCurrent()}; checkCurrent();
-    const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId:id,definition:{...binding.config,window:binding.budget.maxContextTokens,timeout:options.settings().chatRequestTimeoutSec??0}},ownerLifetime.signal);
+    const configured=captured?.capture&&sessionId?await configuredNaturalProfile(core,actor,sessionId,id,liveRevision):undefined;
+    if(configured&&canonicalJson(configured.profile)!==canonicalJson(captured!.profile))throw Error("MEMORY_RUN_PROFILE_CHANGED");
+    // Persisted, validated results are pure local work, independent of an online model.
+    if(mode==="saved"&&configured)return {...configured,prepare:()=>{throw Error("MEMORY_NATURAL_REPLAY_ONLY")}};
+    const binding=mode==="saved"?(()=>{try{return core.models.bind(id)}catch{throw Error("MEMORY_NATURAL_LEGACY_PROFILE_UNPROVEN")}})():
+      await core.models.bindForExtraction(id,liveRevision,mode==="preview-local"?requireLoopbackTrial:
+        mode==="natural"?address=>{naturalOrigin=requireNaturalLoopback(address)}:undefined);
+    const checkCurrent=()=>{ownerLifetime.signal.throwIfAborted();checkSession();binding.assertCurrent();configured?.assertCurrent()}; checkCurrent();
+    const definition={...binding.config,window:binding.budget.maxContextTokens,timeout:options.settings().chatRequestTimeoutSec??0};
+    const profile=configured?.profile??await core.policy.naturalCommand<NaturalModelProfile>(actor,mode==="saved"?"profileCheck":"profile",
+      {profileId:id,definition,...(mode==="saved"?{expectedRevision:captured!.profile.revision}:{})},ownerLifetime.signal,checkCurrent);
     checkCurrent();
     if(mode==="saved") return {profile,assertCurrent:checkCurrent,prepare:()=>{throw Error("MEMORY_NATURAL_REPLAY_ONLY")}};
     return createExtractionModel({profile,config:binding.config,adapter:binding.adapter,assertCurrent:checkCurrent,
@@ -706,24 +734,47 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       verifiedLimits:{requestBytes:NATURAL_JOB_LIMITS.requestBytes,outputTokens:NATURAL_JOB_LIMITS.outputTokens,responseBytes:NATURAL_JOB_LIMITS.resultBytes},
       onDispatch:name=>recordRequest(name),onUsage:(name,usage)=>recordUsage(usage.input,usage.output,1,usage.cachedInput,name,usage.cacheCreation)});
   }
-  /** Do not discover history. Repair only this owner's outstanding, previously authenticated quotes,
-   * from the same SQLite incarnation, and only after a durable successful reply in the exact run.
-   * A failed/cancelled/unbound turn, a replacement, or a different conversation cannot qualify. */
-  async function settleProvedCaptures(id:string):Promise<void>{
-    if(closing || !owned(id) || isTemporary(id) || options.getSession(id)?.mode!=="chat" || projectOf(id)!==undefined)return;
-    const items=[...naturalPending.entries()].filter(([key,item])=>{
-      const route=learningRoutes.get(key);
-      return item.incarnation && item.sourceRef.binding.sessionId===id && route!=="blocked" && route?.kind!=="batch";
-    });
-    if(!items.length)return;
-    const proved=await options.store.withDurableBatchReadLease(id,async(snapshot,incarnation)=>{
-      if(snapshot.entries.length>10000 || !items.some(([,item])=>item.incarnation===incarnation))return [];
-      const turns=projectBatchTurnSnapshot(snapshot,incarnation).turns, runs=new Map(snapshot.entries.filter(e=>e.kind==="assistant").map(e=>[e.id,e.runId]));
-      return items.filter(([,item])=>item.incarnation===incarnation && turns.some(t=>t.userTurnId===item.sourceRef.binding.messageId &&
-        t.userRevision===item.sourceRef.binding.contentRevision && runs.get(t.assistantEntryId)===item.runId));
-    }).catch(()=>[]);
-    for(const [key,item] of proved)if(!closing && naturalPending.get(key)===item &&
-      item.incarnation===options.store.historyOriginIncarnation(id))await owner.onTurnSucceeded({sessionId:id,runId:item.runId});
+  /** Only journaled direct-user references may acquire the exact successful SQLite receipt.
+   * Persist the proof under the same lease. No assistant text, history backfill or inference. */
+  async function settleProvedCaptures(core:Core,id:string,jobs:readonly NaturalJobView[]):Promise<Set<string>>{
+    const state=recordOwned(core,id),proved=new Set<string>();
+    for(const job of jobs){
+      if(closing)return proved;
+      if(!job.capture){proved.add(job.id);continue;}
+      const intake=job.capture;
+      try{
+        await core.policy.naturalSource(state.actor,job.sourceRef,ownerLifetime.signal);
+        const receipt=await options.store.withDurableBatchReadLease(id,async(snapshot,incarnation)=>{
+          if(incarnation!==intake.incarnation)return "source-changed" as const;
+          if(snapshot.entries.length>10000)throw Error("MEMORY_NATURAL_PROOF_UNAVAILABLE");
+          const turns=projectBatchTurnSnapshot(snapshot,incarnation).turns,
+            runs=new Map(snapshot.entries.filter(e=>e.kind==="assistant").map(e=>[e.id,e.runId]));
+          const turn=turns.find(t=>t.userTurnId===job.sourceRef.binding.messageId&&t.userRevision===job.sourceRef.binding.contentRevision&&runs.get(t.assistantEntryId)===intake.runId);
+          if(!turn){
+            if(intake.proof)return "source-changed" as const;
+            const assistant=snapshot.entries.find(e=>e.kind==="assistant"&&e.runId===intake.runId);
+            if(assistant&&classifySAssistantSettlement(snapshot.entries,assistant.id)==="interrupted")return "cancelled" as const;
+            return null;
+          }
+          const proof={assistantEntryId:turn.assistantEntryId,settlementSeq:turn.settlementSeq};
+          if(intake.proof&&canonicalJson(intake.proof)!==canonicalJson(proof))return "source-changed" as const;
+          if(intake.proof)return true;
+          const updated=await core.policy.naturalCommand<NaturalJobView>(state.actor,"settle",{jobId:job.id,profile:job.profile,capture:{...intake,proof}},ownerLifetime.signal,()=>{
+            assertNaturalSession(id,job.profile.id);
+            if(options.store.historyOriginIncarnation(id)!==incarnation)throw Error("MEMORY_SOURCE_STALE");
+          });
+          return updated.capture?.proof&&updated.phase==="unsent"?true:null;
+        });
+        if(receipt===true)proved.add(job.id);
+        else if(receipt)await core.policy.naturalCommand(state.actor,"block",{jobId:job.id,reason:receipt});
+      }catch(error){
+        const code=error instanceof Error?error.message:"";
+        const reason=code==="MEMORY_POLICY_SUPPRESSED"?"suppressed":code==="MEMORY_RUN_PROFILE_CHANGED"?"profile-changed":
+          ["MEMORY_SOURCE_INVALID","MEMORY_SOURCE_STALE","MEMORY_SOURCE_PENDING","MEMORY_SOURCE_DELETED","MEMORY_USER_SOURCE_DENIED"].includes(code)?"source-changed":null;
+        if(reason&&!closing)await core.policy.naturalCommand(state.actor,"block",{jobId:job.id,reason}).catch(()=>undefined);
+      }
+    }
+    return proved;
   }
   // No second queue and no new timer. Coalesce wakes; writer claims remain authoritative across owners.
   const naturalWakes = new Map<string,Promise<void>>();
@@ -731,8 +782,6 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if(!boot||closing)return Promise.resolve();
     const key=id??"*",pending=naturalWakes.get(key);if(pending)return pending;
     const p=boot.then(async core=>{
-      const scoped=id?[id]:[...new Set([...naturalPending.values()].map(item=>item.sourceRef.binding.sessionId))];
-      for(const sessionId of scoped)await settleProvedCaptures(sessionId);
       if(await recoverNatural(core,true,id))await recoverNatural(core,false,id);
     }).catch(()=>undefined);
     naturalWakes.set(key,p);naturalTasks.add(p);
@@ -745,11 +794,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       for(const id of sessions){
         if(closing)return false;const session=options.getSession(id);
         if(!session||session.mode!=="chat"||!owned(id)||isTemporary(id)||projectOf(id)!==undefined)continue;
-        const state=recordOwned(core,id);
-        await core.natural.recover(state.actor,profile=>{
-          if(selectedProfile(id)!==profile.id)throw Error("MEMORY_RUN_PROFILE_CHANGED");
-          return naturalModel(core,state.actor,profile.id,undefined,savedOnly?"saved":"natural",id);
-        },ownerLifetime.signal,[phase]);
+        try{
+          const candidates=jobs.filter(job=>job.phase===phase&&job.sourceRef.binding.sessionId===id&&job.sourceRef.binding.providerId===PROVIDER);
+          const state=recordOwned(core,id),proved=await settleProvedCaptures(core,id,candidates);
+          await core.natural.recover(state.actor,async(profile,job)=>{
+            if(selectedProfile(id)!==profile.id)throw Error("MEMORY_RUN_PROFILE_CHANGED");
+            const model=await naturalModel(core,state.actor,profile.id,undefined,savedOnly?"saved":"natural",id,job);
+            if(job.capture&&!(await settleProvedCaptures(core,id,[job])).has(job.id))throw Error("MEMORY_NATURAL_PROOF_UNAVAILABLE");
+            return model;
+          },ownerLifetime.signal,[phase],proved);
+        }catch{if(closing)return false;/* An unavailable session must not starve others. */}
       }
       return jobs.some(job=>job.phase==="unsent" && (!onlySession || job.sourceRef.binding.sessionId===onlySession));
     }catch(error){console.warn("[memory-natural] recovery unavailable",error instanceof Error&&/^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message)?error.message:"unexpected");return false}
@@ -1704,16 +1758,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const key = naturalKey(input.sessionId, input.runId), item = naturalPending.get(key); naturalPending.delete(key);
       const route=learningRoutes.get(key); learningRoutes.delete(key);
       if (closing) return;
-      if (!item) {
-        if (naturalIdleDirty && owned(input.sessionId) && !isTemporary(input.sessionId)) await wakeNatural(input.sessionId);
-        return;
-      }
       try {
         const session = options.getSession(input.sessionId);
         if (!session || session.mode !== "chat" || !owned(input.sessionId) || isTemporary(input.sessionId)) return;
         const core = await resources();
-        if (route === "blocked" || (core.batchIntake && projectOf(input.sessionId) === undefined && !route)) return;
+        if (route === "blocked") return;
         if (route?.kind === "batch") {
+          if(!item)return;
           const binding = item.sourceRef.binding;
           if (binding.sessionId === input.sessionId && binding.providerId === PROVIDER) {
             await route.settle({runId:input.runId,userTurnId:binding.messageId,userRevision:binding.contentRevision});
@@ -1721,17 +1772,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           }
           return;
         }
-        const state = records.get(input.sessionId);
-        if (state) {
-          const task = naturalModel(core,state.actor,item.profile.id,item.profile.revision,"natural",input.sessionId).then(async current=>{
-            const staged=await core.natural.stage(state.actor,item.sourceRef,current,ownerLifetime.signal);
-            if(staged.id)await core.natural.run(state.actor,item.sourceRef,current,ownerLifetime.signal);
-          });
-          naturalTasks.add(task);
-          try { await task; } catch (error) {
-            if(!(error instanceof Error && error.message==="MEMORY_NATURAL_DESTINATION_DENIED")) console.warn("[memory-natural] extraction unavailable", error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : "unexpected");
-          } finally { naturalTasks.delete(task); }
-        }
+        // Success notifications are wakes, not evidence; the writer consumes the actual settlement.
+        await wakeNatural(input.sessionId);
       } catch { /* Natural extraction is optional and must not affect the chat. */ }
     },
     openRun(input: FireflyRunOptions): Promise<MainMemoryRun> {

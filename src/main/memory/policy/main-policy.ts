@@ -50,16 +50,16 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
  return {
   /** Internal Main capability only; no renderer actor/source constructors or auto flag. */
   async naturalCommand<T=unknown>(token:object,operation:string,value:unknown={},signal?:AbortSignal,assertAuthority?:()=>void):Promise<T> {
-   const actor=naturalActor(token),body={...objectFields(value,[],["expectedRevision","language","responseStyle","sourceRef","sourceText","profile","jobId","token","limits","result","reason","profileId","definition"])};
+   const actor=naturalActor(token),body={...objectFields(value,[],["expectedRevision","language","responseStyle","sourceRef","sourceText","profile","jobId","token","limits","result","reason","profileId","definition","capture"])};
    const current=()=>{naturalActor(token);assertAuthority?.()};
    if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");
    if(body.sourceRef!==undefined){
     const ref=boundSource(actor,body.sourceRef),checked=requireMainAccess(actor.access).verifySource(ref);
     if(checked.kind!=="user"||checked.sourceTrust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
     body.sourceRef=ref;
-    if(operation==="enqueue"||operation==="configure")body.sourceText=await read(actor,ref);
+    if(operation==="enqueue"||operation==="capture"||operation==="configure")body.sourceText=await read(actor,ref);
    }
-   if(["dispatch","save","apply"].includes(operation)){
+   if(["settle","dispatch","save","apply"].includes(operation)){
     const job=await command<NaturalJobView>(actor,"naturalJob",{operation:"get",jobId:parseInternalId(body.jobId)});
     boundSource(actor,job.sourceRef);
    }

@@ -49,7 +49,7 @@ export interface DefaultRunCaptureOptions {
     limits: { maxFacts: number };
   };
   /** Called with the verified current user source of a persistent desktop run; carries no authority. */
-  onUserSource?: (input: { sourceRef: BoundSourceRef; userTurnId: string; userRevision: number; userText: string }) => void;
+  onUserSource?: (input: { sourceRef: BoundSourceRef; userTurnId: string; userRevision: number; userText: string }) => void | Promise<void>;
   /** A derived desktop checkpoint still needs a fresh canonical lease in this run. */
   checkpointProjection?: (proofs: readonly string[], eligiblePrefix: number) => { prefix: number; message: import("../../model/providers/types").ChatMessage } | undefined;
   /** Main injects its bound budget's protected turn count. Threshold/counting stay inside context. */
@@ -213,8 +213,10 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           if(payload&&!payload.attachments?.length)await context.recordHistoryUser(actorToken,verified.sourceRef,entry);
           current.assertCurrent();check(signal);
         });
-        try { options.onUserSource?.({ sourceRef: verified.sourceRef, userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }); } catch { /* Observers cannot alter the run. */ }
         await options.facts.coordinator.onCommittedUserSource(actorToken, currentUserSourceRef, signal); check(signal);
+        // The synchronous fact path owns the predecessor; intake must observe its committed result.
+        try { await options.onUserSource?.({ sourceRef: verified.sourceRef, userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }); } catch { /* Observers cannot alter the run. */ }
+        check(signal);
         factRefs = (await options.facts.selector.selectFactRefs(actorToken, currentUserSourceRef, options.facts.limits, signal)).map(({ factId, revision }) => ({ factId, revision }));
       }
       const historyResult = options.history ? await options.history.query({ userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }, signal) : undefined;

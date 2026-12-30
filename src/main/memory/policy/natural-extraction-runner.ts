@@ -36,11 +36,11 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
  async function process(actor:object,value:BoundSourceRef,model:ExtractionModel,signal:AbortSignal,known?:NaturalJobView):Promise<Outcome> {
   let job=known;
   const current=()=>{model.assertCurrent();check(signal)};
-  if(job&&["result-unknown","applied","blocked"].includes(job.phase))return job;
+  if(job&&(job.capture&&!job.capture.proof||["result-unknown","applied","blocked"].includes(job.phase)))return job;
   try{
    check(signal);const source=await policy.naturalSource(actor,value,signal);check(signal);
    if(!job)job=await policy.naturalCommand<NaturalJobView|null>(actor,"lookup",{sourceRef:source.ref},signal)??undefined;
-   if(job&&["result-unknown","applied","blocked"].includes(job.phase))return job;
+   if(job&&(job.capture&&!job.capture.proof||["result-unknown","applied","blocked"].includes(job.phase)))return job;
    model.assertCurrent();
    if(job?.phase==="result-saved")return await policy.naturalCommand<NaturalJobView>(actor,"apply",{jobId:job.id,sourceText:source.text,profile:model.profile},signal,current);
    if(!eligibleNaturalSource(source.text))return job?policy.naturalCommand<NaturalJobView>(actor,"block",{jobId:job.id,reason:"limits"}):{id:null};
@@ -52,7 +52,7 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
     const enqueued=await policy.naturalCommand<NaturalJobView|{id:null}>(actor,"enqueue",{sourceRef:source.ref,profile:model.profile},signal,current);
     if(!enqueued.id)return {id:null};job=await policy.naturalCommand<NaturalJobView>(actor,"get",{jobId:enqueued.id},signal);
    }
-   if(["result-unknown","applied","blocked"].includes(job.phase))return job;
+   if(job.capture&&!job.capture.proof||["result-unknown","applied","blocked"].includes(job.phase))return job;
    if(job.phase==="result-saved")return await policy.naturalCommand<NaturalJobView>(actor,"apply",{jobId:job.id,sourceText:source.text,profile:model.profile},signal,current);
    await policy.naturalSource(actor,job.sourceRef,signal);model.assertCurrent();check(signal);
    const token=randomUUID();
@@ -75,26 +75,20 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
   }
  }
  const runner={
-  /** Commit a verified source reference before scheduling transport. No prepare, send or budget charge. */
-  stage(actor:object,ref:BoundSourceRef,model:ExtractionModel,signal?:AbortSignal):Promise<Outcome>{
-   const current=combined(signal),guard=()=>{check(current);model.assertCurrent()};
-   return track((async()=>{
-    guard();const source=await policy.naturalSource(actor,ref,current);guard();
-    if(!eligibleNaturalSource(source.text))return {id:null} as const;
-    return policy.naturalCommand<Outcome>(actor,"enqueue",{sourceRef:source.ref,profile:model.profile},current,guard);
-   })());
-  },
   run(actor:object,ref:BoundSourceRef,model:ExtractionModel,signal?:AbortSignal):Promise<Outcome>{return track(process(actor,ref,model,combined(signal)))},
-  recover(actor:object,factory:(profile:NaturalModelProfile)=>Promise<ExtractionModel>|ExtractionModel,signal?:AbortSignal,phases:readonly ("unsent"|"result-saved")[]=["unsent","result-saved"]):Promise<NaturalJobView[]>{
+  recover(actor:object,factory:(profile:NaturalModelProfile,job:NaturalJobView)=>Promise<ExtractionModel>|ExtractionModel,signal?:AbortSignal,phases:readonly ("unsent"|"result-saved")[]=["unsent","result-saved"],admitted?:ReadonlySet<string>):Promise<NaturalJobView[]>{
    const current=combined(signal);
    return track((async()=>{
     check(current);const results:NaturalJobView[]=[];
     for(const job of await policy.naturalJobs(actor)){
-     check(current);if(!phases.includes(job.phase as "unsent"|"result-saved")){results.push(job);continue}
+     check(current);if((admitted&&!admitted.has(job.id))||job.capture&&!job.capture.proof||!phases.includes(job.phase as "unsent"|"result-saved")){results.push(job);continue}
      try{
-      await policy.naturalSource(actor,job.sourceRef,current);const model=await factory(job.profile);check(current);
+      await policy.naturalSource(actor,job.sourceRef,current);const model=await factory(job.profile,job);check(current);
       const result=await process(actor,job.sourceRef,model,current,job);if(result.id)results.push(result);
-     }catch(error){const reason=failureReason(error);if(!reason)throw error;results.push(await policy.naturalCommand<NaturalJobView>(actor,"block",{jobId:job.id,reason}));}
+     }catch(error){const reason=failureReason(error);if(current.aborted)check(current);
+      // A transient failure leaves just this job recoverable; no new sends for unknown results.
+      if(reason)try{results.push(await policy.naturalCommand<NaturalJobView>(actor,"block",{jobId:job.id,reason}));}catch{if(current.aborted)check(current);}
+      else results.push(job);}
     }
     return results;
    })());
