@@ -11,6 +11,7 @@ import {objectFields,parseInternalId,parseSourceRef,positiveRevision,textField} 
 import {canonicalJson} from "../core/repository-types";
 import {RecordCodec} from "../core/record-codec";
 import {SourceLedger} from "../core/source-ledger";
+import {subjectIndex} from "../core/subject-index";
 import {Suppression} from "../core/suppression";
 import {FactRepository} from "../core/fact-repository";
 import {executeTransaction,type TransactionFault} from "../core/command-transactions";
@@ -389,9 +390,11 @@ export class PolicyRepository {
   if(!d||"result" in d)throw Error("MEMORY_EVENT_DENIED");
   const {claim,kind}=d,project=projectForClaim(claim,b.projectKey as string|undefined);
   const key=subject(actor,claim.attribute,claim.context,claim.cardinality,claim.value,project);
-  const matches=this.facts.current(scope).filter(f=>f.subjectKey===key);
+  const matches=this.db.prepare("SELECT id FROM current_facts WHERE scope_key=? AND subject_index=? AND state='active' LIMIT 2").all(scope,subjectIndex(this.key,key));
   if(matches.length>1)return {status:"needs-clarification",reason:"multiple-revisions"};
-  const fact=matches[0],records=this.records(scope).filter(r=>r.actorKey===actor&&r.projectKey===project&&r.fact.subjectKey===key);
+  const fact=matches[0]?this.facts.currentById(scope,String(matches[0].id)):undefined;
+  if(fact&&fact.subjectKey!==key)throw Error("MEMORY_DATA_INVALID");
+  const records=this.records(scope).filter(r=>r.actorKey===actor&&r.projectKey===project&&r.fact.subjectKey===key);
   const owner=fact&&records.find(r=>r.state==="active"&&r.factId===fact.factId);
   if(fact&&!owner||claim.previousValue&&claim.previousValue!==owner?.extraction.value)return {status:"needs-clarification",reason:"exact-fact"};
   if(kind==="forget"){
@@ -596,8 +599,16 @@ export class PolicyRepository {
   // replay the durable receipt across Main restarts rather than attach old input to a new revision.
   const {baseline:ignoredBaseline,...intentBody}=input;
   const request=cmd.kind==="ingest"||cmd.kind==="integrate"?{...cmd,body:intentBody}:value;
-  return executeTransaction({db:this.db,key:this.key,scope,commandId,request,fault:this.fault,clock:this.clock,apply:()=>{
-   if(cmd.kind==="event"&&input.kind==="explicitDirective")return this.explicitDirective(scope,actor,commandId,input);
+  const explicit=cmd.kind==="event"&&input.kind==="explicitDirective";
+  const admit=explicit?()=>{
+   // Receipt replay still requires live evidence. Never acknowledge a forgotten
+   // assertion merely because an old successful command receipt exists.
+   if(typeof input.sourceText!=="string")throw Error("MEMORY_INPUT_INVALID");
+   const ref=this.source(scope,input.sourceRef,input.sourceText);
+   if(this.suppression.sourceBlocked(scope,ref))throw Error("MEMORY_EXPLICIT_SOURCE_SUPPRESSED");
+  }:undefined;
+  return executeTransaction({db:this.db,key:this.key,scope,commandId,request,fault:this.fault,clock:this.clock,admit,apply:()=>{
+   if(explicit)return this.explicitDirective(scope,actor,commandId,input);
    const gen=this.currentGeneration(scope,input.generation);
    if(cmd.kind==="proposeNatural")return this.proposeNatural(scope,actor,gen,input);
    if(cmd.kind==="reconcileSupports"){objectFields(input,["actorKey","generation"]);const ids=new Set(this.records(scope).filter(r=>r.actorKey===actor&&r.factId!==null).map(r=>r.factId));const facts=this.facts.current(scope).filter(f=>ids.has(f.factId));this.supports.reconcile(scope,actor,facts);return {reconciled:facts.length};}

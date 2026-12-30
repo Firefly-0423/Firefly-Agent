@@ -71,7 +71,8 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
    if("result" in directive)return directive.result;
    const event=Object.freeze({}),nonce="explicit-"+digest({actor:actor.actorKey,scope:actor.scopeKey,ref});
    events.set(event,{actor:token,body:{kind:"explicitDirective",nonce,sourceRef:ref,sourceText:text,...(project?{projectKey:project}:{})}});
-   return consumeEvent<ExplicitCommandResult>(token,event,signal,current);
+   try{return await consumeEvent<ExplicitCommandResult>(token,event,signal,current)}
+   catch(error){if(error instanceof Error&&error.message==="MEMORY_EXPLICIT_SOURCE_SUPPRESSED")return {status:"not-stored",reason:"stale-source"};throw error}
   },
   /** Internal Main capability only; no renderer actor/source constructors or auto flag. */
   async naturalCommand<T=unknown>(token:object,operation:string,value:unknown={},signal?:AbortSignal,assertAuthority?:()=>void):Promise<T> {
