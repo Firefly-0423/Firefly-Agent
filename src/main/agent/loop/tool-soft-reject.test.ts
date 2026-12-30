@@ -194,7 +194,7 @@ describe("soft_reject channel and consecutive fuse", () => {
     });
 
     expect(result.outcome).toBe("success");
-    expect(revalidateToolPermission).toHaveBeenCalledWith("custom_write", args, false, true);
+    expect(revalidateToolPermission).toHaveBeenCalledWith("custom_write", args, false, true, { toolCallId: "c-auto", phase: "consume" });
     expect(capturedAuth).toMatchObject({
       toolId: "custom_write",
       args,

@@ -87,6 +87,8 @@ export interface GovernanceToolInput {
   permissionMode?: "normal" | "allow_all";
   getCurrentLevel?: () => AgentFileAccessLevel;
   inboundTaint?: InboundProbeResult;
+  /** Trusted external registration/scope generation; not supplied by tool arguments. */
+  ownerGeneration?: string;
 }
 
 export interface GovernanceAuthorizeInput extends GovernanceToolInput {
@@ -106,6 +108,7 @@ interface ForceAskReceipt {
   fingerprint: string;
   runId?: string;
   toolCallId?: string;
+  ownerGeneration?: string;
   used: boolean;
 }
 
@@ -342,6 +345,7 @@ export interface GovernanceEngine {
     governedAutoAllow?: boolean;
     toolCallId?: string;
     runId?: string;
+    phase?: "check" | "consume";
   }) => boolean;
 }
 
@@ -376,35 +380,39 @@ export function createGovernanceEngine(defaults?: {
     softRejectStreaks.delete(streakKeyFor(input));
   };
 
-  const issueReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string): void => {
+  const receiptKey = (toolId: string, fingerprint: string, runId?: string, toolCallId?: string): string | undefined =>
+    runId && toolCallId ? stableStringify([runId, toolCallId, toolId, fingerprint]) : undefined;
+
+  const issueReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string,
+    ownerGeneration?: string): void => {
     const fingerprint = stableStringify(args);
-    const receipt: ForceAskReceipt = { toolId, fingerprint, runId, toolCallId, used: false };
+    const receipt: ForceAskReceipt = { toolId, fingerprint, runId, toolCallId, ownerGeneration, used: false };
     receiptsByArgs.set(args, receipt);
-    if (runId && toolCallId) {
-      receiptsByKey.set(`${runId}:${toolCallId}:${toolId}:${fingerprint}`, receipt);
-    }
+    // External dispatch retains one parsed args object from the actual approval through dispatch.
+    // Do not lend an abandoned external approval to a later newly parsed invocation.
+    const key = ownerGeneration ? undefined : receiptKey(toolId, fingerprint, runId, toolCallId);
+    if (key) receiptsByKey.set(key, receipt);
   };
 
-  const consumeReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string): boolean => {
+  const checkReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string,
+    ownerGeneration?: string, phase: "check" | "consume" = "consume"): boolean => {
+    if (ownerGeneration && (!runId || !toolCallId)) return false;
     const fingerprint = stableStringify(args);
+    const matches = (r: ForceAskReceipt | undefined): r is ForceAskReceipt => !!r && !r.used &&
+      r.toolId === toolId && r.fingerprint === fingerprint && r.runId === runId &&
+      r.toolCallId === toolCallId && r.ownerGeneration === ownerGeneration;
     const byArgs = receiptsByArgs.get(args);
-    if (byArgs && !byArgs.used && byArgs.toolId === toolId && byArgs.fingerprint === fingerprint) {
-      byArgs.used = true;
-      if (byArgs.runId && byArgs.toolCallId) {
-        receiptsByKey.delete(`${byArgs.runId}:${byArgs.toolCallId}:${toolId}:${fingerprint}`);
-      }
-      return true;
+    const key = ownerGeneration ? undefined : receiptKey(toolId, fingerprint, runId, toolCallId);
+    const byKey = key ? receiptsByKey.get(key) : undefined;
+    const receipt = matches(byArgs) ? byArgs : matches(byKey) ? byKey : undefined;
+    if (!receipt) return false;
+    // The pre-lookup authority check never spends a one-use approval. Spend it only at dispatch
+    // or when disclosing a matching cached result, after a fresh policy and ownership check.
+    if (phase === "consume") {
+      receipt.used = true;
+      if (key && receiptsByKey.get(key) === receipt) receiptsByKey.delete(key);
     }
-    if (runId && toolCallId) {
-      const key = `${runId}:${toolCallId}:${toolId}:${fingerprint}`;
-      const byKey = receiptsByKey.get(key);
-      if (byKey && !byKey.used) {
-        byKey.used = true;
-        receiptsByKey.delete(key);
-        return true;
-      }
-    }
-    return false;
+    return true;
   };
 
   const evaluateBase = (input: GovernanceToolInput): GovernanceEvaluation =>
@@ -654,7 +662,7 @@ export function createGovernanceEngine(defaults?: {
 
       resetSoftRejectStreak(input);
       if (evaluation.verdict === "force_ask") {
-        issueReceipt(tool.id, args, runId, origin?.toolCallId);
+        issueReceipt(tool.id, args, runId, origin?.toolCallId, input.ownerGeneration);
         return { allowed: true, verdict: "force_ask", receiptIssued: true };
       }
       return { allowed: true, verdict: "ask" };
@@ -696,12 +704,14 @@ export function createGovernanceEngine(defaults?: {
       governedAutoAllow?: boolean;
       toolCallId?: string;
       runId?: string;
+      phase?: "check" | "consume";
     },
   ): boolean => {
     const base = evaluateBase(input);
     if (base.verdict === "deny") return false;
     if (base.verdict === "force_ask") {
-      return consumeReceipt(input.tool.id, input.args, input.runId ?? input.toolContext?.runId, input.toolCallId ?? input.toolContext?.toolCallId);
+      return checkReceipt(input.tool.id, input.args, input.runId ?? input.toolContext?.runId,
+        input.toolCallId ?? input.toolContext?.toolCallId, input.ownerGeneration, input.phase);
     }
     if (base.verdict === "ask") {
       if (input.approvalRequired) return true;

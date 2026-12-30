@@ -15,6 +15,7 @@ import type { BaseEvent } from "@ag-ui/core";
 import type { ApprovalOrigin } from "../../../../shared/permission-approval";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import { toolRegistry } from "../../../tooling/registry/tool-registry";
+import { externalOwnerGeneration, isExternalDefinition } from "../../../tooling/registry/disclosure-catalog";
 import { getCurrentLevel, type ToolRiskLevel } from "../../../platform/permission/permission";
 import { createGovernanceEngine } from "../../governance/governance-engine";
 import { createAutoModeClassifier } from "../../governance/auto-mode-classifier";
@@ -109,6 +110,14 @@ async function resolvePluginApprovalTarget(
     if (timer !== undefined) clearTimeout(timer);
     signal.removeEventListener("abort", onAbort);
   }
+}
+
+/** Approval UI uses the parent run for routing; settlement also binds the actual caller and child run. */
+function externalApprovalOwner(tool: ToolDefinition, context: ToolContext): string | undefined {
+  if (!isExternalDefinition(tool)) return undefined;
+  const caller = typeof context.caller === "object" ? context.caller.partnerId : context.caller;
+  return JSON.stringify([externalOwnerGeneration(tool, context.mode), context.conversationId, context.runId, caller,
+    context.workspaceAuthority?.binding.bindingId]);
 }
 
 export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime {
@@ -324,6 +333,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
     }
     const tool = currentTools.find(candidate => candidate.id === toolId) ?? (side || options.channelToolsOnly || pilot ? undefined : toolRegistry.getById(toolId));
     if (!tool || tool.id==="search_text"&&!childReadScopeCurrent(toolContext,tool,args) || side && (!isLiveSideChatLease(side) || !allowsSideWorkspaceTool(side,tool,args,options.workspaceAuthority?.binding.workspaceRoot,toolContext))) return false;
+    const ownerGeneration=externalApprovalOwner(tool,toolContext);
     const {fileAccessLevel,permissionMode}=boundedLevel(toolContext,tool,args,side?.fileAccessLevel??requested?.());
     const risk: ToolRiskLevel = (tool as ToolDefinition & { risk?: ToolRiskLevel }).risk ?? "safe";
     const policyTarget = { risk, risks: tool.risks, isPlugin: Boolean(tool.pluginMeta) };
@@ -379,6 +389,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       permissionMode,
       ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
       ...(approvalTarget ? { approvalTarget } : {}),
+      ownerGeneration,
       runId,
       origin,
       signal: requestSignal,
@@ -414,7 +425,7 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
 
   const executionCoordinator = !march7Requested && options.resolvedWorkspaceRoot
     ? getWorkspaceExecutionCoordinator(options.resolvedWorkspaceRoot) : undefined;
-  const revalidateFor=(context:()=>ToolContext,permits:(toolId:string)=>boolean, requested?:()=>SideFileAccessLevel|undefined):NonNullable<ToolContext["revalidateToolPermission"]> => (toolId, args, approvalRequired, governedAutoAllow) => {
+  const revalidateFor=(context:()=>ToolContext,permits:(toolId:string)=>boolean, requested?:()=>SideFileAccessLevel|undefined):NonNullable<ToolContext["revalidateToolPermission"]> => (toolId, args, approvalRequired, governedAutoAllow, revalidation) => {
     const toolContext=context();
     if(!permits(toolId)||toolContext.signal?.aborted)return false;
     if(side && (!isLiveSideChatLease(side) || side.mode==="chat" || strictPolicy || pilot || march7Requested || toolId===desktopToolId))return false;
@@ -446,6 +457,9 @@ export function prepareToolRuntime(input: ToolRuntimeInput): PreparedToolRuntime
       ...(toolContext.inboundTaint ? { inboundTaint: toolContext.inboundTaint } : {}),
       approvalRequired,
       ...(governedAutoAllow ? { governedAutoAllow } : {}),
+      ownerGeneration:externalApprovalOwner(tool,toolContext),
+      toolCallId:revalidation?.toolCallId,
+      phase:revalidation?.phase,
       runId,
     });
     if (!allowed || signal.aborted) return false;

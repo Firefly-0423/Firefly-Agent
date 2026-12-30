@@ -200,7 +200,9 @@ export interface ToolContext {
   /** Host workspace decision for the actual Main or bound Coder, not an attachment. */
   ownerWorkspaceWriteEligible?:(toolId:string,files:readonly string[])=>boolean;
   authorizedToolCall?: { args: Record<string, unknown>; approvalRequired: boolean; toolId: string; governedAutoAllow?: boolean; governedVerifiedCwd?: string; ownerWorkspaceWrite?:(files:readonly string[])=>boolean };
-  revalidateToolPermission?: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean, governedAutoAllow?: boolean) => boolean;
+  /** Host-only phase: a ledger preflight inspects authority; execution/disclosure consumes it. */
+  revalidateToolPermission?: (toolId: string, args: Record<string, unknown>, approvalRequired: boolean, governedAutoAllow?: boolean,
+    revalidation?: { toolCallId: string; phase: "check" | "consume" }) => boolean;
   strictWorkspacePolicy?: StrictWorkspacePolicy;
   /** Current approved, exact write_file invocation; returns the narrower fixed native root or throws. */
   codeWritePilot?: (file: string, call: ToolContext) => string;

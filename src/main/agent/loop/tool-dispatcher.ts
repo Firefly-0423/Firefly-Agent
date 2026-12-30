@@ -101,6 +101,7 @@ function revalidateToolPermission(
   args: Record<string, unknown>,
   approvalRequired: boolean,
   governedAutoAllow = false,
+  revalidation?: { toolCallId: string; phase: "check" | "consume" },
 ): boolean {
   const retrieval=ctx.toolContext?.localRetrieval;
   if(retrieval && isLocalRetrievalId(tool.id)){
@@ -109,7 +110,7 @@ function revalidateToolPermission(
   }
   if(isExternalDefinition(tool) && ctx.isExternalAdmitted?.(tool)===false)return false;
   if (isExternalDefinition(tool) && !externalDefinitionPresent(tool)) return false;
-  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow);
+  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow, revalidation);
   const risk = tool.risk ?? "safe";
   const target = toolPolicyTarget(tool);
   if (ctx.toolContext?.conversationId && isPlanReadOnly(ctx.toolContext.conversationId)
@@ -298,8 +299,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const scope = owner ? { ...owner.scope, toolCallId: call.id } : undefined;
   const denied = (): ToolCallResult => ({ toolId: definition.id, args: parsed, status: "failed",
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
-  const revalidationDenial = (): ToolCallResult | undefined => {
-    try { return revalidateToolPermission(ctx,definition,parsed,approvalRequired,governedAutoAllow)?undefined:denied(); }
+  const revalidationDenial = (phase: "check" | "consume" = "consume"): ToolCallResult | undefined => {
+    try { return revalidateToolPermission(ctx,definition,parsed,approvalRequired,governedAutoAllow,{toolCallId:call.id,phase})?undefined:denied(); }
     catch(error){if(revokedLocalAttachment(error,ctx,definition))return attachmentDenial();throw error;}
   };
   // Only a real admitted Main builtin may return a prior read. Do not borrow a
@@ -362,12 +363,17 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     return owner.coordinator.runLeaf(scope, classifyToolExecutionMode(call, ctx.tools) === "parallel" ? "shared" : "exclusive", ctx.toolContext?.signal, invoke);
   };
   // A cached success can contain output. Recheck the live target before looking it up, not just when executing.
-  const beforeLookup=(isExternalDefinition(definition)||ctx.toolContext?.localRetrieval&&isLocalRetrievalId(definition.id))?revalidationDenial():undefined;
+  const external=isExternalDefinition(definition);
+  const beforeLookup=(external||ctx.toolContext?.localRetrieval&&isLocalRetrievalId(definition.id))?revalidationDenial(external?"check":"consume"):undefined;
   if(beforeLookup)return {outcome:"not_executed",category:"permission_denied",tool:call.name,retryDecision:"no_retry",
     ...(beforeLookup.errorCode==="MEMORY_ATTACHMENT_DENIED"?{message:beforeLookup.output,rawResult:beforeLookup}:{message:"External tool is no longer authorized."})};
   if (ctx.executionLedger) {
     const cached = await ctx.executionLedger.execute({ logicalInvocationId,
       ...(isExternalDefinition(definition)?{ownerGeneration:externalOwnerGeneration(definition,ctx.toolContext?.mode)}:{}),capability: definition.id, targetRefs: targets, args: parsed }, coordinate);
+    // Cached external output can itself disclose data. A preflight was not a receipt spend;
+    // validate again at the actual disclosure boundary, and never replay stale owner output.
+    if(cached.cached && external && revalidationDenial())return {outcome:"not_executed",category:"permission_denied",
+      tool:call.name,retryDecision:"no_retry",message:"External tool is no longer authorized."};
     if(localOwner){
       const history=retrievalLedgerProofs.get(ctx.executionLedger)??new Map();
       retrievalLedgerProofs.set(ctx.executionLedger,history);
