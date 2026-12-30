@@ -1124,8 +1124,15 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
           if (!cell.guest.scroll || !command.direction || !selectBrowserRoute()) return fail("permission_denied");
           cell.observation = undefined;
           if (!stillCurrent() || !samePresentation() || cell.page.requestId !== requestId) return fail("cancelled");
-          const receipt = await cell.guest.scroll({ kind: "scroll", snapshotId: observed.value.snapshotId, url: observed.value.url,
-            direction: command.direction, distance: command.distance });
+          let receipt: BrowserScrollReceipt | null;
+          try {
+            receipt = await cell.guest.scroll({ kind: "scroll", snapshotId: observed.value.snapshotId, url: observed.value.url,
+              direction: command.direction, distance: command.distance });
+          } catch {
+            // The guest may have moved before losing its native result. Never
+            // report a load failure or replay the action; check the same authority below.
+            receipt = null;
+          }
           if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId) return fail("cancelled");
           return receipt ? { ok: true, value: receipt } : fail("scroll_unconfirmed");
         }

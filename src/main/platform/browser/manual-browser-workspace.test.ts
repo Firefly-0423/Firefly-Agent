@@ -304,9 +304,29 @@ it("scrolls the visible controlled tab once per foreground observation, never af
   expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
 });
 
-it.each(["switch tab","stop run"] as const)("discards an in-flight scroll receipt after %s", async transition => {
+it("reports a native scroll exception as an unconfirmed action and consumes its observation", async () => {
+  const f = fixture(undefined,{scroll:async()=>{throw new Error("browser page changed");}}), tabId = await firstTab(f);
+  await f.permission({kind:"request",tabId,scope:{mode:"manual",web:true,hosts:[],actions:["navigate"]}});
+  const page = await f.command({kind:"open",tabId,url:"https://example.com/"});
+  const browserId = (page as any).value.browserId;
+  await f.command({kind:"layout",tabId,browserId,bounds:{x:0,y:0,width:400,height:200}});
+  await f.command({kind:"enable-agent",tabId});
+  const run = {conversationId:"s",runId:"r",signal:new AbortController().signal,isCurrent:()=>true};
+  const exec = (command: Record<string,unknown>) => f.service.executeAgent(f.currentOwner(),command,run);
+  const action={operation:"scroll",direction:"down",snapshotId:"view"};
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  expect(await exec(action)).toEqual({ok:false,code:"scroll_unconfirmed"});
+  expect(await exec(action)).toEqual({ok:false,code:"observe_required"});
+  expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
+});
+
+it.each([
+  ["switch tab",false], ["stop run",false], ["switch tab",true], ["stop run",true],
+] as const)("discards an in-flight scroll receipt after %s (native exception: %s)", async (transition, nativeException) => {
   let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
+  const gate = new Promise<void>((resolve,reject) => {
+    release = () => nativeException ? reject(new Error("browser page unavailable")) : resolve();
+  });
   const f = fixture(undefined,{scroll:()=>gate}), tabId = await firstTab(f);
   await f.permission({kind:"request",tabId,scope:{mode:"manual",web:true,hosts:[],actions:["navigate"]}});
   const page = await f.command({kind:"open",tabId,url:"https://example.com/"});
@@ -322,7 +342,7 @@ it.each(["switch tab","stop run"] as const)("discards an in-flight scroll receip
     await vi.waitFor(()=>expect(f.effects).toContain("scroll"));
     if(transition==="switch tab") await f.command({kind:"new-tab"}); else cancel.abort();
   } finally { release(); }
-  expect((await pending).ok).toBe(false);
+  expect(await pending).toEqual({ok:false,code:"cancelled"});
   expect((await exec(action)).ok).toBe(false);
   expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
 });

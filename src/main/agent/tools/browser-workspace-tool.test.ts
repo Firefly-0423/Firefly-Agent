@@ -78,8 +78,10 @@ it("reports a cancelled mutation as uncertain and never asks to repeat it", asyn
 });
 
 it("reports an unconfirmed displacement without prompting a retry or claiming the page failed to load", async () => {
-  const tool = createBrowserWorkspaceTool(async () => ({ ok:false, code:"scroll_unconfirmed" }));
+  const execute = vi.fn(async () => ({ ok:false as const, code:"scroll_unconfirmed" as const }));
+  const tool = createBrowserWorkspaceTool(execute);
   await expect(tool.execute({operation:"scroll",direction:"down",snapshotId:"s"},context())).rejects.toMatchObject({
-    code:"BROWSER_SCROLL_UNCONFIRMED",retryable:false,effectState:"unknown",message:expect.stringContaining("位移"),
+    code:"BROWSER_SCROLL_UNCONFIRMED",retryable:false,effectState:"unknown",message:expect.stringMatching(/位移.*不要自动重复.*仍有控制授权/),
   });
+  expect(execute).toHaveBeenCalledTimes(1);
 });

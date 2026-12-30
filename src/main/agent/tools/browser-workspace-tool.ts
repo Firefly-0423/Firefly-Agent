@@ -24,7 +24,7 @@ export function createBrowserWorkspaceTool(execute: BrowserWorkspaceExecutor): T
           throw new ToolExecutionError("BROWSER_ENTRY_NOT_STARTED", "浏览任务未获确认，本次没有打开、读取或操作网页。", "permission_denied", false, "not_applied");
         }
         if (result.code === "scroll_unconfirmed") {
-          throw new ToolExecutionError("BROWSER_SCROLL_UNCONFIRMED", "无法确认这次滚动的实际位移，不要自动重复。", "semantic_failure", false, "unknown");
+          throw new ToolExecutionError("BROWSER_SCROLL_UNCONFIRMED", "无法确认这次滚动是否生效及实际位移。不要自动重复；若仍有控制授权，请先观察当前页面。", "semantic_failure", false, "unknown");
         }
         if (result.code === "page_loading") {
           throw new ToolExecutionError("BROWSER_PAGE_LOADING", "目标页面仍在加载，尚未取得新内容。稍后只需再次 observe，不要重复点击或输入。", "semantic_failure", false, "not_applied");
