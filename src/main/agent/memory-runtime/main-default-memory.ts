@@ -15,7 +15,7 @@ import type {WorkspaceRunAuthority} from "../../tooling/registry/tool-context";
 import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from "../../../shared/memory-panel-contracts";
 import type { MemorySettingsHost } from "../../memory/policy/memory-settings-ipc";
 import { parseMemoryAutomationConfigure, type MemoryAutomationSettingsHost } from "../../memory/policy/memory-automation-settings-ipc";
-import { projectBatchTurnSnapshot, classifySAssistantSettlement } from "../../conversation/transcript/conversation-transcript-settlement";
+import { projectBatchTurnSnapshot, classifySAssistantSettlement, type ReadOrdinaryBatchRunProof } from "../../conversation/transcript/conversation-transcript-settlement";
 import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "../../memory/policy/explicit-command";
 import {sensitiveConfirmationStatement,SENSITIVE_PENDING_REASON} from "../../memory/policy/sensitive-directive";
 import {extractMaintenance} from "../../memory/policy/maintenance-extractor";
@@ -200,6 +200,22 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       sessionModes.bind(id, session!.temporary ? "temporary" : "persistent");
     }
     return valid;
+  }
+  /** A finished Main outbox record is the existing durable success source, not
+   * a renderer's runSnapshot. Harness additionally needs its actual run ledger;
+   * a no-tool Chat reply has no ledger and is recognized only by canonical n0. */
+  function readOrdinary(sessionId:string):ReadOrdinaryBatchRunProof {
+    const session=options.getSession(sessionId), reader=options.runReader;
+    return (runId,assistantTurnId)=>{
+      if(!session || session.id!==sessionId || session.temporary || session.purpose || !reader)return;
+      const record=session.runPresentations?.[assistantTurnId],proof=record?.ordinaryTurnSettlement;
+      if(!record||record.version!==1||record.phase!=="finished"||record.profileId!==SCOPE
+        ||record.sessionId!==sessionId||record.runId!==runId||record.assistantTurnId!==assistantTurnId
+        ||!proof||proof.runId!==runId||proof.assistantTurnId!==assistantTurnId)return;
+      const evidence=reader.get(runId);
+      if(evidence&&(evidence.runId!==runId||evidence.conversationId!==sessionId||evidence.status!=="completed"))return;
+      return {...proof,...(evidence?{toolCalls:evidence.toolCalls}:{})};
+    };
   }
   const authority = createMainDesktopSessionAuthority({ ...options, enabled: true, allowedModes: ["chat", "work", "code"],
     scopeKey: SCOPE, actorKey: ACTOR, isControlledSession: session => owned(session.id) })!;
@@ -698,7 +714,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       liveRunAuthority = runAuthority;
       const natural=createNaturalExtractionRunner({policy,signal:ownerLifetime.signal});
       const batchIntake=backend.batchJournal && createMainBatchIntake({
-        store:options.store,port:backend.batchJournal,
+        store:options.store,port:backend.batchJournal,readOrdinary,
         isEligible:id=>!closing && owned(id) && !isTemporary(id) && options.getSession(id)?.mode==="chat" && projectOf(id)===undefined,
         eligibleTurnIds:id=>{
           const seen=new Set<string>(),eligible=new Set<string>();
@@ -835,13 +851,15 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         const receipt=await options.store.withDurableBatchReadLease(id,async(snapshot,incarnation)=>{
           if(incarnation!==intake.incarnation)return "source-changed" as const;
           if(snapshot.entries.length>10000)throw Error("MEMORY_NATURAL_PROOF_UNAVAILABLE");
-          const turns=projectBatchTurnSnapshot(snapshot,incarnation).turns,
+          const turns=projectBatchTurnSnapshot(snapshot,incarnation,readOrdinary(id)).turns,
             runs=new Map(snapshot.entries.filter(e=>e.kind==="assistant").map(e=>[e.id,e.runId]));
           const turn=turns.find(t=>t.userTurnId===job.sourceRef.binding.messageId&&t.userRevision===job.sourceRef.binding.contentRevision&&runs.get(t.assistantEntryId)===intake.runId);
           if(!turn){
             if(intake.proof)return "source-changed" as const;
             const assistant=snapshot.entries.find(e=>e.kind==="assistant"&&e.runId===intake.runId);
             if(assistant&&classifySAssistantSettlement(snapshot.entries,assistant.id)==="interrupted")return "cancelled" as const;
+            const evidence=options.runReader?.get(intake.runId);
+            if(evidence?.runId===intake.runId&&evidence.conversationId===id&&(evidence.status==="cancelled"||evidence.status==="failed"))return "cancelled" as const;
             return null;
           }
           const proof={assistantEntryId:turn.assistantEntryId,settlementSeq:turn.settlementSeq};
