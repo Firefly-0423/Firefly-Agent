@@ -53,6 +53,7 @@ describe("validateManifest: 规格示例与最小清单", () => {
     const input = { ...base, recommendedSkills: ["diagram"] };
     expect(validateManifest(input, { hostVersion: HOST })).toEqual({ ok: true, manifest: base, errors: [] });
     expect(input.recommendedSkills).toEqual(["diagram"]);
+    expect(schema.properties).not.toHaveProperty("recommendedSkills");
     expect(validateManifest({...input,sdk:">=2.0.0"}, {hostVersion:"1.2.2"}).ok).toBe(false);
     for (const bad of [["../diagram"], ["diagram", "diagram"], Array.from({length:33}, (_,i)=>"s"+i), "diagram"])
       expect(errorsOf({ ...base, recommendedSkills: bad }).some(e => e.path === "/recommendedSkills")).toBe(true);

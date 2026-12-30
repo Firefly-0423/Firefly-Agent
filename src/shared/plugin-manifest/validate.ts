@@ -302,7 +302,8 @@ export function validateManifest(input: unknown, options: ValidateManifestOption
     c.add("schema_version_unsupported", "/schemaVersion", `schemaVersion 必须是 ${MANIFEST_SCHEMA_VERSION}`);
   }
 
-  rejectUnknownKeys(c, input, MANIFEST_KEYS.root, "");
+  // 旧包可携带已退役的提示，校验后丢弃，不再向新插件声明该字段。
+  rejectUnknownKeys(c, input, { ...MANIFEST_KEYS.root, recommendedSkills: true }, "");
 
   // 规则 2：id、version、sdk
   const id = readString(c, input, "id", "", true);
