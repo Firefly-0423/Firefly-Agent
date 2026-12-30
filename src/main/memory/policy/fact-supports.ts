@@ -9,7 +9,7 @@ import {transactionNow} from "../core/transaction-clock";
 export interface ConfirmationProof {nonce:string;targetId:string;targetRevision:number;action:"confirm"|"confirmFact"|"correct"|"remember";contentHash?:string;scopeBinding?:string}
 interface Support {id:string;actorKey:string;factId:string;factRevision:number;subjectKey:string;sourceRef:BoundSourceRef;kind:"automatic"|"explicitUserConfirmed";proof:ConfirmationProof|null;state:"supported"|"suppressed";generation:number;checkedValidity?:string}
 interface Review {actorKey:string;factId:string;factRevision:number;sourceRef:BoundSourceRef;nonce:string;generation:number;state:"recorded"|"suppressed"}
-export interface SupportAudit {factId:string;revision:number|null;status:"eligible"|"pending-review"|"forgotten";reason:string;supports:Array<{sourceRef:BoundSourceRef;kind:Support["kind"];factRevision:number;validity:string;proof:ConfirmationProof|null}>;reviews:Array<{sourceRef:BoundSourceRef;factRevision:number}>}
+export interface SupportAudit {factId:string;revision:number|null;status:"eligible"|"pending-review"|"forgotten";reason:string;supports:Array<{sourceRef:BoundSourceRef;kind:Support["kind"];factRevision:number;validity:string;proof:ConfirmationProof|null;occurredAt?:number|null}>;reviews:Array<{sourceRef:BoundSourceRef;factRevision:number;validity?:string;occurredAt?:number|null}>}
 /** Metadata only. Source validity is recomputed from the ledger in the caller's transaction. */
 export class FactSupports {
  private readonly codec:RecordCodec;private readonly ledger:SourceLedger;private readonly suppression:Suppression;
@@ -17,9 +17,27 @@ export class FactSupports {
  private transaction(){if(!this.db.isTransaction)throw new Error("MEMORY_TRANSACTION_REQUIRED")}
  private read(scope:string,factId:string):Support[]{return this.db.prepare("SELECT id,fact_id,fact_revision,payload FROM fact_supports WHERE scope_key=? AND fact_id=? ORDER BY id").all(scope,factId).map(row=>{const r=this.codec.open<Support>("fact-support",scope,row.id as string,row.payload);if(r.id!==row.id||r.factId!==row.fact_id||r.factRevision!==row.fact_revision||!["automatic","explicitUserConfirmed"].includes(r.kind)||!["supported","suppressed"].includes(r.state)||(r.kind==="explicitUserConfirmed")!==(r.proof!==null))throw new Error("MEMORY_DATA_INVALID");return r})}
  private save(scope:string,r:Support){this.transaction();this.db.prepare("INSERT INTO fact_supports(id,scope_key,fact_id,fact_revision,payload) VALUES(?,?,?,?,?) ON CONFLICT(id,scope_key) DO UPDATE SET payload=excluded.payload").run(r.id,scope,r.factId,r.factRevision,this.codec.seal("fact-support",scope,r.id,r))}
- private validity(scope:string,r:Support):string {
-  if(r.state==="suppressed"||this.suppression.sourceBlocked(scope,r.sourceRef))return "suppressed";
-  try{const head=this.ledger.assertCurrent(scope,r.sourceRef);if(!head?.published||head.published.role!=="user"||head.published.trust!=="direct-user-event")return "untrusted";if(head.published.occurredAt!==undefined&&head.published.occurredAt>transactionNow(this.db))return "future";return "valid"}catch(error){const code=error instanceof Error?error.message:"";if(code==="MEMORY_SOURCE_PENDING")return "pending";if(code==="MEMORY_SOURCE_DELETED")return "deleted";if(code==="MEMORY_SOURCE_STALE")return "stale";throw error}
+ // Only a matching current ledger revision can supply the actual source-event time.
+ private sourceMetadata(scope:string,r:{state:string;sourceRef:BoundSourceRef}):{validity:string;occurredAt:number|null} {
+  if(r.state==="suppressed"||this.suppression.sourceBlocked(scope,r.sourceRef))return {validity:"suppressed",occurredAt:null};
+  try {
+   const head=this.ledger.assertCurrent(scope,r.sourceRef);
+   if(!head?.published||head.published.role!=="user"||head.published.trust!=="direct-user-event")return {validity:"untrusted",occurredAt:null};
+   const occurredAt=head.published.occurredAt??null;
+   return {validity:occurredAt!==null&&occurredAt>transactionNow(this.db)?"future":"valid",occurredAt};
+  } catch(error) {
+   const code=error instanceof Error?error.message:"";
+   if(code==="MEMORY_SOURCE_PENDING")return {validity:"pending",occurredAt:null};
+   if(code==="MEMORY_SOURCE_DELETED")return {validity:"deleted",occurredAt:null};
+   if(code==="MEMORY_SOURCE_STALE")return {validity:"stale",occurredAt:null};
+   throw error;
+  }
+ }
+ private validity(scope:string,r:Support):string{return this.sourceMetadata(scope,r).validity}
+ // Review validity is presentation only. Missing historical metadata must not alter denial semantics.
+ private reviewMetadata(scope:string,r:Review):{validity:string;occurredAt:number|null} {
+  try {const result=this.sourceMetadata(scope,r);return {...result,validity:result.validity==="valid"?"recorded":result.validity};}
+  catch {return {validity:"unknown",occurredAt:null};}
  }
  add(scope:string,actorKey:string,fact:FactView,sourceRef:BoundSourceRef,kind:Support["kind"],proof:ConfirmationProof|null=null):void {
   this.transaction();const head=this.ledger.assertCurrent(scope,sourceRef);
@@ -49,14 +67,15 @@ export class FactSupports {
  obsoleteOrigins(scope:string,actorKey:string,factId:string,revision:number):BoundSourceRef[] {
   this.transaction();return this.read(scope,factId).filter(r=>r.actorKey===actorKey&&r.factRevision<revision).map(r=>r.sourceRef);
  }
- audit(scope:string,actorKey:string,factId:string,current:FactView|undefined):SupportAudit {
+ audit(scope:string,actorKey:string,factId:string,current:FactView|undefined,includeSourceMetadata=false):SupportAudit {
   this.transaction();if(current)this.bootstrap(scope,actorKey,current);
   const records=this.read(scope,factId).filter(r=>r.actorKey===actorKey);
   const reviews=this.db.prepare("SELECT id,payload FROM fact_reviews WHERE scope_key=? AND fact_id=? ORDER BY id").all(scope,factId).map(row=>this.codec.open<Review>("fact-review",scope,row.id as string,row.payload)).filter(r=>r.actorKey===actorKey);
-  const valid=records.some(r=>r.factRevision===current?.revision&&this.validity(scope,r)==="valid");
+  const supports=records.map(r=>{const meta=this.sourceMetadata(scope,r);return {sourceRef:r.sourceRef,kind:r.kind,factRevision:r.factRevision,validity:meta.validity,proof:r.proof,...(includeSourceMetadata?{occurredAt:meta.occurredAt}:{})};});
+  const valid=supports.some(r=>r.factRevision===current?.revision&&r.validity==="valid");
   const denied=reviews.some(r=>r.state==="recorded"&&r.factRevision===current?.revision);
   return {factId,revision:current?.revision??null,status:!current?"forgotten":denied||!valid?"pending-review":"eligible",reason:!current?"forgotten":denied?"explicit-denial":valid?"valid-support":"no-valid-support",
-   supports:records.map(r=>({sourceRef:r.sourceRef,kind:r.kind,factRevision:r.factRevision,validity:this.validity(scope,r),proof:r.proof})),reviews:reviews.map(r=>({sourceRef:r.sourceRef,factRevision:r.factRevision}))};
+   supports,reviews:reviews.map(r=>({sourceRef:r.sourceRef,factRevision:r.factRevision,...(includeSourceMetadata?this.reviewMetadata(scope,r):{})}))};
  }
  /** Ordering witnesses are live source events, not the immutable declaration's clocks. */
  orderingTime(scope:string,actorKey:string,fact:FactView):number|null {

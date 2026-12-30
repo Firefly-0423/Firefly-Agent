@@ -1047,11 +1047,15 @@ it('settings confirmation creates an independent canonical direct-user support a
  const action={kind:'confirm' as const,id:c.outcome.candidateId!,expectedRevision:c.outcome.candidateRevision!,contentHash:c.contentHash};
  const [first,second]=await Promise.all([f.memory.settingsHost.applyAction(f.settingsEvent,action),f.memory.settingsHost.applyAction(f.settingsEvent,{...action})]);
  expect(first).toEqual(second);expect(first.status).toBe('active');
- const audit=await f.memory.settingsHost.auditSource(f.settingsEvent,first.factId!);
+ const ipc=createMemorySettingsIpc({getSettingsWindow:()=>f.settingsWindow,host:f.memory.settingsHost});
+ const audit=await ipc.auditMemoryPanelSource(f.settingsEvent,first.factId!);
  expect(audit.sources).toHaveLength(1);expect(audit.sources[0]).toMatchObject({kind:'explicitUserConfirmed',validity:'valid'});
  expect(audit.sources[0].sourceId).not.toBe(c.ref.sourceId);
  const settingsSources=f.commands.filter(command=>command.kind==='finish'&&command.body.observation.sessionId==='memory-settings-user-events-v1');
  expect(new Set(settingsSources.map(command=>command.body.observation.messageId)).size).toBe(1);
+ expect(settingsSources[0].body.observation.occurredAt).toEqual(expect.any(Number));
+ expect(audit.sources[0].occurredAt).toBe(settingsSources[0].body.observation.occurredAt);
+ expect(JSON.stringify(audit)).not.toContain("I prefer English");
  expect((await f.store.read('memory-settings-user-events-v1')).entries).toHaveLength(1);
  const after=await f.memory.settingsHost.getState(f.settingsEvent);expect(after.facts).toHaveLength(1);expect(after.candidates).toEqual([]);expect(f.opened).toBe(1);
  await f.user('session-a','Which language do I prefer?');f.memory.authorizeRun(f.event,'session-a');

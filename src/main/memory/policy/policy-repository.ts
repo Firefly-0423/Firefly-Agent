@@ -596,7 +596,7 @@ export class PolicyRepository {
    try{return withTransactionClock(this.db,this.clock,()=>{
     const owners=this.records(scope).filter(r=>r.actorKey===actor&&r.factId!==null),facts=this.facts.current(scope);
     let result:unknown;
-    if(cmd.kind==="audit"){const id=parseInternalId(input.factId);if(!owners.some(r=>r.factId===id)&&!this.allRecords(scope).some(r=>r.actorKey===actor&&r.factId===id&&r.state==="forgotten"))throw new Error("MEMORY_FACT_NOT_FOUND");result=this.supports.audit(scope,actor,id,facts.find(f=>f.factId===id));}
+    if(cmd.kind==="audit"){const id=parseInternalId(input.factId);if(!owners.some(r=>r.factId===id)&&!this.allRecords(scope).some(r=>r.actorKey===actor&&r.factId===id&&r.state==="forgotten"))throw new Error("MEMORY_FACT_NOT_FOUND");result=this.supports.audit(scope,actor,id,facts.find(f=>f.factId===id),true);}
     // Management also names each fact's category (from the extraction that produced it) for the settings view.
     else result=this.eligibleFactsWithinTransaction(scope,actor,transactionNow(this.db),cmd.kind==="manage"?"management":undefined).map(f=>{const owner=owners.find(r=>r.factId===f.factId),attribute=owner?.typed?.legacyAttribute??owner?.extraction.attribute;
      return {...f,scope:(owner?.projectKey!==undefined?"project":"global") as "global"|"project",...(owner?.projectKey!==undefined?{projectKey:owner.projectKey}:{}),...(cmd.kind==="manage"&&attribute&&attribute!=="unclassified"?{attribute}:{})}});

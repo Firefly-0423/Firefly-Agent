@@ -267,3 +267,33 @@ describe("FactSupports.forget",()=>{
   });
  });
 });
+
+
+it("reports exact source timestamps for selected audit metadata, never the fact clock or another revision",()=>{
+ const original=publishSource({occurredAt:1_000}),confirmation=publishSource({occurredAt:2_000}),unknown=publishSource(),review=publishSource({occurredAt:3_000});
+ const value=fact(original,{time:{validFrom:null,validTo:null,referenceTime:99},recordedAt:9_999});
+ txAt(10_000,()=>{
+  supports.add(SCOPE,"actor",value,original,"automatic");
+  supports.add(SCOPE,"actor",value,confirmation,"explicitUserConfirmed",proof("confirm"));
+  supports.add(SCOPE,"actor",value,unknown,"automatic");
+  supports.deny(SCOPE,"actor",value,review,"nonce-review");
+  const audit=supports.audit(SCOPE,"actor",value.factId,value,true);
+  const find=(ref:BoundSourceRef)=>audit.supports.find(item=>item.sourceRef.sourceId===ref.sourceId);
+  expect(find(original)).toMatchObject({occurredAt:1_000,validity:"valid"});
+  expect(find(confirmation)).toMatchObject({occurredAt:2_000,validity:"valid"});
+  expect(find(unknown)).toMatchObject({occurredAt:null,validity:"valid"});
+  expect(audit.reviews).toMatchObject([{occurredAt:3_000,validity:"recorded"}]);
+  expect(audit.reason).toBe("explicit-denial");
+  expect(supports.audit(SCOPE,"actor",value.factId,value).supports[0]).not.toHaveProperty("occurredAt");
+ });
+ publishSource({contentRevision:2,messageId:original.binding.messageId,generation:original.binding.generation,occurredAt:4_000});
+ publishSource({contentRevision:2,messageId:review.binding.messageId,generation:review.binding.generation,state:"deleted",occurredAt:5_000});
+ suppressSource(SCOPE,confirmation);
+ txAt(10_000,()=>{
+  const audit=supports.audit(SCOPE,"actor",value.factId,value,true);
+  expect(audit.supports.find(item=>item.sourceRef.sourceId===original.sourceId)).toMatchObject({occurredAt:null,validity:"stale"});
+  expect(audit.supports.find(item=>item.sourceRef.sourceId===confirmation.sourceId)).toMatchObject({occurredAt:null,validity:"suppressed"});
+  expect(audit.reviews).toMatchObject([{occurredAt:null,validity:"deleted"}]);
+  expect(audit.reason).toBe("explicit-denial");
+ });
+});

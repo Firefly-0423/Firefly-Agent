@@ -1503,8 +1503,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         settingsSource.require(grant); const id = parseInternalId(factId), core = await resources(); settingsSource.require(grant);
         const audit = await core.policy.audit(core.settingsActor, id); settingsSource.require(grant);
         return { factId: audit.factId, revision: audit.revision, status: audit.status, reason: audit.reason,
-          sources: [...audit.supports.map(support => ({ sourceId: support.sourceRef.sourceId, revision: support.sourceRef.revision, kind: support.kind, validity: support.validity, occurredAt: null })),
-            ...audit.reviews.map(review => ({ sourceId: review.sourceRef.sourceId, revision: review.sourceRef.revision, kind: "review" as const, validity: "recorded", occurredAt: null }))] };
+          sources: [...audit.supports.map(support => ({ sourceId: support.sourceRef.sourceId, revision: support.sourceRef.revision, kind: support.kind, validity: support.validity, occurredAt: support.occurredAt ?? null })),
+            ...audit.reviews.map(review => ({ sourceId: review.sourceRef.sourceId, revision: review.sourceRef.revision, kind: "review" as const, validity: review.validity ?? "unknown", occurredAt: review.occurredAt ?? null }))] };
       }); } finally { settingsSource.release(grant); }
     },
   });
