@@ -54,12 +54,13 @@ export class Suppression {
    this.db.prepare("UPDATE deletion_markers SET payload=? WHERE scope_key=? AND id=?").run(this.codec.seal("deletion_markers",scope,row.id as string,marker),scope,row.id as string);
   }
  }
- forget(scope:string,view:FactView,event:SourceRef,at:number):void{
+ forget(scope:string,view:FactView,event:SourceRef,at:number):FactView["provenance"][]{
   const views=this.assertions(scope,view.factId),generation=this.advance(scope),id=randomUUID();
   const marker:Marker={factId:view.factId,sourceRef:view.sourceRef,forgetEvent:event,at,generation,
    origins:views.flatMap(v=>[v.sourceRef,v.provenance.activationSourceRef]),subjects:[...new Set(views.map(v=>v.subjectKey))]};
   purgeBatchPendingSources(this.db,this.codec,scope,marker.origins!);
   this.db.prepare("INSERT INTO deletion_markers (id,scope_key,revision,source_id,parent_id,state,payload) VALUES(?,?,?,NULL,NULL,'forgotten',?)")
    .run(id,scope,view.revision,this.codec.seal("deletion_markers",scope,id,marker));
+  return views.map(v=>v.provenance);
  }
 }

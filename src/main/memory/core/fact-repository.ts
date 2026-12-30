@@ -69,6 +69,24 @@ export class FactRepository {
    .run(id,scope,view.revision,view.sourceRef.sourceId,target,kind==="forget"?"forgotten":"superseded",this.seal("fact_revisions",scope,id,payload),view.factId,kind);
   this.fault?.("after-record");
  }
+ /** Erase the exact proposal used to create the fact, not everything from the same chat turn. */
+ private forgetInputs(scope:string,origins:FactView["provenance"][]):void {
+  const evidenceIds=new Set<string>(),forgotten={visibility:"forgotten"};
+  for(const {candidateId,evidenceId} of origins){
+   if(!candidateId||!evidenceId)continue;
+   const candidate=this.row("candidates",scope,candidateId);
+   if(!candidate||candidate.parent_id!==evidenceId)throw Error("MEMORY_DATA_INVALID");
+   this.db.prepare("UPDATE candidates SET state='invalidated',payload=? WHERE scope_key=? AND id=?")
+    .run(this.seal("candidates",scope,candidateId,forgotten),scope,candidateId);
+   evidenceIds.add(evidenceId);
+  }
+  for(const id of evidenceIds){
+   const linked=this.db.prepare("SELECT id,payload FROM candidates WHERE scope_key=? AND parent_id=?").all(scope,id);
+   // Only an authenticated tombstone is proof that a candidate no longer needs its evidence.
+   if(linked.some(c=>this.open<{visibility?:string}>("candidates",scope,c.id as string,c.payload).visibility!=="forgotten"))continue;
+   this.db.prepare("UPDATE evidence SET state='invalidated',payload=? WHERE scope_key=? AND id=?").run(this.seal("evidence",scope,id,forgotten),scope,id);
+  }
+ }
  private invalidate(scope:string,factId:string,revision:number){
   this.insert("index_state",scope,randomUUID(),revision,"invalidated",{factId,revision});
  }
@@ -106,7 +124,7 @@ export class FactRepository {
     }
     case "proposeCandidate":{
      const body=objectFields(command.body,["candidateId","evidenceId","fact"]),id=parseInternalId(body.candidateId),evidenceId=parseInternalId(body.evidenceId);
-     const evidence=this.row("evidence",scope,evidenceId);if(!evidence)throw new Error("MEMORY_EVIDENCE_NOT_FOUND");
+     const evidence=this.row("evidence",scope,evidenceId);if(!evidence||evidence.state==="invalidated")throw new Error("MEMORY_EVIDENCE_NOT_FOUND");
      const sourceRef=parseSourceRef(this.open<{sourceRef:SourceRef}>("evidence",scope,evidenceId,evidence.payload).sourceRef);
      this.source(scope,sourceRef);this.insert("candidates",scope,id,1,"proposed",{sourceRef,fact:parseFact(body.fact)},sourceRef.sourceId,evidenceId);
      return{id,revision:1};
@@ -154,7 +172,7 @@ export class FactRepository {
      if(this.source(scope,sourceRef).kind!=="user")throw new Error("MEMORY_ACCESS_DENIED");
      const at=transactionNow(this.db);this.lifecycle(scope,view,this.row("current_facts",scope,id)!.parent_id as string,"forget",at);
      this.db.prepare("UPDATE current_facts SET state='forgotten',payload=? WHERE id=? AND scope_key=?").run(this.seal("current_facts",scope,id,{visibility:"forgotten"}),id,scope);
-     suppression.forget(scope,view,sourceRef,at);
+     this.forgetInputs(scope,suppression.forget(scope,view,sourceRef,at));
      this.invalidate(scope,id,expected);return{id,revision:expected};
     }
    }

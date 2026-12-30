@@ -139,3 +139,21 @@ it('upgrades the slot index transactionally and restores the old unique index on
  initializeSchema(db,databaseId);expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
  expect(db.prepare('SELECT payload FROM current_facts WHERE id=?').get(active.id)?.payload).toEqual(before);db.close();
 });
+it("forgets only the bound candidate and its exclusive evidence and keeps unrelated derivatives of the same source",async()=>{
+ const f=fixture(),active=await f.active();await f.candidate("other",{...initial,subjectKey:"another-slot",assertion:"unrelated"});
+ const before=f.repository.readRows("evidence","scope-a").find(r=>r.id==="evidence-other");
+ const event=await f.event(active.id,"forget");
+ await f.service.forgetFact(f.access,{commandId:"forget",factId:active.id,expectedRevision:1,sourceRef:event.sourceRef});
+ expect(f.repository.readRows("candidates","scope-a").find(r=>r.id==="candidate-a")?.payload).toEqual({visibility:"forgotten"});
+ expect(f.repository.readRows("evidence","scope-a").find(r=>r.id==="evidence-candidate-a")?.payload).toEqual({visibility:"forgotten"});
+ expect(f.repository.readRows("evidence","scope-a").find(r=>r.id==="evidence-other")).toEqual(before);
+ await expect(f.service.proposeCandidate(f.access,{commandId:"reuse-erased",candidateId:"restore",evidenceId:"evidence-candidate-a",fact:initial})).rejects.toThrow("MEMORY_EVIDENCE_NOT_FOUND");
+});
+it("does not erase evidence that still belongs to a different candidate",async()=>{
+ const f=fixture(),active=await f.active(),ev="evidence-candidate-a";
+ await f.service.proposeCandidate(f.access,{commandId:"share",candidateId:"other",evidenceId:ev,fact:{...initial,subjectKey:"other-slot",assertion:"unrelated"}});
+ const before=f.repository.readRows("evidence","scope-a"),event=await f.event(active.id,"forget");
+ await f.service.forgetFact(f.access,{commandId:"forget",factId:active.id,expectedRevision:1,sourceRef:event.sourceRef});
+ expect(f.repository.readRows("evidence","scope-a")).toEqual(before);
+ expect(f.repository.readRows("candidates","scope-a").find(r=>r.id==="candidate-a")?.payload).toEqual({visibility:"forgotten"});
+});
