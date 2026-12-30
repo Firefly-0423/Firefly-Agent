@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { MemoryRepository } from "../database/repository";
-import { initializeSchema } from "../core/schema";
+import { initializeSchema } from "../database/schema";
 import { canonicalJson } from "../core/repository-types";
 import { RecordCodec } from "../core/record-codec";
 import { createMainSourceProvider, type SourceSnapshot } from "../core/main-source-provider";

@@ -7,7 +7,7 @@ import {canonicalJson} from '../core/repository-types';
 import {createMainContext} from '../context/main-context';
 import {HistoryOrigins} from './history-origins';
 import {RecordCodec} from '../core/record-codec';
-import {initializeSchema} from '../core/schema';
+import {initializeSchema} from '../database/schema';
 import { exactly } from "../../../shared/testing/error-code.test-support";
 const fixtures:ReturnType<typeof recallFixture>[]=[];
 const hash=(v:unknown)=>createHash('sha256').update(canonicalJson(v)).digest('hex');

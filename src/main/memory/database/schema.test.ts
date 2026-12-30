@@ -4,10 +4,10 @@ import path from "node:path";
 import {randomBytes} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {it,expect} from "vitest";
-import {ensureDatabaseAuth} from "./database-auth";
-import {openMemoryRepository} from "../database/repository";
+import {ensureDatabaseAuth} from "../core/database-auth";
+import {openMemoryRepository} from "./repository";
 import {MEMORY_SCHEMA_VERSION} from "./schema";
-import {ENTITY_TABLES} from "./repository-types";
+import {ENTITY_TABLES} from "../core/repository-types";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 it("upgrades a schema-equivalent v6 fixture to the current schema",()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),"memory-context-v6-")),databasePath=path.join(root,"memory.sqlite"),key=randomBytes(32);

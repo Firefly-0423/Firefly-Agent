@@ -7,7 +7,7 @@ import {afterEach,it,expect,vi} from "vitest";
 import {openMemoryRepository} from "./repository";
 import {canonicalJson} from "../core/repository-types";
 import {RecordCodec} from "../core/record-codec";
-import {MEMORY_SCHEMA_VERSION} from "../core/schema";
+import {MEMORY_SCHEMA_VERSION} from "./schema";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 const dirs:string[]=[];const repos:any[]=[];
 afterEach(()=>{for(const repo of repos.splice(0))repo.close();for(const dir of dirs.splice(0))fs.rmSync(dir,{recursive:true,force:true})});

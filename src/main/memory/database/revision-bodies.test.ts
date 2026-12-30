@@ -1,10 +1,10 @@
 import {DatabaseSync} from "node:sqlite";
 
 import {it,expect} from "vitest";
-import {openMemoryRepository} from "../database/repository";
-import {RecordCodec} from "./record-codec";
+import {openMemoryRepository} from "./repository";
+import {RecordCodec} from "../core/record-codec";
 import {initializeSchema} from "./schema";
-import {restoreV13Fixture} from "./v13-forget.test-support";
+import {restoreV13Fixture} from "../core/v13-forget.test-support";
 it("migrates a real synthetic v13 writer: old forgotten revisions lose text, live history remains readable and audit remains append-only",()=>{
  const f=restoreV13Fixture(),{file,meta,key}=f,scope="scope-a";
  try{

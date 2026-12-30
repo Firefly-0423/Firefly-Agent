@@ -1,6 +1,6 @@
 import type {DatabaseSync} from "node:sqlite";
 import {migrateFactBodies} from "./revision-bodies-migration";
-import {ENTITY_TABLES} from "./repository-types";
+import {ENTITY_TABLES} from "../core/repository-types";
 export const MEMORY_SCHEMA_VERSION=14;
 function baseSchema(db:DatabaseSync,databaseId:string){
  db.exec("CREATE TABLE memory_metadata (singleton INTEGER PRIMARY KEY CHECK(singleton=1), database_id TEXT NOT NULL, key_version INTEGER NOT NULL CHECK(key_version=1)) STRICT");

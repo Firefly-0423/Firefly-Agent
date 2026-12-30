@@ -4,7 +4,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { initializeSchema } from "../core/schema";
+import { initializeSchema } from "../database/schema";
 import { RecordCodec } from "../core/record-codec";
 import { Suppression } from "../core/suppression";
 import { TranscriptLedger, type TranscriptHead } from "./transcript-ledger";

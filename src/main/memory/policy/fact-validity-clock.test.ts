@@ -2,7 +2,7 @@ import {DatabaseSync} from "node:sqlite";
 import {randomBytes} from "node:crypto";
 import {expect,it} from "vitest";
 import {PolicyRepository} from "./policy-repository";
-import {initializeSchema} from "../core/schema";
+import {initializeSchema} from "../database/schema";
 import {transactionNow,withTransactionClock} from "../core/transaction-clock";
 import {isFactEffectiveAt} from "./fact-validity";
 

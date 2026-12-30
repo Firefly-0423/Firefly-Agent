@@ -1,10 +1,10 @@
-import {isolateOverlappingEvidence,type QuotedClaim} from "./overlapping-evidence";
+import {isolateOverlappingEvidence,type QuotedClaim} from "../core/overlapping-evidence";
 import type {DatabaseSync} from "node:sqlite";
 import type {FactDraft,FactView,SourceRef} from "../../../shared/memory-contracts";
 import {extractMaintenance,singleClaimText} from "../policy/maintenance-extractor";
 import {policySubjectKey} from "../policy/fact-identity";
-import {RecordCodec} from "./record-codec";
-import {canonicalJson} from "./repository-types";
+import {RecordCodec} from "../core/record-codec";
+import {canonicalJson} from "../core/repository-types";
 type Owner=QuotedClaim&{projectKey?:string;factId?:string;fact?:FactDraft;extraction?:{text:string};typed?:unknown};
 type Binding=QuotedClaim&{factId?:string;projectKey?:string;natural?:boolean};
 const index=(scope:string,id:string)=>JSON.stringify([scope,id]);

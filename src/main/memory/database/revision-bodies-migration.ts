@@ -1,13 +1,13 @@
 import {prepareV13MultiClaim} from "./v13-multi-claim";
 import {PolicyRepository} from "../policy/policy-repository";
-import {Suppression} from "./suppression";
-import {subjectIndex} from "./subject-index";
+import {Suppression} from "../core/suppression";
+import {subjectIndex} from "../core/subject-index";
 import type {DatabaseSync,SQLInputValue} from "node:sqlite";
 import type {FactView,SourceRef} from "../../../shared/memory-contracts";
-import {RecordCodec} from "./record-codec";
-import {FactRepository} from "./fact-repository";
-import {revisionAudit,storeRevisionBody} from "./revision-bodies";
-import {canonicalJson} from "./repository-types";
+import {RecordCodec} from "../core/record-codec";
+import {FactRepository} from "../core/fact-repository";
+import {revisionAudit,storeRevisionBody} from "../core/revision-bodies";
+import {canonicalJson} from "../core/repository-types";
 
 const bodySchema=`
  CREATE TABLE fact_revision_bodies(scope_key TEXT NOT NULL,id TEXT NOT NULL,fact_id TEXT NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(id,scope_key),FOREIGN KEY(id,scope_key) REFERENCES fact_revisions(id,scope_key)) STRICT;

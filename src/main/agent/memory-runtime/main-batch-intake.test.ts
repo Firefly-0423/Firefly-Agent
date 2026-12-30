@@ -3,7 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import type { TranscriptEntry, TranscriptSnapshot } from "../../conversation/transcript/conversation-transcript-types";
 import { userRevisionKey } from "../../conversation/transcript/conversation-transcript-types";
 import type { MemoryBatchWorkerCommand, MemoryBatchWorkerResult } from "../../memory/core/memory-batch-worker-contract";
-import { initializeSchema } from "../../memory/core/schema";
+import { initializeSchema } from "../../memory/database/schema";
 import { initializeBatchWorkerJournal } from "../../memory/core/memory-batch-schema";
 import { MemoryBatchRepository } from "../../memory/policy/memory-batch-repository";
 import { createMainBatchIntake } from "./main-batch-intake";

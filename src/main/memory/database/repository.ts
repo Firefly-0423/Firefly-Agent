@@ -12,7 +12,7 @@ import {executeTransaction} from "../core/command-transactions";
 import {DatabaseSync} from "node:sqlite";
 import {ensureDatabaseAuth} from "../core/database-auth";
 import {createMemoryBackup,type MemoryBackupResult} from "../core/backups";
-import {initializeSchema} from "../core/schema";
+import {initializeSchema} from "./schema";
 import {MemoryBatchWorkerJournal} from "./memory-batch-worker-journal";
 import {sealPayload,openPayload} from "../core/payload-codec";
 import {canonicalJson,internalId,entityTable,type BatchCommand,type BatchResult,type EntityTable,type MemoryRow} from "../core/repository-types";
