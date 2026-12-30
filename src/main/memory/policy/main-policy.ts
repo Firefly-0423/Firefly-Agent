@@ -10,6 +10,7 @@ import type {SourceIdentity} from "../core/source-contracts";
 import {requireMainSourceProvider} from "../core/main-source-provider";
 import type {createMainSourceRegistry} from "../sources/source-registry";
 import {extractPreference} from "../core/extractor";
+import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "./explicit-command";
 import type {PolicyOutcome,PolicyCandidate,PolicyTransport,PolicyEvent} from "./policy-contracts";
 import type {SupportAudit} from "./fact-supports";
 import {NATURAL_VERSION,parseNaturalEdit} from "./natural-protocol";
@@ -21,7 +22,8 @@ import type {NaturalCapture,NaturalJobView} from "../../../shared/memory-automat
 export const POLICY_VERSION="main-preferences-v1";
 const digest=(value:unknown)=>createHash("sha256").update(canonicalJson(value)).digest("hex");
 interface Actor {access:object;adapter:object;scopeKey:string;actorKey:string;providerId:string;sessionId:string}
-interface Event {actor:object;body:PolicyEvent}
+interface ExplicitEvent {kind:"explicitDirective";nonce:string;sourceRef:BoundSourceRef;sourceText:string;projectKey?:string}
+interface Event {actor:object;body:PolicyEvent|ExplicitEvent}
 interface Cursor {actor:object;generation:number;after:string}
 
 /** Main-only synthetic seam. No renderer, IPC or production user ingress imports it. */
@@ -47,7 +49,30 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
  function naturalActor(token:object):Actor {
   const actor=actorContext(token);if(resolveProject(actorAuthority.requireActor(token))!==undefined&&!options.workspaceNaturalContext?.(token))throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");return actor;
  }
+ async function consumeEvent<T>(token:object,event:unknown,signal?:AbortSignal,check?:()=>void):Promise<T>{
+  const actor=actorContext(token),claim=event&&typeof event==="object"?events.get(event):undefined;
+  if(!claim||claim.actor!==token)throw new Error("MEMORY_EVENT_DENIED");
+  return command<T>(actor,"event",claim.body,"policy-event-"+digest({scope:actor.scopeKey,actor:actor.actorKey,nonce:claim.body.nonce}),signal,check);
+ }
  return {
+  /** Authenticated, committed user input only. No model, transcript fallback or synthetic confirmation. */
+  async applyExplicitCommand(token:object,value:BoundSourceRef,signal?:AbortSignal):Promise<ExplicitCommandResult>{
+   const actor=actorContext(token),ref=boundSource(actor,value),project=resolveProject(actorAuthority.requireActor(token));
+   const current=()=>{
+    if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");
+    if(resolveProject(actorAuthority.requireActor(token))!==project)throw Error("MEMORY_ACTOR_DENIED");
+    const verified=requireMainAccess(actor.access).verifySource(ref);
+    if(verified.kind!=="user"||verified.sourceTrust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
+   };
+   current();
+   const text=await read(actor,ref);current();
+   const directive=classifyExplicitMemoryCommand(text);
+   if(!directive)return {status:"not-command"};
+   if("result" in directive)return directive.result;
+   const event=Object.freeze({}),nonce="explicit-"+digest({actor:actor.actorKey,scope:actor.scopeKey,ref});
+   events.set(event,{actor:token,body:{kind:"explicitDirective",nonce,sourceRef:ref,sourceText:text,...(project?{projectKey:project}:{})}});
+   return consumeEvent<ExplicitCommandResult>(token,event,signal,current);
+  },
   /** Internal Main capability only; no renderer actor/source constructors or auto flag. */
   async naturalCommand<T=unknown>(token:object,operation:string,value:unknown={},signal?:AbortSignal,assertAuthority?:()=>void):Promise<T> {
    const actor=naturalActor(token),body={...objectFields(value,[],["expectedRevision","language","responseStyle","sourceRef","sourceText","profile","jobId","token","limits","result","reason","profileId","definition","capture"])};
@@ -190,9 +215,7 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
    const event=Object.freeze({});events.set(event,{actor:token,body:structuredClone(body)});return event;
   },
   async act(token:object,event:unknown):Promise<PolicyOutcome> {
-   const actor=actorContext(token),claim=event&&typeof event==="object"?events.get(event):undefined;
-   if(!claim||claim.actor!==token)throw new Error("MEMORY_EVENT_DENIED");
-   return command(actor,"event",claim.body,"policy-event-"+digest({scope:actor.scopeKey,actor:actor.actorKey,nonce:claim.body.nonce}));
+   return consumeEvent<PolicyOutcome>(token,event);
   },
   async batchCandidates(token:object):Promise<PolicyCandidate[]> {
    const actor=actorContext(token);

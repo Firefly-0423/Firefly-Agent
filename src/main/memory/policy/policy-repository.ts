@@ -1,4 +1,5 @@
 import {isolateOverlappingEvidence} from "../core/overlapping-evidence";
+import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "./explicit-command";
 import {singleClaimText} from "./maintenance-extractor";
 import {MemoryBatchRepository} from "./memory-batch-repository";
 import {extractMaintenance,MAINTENANCE_VERSION,type MaintenanceClaim,type ContextKey,type MaintenanceExtraction} from "./maintenance-extractor";
@@ -357,6 +358,75 @@ export class PolicyRepository {
   else{if(!support)throw new Error("MEMORY_EVENT_DENIED");this.supports.add(scope,record.actorKey,view,support.sourceRef,"explicitUserConfirmed",support.proof);}
   return {status:"active",candidateId:record.id,candidateRevision:record.revision,factId:result.id,factRevision:result.revision};
  }
+ private forgetOwned(scope:string,actor:string,commandId:string,owner:Candidate,factId:string,revision:number):PolicyOutcome {
+     const ref=this.eventSource(scope,commandId,"forget",{factId});
+     const owned=new Set(this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey&&r.factId).map(r=>r.factId));
+     for(const sibling of this.facts.current(scope).filter(f=>owned.has(f.factId))){
+      this.facts.applyWithinTransaction(scope,"forgetFact",{factId:sibling.factId,expectedRevision:sibling.revision,sourceRef:ref});
+      this.suppression.includeOrigins(scope,sibling.factId,this.supports.forget(scope,actor,sibling.factId));
+     }
+     const related=this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey);
+     const savedSources=this.forgetSaved(scope,actor,owner.fact.subjectKey,this.suppression.generation(scope));
+     const prior=this.facts.forgetInputs(scope,related.map(r=>({candidateId:r.id,evidenceId:r.evidenceId})));
+     this.suppression.includeOrigins(scope,factId,[...related.map(r=>r.sourceRef),...savedSources,...prior]);
+     for(const r of related){
+      const tombstone:ForgottenPolicyRecord={id:r.id,revision:r.revision+1,state:"forgotten",actorKey:r.actorKey,factId:r.factId,sourceRef:r.sourceRef,generation:r.generation};
+      this.db.prepare("UPDATE policy_records SET revision=?,payload=? WHERE scope_key=? AND id=?")
+       .run(tombstone.revision,this.codec.seal("policy-record",scope,r.id,tombstone),scope,r.id);
+     }
+     return {status:"forgotten",factId,factRevision:revision};
+ }
+ /** Resolve exact subject, project and revision inside the same SQLite transaction as
+  * the mutation. No fuzzy global lookup and no caller-selected user identity. */
+ private explicitDirective(scope:string,actor:string,commandId:string,input:Record<string,unknown>):ExplicitCommandResult{
+  const b=objectFields(input,["actorKey","kind","nonce","sourceRef","sourceText"],["projectKey"]);
+  if(typeof b.sourceText!=="string"||b.sourceText.length>4000||b.projectKey!==undefined&&!isProjectKey(b.projectKey))throw Error("MEMORY_INPUT_INVALID");
+  const ref=this.source(scope,b.sourceRef,b.sourceText),head=this.ledger.assertCurrent(scope,ref)!,observed=head.published!;
+  if(observed.role!=="user"||observed.trust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
+  const gen=this.suppression.generation(scope),at=observed.occurredAt??null,now=transactionNow(this.db);
+  if(this.suppression.sourceBlocked(scope,ref)||head.observedSuppressionGeneration!==gen||at!==null&&at>now)return {status:"not-stored",reason:"stale-source"};
+  const d=classifyExplicitMemoryCommand(b.sourceText);
+  if(!d||"result" in d)throw Error("MEMORY_EVENT_DENIED");
+  const {claim,kind}=d,project=projectForClaim(claim,b.projectKey as string|undefined);
+  const key=subject(actor,claim.attribute,claim.context,claim.cardinality,claim.value,project);
+  const matches=this.facts.current(scope).filter(f=>f.subjectKey===key);
+  if(matches.length>1)return {status:"needs-clarification",reason:"multiple-revisions"};
+  const fact=matches[0],records=this.records(scope).filter(r=>r.actorKey===actor&&r.projectKey===project&&r.fact.subjectKey===key);
+  const owner=fact&&records.find(r=>r.state==="active"&&r.factId===fact.factId);
+  if(fact&&!owner||claim.previousValue&&claim.previousValue!==owner?.extraction.value)return {status:"needs-clarification",reason:"exact-fact"};
+  if(kind==="forget"){
+   if(!owner||!fact||d.matchValue&&(owner.extraction.value!==claim.value||owner.typed?.polarity==="negative"))return {status:"needs-clarification",reason:"exact-fact"};
+   this.forgetOwned(scope,actor,commandId,owner,fact.factId,fact.revision);
+   return {status:"forgotten"};
+  }
+  const nonce=parseInternalId(b.nonce),parsed={kind:"direct" as const,attribute:claim.attribute,value:claim.value,text:d.clause,reason:"explicit-user-statement"};
+  if(owner&&fact){
+   if(!isFactEffectiveAt(fact.time,now)||this.supports.audit(scope,actor,fact.factId,fact).status!=="eligible")
+    return {status:"needs-confirmation",reason:"fact-under-review"};
+   if(owner.extraction.value===claim.value&&owner.typed?.polarity!=="negative")return {status:"already-current"};
+   if(kind!=="correct"||claim.cardinality!=="one")return {status:"needs-confirmation",reason:"conflict"};
+   const next=this.draft(actor,parsed,claim.context,claim.cardinality,at,null,project);
+   // Preserve any pre-existing validity range; correction is not a new duration.
+   next.time={...fact.time,referenceTime:at};
+   this.facts.applyWithinTransaction(scope,"correctFact",{factId:fact.factId,expectedRevision:fact.revision,sourceRef:ref,fact:next});
+   owner.fact=next;owner.sourceRef=ref;owner.extraction=parsed;owner.revision++;
+   if(owner.typed){owner.typed=typedUserFact(actor,{attribute:owner.typed.attribute,value:parsed.value,polarity:"positive"});delete owner.evidenceSpan;}
+   this.save(scope,owner);
+   this.supports.add(scope,actor,this.facts.currentById(scope,fact.factId)!,ref,"explicitUserConfirmed",{nonce,targetId:fact.factId,targetRevision:fact.revision,action:"correct"});
+   return {status:"corrected"};
+  }
+  if(kind==="correct")return {status:"needs-clarification",reason:"exact-fact"};
+  if(records.some(r=>r.state==="candidate"))return {status:"needs-confirmation",reason:"fact-under-review"};
+  const blocked=this.suppression.subjectBlocked(scope,key);
+  if(blocked&&kind!=="again")return {status:"needs-confirmation",reason:"explicitly-remember-again"};
+  if(blocked&&(head.firstObservedSuppressionGeneration!==gen||this.allRecords(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen)))return {status:"not-stored",reason:"stale-source"};
+  const row=this.insert(scope,actor,gen,ref,parsed,blocked?"explicit-remember":"explicit-first-add",claim.context,claim.cardinality,at,project);
+  // A Main action receipt is not a second user message. The originating authenticated
+  // utterance remains the fact's source and confirmation proof in both branches.
+  this.active(scope,row,"explicitUserConfirmed",this.eventSource(scope,commandId,blocked?"remember":"confirmation",{candidateId:row.id}),
+    {sourceRef:ref,proof:{nonce,targetId:row.id,targetRevision:1,action:"remember"}});
+  return {status:"recorded"};
+ }
  private eventSource(scope:string,commandId:string,intent:string,target?:{candidateId?:string;factId?:string}):SourceRef {
   const sourceRef={sourceId:commandId,revision:1};
   this.facts.applyWithinTransaction(scope,"registerSource",{sourceRef,kind:"user",intent,...target});return sourceRef;
@@ -527,6 +597,7 @@ export class PolicyRepository {
   const {baseline:ignoredBaseline,...intentBody}=input;
   const request=cmd.kind==="ingest"||cmd.kind==="integrate"?{...cmd,body:intentBody}:value;
   return executeTransaction({db:this.db,key:this.key,scope,commandId,request,fault:this.fault,clock:this.clock,apply:()=>{
+   if(cmd.kind==="event"&&input.kind==="explicitDirective")return this.explicitDirective(scope,actor,commandId,input);
    const gen=this.currentGeneration(scope,input.generation);
    if(cmd.kind==="proposeNatural")return this.proposeNatural(scope,actor,gen,input);
    if(cmd.kind==="reconcileSupports"){objectFields(input,["actorKey","generation"]);const ids=new Set(this.records(scope).filter(r=>r.actorKey===actor&&r.factId!==null).map(r=>r.factId));const facts=this.facts.current(scope).filter(f=>ids.has(f.factId));this.supports.reconcile(scope,actor,facts);return {reconciled:facts.length};}
@@ -621,24 +692,7 @@ export class PolicyRepository {
      if(kind==="deny"){this.supports.deny(scope,actor,previous,ref,nonce);return {status:"pending-review",factId,factRevision:revision,reason:"explicit-denial"};}
      this.supports.add(scope,actor,previous,ref,"explicitUserConfirmed",{nonce,targetId:factId,targetRevision:revision,action:"confirmFact"});return {status:"active",factId,factRevision:revision,reason:"explicit-support"};
     }
-    if(kind==="forget"){
-     const ref=this.eventSource(scope,commandId,"forget",{factId});
-     const owned=new Set(this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey&&r.factId).map(r=>r.factId));
-     for(const sibling of this.facts.current(scope).filter(f=>owned.has(f.factId))){
-      this.facts.applyWithinTransaction(scope,"forgetFact",{factId:sibling.factId,expectedRevision:sibling.revision,sourceRef:ref});
-      this.suppression.includeOrigins(scope,sibling.factId,this.supports.forget(scope,actor,sibling.factId));
-     }
-     const related=this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey);
-     const savedSources=this.forgetSaved(scope,actor,owner.fact.subjectKey,this.suppression.generation(scope));
-     const prior=this.facts.forgetInputs(scope,related.map(r=>({candidateId:r.id,evidenceId:r.evidenceId})));
-     this.suppression.includeOrigins(scope,factId,[...related.map(r=>r.sourceRef),...savedSources,...prior]);
-     for(const r of related){
-      const tombstone:ForgottenPolicyRecord={id:r.id,revision:r.revision+1,state:"forgotten",actorKey:r.actorKey,factId:r.factId,sourceRef:r.sourceRef,generation:r.generation};
-      this.db.prepare("UPDATE policy_records SET revision=?,payload=? WHERE scope_key=? AND id=?")
-       .run(tombstone.revision,this.codec.seal("policy-record",scope,r.id,tombstone),scope,r.id);
-     }
-     return {status:"forgotten",factId,factRevision:revision};
-    }
+    if(kind==="forget")return this.forgetOwned(scope,actor,commandId,owner,factId,revision);
     if(input.naturalEdit!==undefined){
      if(!owner.typed||typeof input.sourceText!=="string"||input.extraction!==undefined)throw Error("MEMORY_POLICY_UNRESOLVED");
      const proposal=parseNaturalEdit(input.sourceText,owner.typed.attribute);if(canonicalJson(input.naturalEdit)!==canonicalJson(proposal))throw Error("MEMORY_INPUT_INVALID");
