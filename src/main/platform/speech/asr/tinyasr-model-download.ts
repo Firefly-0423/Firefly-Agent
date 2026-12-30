@@ -1,72 +1,24 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 
-interface Pack {
-  id: string; languages: string[]; file: string; bundled: boolean;
-  url: string; bytes: number; sha256: string;
-}
-interface Catalog { schema: 1; revision: string; packs: Pack[] }
-export type TinyAsrPackStatus = "bundled" | "missing-bundled" | "installed" | "not-installed";
+import { loadTinyAsrCatalog, chooseTinyAsrPack, inspectTinyAsrPack, MAX_TINYASR_MODEL_BYTES,
+  type TinyAsrPack as Pack, type TinyAsrCatalog as Catalog } from "./tinyasr-model-catalog";
+export type { TinyAsrPackStatus } from "./tinyasr-model-catalog";
 export interface TinyAsrInstallOptions {
   signal?: AbortSignal;
   onProgress?: (p: { received: number; total: number }) => void;
 }
-const MAX_BYTES = 64 * 1024 * 1024;
-const HASH = /^[0-9a-f]{64}$/;
-const CODE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/i;
-const HF = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/";
-
-function invalidCatalog(): never { throw new Error("Invalid TinyASR model catalog"); }
-async function loadCatalog(root: string): Promise<Catalog> {
-  const c: Catalog = JSON.parse(await readFile(join(root, "model-catalog.json"), "utf8"));
-  if (!c || c.schema !== 1 || !/^[a-f0-9]{40}$/.test(c.revision) || !Array.isArray(c.packs) || !c.packs.length) invalidCatalog();
-  const seen = new Set<string>();
-  for (const p of c.packs) {
-    if (!p || typeof p.id !== "string" || !CODE.test(p.id) || seen.has(p.id) || p.file !== p.id + ".tzf"
-      || !Array.isArray(p.languages) || !p.languages.length || !p.languages.every(l => typeof l === "string" && CODE.test(l))
-      || typeof p.bundled !== "boolean" || !Number.isSafeInteger(p.bytes) || p.bytes < 1 || p.bytes > MAX_BYTES
-      || typeof p.sha256 !== "string" || !HASH.test(p.sha256)
-      || p.url !== HF + c.revision + "/models/" + p.file + ".gz") invalidCatalog();
-    seen.add(p.id);
-  }
-  return c;
-}
-
-// The catalog may map a language to several multilingual packs; both the helper
-// resolver and the download UI prefer a bundled pack, then a dedicated pack.
+const MAX_BYTES = MAX_TINYASR_MODEL_BYTES;
 function choose(c: Catalog, language: string): Pack {
-  const options = c.packs.filter(p => p.languages.includes(language));
-  const p = options.find(x => x.bundled) ?? options.find(x => x.id === language) ?? options[0];
+  const p = chooseTinyAsrPack(c, language);
   if (!p) throw new Error("Unknown TinyASR language");
   return p;
 }
-
-async function regularSize(path: string): Promise<number> {
-  try { const st = await lstat(path); return st.isFile() ? st.size : 0; }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0; throw e; }
-}
-async function hasVerifiedFile(path: string, p: Pack, signal?: AbortSignal): Promise<boolean> {
-  const size = await regularSize(path);
-  if (!size || size > MAX_BYTES) return false;
-  const receipt = path + ".integrity.json";
-  const receiptSize = await regularSize(receipt);
-  if (!receiptSize || receiptSize > 512) return false;
-  let text: string;
-  try { text = await readFile(receipt, "utf8"); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return false; throw e; }
-  let r: { gzip?: string; raw?: string; size?: number } | null;
-  try { r = JSON.parse(text); } catch { return false; }
-  if (!r || r.gzip !== p.sha256 || r.size !== size || typeof r.raw !== "string" || !HASH.test(r.raw)) return false;
-  const h = createHash("sha256");
-  for await (const chunk of createReadStream(path, { signal })) h.update(chunk);
-  return h.digest("hex") === r.raw;
-}
-
 async function downloadBody(p: Pack, fetcher: typeof fetch, signal: AbortSignal): Promise<Readable> {
   let url = p.url;
   for (let hop = 0; hop <= 4; hop++) {
@@ -131,25 +83,22 @@ export function createTinyAsrModelDownloads(deps: {
 }) {
   const active = new Set<string>();
   const modelDir = (c: Catalog) => join(deps.userData, "asr", "tinyasr", c.revision, "models");
-  const inspect = async (c: Catalog, p: Pack, signal?: AbortSignal): Promise<TinyAsrPackStatus> => {
-    if (p.bundled) return (await regularSize(join(deps.resourceRoot, "models", p.file))) ? "bundled" : "missing-bundled";
-    return await hasVerifiedFile(join(modelDir(c), p.file), p, signal) ? "installed" : "not-installed";
-  };
+  const inspect = (c: Catalog, p: Pack, signal?: AbortSignal) => inspectTinyAsrPack(deps.resourceRoot, modelDir(c), p, signal);
   return {
     async list() {
-      const c = await loadCatalog(deps.resourceRoot);
+      const c = await loadTinyAsrCatalog(deps.resourceRoot);
       return [...new Set(c.packs.flatMap(p => p.languages))].map(language => {
         const p = choose(c, language);
         return {language, packId:p.id, bundled:p.bundled, bytes:p.bytes};
       });
     },
     async status(language: string) {
-      const c = await loadCatalog(deps.resourceRoot);
+      const c = await loadTinyAsrCatalog(deps.resourceRoot);
       return inspect(c, choose(c,language));
     },
     async install(language: string, options: TinyAsrInstallOptions = {}): Promise<"bundled"|"installed"> {
       options.signal?.throwIfAborted();
-      const c = await loadCatalog(deps.resourceRoot), p = choose(c,language);
+      const c = await loadTinyAsrCatalog(deps.resourceRoot), p = choose(c,language);
       if (active.has(p.id)) throw new Error("TinyASR model download already in progress");
       active.add(p.id);
       try {

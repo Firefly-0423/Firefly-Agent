@@ -23,7 +23,7 @@ it("uses only local audio, an explicit dialect, and the existing final callback"
   const pcm = Uint8Array.of(1,2,3,4);
   expect(service.frame(1,id,pcm)).toEqual({ok:true}); pcm[0]=99;
   expect(await service.stop(1,id)).toEqual({ok:true,text:"食咗飯未呀？"});
-  expect(check).toHaveBeenCalledWith("yue"); expect(captured).toEqual([[1,2,3,4]]);
+  expect(check).toHaveBeenCalledWith("yue",expect.any(AbortSignal)); expect(captured).toEqual([[1,2,3,4]]);
   expect(final).toHaveBeenCalledOnce(); expect(fetch).not.toHaveBeenCalled();
 });
 it("reports missing resources before recording; never falls back to a remote engine",async ()=>{

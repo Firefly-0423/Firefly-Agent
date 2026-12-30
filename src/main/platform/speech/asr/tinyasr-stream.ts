@@ -5,7 +5,7 @@ export class TinyAsrFailure extends Error {
   constructor(readonly code: Extract<DesktopAsrError, "model_missing" | "native_unavailable" | "unsupported_language" | "service_error" | "invalid_audio" | "cancelled" | "limit">) { super(code); }
 }
 export interface LocalRecognition {
-  check(language: string): Promise<void>;
+  check(language: string, signal?: AbortSignal): Promise<void>;
   recognize(language: string, pcm: Buffer, signal: AbortSignal): Promise<string>;
 }
 // Shared mic/WeChat provider: copy input, never persist it, never route errors to a cloud provider.
@@ -18,7 +18,7 @@ export class TinyAsrStream implements AsrStreamSession {
   async start(): Promise<void> {
     if (this.state !== "new") throw new TinyAsrFailure("service_error");
     this.state = "starting";
-    await this.local.check(this.language);
+    await this.local.check(this.language, this.controller.signal);
     if (this.controller.signal.aborted) throw new TinyAsrFailure("cancelled");
     this.state = "ready";
   }

@@ -1,57 +1,49 @@
 import { spawn } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { getStorageContext } from "../../../base/storage/storage-context";
+import { assertRuntimePathsOwned } from "../../../base/identity/runtime-profile";
 import { TinyAsrFailure, type LocalRecognition } from "./tinyasr-stream";
 
-export const TINYASR_MODEL_REVISION = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239";
-const validTag = (value: unknown): value is string => typeof value === "string" && value.length <= 48 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(value);
-const validFile = (v: unknown): v is string => typeof v === "string" && v.endsWith(".tzf") && validTag(v.slice(0, -4));
+import { TINYASR_MODEL_REVISION, loadTinyAsrCatalog, chooseTinyAsrPack, inspectTinyAsrPack, positiveFile, type VerifiedTinyAsrFiles } from "./tinyasr-model-catalog";
+export { TINYASR_MODEL_REVISION } from "./tinyasr-model-catalog";
 export interface TinyAsrPaths { root: string; cache: string; }
 async function installedPaths(): Promise<TinyAsrPaths> {
   if (process.platform !== "win32" || process.arch !== "x64") throw new TinyAsrFailure("native_unavailable");
   const { app } = await import("electron");
   const resources = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources");
-  return { root: path.join(resources, "bin", "tinyasr"), cache: path.join(app.getPath("userData"), "asr", "tinyasr", TINYASR_MODEL_REVISION, "models") };
+  const storage = getStorageContext();
+  const cache = path.join(storage.dataRoot, "asr", "tinyasr", TINYASR_MODEL_REVISION, "models");
+  assertRuntimePathsOwned(storage.profile, [cache]);
+  return { root: path.join(resources, "bin", "tinyasr"), cache };
 }
-type Pack = { file: string; languages: string[]; bundled: boolean };
-function languagePack(raw: string, language: string): Pack {
-  if (!validTag(language)) throw new TinyAsrFailure("unsupported_language");
-  let data; try { data = JSON.parse(raw); } catch { throw new TinyAsrFailure("native_unavailable"); }
-  if (data?.schema !== 1 || data.revision !== TINYASR_MODEL_REVISION || !Array.isArray(data.packs)) throw new TinyAsrFailure("native_unavailable");
-  const matches: Pack[] = [];
-  for (const p of data.packs) {
-    if (!validFile(p?.file) || !Array.isArray(p?.languages) || !p.languages.every(validTag) || typeof p.bundled !== "boolean") throw new TinyAsrFailure("native_unavailable");
-    if (p.languages.includes(language)) matches.push(p);
-  }
-  const pack = matches.find(p => p.bundled) ?? matches.find(p => p.file === language + ".tzf") ?? matches[0];
-  if (!pack) throw new TinyAsrFailure("unsupported_language");
-  return pack;
-}
-async function present(p: string): Promise<boolean> { try { return (await stat(p)).isFile(); } catch { return false; } }
-interface Plan extends TinyAsrPaths { exe: string; pack: string; }
-export async function planRecognition(paths: TinyAsrPaths, language: string): Promise<Plan> {
+interface Plan extends TinyAsrPaths { exe: string; pack: string; packSpec: string; }
+export async function planRecognition(paths: TinyAsrPaths, language: string, signal?: AbortSignal, verified?: VerifiedTinyAsrFiles): Promise<Plan> {
   const exe = path.join(paths.root, "firefly-tinyasr.exe");
   const models = path.join(paths.root, "models");
-  if (!await present(exe) || !await present(path.join(models, "silero_vad.onnx"))) throw new TinyAsrFailure("native_unavailable");
-  const catalog = await readFile(path.join(paths.root, "model-catalog.json"), "utf8").catch(() => { throw new TinyAsrFailure("native_unavailable"); });
+  if (!await positiveFile(exe) || !await positiveFile(path.join(models, "silero_vad.onnx"))) throw new TinyAsrFailure("native_unavailable");
+  const catalog = await loadTinyAsrCatalog(paths.root).catch(() => { throw new TinyAsrFailure("native_unavailable"); });
+  const status = async (code: string) => {
+    const pack = chooseTinyAsrPack(catalog, code);
+    if (!pack) throw new TinyAsrFailure("unsupported_language");
+    return { pack, state: await inspectTinyAsrPack(paths.root, paths.cache, pack, signal, verified) };
+  };
   if (language === "auto") {
-    if (!await present(path.join(models, "tinylid.bin"))) throw new TinyAsrFailure("native_unavailable");
-    // The three candidates are discriminated by the helper; a missing optional pack is reported after detection.
+    if (!await positiveFile(path.join(models, "tinylid.bin"))) throw new TinyAsrFailure("native_unavailable");
     for (const code of ["zh", "en"]) {
-      const p = languagePack(catalog, code);
-      if (!await present(path.join(models, p.file))) throw new TinyAsrFailure("model_missing");
+      if ((await status(code)).state !== "bundled") throw new TinyAsrFailure("model_missing");
     }
-    return { ...paths, exe, pack: "auto" };
+    const yue = await status("yue");
+    return { ...paths, exe, pack: "auto", packSpec: yue.state === "installed" ? "auto-yue" : "auto" };
   }
-  const pack = languagePack(catalog, language);
-  if (!await present(path.join(models, pack.file)) && !await present(path.join(paths.cache, pack.file))) throw new TinyAsrFailure("model_missing");
-  return { ...paths, exe, pack: pack.file };
+  const { pack, state } = await status(language);
+  if (state !== "bundled" && state !== "installed") throw new TinyAsrFailure("model_missing");
+  return { ...paths, exe, pack: pack.file, packSpec: state + ":" + pack.file };
 }
 // The helper is a single local child. No shell, redirected logs, temp audio, or environment-provided executable.
 export function decodePcm(plan: Plan, language: string, pcm: Buffer, signal: AbortSignal): Promise<string> {
   if (signal.aborted) return Promise.reject(new TinyAsrFailure("cancelled"));
   return new Promise((resolve, reject) => {
-    const child = spawn(plan.exe, ["--language", language, "--optional-models", plan.cache, "--pack", plan.pack],
+    const child = spawn(plan.exe, ["--language", language, "--optional-models", plan.cache, "--pack", plan.packSpec],
       { shell: false, windowsHide: true, env: { SystemRoot: process.env.SystemRoot }, stdio: ["pipe", "pipe", "ignore"] });
     const chunks: Buffer[] = [];
     let bytes = 0, done = false, inputFailed = false;
@@ -78,11 +70,16 @@ export function decodePcm(plan: Plan, language: string, pcm: Buffer, signal: Abo
 }
 export function nativeRecognition(resolvePaths = installedPaths): LocalRecognition {
   let ready: Plan | undefined;
+  const verified: VerifiedTinyAsrFiles = new Map();
   return {
-    check: async lang => { ready = await planRecognition(await resolvePaths(), lang); },
+    check: async (lang, signal) => {
+      verified.clear();
+      ready = await planRecognition(await resolvePaths(), lang, signal, verified);
+    },
     recognize: async (lang, pcm, signal) => {
       if (!ready) throw new TinyAsrFailure("native_unavailable");
-      return decodePcm(ready, lang, pcm, signal);
+      // Revalidate metadata before decoding (the model may have changed during capture).
+      return decodePcm(await planRecognition(ready, lang, signal, verified), lang, pcm, signal);
     },
   };
 }

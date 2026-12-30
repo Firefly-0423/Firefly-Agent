@@ -34,16 +34,18 @@ fn safe_tag(s: &str) -> bool {
         && s.split('-')
             .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_alphanumeric()))
 }
-fn model_path(name: &str, base: &Path, cache: &Path) -> Result<PathBuf, u8> {
+fn model_path(spec: &str, base: &Path, cache: &Path) -> Result<PathBuf, u8> {
+    let (origin, name) = spec.split_once(':').ok_or(INVALID)?;
     if !name.strip_suffix(".tzf").is_some_and(safe_tag) {
         return Err(INVALID);
     }
-    let built_in = base.join(name);
-    Ok(if built_in.is_file() {
-        built_in
-    } else {
-        cache.join(name)
-    })
+    // The main process already chose and checked one location. Do not silently substitute another.
+    let root = match origin {
+        "bundled" => base,
+        "installed" => cache,
+        _ => return Err(INVALID),
+    };
+    Ok(root.join(name))
 }
 fn run() -> Result<(), u8> {
     // Paths come only from the main process, never an IPC argument or environment override.
@@ -69,6 +71,9 @@ fn run() -> Result<(), u8> {
     }
     let vad = base.join("silero_vad.onnx");
     let (lang, file) = if mode == "auto" {
+        if !matches!(pack, "auto" | "auto-yue") {
+            return Err(INVALID);
+        }
         let mut classifier =
             lid::Model::from_file(base.join("tinylid.bin")).map_err(|_| MISSING)?;
         classifier
@@ -79,9 +84,10 @@ fn run() -> Result<(), u8> {
             return Ok(());
         };
         let file = match lang.as_str() {
-            "zh" => "zh.tzf",
-            "yue" => "yue.tzf",
-            "en" => "en-ru-uk.tzf",
+            "zh" => "bundled:zh.tzf",
+            "yue" if pack == "auto-yue" => "installed:yue.tzf",
+            "yue" => return Err(MISSING),
+            "en" => "bundled:en-ru-uk.tzf",
             _ => return Err(FAILED),
         };
         (lang, file)
@@ -131,5 +137,20 @@ mod tests {
         assert!(!safe_tag("../model"));
         assert!(!safe_tag("a:b"));
         assert!(safe_tag("zh-Hant"));
+    }
+    #[test]
+    fn path_follows_verified_origin() {
+        let base = Path::new("bundle");
+        let cache = Path::new("cache");
+        assert_eq!(
+            model_path("bundled:zh.tzf", base, cache),
+            Ok(base.join("zh.tzf"))
+        );
+        assert_eq!(
+            model_path("installed:yue.tzf", base, cache),
+            Ok(cache.join("yue.tzf"))
+        );
+        assert!(model_path("yue.tzf", base, cache).is_err());
+        assert!(model_path("installed:../yue.tzf", base, cache).is_err());
     }
 }
