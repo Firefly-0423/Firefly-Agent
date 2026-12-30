@@ -108,3 +108,6 @@ opener-pack/*
 *.key
 *.pem
 *.log
+
+# Generated native speech helper + offline model payloads (never commit redistributables).
+/resources/bin/tinyasr/

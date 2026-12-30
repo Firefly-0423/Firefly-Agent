@@ -252,6 +252,7 @@ test("both Windows package entrypoints prepare and verify helpers and Cua Driver
     assert.ok(steps.indexOf("pnpm run prepare:cua-driver") >= 0 && steps.indexOf("pnpm run prepare:cua-driver") < pack);
     assert.ok(steps.indexOf("pnpm run verify:cua-driver:package") > steps.indexOf("pnpm run prepare:cua-driver") && steps.indexOf("pnpm run verify:cua-driver:package") < pack);
     assert.ok(steps.indexOf("pnpm run verify:cua-driver:package release/win-unpacked/resources/bin/cua-driver") > pack);
+    assert.ok(steps.indexOf("pnpm run prepare:tinyasr") >= 0 && steps.indexOf("pnpm run prepare:tinyasr") < pack);
     if (key === "package:win:dir")
       assert.ok(steps.indexOf("pnpm run verify:cua-supervisor release/win-unpacked/resources/bin") > pack);
     assert.ok(build < verify && verify < pack, `${key} must verify built helpers before electron-builder`);
@@ -262,12 +263,12 @@ test("both Windows package entrypoints prepare and verify helpers and Cua Driver
   assert.equal(packageJson.scripts["verify:command-sandbox"], "node scripts/verify/command-sandbox/package.mjs");
   assert.equal(packageJson.scripts["prepare:cua-driver"], "node scripts/build/prepare-cua-driver.mjs");
   assert.equal(packageJson.scripts["verify:cua-driver:package"], "node scripts/verify/cua-driver/package.mjs");
-  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir && node scripts\/verify\/text-search-helper\.mjs release\/win-unpacked\/resources\/bin && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:cua-supervisor release\/win-unpacked\/resources\/bin && pnpm run verify:user-terminal-helper release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver$/);
-  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never && pnpm run verify:user-terminal-helper release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver && pnpm run verify:installer$/);
+  assert.match(packageJson.scripts["package:win:dir"], /electron-builder --win --dir --x64 && pnpm run verify:tinyasr release\/win-unpacked\/resources\/bin\/tinyasr && node scripts\/verify\/text-search-helper\.mjs release\/win-unpacked\/resources\/bin && pnpm run verify:workspace-helper release\/win-unpacked\/resources\/bin && pnpm run verify:history-helpers release\/win-unpacked\/resources\/bin && pnpm run verify:cua-supervisor release\/win-unpacked\/resources\/bin && pnpm run verify:user-terminal-helper release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver$/);
+  assert.match(packageJson.scripts["package:win"], /electron-builder --win nsis --publish never --x64 && pnpm run verify:user-terminal-helper release\/win-unpacked\/resources\/bin && pnpm run verify:command-sandbox release\/win-unpacked\/resources\/bin\/command-sandbox && pnpm run verify:cua-driver:package release\/win-unpacked\/resources\/bin\/cua-driver && pnpm run verify:installer$/);
 });
 
 test("installer verification rejects missing packaged helpers before checking legacy artifacts", () => {
-  assert.equal(packageJson.scripts["verify:installer"], "node scripts/verify/text-search-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/build/user-terminal-helper.mjs --verify release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs");
+  assert.equal(packageJson.scripts["verify:installer"], "pnpm run verify:tinyasr release/win-unpacked/resources/bin/tinyasr && node scripts/verify/text-search-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/history-helpers.mjs release/win-unpacked/resources/bin && node scripts/verify/workspace-helper.mjs release/win-unpacked/resources/bin && node scripts/verify/cua-supervisor.mjs release/win-unpacked/resources/bin && node scripts/build/user-terminal-helper.mjs --verify release/win-unpacked/resources/bin && node scripts/verify/installer-artifacts.mjs");
 });
 
 test("the real Windows NSIS workflow uses the same verified package entrypoint", () => {
@@ -438,4 +439,20 @@ test("workspace restart helper ships outside ASAR and packaged bytes match the v
   assert.equal((await verifyWorkspaceRestartHelper(path.dirname(destination),staged)).size,syntheticHistoryHelper().length);
   await writeFile(destination,Buffer.concat([syntheticHistoryHelper(),Buffer.from("different")]));
   await assert.rejects(verifyWorkspaceRestartHelper(path.dirname(destination),staged),/mismatch/i);
+});
+test("the offline ASR pack uses an explicit builder allowlist outside ASAR", async context => {
+  const { releaseFiles } = await import("./tinyasr.mjs");
+  const entry = YAML.parse(source).extraResources.find(row => row.to === "bin/tinyasr");
+  assert.equal(entry.from, "resources/bin/tinyasr");
+  assert.deepEqual([...entry.filter].sort(), releaseFiles);
+  const tmp = await mkdtemp(path.join(await realpath(os.tmpdir()),"tinyasr-copy-"));
+  context.after(() => rm(tmp, {recursive:true,force:true}));
+  const from = path.join(tmp,entry.from), to = path.join(tmp,"win-unpacked","resources",entry.to);
+  for (const f of [...releaseFiles, "models/yue.tzf", "models/unlisted.tzf", "old.dll"]) {
+    await mkdir(path.dirname(path.join(from,f)),{recursive:true});
+    await writeFile(path.join(from,f), f);
+  }
+  await copyFiles([new FileMatcher(from,to,value=>value,entry.filter)],undefined,false);
+  for (const f of releaseFiles) assert.equal(await readFile(path.join(to,f),"utf8"), f);
+  for (const f of ["models/yue.tzf","models/unlisted.tzf","old.dll"]) await assert.rejects(access(path.join(to,f)),{code:"ENOENT"});
 });
