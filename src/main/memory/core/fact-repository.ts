@@ -70,7 +70,8 @@ export class FactRepository {
   this.fault?.("after-record");
  }
  /** Erase the exact proposal used to create the fact, not everything from the same chat turn. */
- private forgetInputs(scope:string,origins:FactView["provenance"][]):void {
+ forgetInputs(scope:string,origins:Pick<FactView["provenance"],"candidateId"|"evidenceId">[]):void {
+  if(!this.db.isTransaction)throw Error("MEMORY_TRANSACTION_REQUIRED");
   const evidenceIds=new Set<string>(),forgotten={visibility:"forgotten"};
   for(const {candidateId,evidenceId} of origins){
    if(!candidateId||!evidenceId)continue;

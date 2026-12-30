@@ -33,6 +33,7 @@ interface Candidate {
  fact:FactDraft;evidenceId:string|null;reason:string;factId:string|null;
  mergedFrom?:string[];typed?:TypedUserFact;evidenceSpan?:{start:number;end:number};replaces?:{candidateId:string;revision:number};resolvedBy?:string[];
 }
+type ForgottenPolicyRecord=Pick<Candidate,"id"|"revision"|"actorKey"|"factId"|"sourceRef"|"generation">&{state:"forgotten"};
 interface BatchPendingRecord {
  actor:string;origin:{batchId:string;epoch:number;sessionId:string};ref:BoundSourceRef;
  proposal:NaturalProposal;baseline:string;generation:number;
@@ -174,11 +175,13 @@ export class PolicyRepository {
   }).slice(0,limit);
  }
 
- private records(scope:string):Candidate[] {
+ private records(scope:string):Candidate[]{return this.allRecords(scope).filter((r):r is Candidate=>r.state!=="forgotten")}
+ private allRecords(scope:string):(Candidate|ForgottenPolicyRecord)[] {
   return this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? ORDER BY id").all(scope).map(row=>this.decodeRow(scope,row));
  }
- private decodeRow(scope:string,row:Record<string,unknown>):Candidate{
-   const record=this.codec.open<Candidate>("policy-record",scope,row.id as string,row.payload);
+ private decodeRow(scope:string,row:Record<string,unknown>):Candidate|ForgottenPolicyRecord{
+   const record=this.codec.open<Candidate|ForgottenPolicyRecord>("policy-record",scope,row.id as string,row.payload);
+   if(record.state==="forgotten"){if(record.id!==row.id||record.revision!==row.revision||!record.actorKey||!record.sourceRef.sourceId)throw Error("MEMORY_DATA_INVALID");return record;}
    if(record.id!==row.id||record.revision!==row.revision||record.fact.subjectKey!==subject(record.actorKey,record.extraction.attribute,record.contextKey,record.cardinality,record.extraction.value,record.projectKey))throw new Error("MEMORY_DATA_INVALID");
    if(record.typed){assertTypedUserFact(record.actorKey,record.typed);if(record.projectKey!==undefined||record.typed.slotKey!==record.fact.subjectKey||record.typed.legacyAttribute!==record.extraction.attribute||record.typed.canonicalValue!==record.extraction.value)throw Error("MEMORY_DATA_INVALID")}
    return record;
@@ -199,7 +202,7 @@ export class PolicyRepository {
   if(!Array.isArray(ids)||ids.length>8||ids.some(x=>typeof x!=="string"))throw Error("MEMORY_DATA_INVALID");
   let changes=0;const kept:string[]=[];
   for(const otherId of ids){if(otherId===r.id)continue;const row=this.db.prepare("SELECT id,revision,payload FROM policy_records WHERE scope_key=? AND id=?").get(scope,otherId);if(!row)continue;
-   const o=this.decodeRow(scope,row);if(!o.typed||slot(r)!==slot(o)||!current(o))continue;kept.push(o.id);
+   const o=this.decodeRow(scope,row);if(o.state==="forgotten"||!o.typed||slot(r)!==slot(o)||!current(o))continue;kept.push(o.id);
    if(r.state==="invalidated" as Candidate["state"]||r.sourceRef.sourceId===o.sourceRef.sourceId)continue;
    const sameValue=r.typed!.assertionKey===o.typed.assertionKey;
    let strong:Candidate|undefined,weak:Candidate|undefined;
@@ -225,7 +228,7 @@ export class PolicyRepository {
   let consolidated=0;const ids=new Set<string>();const items=rows.flatMap(({id})=>{
    // The earlier item in this bounded page may have already consolidated this row.
    const row=latest.get(scope,id);if(!row)return [];
-   const r=this.decodeRow(scope,row);if(r.actorKey!==actor)return [];consolidated+=this.consolidateTyped(scope,r,now);if(!r.factId||r.state!=="active"||ids.has(r.factId))return [];
+   const r=this.decodeRow(scope,row);if(r.state==="forgotten"||r.actorKey!==actor)return [];consolidated+=this.consolidateTyped(scope,r,now);if(!r.factId||r.state!=="active"||ids.has(r.factId))return [];
    const f=this.facts.currentById(scope,r.factId);if(!f||f.subjectKey!==r.fact.subjectKey||!isFactEffectiveAt(f.time,now))return [];
    for(const table of ["fact_supports","fact_reviews"])if(this.db.prepare("SELECT 1 FROM "+table+" WHERE scope_key=? AND fact_id=? LIMIT 1 OFFSET 32").get(scope,f.factId))return [];
    if(r.typed){try{this.source(scope,r.sourceRef)}catch{return []}}
@@ -247,7 +250,8 @@ export class PolicyRepository {
   const value=generation(expected);if(value!==this.suppression.generation(scope))throw new Error("MEMORY_POLICY_SUPPRESSED");return value;
  }
  private candidate(scope:string,actor:string,id:unknown,revision:unknown):Candidate {
-  const record=this.records(scope).find(c=>c.id===parseInternalId(id)&&c.actorKey===actor);
+  const record=this.allRecords(scope).find(c=>c.id===parseInternalId(id)&&c.actorKey===actor);
+  if(record?.state==="forgotten")throw Error("MEMORY_POLICY_SUPPRESSED");
   if(!record)throw new Error("MEMORY_CANDIDATE_NOT_FOUND");
   this.currentGeneration(scope,record.generation);
   if(record.revision!==positiveRevision(revision))throw new Error("MEMORY_REVISION_CONFLICT");
@@ -463,7 +467,7 @@ export class PolicyRepository {
    try{return withTransactionClock(this.db,this.clock,()=>{
     const owners=this.records(scope).filter(r=>r.actorKey===actor&&r.factId!==null),facts=this.facts.current(scope);
     let result:unknown;
-    if(cmd.kind==="audit"){const id=parseInternalId(input.factId);if(!owners.some(r=>r.factId===id))throw new Error("MEMORY_FACT_NOT_FOUND");result=this.supports.audit(scope,actor,id,facts.find(f=>f.factId===id));}
+    if(cmd.kind==="audit"){const id=parseInternalId(input.factId);if(!owners.some(r=>r.factId===id)&&!this.allRecords(scope).some(r=>r.actorKey===actor&&r.factId===id&&r.state==="forgotten"))throw new Error("MEMORY_FACT_NOT_FOUND");result=this.supports.audit(scope,actor,id,facts.find(f=>f.factId===id));}
     // Management also names each fact's category (from the extraction that produced it) for the settings view.
     else result=this.eligibleFactsWithinTransaction(scope,actor,transactionNow(this.db),cmd.kind==="manage"?"management":undefined).map(f=>{const owner=owners.find(r=>r.factId===f.factId),attribute=owner?.typed?.legacyAttribute??owner?.extraction.attribute;
      return {...f,scope:(owner?.projectKey!==undefined?"project":"global") as "global"|"project",...(owner?.projectKey!==undefined?{projectKey:owner.projectKey}:{}),...(cmd.kind==="manage"&&attribute&&attribute!=="unclassified"?{attribute}:{})}});
@@ -592,7 +596,13 @@ export class PolicyRepository {
       this.facts.applyWithinTransaction(scope,"forgetFact",{factId:sibling.factId,expectedRevision:sibling.revision,sourceRef:ref});
       this.suppression.includeOrigins(scope,sibling.factId,this.supports.forget(scope,actor,sibling.factId));
      }
-     for(const r of this.records(scope)){if(r.fact.subjectKey===owner.fact.subjectKey){r.state="invalidated";r.revision++;this.save(scope,r);this.db.prepare("UPDATE candidates SET state='invalidated' WHERE scope_key=? AND id=?").run(scope,r.id);}}
+     const related=this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey);
+     this.facts.forgetInputs(scope,related.map(r=>({candidateId:r.id,evidenceId:r.evidenceId})));
+     for(const r of related){
+      const tombstone:ForgottenPolicyRecord={id:r.id,revision:r.revision+1,state:"forgotten",actorKey:r.actorKey,factId:r.factId,sourceRef:r.sourceRef,generation:r.generation};
+      this.db.prepare("UPDATE policy_records SET revision=?,payload=? WHERE scope_key=? AND id=?")
+       .run(tombstone.revision,this.codec.seal("policy-record",scope,r.id,tombstone),scope,r.id);
+     }
      return {status:"forgotten",factId,factRevision:revision};
     }
     if(input.naturalEdit!==undefined){
@@ -621,7 +631,7 @@ export class PolicyRepository {
     const parsed=extraction(input.extraction);if(parsed.kind!=="direct")throw new Error("MEMORY_POLICY_UNRESOLVED");
     const ref=this.source(scope,input.sourceRef,parsed.text),observation=this.ledger.assertCurrent(scope,ref)!.published!;
     if(observation.role!=="user"||observation.trust!=="direct-user-event")throw new Error("MEMORY_EVENT_DENIED");
-    if(!this.suppression.subjectBlocked(scope,subject(actor,parsed.attribute))||this.suppression.sourceBlocked(scope,ref)||this.ledger.assertCurrent(scope,ref)!.observedSuppressionGeneration!==gen||this.records(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen))throw new Error("MEMORY_POLICY_SUPPRESSED");
+    if(!this.suppression.subjectBlocked(scope,subject(actor,parsed.attribute))||this.suppression.sourceBlocked(scope,ref)||this.ledger.assertCurrent(scope,ref)!.observedSuppressionGeneration!==gen||this.allRecords(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen))throw new Error("MEMORY_POLICY_SUPPRESSED");
     const record=this.insert(scope,actor,gen,ref,parsed,"explicit-remember");
     return this.active(scope,record,"explicitUserConfirmed",this.eventSource(scope,commandId,"remember",{candidateId:record.id}),{sourceRef:ref,proof:{nonce,targetId:record.id,targetRevision:1,action:"remember"}});
    }

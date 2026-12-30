@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { RecordCodec } from "../core/record-codec";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { recallFixture } from "../../../../scripts/verify/memory-recall/recall-fixture";
@@ -54,6 +56,17 @@ it("forget drops the current F1 body and prevents F2 resurrection without hiding
       expect(hits("Chinese")).not.toContain(corrected);
       expect(hits("bash")).toContain(unrelated);
       const row = f.repo.readRows("current_facts", "scope-a").find(r => r.id === english.factId);
+      const db=new DatabaseSync(f.databasePath,{readOnly:true});
+      try{
+        const codec=new RecordCodec(f.key), rows=db.prepare("SELECT id,payload FROM policy_records WHERE scope_key=?").all("scope-a");
+        const policies=rows.map(r=>codec.open<{state:string;factId:string;extraction?:unknown;fact?:unknown}>("policy-record","scope-a",r.id as string,r.payload));
+        const target=policies.find(r=>r.factId===english.factId)!;
+        expect(target.state).toBe("forgotten");
+        expect(target).not.toHaveProperty("extraction");expect(target).not.toHaveProperty("fact");
+        expect(JSON.stringify(target)).not.toMatch(/English|Chinese/);
+        expect(policies.find(r=>r.factId===bash.factId)?.state).toBe("active");
+      }finally{db.close()}
+      expect((await f.policy.audit(f.actor,english.factId!)).status).toBe("forgotten");
       expect(row?.state).toBe("forgotten");
       expect(row?.payload).toEqual({ visibility: "forgotten" });
     }
