@@ -135,6 +135,7 @@ export type FireflyRunOptions = {
 
 export type FireflyRunResult = {
   terminal?: FireflyRunTerminalResult;
+  localSettlement?: "memory-forget";
   socialContext?: FireflyRunOptions["socialContext"];
   executionMode?: AgentExecutionMode;
   soulPhaseReason?: "no_tool" | "max_rounds" | "timeout" | "tool_error";
@@ -312,8 +313,9 @@ export class FireflyAgent extends AbstractAgent {
             };
           }
           observer.next({ type: EventType.RUN_STARTED, threadId: thread, runId: run });
+          const localReply=await current.memoryRun?.settleExplicitForget?.();
           const timing = perf.begin("get_adapter");
-          const vendor = getAdapterForConfig(options.settings);
+          const vendor = localReply===undefined?getAdapterForConfig(options.settings):undefined;
           timing.end();
           const notify = (event: RunEvent) => {
             if (event.type === "tool_call_start") work.markToolStarted();
@@ -329,11 +331,19 @@ export class FireflyAgent extends AbstractAgent {
           flowLog(`1. 准备上下文：${mode === "chat" ? "Chat" : "Work"} 模式，模型 ${options.settings.model}，${toolCount} 个工具可用`);
           flowLog(`2. 理解用户请求：${mode === "chat" ? "Chat 模式无需工具上下文" : `完成`}`);
           let completed: RunResult;
-          if (current.controlledResponses) completed = await current.controlledResponses(current, cancellation.signal, notify);
+          if (localReply!==undefined) {
+            if(cancellation.signal.aborted)throw Error("MEMORY_CONTEXT_CANCELLED");
+            const messageId="local-memory-"+run;
+            notify({type:"text_message_start",messageId,role:"assistant"});
+            notify({type:"text_message_content",messageId,delta:localReply});
+            notify({type:"text_message_end",messageId});
+            completed={reply:localReply,toolResults:[],completionReason:"no_tool"};
+          }
+          else if (current.controlledResponses) completed = await current.controlledResponses(current, cancellation.signal, notify);
           else if (mode === "chat" && !toolChat) {
             flowLog("3. Chat 模式：生成回复");
             completed = await perf.track("chat_loop", () => runChatLoop({
-              settings: options.settings, adapter: vendor, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
+              settings: options.settings, adapter: vendor!, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
               runtimeContext: options.soulRuntimeContext ?? "", runtimeEnvironmentContext: options.runtimeEnvironmentContext,
               timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
               runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
@@ -349,11 +359,12 @@ export class FireflyAgent extends AbstractAgent {
           this.lastResult = {
             reply: completed.reply, toolResults: completed.toolResults, totalUsage: completed.totalUsage, soulPhaseReason: completed.completionReason,
             executionMode: mode, socialContext: options.socialContext, terminal: completed.terminal ?? terminalFromCompletionReason(completed.completionReason),
+            ...(localReply!==undefined?{localSettlement:"memory-forget" as const}:{}),
           };
           stopStatus = this.lastResult.terminal?.status ?? "runtime_error";
           flowLog("── 本轮完成 ────────────────────────");
           if (unsubscribed) return;
-          if (mode === "chat" && !toolChat && this.lastResult.terminal?.status === "success") {
+          if ((localReply!==undefined||mode === "chat" && !toolChat) && this.lastResult.terminal?.status === "success") {
             await current.transcriptSink?.checkpoint();
             if (unsubscribed) return;
           }

@@ -44,7 +44,7 @@ import { createMainHistory } from "../../memory/history/main-history";
 import { createHistoryBudgetStatsRecorder } from "../../memory/history/history-budget-stats";
 import { getStorageContext } from "../../base/storage/storage-context";
 import { recordLlmSpan } from "../../base/telemetry";
-import { createMainUserFactCoordinator } from "../../memory/policy/main-user-fact-coordinator";
+import { createMainUserFactCoordinator, requireCommittedUserSource } from "../../memory/policy/main-user-fact-coordinator";
 import { createMainFactSelector } from "../../memory/recall/main-fact-selector";
 import { projectKeyForWorkspaceRoot } from "../../memory/policy/project-scope";
 import { resolveProjectNames } from "../../memory/context/project-names";
@@ -1141,8 +1141,55 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           adjustmentReleases.set(run, release);
         }
       } catch (error) { await memoryRun.close(); throw error; }
-      liveRuns.set(memoryRun, { grant });
-      return memoryRun;
+      // The ordinary model path must not admit a suppressed current source. Only
+      // the live receipt from a completed explicit forget transaction may settle
+      // this exact canonical turn locally, with a fixed response and no recall.
+      const item=preferenceSources.get(id);
+      if(input.controlledResponses||input.resumeFromRunId||input.codeWritePilot||input.usagePluginId||
+        !item||item.notice!==explicitNotice({status:"forgotten"})){
+        liveRuns.set(memoryRun,{grant});
+        return memoryRun;
+      }
+      const baseSink=input.transcriptSink;
+      let localForgetAttempted=false;
+      const settleExplicitForget=()=>serialized(async()=>{
+        if(localForgetAttempted)throw Error("MEMORY_CONTEXT_STREAM_RUN_REUSED");
+        const checkRun=()=>{
+          if(core.runAuthority.require(originalGrant)!==originalRun||admissions.get(id)!==admission||
+             !state.active||pendingUserWrites.has(id)||preferenceSources.get(id)!==item||!item.origin.check())
+            throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+        };
+        checkRun();
+        const snapshot=await options.store.read(id),entry=snapshot.entries.at(-1);
+        checkRun();
+        const payload=entry?.kind==="user"?entry.payload:entry?.kind==="turn_rewind"&&entry.payload.disposition==="replace_user"?entry.payload.replacementUser:undefined;
+        if(!entry?.turnId||!entry.revision||!payload||payload.attachments?.length||
+          entry.runId&&entry.runId!==target.runId)return undefined;
+        const candidate=await core.registry.capture(state.access,core.router.token,{providerId:PROVIDER,sessionId:id,messageId:entry.turnId});
+        checkRun();
+        if(!verifiedPreference(id,candidate)||candidate.binding.contentRevision!==entry.revision)return undefined;
+        const {sourceRef}=requireCommittedUserSource(core.actorAuthority,state.actor,candidate,"MEMORY_CONTEXT_TEMPORARY_UNSUPPORTED");
+        const checkCurrent=()=>{
+          checkRun();
+          if(!verifiedPreference(id,sourceRef))throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+        };
+        if(await core.registry.readEvidence(state.access,core.router.token,sourceRef)!==payload.text)throw Error("MEMORY_CONTEXT_STREAM_TURN_STALE");
+        checkCurrent();
+        localForgetAttempted=true;
+        const reply=/\p{Script=Han}/u.test(payload.text)?"已忘记这项长期记忆。":"I've forgotten that long-term memory.";
+        // Use the genuine sink originally bound to this Main run. This one
+        // constant local response is not a model response or a general write permit.
+        await baseSink.appendAssistant({message:{role:"assistant",content:reply},roundId:"explicit-forget",guard:{
+          throughSeq:snapshot.throughSeq,checkCurrent,
+          validate:async()=>checkCurrent(),
+          commit:async write=>{checkCurrent();return write();},
+        }});
+        checkCurrent();
+        return reply;
+      });
+      const desktopRun=Object.freeze({...memoryRun,settleExplicitForget});
+      liveRuns.set(desktopRun, { grant });
+      return desktopRun;
     } catch (error) {
       if (grant) core.runAuthority.revoke(grant);
       if (run) { captureTargets.delete(run); grantsByContext.delete(run); }

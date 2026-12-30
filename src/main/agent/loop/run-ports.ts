@@ -48,6 +48,8 @@ export type RunModelSettings = {
 export interface MainMemoryRun {
   call(input: SdkStreamRunInput & {validatePlanSend?:()=>void}): Promise<ChatResponse>;
   bindSink(sink: TranscriptSink): TranscriptSink;
+  /** A Main-owned, successfully committed explicit forget receipt settles locally without any provider call. */
+  settleExplicitForget?(): Promise<string | undefined>;
   getContextPolicy?(): import("../../../shared/context-policy").ContextPolicy | undefined;
   getAcceptedCompactionGeneration?(): number | undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics | undefined;

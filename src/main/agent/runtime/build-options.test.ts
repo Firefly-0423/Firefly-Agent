@@ -354,6 +354,16 @@ describe("Post-run effects and sticker policy", () => {
   function effects(patch: Partial<OnRunFinishedDeps> = {}): OnRunFinishedDeps {
     return { loadModelSettings: () => ({ provider: "Calendar", baseUrl: "", model: "", apiKey: "", stickerEnabled: true }), scheduleMemoryWrite: vi.fn(), scheduleSocialAtomExtraction: vi.fn(), stickerEmbeddingIndex: [{ id: "calendar-welcome", embedding: [0, 1] }], getEmbeddingProvider: () => ({ embed: async () => [0, 1] }), matchSticker: vi.fn(async () => ({ id: "calendar-welcome" })), loadStickerSettings: () => ({}), recordRelationshipTurn: vi.fn(async () => {}), ...patch };
   }
+  it("never submits a local forget receipt or its command to optional post-turn effects", async () => {
+    const getEmbeddingProvider=vi.fn(()=>({embed:vi.fn(async()=>[0,1])})),deps=effects({getEmbeddingProvider});
+    expect(await onAgentRunFinished({reply:"Forgotten.",toolResults:[],executionMode:"chat",localSettlement:"memory-forget"},
+      "Forget I prefer English",deps)).toEqual({sticker:null});
+    expect(deps.scheduleMemoryWrite).not.toHaveBeenCalled();
+    expect(deps.scheduleSocialAtomExtraction).not.toHaveBeenCalled();
+    expect(deps.recordRelationshipTurn).not.toHaveBeenCalled();
+    expect(getEmbeddingProvider).not.toHaveBeenCalled();
+    expect(deps.matchSticker).not.toHaveBeenCalled();
+  });
   it("records the relationship turn with its channel and uses the latest sticker index", async () => {
     const latest = [{ id: "calendar-welcome", embedding: [1, 0] }], deps = effects({ stickerEmbeddingIndex: null, getStickerEmbeddingIndex: () => latest });
     expect(await onAgentRunFinished({ reply: "很高兴陪你整理日程", toolResults: [] }, "今天行程好满", deps, "wechat")).toEqual({ sticker: "calendar-welcome" });

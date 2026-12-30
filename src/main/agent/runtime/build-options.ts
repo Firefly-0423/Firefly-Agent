@@ -466,6 +466,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
 }
 
 export async function onAgentRunFinished(result: FireflyRunResult, latestUserText: string, deps: OnRunFinishedDeps, channel?: ChannelId, conversationId?: string): Promise<{ sticker: string | null }> {
+  // A local memory receipt must not send the just-forgotten text to an optional embedding or learner.
+  if(result.localSettlement==="memory-forget")return {sticker:null};
   const reply = result.reply;
   const userText = stripTurnModelContextForSideEffects(latestUserText);
   const legacy = deps.personalMemoryMode !== "smh";

@@ -1370,10 +1370,10 @@ export function registerAgUiIpc(
             if (conversationMode !== "code" && extras?.sticker !== undefined) {
               emit({ type: "CUSTOM", name: "firefly.sticker", value: extras.sticker, threadId: threadKey, runId: executionId });
             }
-            if (!isControlled && !runOptions.codeWritePilot && memory?.retiresLegacyHistoryIndex !== true) {
+            if (!response.localSettlement && !isControlled && !runOptions.codeWritePilot && memory?.retiresLegacyHistoryIndex !== true) {
               void indexConversationTurn(request.sessionId || "default", userText, response.reply);
             }
-            if (learningSpace && (!learnWorkspaceCurrent||learnWorkspaceCurrent())) {
+            if (!response.localSettlement && learningSpace && (!learnWorkspaceCurrent||learnWorkspaceCurrent())) {
               const learningAdapter = getAdapterForConfig({
                 provider: runOptions.settings.provider,
                 baseUrl: runOptions.settings.baseUrl,

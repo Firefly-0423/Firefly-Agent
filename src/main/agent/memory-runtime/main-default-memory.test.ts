@@ -4343,6 +4343,75 @@ it.each(["chat","work","code"] as const)("handles explicit remember at authentic
   expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(1);
  }finally{await run.close();admission.release()}
 });
+it.each(["chat","work","code"] as const)("settles a successful explicit forget locally in %s, then continues without the old value",async mode=>{
+ const f=await fixture(mode,{reopenedSqlite:true}),id="session-a";
+ const {FireflyAgent}=await import("../runtime/firefly-agent");
+ await f.user(id,"Remember: I prefer English","remember-lang");
+ const firstAdmission=f.memory.authorizeRun(f.event,id),firstInput=f.input(id,"remember-lang-run"),first=await f.memory.openRun(firstInput);
+ try{
+  await first.call(f.call());
+  expect(f.sent.at(-1)).toContain("MEMORY_COMMAND_RECORDED");
+  await first.bindSink(firstInput.transcriptSink!).appendAssistant({message:{role:"assistant",content:"preference remembered in English"}});
+ }finally{await first.close();firstAdmission.release();}
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toMatchObject([{attribute:"language"}]);
+
+ const reply=mode==="chat"?"已忘记这项长期记忆。":"I've forgotten that long-term memory.";
+ await f.user(id,mode==="chat"?"忘记回复语言":"Forget my reply language","forget-lang");
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+ const forgetAdmission=f.memory.authorizeRun(f.event,id),sentBefore=f.sent.length;
+ const agent=new FireflyAgent({threadId:"forget-local-"+mode}),events:any[]=[];
+ try{
+  await new Promise<void>((resolve,reject)=>agent.runWithEvents({...f.input(id,"forget-lang-run"),executionMode:mode==="chat"?"chat":"work",
+    tools:[],openMemoryRun:current=>f.memory.openRun(current)}).subscribe({next:event=>events.push(event),error:reject,complete:resolve}));
+  expect(agent.lastResult).toMatchObject({reply,toolResults:[],localSettlement:"memory-forget",terminal:{status:"success"}});
+  expect(f.sent).toHaveLength(sentBefore);
+  expect(events).toContainEqual(expect.objectContaining({type:"TEXT_MESSAGE_CONTENT",delta:reply}));
+  expect(events).toContainEqual(expect.objectContaining({type:"RUN_FINISHED",result:expect.objectContaining({status:"success"})}));
+  expect((await f.store.read(id)).entries).toContainEqual(expect.objectContaining({kind:"assistant",runId:"forget-lang-run",
+    payload:{role:"assistant",content:reply}}));
+ }finally{forgetAdmission.release();}
+ await f.user(id,"Continue with a new topic","after-forget-lang");
+ const laterAdmission=f.memory.authorizeRun(f.event,id),later=await f.memory.openRun(f.input(id,"after-forget-lang-run"));
+ try{
+  await expect(later.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+  expect(f.sent).toHaveLength(sentBefore+1);
+  expect(f.sent.at(-1)).toContain("Continue with a new topic");
+  expect(f.sent.at(-1)).not.toContain("English");
+  expect((await f.store.read(id)).entries).toContainEqual(expect.objectContaining({kind:"user",turnId:"remember-lang",
+    payload:{text:"Remember: I prefer English"}}));
+ }finally{await later.close();laterAdmission.release();}
+});
+
+it("does not publish a local forget confirmation if the original run is revoked",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),id="session-a";
+ await f.user(id,"Remember: I prefer English","remember-before-revoke");
+ await f.user(id,"Forget my reply language","forget-before-revoke");
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+ const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"revoked-forget"));
+ try{
+  admission.release();
+  await expect(run.settleExplicitForget?.()).rejects.toThrow();
+  expect(f.sent).toEqual([]);
+  expect((await f.store.read(id)).entries.filter(e=>e.kind==="assistant")).toEqual([]);
+ }finally{await run.close();admission.release();}
+});
+
+it("never uses a successful forget receipt for a different authenticated turn",async()=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),id="session-a";
+ await f.user(id,"Remember: I prefer English","remember-before-race");
+ await f.user(id,"Forget my reply language","forget-before-race");
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+ await f.user(id,"Continue with something else","different-user");
+ const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun(f.input(id,"different-run"));
+ try{
+  expect(await run.settleExplicitForget?.()).toBeUndefined();
+  expect(f.sent).toEqual([]);
+  await expect(run.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+  expect(f.sent.at(-1)).not.toContain("English");
+  expect(f.sent.at(-1)).toContain("Continue with something else");
+ }finally{await run.close();admission.release();}
+});
+
 it("holds an ambiguous explicit request and does not treat it as an ordinary preference",async()=>{
  const f=await fixture("code",{localAuto:true,reopenedSqlite:true}),run=await finishTurn(f,"Forget it");
  try{
