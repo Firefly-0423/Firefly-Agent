@@ -1,4 +1,6 @@
 {
+  "settings.api.catalogTitle": "可切换的模型",
+  "settings.api.catalogHint": "每行一个模型 ID。获取列表后可编辑，保存后聊天、伙伴和摘要共用。",
   "settings.api.googleCache.label": "允许 Gemini 显式缓存",
   "settings.api.googleCache.hint": "默认关闭。仅缓存固定系统提示和工具定义，约 5 分钟。Google 可能收取写入和存储费用，不缓存会话内容。",
   "settings": {
@@ -28,45 +30,52 @@
       "user": "用户信息",
       "usage": "用量",
       "ttsHint": "语音合成与朗读偏好",
-      "tts": "TTS 设置",
+      "tts": "语音合成",
       "tasksHint": "管理定时提醒与日程",
       "tasks": "定时任务",
       "subagents": "子代理",
       "preferencesHint": "设置聊天窗口和输出行为的默认偏好",
-      "preferences": "偏好设置",
-      "pluginsHint": "配置联网服务、共享凭据和本地网络",
-      "plugins": "外接服务与网络",
+      "preferences": "聊天偏好",
+      "pluginsHint": "管理网页查询、视觉、邮件和插件服务。",
+      "plugins": "插件与服务",
       "memoryHint": "管理长期记忆与画像",
       "memory": "记忆",
-      "knowledgeHint": "管理已导入的参考文档",
-      "knowledge": "知识库",
+      "knowledgeHint": "查看和删除已建立的文档索引",
+      "knowledge": "文档索引与缓存",
       "mcp": "MCP 服务器",
-      "generalHint": "选择流萤的界面语言，切换后立即保存。",
+      "generalHint": "管理界面语言与桌面行为。",
       "general": "常规",
-      "fireflyHint": "管理 Agent 行为、记忆、RAG 与权限",
-      "firefly": "流萤设置",
+      "fireflyHint": "分别保存聊天偏好与表情包设置。",
+      "firefly": "流萤与偏好",
       "disclaimerHint": "使用条款与隐私说明",
       "disclaimer": "免责声明",
       "chatHint": "管理聊天窗口与会话",
       "chat": "聊天",
-      "channels": "连接手机",
+      "channels": "消息渠道",
       "brand": "流萤",
       "asrHint": "语音识别服务配置",
-      "asr": "ASR 设置",
+      "asr": "语音识别",
       "ariaLabel": "设置导航",
       "appearanceHint": "调整窗口布局、界面主题与流萤桌宠",
       "appearance": "外观",
       "apiHint": "选择预设后只需要填写 API Key。",
-      "apiAdvancedHint": "配置 API 超时时间、调用模式．",
-      "apiAdvanced": "运行设置",
-      "api": "模型设置"
+      "apiAdvancedHint": "设置主模型请求超时、用户答复等待时间与工具执行上限。",
+      "apiAdvanced": "运行策略",
+      "api": "模型配置",
+      "network": "网络与代理",
+      "permissions": "权限与安全",
+      "permissionsHint": "管理本地文件访问权限，查看命令沙箱说明。",
+      "networkHint": "设置桌面端与本地代理的兼容方式。",
+      "channelsHint": "管理微信、飞书和 QQ 等消息渠道。",
+      "saveRetrieval": "保存检索设置"
     },
     "layout": {
-      "model": "模型",
-      "connect": "连接与语音",
+      "model": "模型与运行",
+      "connect": "扩展与连接",
       "basic": "基础设置",
-      "agent": "Agent 能力",
-      "about": "数据与说明"
+      "agent": "智能体",
+      "about": "数据与关于",
+      "voice": "语音与交互"
     },
     "search": {
       "results": "搜索结果",
@@ -87,7 +96,7 @@
           "title": "提醒音效",
           "desc": "流萤有事等你确认或任务跑完时，右下角弹窗的提示音。"
         },
-        "subheading": "界面语言、本地文件权限与桌面行为，切换后立即保存。",
+        "subheading": "管理界面语言与桌面行为。",
         "launchAtLogin": {
           "title": "开机自启",
           "desc": "系统启动时自动打开流萤。"
@@ -100,7 +109,13 @@
           "desc": "聊天界面的显示语言，重启流萤后生效；设置窗口暂时只有中文。"
         },
         "heading": "通用设置",
+        "tunCompat": {
+          "title": "本地代理 / TUN Fake-IP 兼容",
+          "desc": "仅用于桌面端本地代理或 TUN Fake-IP（如 Clash Fake-IP）兼容。开启后将把本机代理视为桌面信任边界的一部分，并在连接前通过公共 DoH 进行二次校验；命令沙箱仍保持离线。",
+          "descWarn": "默认关闭。"
+        },
         "groups": {
+          "network": "网络",
           "files": "本地文件",
           "desktop": "桌面与系统"
         },
@@ -314,7 +329,7 @@
           "label": "提供商"
         },
         "noteText": "选择模型预设后会自动填入 Provider、Base URL 和模型名；你只需要填写对应平台的 API Key。配置只保存在本机 Electron 用户数据目录。",
-        "heading": "模型",
+        "heading": "模型配置",
         "field": {
           "transport": {
             "responses": "Responses",
@@ -427,10 +442,10 @@
           }
         },
         "saveStatus": "等待保存",
-        "saveButton": "保存流萤设置",
+        "saveButton": "保存表情包设置",
         "heading": "流萤设置",
         "embedding": {
-          "title": "RAG / 文档导入",
+          "title": "文档检索模型",
           "rerankTitle": "Rerank 重排序",
           "rerankOffHint": "无需模型",
           "rerankOffDesc": "不进行重排序，检索后直接使用。",
@@ -440,14 +455,15 @@
           "modelTitle": "Embedding 模型",
           "dimTitle": "Embedding 维度",
           "dimHint": "留空 = 首次请求自动检测；填写 = 严格校验",
-          "desc": "选择本地检索模型，后续用于文件导入、世界书与长期记忆召回。",
+          "desc": "用于文档内容的语义检索。下载模型后可在本地使用。",
           "bgem3Title": "BGE-M3",
-          "bgem3Desc": "中文效果优秀，支持贴纸语义匹配和长期记忆召回。"
+          "bgem3Desc": "中文效果优秀，支持贴纸语义匹配和长期记忆召回。",
+          "dimPlaceholder": "留空自动探测"
         }
       },
       "knowledge": {
-        "heading": "知识库",
-        "subheading": "在聊天窗口上传的文档会被索引，流萤回答时会参考。"
+        "heading": "文档索引与缓存",
+        "subheading": "查看和删除已建立的文档索引。"
       },
       "memory": {
         "subheading": "流萤从聊天中记住的长期信息。你可以查看、编辑、遗忘，也可以确认待确认的内容。",
@@ -467,14 +483,14 @@
         },
         "loading": "正在读取记忆…",
         "imported": {
-          "unavailable": "导入知识接口不可用",
-          "title": "导入知识",
-          "loadFailed": "导入知识读取失败，请重试",
+          "unavailable": "文档索引接口不可用",
+          "title": "文档索引",
+          "loadFailed": "文档索引读取失败，请重试",
           "indexed": "已索引 {{n}} 个片段",
           "importedAt": "最近导入：{{time}}",
-          "emptyHint": "在聊天窗口上传文件后会自动索引",
-          "empty": "暂无导入文档",
-          "desc": "在聊天窗口上传的文档会被索引，流萤回答时会参考。",
+          "emptyHint": "长文档建立索引后会显示在这里",
+          "empty": "暂无已索引文档",
+          "desc": "仅列出已建立索引的文档。删除索引不会删除原文件。",
           "deleteTitle": "删除此导入文档",
           "deleteAria": "删除 {{name}}"
         },
@@ -506,7 +522,12 @@
             "confirm": "已确认，之后会记住这件事。"
           },
           "recallStrength": "召回强度：{{strength}}%",
-          "recall": {"pin":"固定","unpin":"取消固定","archive":"归档","restore":"恢复召回"},
+          "recall": {
+            "pin": "固定",
+            "unpin": "取消固定",
+            "archive": "归档",
+            "restore": "恢复召回"
+          },
           "saveEdit": "保存修改",
           "reject": "拒绝",
           "referenceTitle": "未提取出可确认内容",
@@ -685,7 +706,7 @@
         "logRefresh": "刷新",
         "logEmpty": "暂无消息。",
         "logClear": "清空",
-        "heading": "连接手机",
+        "heading": "消息渠道",
         "generateButton": "生成",
         "feishuTitle": "飞书",
         "feishuSaveButton": "保存并连接",
@@ -734,7 +755,7 @@
           "desc": "查驾车/步行/骑行/公交的路线规划和预计时间。需要高德 Key（",
           "amapKey": "高德 Key"
         },
-        "subheading": "配置联网服务、共享凭据和本地网络。",
+        "subheading": "管理网页查询、视觉、邮件和插件服务。",
         "search": {
           "title": "公开网页查询",
           "desc": "使用公开搜索与网页读取，不需要搜索 Key。",
@@ -747,17 +768,12 @@
           "visionEnabled": "启用图像理解",
           "minimaxKey": "MiniMax Key"
         },
-        "tunCompat": {
-          "title": "本地代理 / TUN Fake-IP 兼容",
-          "desc": "仅用于桌面端本地代理或 TUN Fake-IP（如 Clash Fake-IP）兼容。开启后将把本机代理视为桌面信任边界的一部分，并在连接前通过公共 DoH 进行二次校验；命令沙箱仍保持离线。",
-          "descWarn": "默认关闭。"
-        },
         "music": {
           "title": "音乐工具",
           "open": "状态与控制",
           "desc": "读取并控制已运行的 QQ Music 桌面客户端：状态、播放、暂停与切歌。"
         },
-        "heading": "外接服务与网络",
+        "heading": "插件与服务",
         "mapConnections": "天气与路线服务",
         "sharedMapKey": "高德 Key（天气和路线共用）",
         "routeSource": "路线供应商",
@@ -985,7 +1001,8 @@
       "baseUrlPlaceholder": {
         "default": "https://api.deepseek.com"
       },
-      "anthropicHintMissing": "该厂商的 Anthropic 兼容地址未内置；请按服务商文档填写 Base URL，程序只追加 /v1/messages。"
+      "anthropicHintMissing": "该厂商的 Anthropic 兼容地址未内置；请按服务商文档填写 Base URL，程序只追加 /v1/messages。",
+      "chooseModel": "选择模型，或在下方手动输入"
     },
     "customEndpoint": {
       "transportHint": "请按自定义服务实际提供的接口类型选择；程序不会自动探测。",
@@ -1008,7 +1025,10 @@
       "disabledSuffix": "（暂未适配）",
       "appliedDraftHint": "已应用预设，填写 API Key 后保存档案"
     },
-    "responsesNativeCompaction": {"title":"OpenAI 原生上下文压缩","hint":"默认关闭。开启后会向当前 OpenAI 档案发起独立压缩请求。"},
+    "responsesNativeCompaction": {
+      "title": "OpenAI 原生上下文压缩",
+      "hint": "默认关闭。开启后会向当前 OpenAI 档案发起独立压缩请求。"
+    },
     "ollamaNative": {
       "enterModel": "填写已安装的本地型号；保存档案后再测试连接",
       "choice": "Ollama 原生",
@@ -1021,15 +1041,10 @@
       "invalidOptions": "Ollama 上下文须为 512–1000000 的整数，驻留时间须为 0–1800 的整数秒"
     },
     "secondaryModels": {
-      "probeHint": "测试连接也会向已保存的分类模型发送一条固定测试文本，可能产生少量用量",
-      "probePassed": "旁路分类试跑通过",
-      "probeUnavailable": "旁路分类试跑未通过",
       "summary": "摘要模型",
-      "classifier": "旁路分类模型",
       "primary": "不绑定（沿用主模型）",
-      "none": "不绑定（不进行旁路分类）",
       "unavailable": "绑定档案不可用",
-      "hint": "绑定后仅使用指定档案，失败不会换用其他模型"
+      "hint": "用于压缩长对话。绑定后只使用指定模型，失败时不切换模型。"
     },
     "profile": {
       "savedUpdated": "档案已更新",
@@ -1081,7 +1096,7 @@
     },
     "desktopAsr": {
       "zh": "中文",
-      "title": "ASR 设置",
+      "title": "语音识别",
       "shared": "此配置也用于已启用渠道的语音消息识别；关闭不删除已保存凭据。",
       "saving": "正在保存…",
       "saved": "ASR 设置已保存",
@@ -1150,7 +1165,6 @@
       "oauthFailedMessage": "未能完成 OAuth 授权或连接，请刷新状态后重试。",
       "oauthFailedWhy": "授权失败：{{reason}}。",
       "credentialQuarantined": "旧地址不符合当前要求。请使用受支持的地址重新添加。",
-      "addWithCredential": "添加需凭证的服务",
       "credentialTitle": "MCP 凭证",
       "remoteCredentialPrompt": "填写 HTTPS 服务的 Bearer Token。流萤会保存到本机系统保险库。",
       "stdioCredentialPrompt": "填写该服务需要的凭证环境变量（JSON 对象）。每次启动都会单独审批。",
@@ -1200,7 +1214,7 @@
       "enableFailedMessage": "没有完成连接或保存，服务保持原状。",
       "enableFailed": "无法启用",
       "enable": "启用",
-      "empty": "尚未添加 MCP 服务器，点击右上角 ＋ 添加。",
+      "empty": "尚未添加 MCP 服务器。",
       "disconnectedReason": "未连接 · {{reason}}",
       "disconnected": "未连接 · {{count}} 个工具",
       "disabledNotice": "“{{name}}”已停用，工具已撤下",
@@ -1216,7 +1230,8 @@
       "addFailedWhy": "未能添加：{{reason}}。请检查命令及本地配置后重试。错误详情可能含凭据，此处不回显。",
       "addFailedMessage": "未能完成连接或保存。请检查命令、MCP 服务及本地配置后重试。错误详情可能含凭据，此处不回显。",
       "addFailed": "添加失败",
-      "add": "添加 MCP Server"
+      "add": "添加 MCP 服务器",
+      "requiresCredential": "需要凭证"
     },
     "appearance": {
       "font": {
@@ -1238,8 +1253,8 @@
     },
     "importDoc": {
       "unnamed": "未命名文档",
-      "deleteTitle": "删除导入知识",
-      "deleteMessage": "确定删除导入知识？\n\n文件：\n《{{fileName}}》\n\n删除后不可恢复，如需使用请重新导入。",
+      "deleteTitle": "删除文档索引",
+      "deleteMessage": "确定删除文档索引？\n\n文件：\n《{{fileName}}》\n\n原文件不会被删除。如需再次索引，请重新导入。",
       "deleteConfirm": "删除"
     },
     "status": {

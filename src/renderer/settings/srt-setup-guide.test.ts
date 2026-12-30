@@ -5,12 +5,12 @@ import { describe, expect, it } from "vitest";
 
 const load = (file: string) => readFileSync(resolve(__dirname, file), "utf8");
 describe("Windows SRT setup guide", () => {
-  it("offers only a manual HTTPS link to the official pinned release guide in General", () => {
+  it("offers only a manual HTTPS link to the official pinned release guide in Permissions", () => {
     const doc = new JSDOM(load("index.html")).window.document;
     const links = doc.querySelectorAll('#windows-srt-setup-guide');
     expect(links).toHaveLength(1);
     const link = links[0];
-    expect(link.closest('[data-panel="general"]')).not.toBeNull();
+    expect(link.closest('[data-panel="permissions"]')).not.toBeNull();
     expect(link.tagName).toBe("A");
     expect(link.getAttribute("href")).toBe("https://github.com/anthropics/sandbox-runtime/blob/v0.0.84/README.md#windows-alpha");
     expect(link.getAttribute("target")).toBe("_blank");

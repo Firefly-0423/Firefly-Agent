@@ -1,4 +1,6 @@
 {
+  "settings.api.catalogTitle": "Available models",
+  "settings.api.catalogHint": "One model ID per line. Edit the fetched list and save to use it for chat, agents and summaries.",
   "settings.api.googleCache.label": "Allow explicit Gemini caching",
   "settings.api.googleCache.hint": "Off by default. Only static instructions and tool definitions are cached for about 5 minutes. Google may charge for writes and storage. Chats are not cached.",
   "settings": {
@@ -43,7 +45,6 @@
       "oauthFailedMessage": "OAuth authorization or connection did not finish. Refresh the status and retry.",
       "oauthFailedWhy": "Authorization failed: {{reason}}.",
       "credentialQuarantined": "This old endpoint is no longer accepted. Add it again with a supported address.",
-      "addWithCredential": "Add with credentials",
       "credentialTitle": "MCP credentials",
       "remoteCredentialPrompt": "Enter your HTTPS server's bearer token. Firefly keeps it in the local system vault.",
       "stdioCredentialPrompt": "Enter a JSON object containing this server's credential environment variables. Each launch requires separate approval.",
@@ -59,7 +60,7 @@
       "disconnected": "Disconnected · {{count}} tools",
       "remove": "Delete",
       "removeNamed": "Delete {{name}}",
-      "empty": "No MCP servers added. Use the ＋ button above to add one.",
+      "empty": "No MCP servers added.",
       "commandPrompt": "Enter a startup command (e.g. node path/to/server.js) or a remote server address (e.g. https://example.com/mcp). Shell pipes and redirection are not supported.",
       "invalidCommand": "Enter a valid startup command.",
       "nameTitle": "MCP server name",
@@ -109,11 +110,12 @@
         "exited": "The program exited right after starting",
         "unreachable": "Could not reach the service address",
         "failed": "Connection failed for an unknown reason"
-      }
+      },
+      "requiresCredential": "Requires credentials"
     },
     "desktopAsr": {
       "projectLanguage": "Recognition language follows your Aliyun project configuration.",
-      "title": "ASR settings",
+      "title": "Speech recognition",
       "hint": "The microphone starts only when you click Dictate. Audio goes to your selected provider; transcription only fills the draft and is never sent automatically. Each recording lasts up to about 110 seconds.",
       "provider": "ASR provider",
       "off": "Off",
@@ -134,10 +136,11 @@
     },
     "layout": {
       "basic": "Basics",
-      "agent": "Agent capabilities",
-      "model": "Models",
-      "connect": "Connections & voice",
-      "about": "Data & notices"
+      "agent": "Agents",
+      "model": "Models & runtime",
+      "connect": "Extensions & connections",
+      "about": "Data & about",
+      "voice": "Speech & interaction"
     },
     "usage": {
       "title": "Usage",
@@ -267,7 +270,10 @@
         "sourceUnknown": "not recognized (set Image manually if it accepts images)"
       }
     },
-    "responsesNativeCompaction": {"title":"OpenAI native context compaction","hint":"Off by default. When enabled, compaction uses a separate request to this OpenAI profile."},
+    "responsesNativeCompaction": {
+      "title": "OpenAI native context compaction",
+      "hint": "Off by default. When enabled, compaction uses a separate request to this OpenAI profile."
+    },
     "ollamaNative": {
       "enterModel": "Enter the name of an installed local model, then save the profile before testing",
       "choice": "Ollama native",
@@ -280,15 +286,10 @@
       "invalidOptions": "Enter an integer context size of 512–1000000 or leave it empty. Keep-alive must be 0–1800 integer seconds or empty"
     },
     "secondaryModels": {
-      "probeHint": "Test connection will also send one fixed sample to the saved classifier and may incur usage",
-      "probePassed": "Classifier probe passed",
-      "probeUnavailable": "Classifier probe did not pass",
       "summary": "Summary model",
-      "classifier": "Advisory classifier",
       "primary": "Unbound (use primary model)",
-      "none": "Unbound (no advisory classification)",
       "unavailable": "Bound profile unavailable",
-      "hint": "A bound task only uses that profile; failures do not switch models"
+      "hint": "Compresses long conversations. A bound summary uses only the selected model, with no fallback."
     },
     "profile": {
       "badge": {
@@ -317,11 +318,12 @@
         "thirdPartyTitle": "Other channels",
         "overviewStatus": "Connection status",
         "wechatConnect": "Sign-in and connection",
-        "logTitle": "Message log"
+        "logTitle": "Message log",
+        "heading": "Messaging channels"
       },
       "knowledge": {
-        "heading": "Knowledge Base",
-        "subheading": "Documents uploaded in the chat window are indexed, and Firefly refers to them when answering."
+        "heading": "Document index & cache",
+        "subheading": "View and delete document indexes."
       },
       "memory": {
         "heading": "Firefly Memory",
@@ -385,7 +387,12 @@
           "reject": "Reject",
           "editLabel": "Write the correct version",
           "recallStrength": "Recall strength: {{strength}}%",
-          "recall": {"pin":"Pin","unpin":"Unpin","archive":"Archive","restore":"Restore"},
+          "recall": {
+            "pin": "Pin",
+            "unpin": "Unpin",
+            "archive": "Archive",
+            "restore": "Restore"
+          },
           "saveEdit": "Save changes",
           "cancel": "Cancel",
           "emptyAll": "Nothing has been remembered yet. Firefly picks out long-term details from your chats.",
@@ -417,12 +424,12 @@
           "viewGraph": "Graph"
         },
         "imported": {
-          "title": "Imported knowledge",
-          "desc": "Documents uploaded in the chat window are indexed, and Firefly refers to them when answering.",
+          "title": "Indexed documents",
+          "desc": "Deleting an index does not delete the original file.",
           "empty": "No imported documents",
-          "emptyHint": "Upload a file in the chat window and it is indexed automatically",
-          "unavailable": "The imported knowledge interface is unavailable",
-          "loadFailed": "Failed to read imported knowledge. Please retry",
+          "emptyHint": "Long documents appear here once indexed",
+          "unavailable": "The document index interface is unavailable",
+          "loadFailed": "Failed to read document index. Please retry",
           "indexed": "{{n}} segments indexed",
           "importedAt": "Last imported: {{time}}",
           "deleteTitle": "Delete this document",
@@ -540,12 +547,18 @@
           "link": "Official setup and upgrade guide"
         },
         "heading": "General",
-        "subheading": "Choose Firefly's interface language. Changes are saved immediately.",
+        "subheading": "Manage language and desktop behavior.",
         "language": {
           "title": "Language",
           "desc": "Display language for Firefly. The chat interface applies it after Firefly restarts."
         },
+        "tunCompat": {
+          "title": "Local Proxy / TUN Fake-IP Compatibility",
+          "desc": "Only for desktop local proxy or TUN Fake-IP (e.g. Clash Fake-IP) compatibility. Treats the local proxy as part of the desktop trust boundary and performs a public DoH secondary check before dialing; the command sandbox remains offline.",
+          "descWarn": "Off by default."
+        },
         "groups": {
+          "network": "Network",
           "desktop": "Desktop & system"
         },
         "toastSound": {
@@ -566,6 +579,12 @@
             "title": "Sticker library",
             "desc": "Browse or delete existing stickers, or add new ones."
           }
+        },
+        "saveButton": "Save sticker settings",
+        "embedding": {
+          "title": "Document retrieval models",
+          "dimPlaceholder": "Auto-detect if blank",
+          "desc": "Download a model to search documents locally by meaning."
         }
       },
       "user": {
@@ -606,13 +625,13 @@
         "fieldHint": "The call preference takes priority over the nickname; if both are empty, Firefly calls you Pioneer. The default city is used by location-based tools such as weather; the time zone is only used for time calculations and does not indicate your city."
       },
       "plugins": {
-        "heading": "Connections and network",
+        "heading": "Plugins & services",
         "mapConnections": "Weather and directions",
         "sharedMapKey": "AMap key (weather and directions)",
         "routeSource": "Directions provider",
         "musicConnected": "Allow Firefly to connect to the running QQ Music client",
         "disconnected": "Not connected",
-        "subheading": "Configure connected services, shared credentials, and local networking.",
+        "subheading": "Manage web lookup, vision, email and plugins.",
         "search": {
           "title": "Public web lookup",
           "desc": "Search and read public webpages without a search API key.",
@@ -624,31 +643,46 @@
           "visionDesc": "Independent of public web lookup; existing tool permissions apply.",
           "visionEnabled": "Enable image understanding",
           "minimaxKey": "MiniMax Key"
-        },
-        "tunCompat": {
-          "title": "Local Proxy / TUN Fake-IP Compatibility",
-          "desc": "Only for desktop local proxy or TUN Fake-IP (e.g. Clash Fake-IP) compatibility. Treats the local proxy as part of the desktop trust boundary and performs a public DoH secondary check before dialing; the command sandbox remains offline.",
-          "descWarn": "Off by default."
         }
+      },
+      "api": {
+        "heading": "Models"
       }
     },
     "nav": {
-      "plugins": "Connections and network",
-      "pluginsHint": "Configure connected services, shared credentials, and local networking",
+      "apiHint": "Configure providers and available models.",
+      "plugins": "Plugins & services",
+      "pluginsHint": "Manage web lookup, vision, email and plugins.",
       "usage": "Usage",
       "subagents": "Sub-agents",
-      "apiAdvanced": "Runtime",
+      "apiAdvanced": "Runtime policy",
       "api": "Models",
       "appearance": "Appearance",
       "memory": "Memory",
       "memoryHint": "Manage long-term memory and profile",
-      "knowledge": "Knowledge Base",
-      "knowledgeHint": "Manage imported reference documents",
+      "knowledge": "Document index & cache",
+      "knowledgeHint": "View and delete document indexes",
       "general": "General",
-      "generalHint": "Choose Firefly's interface language. Changes are saved immediately."
+      "generalHint": "Manage language and desktop behavior.",
+      "network": "Network & proxy",
+      "permissions": "Permissions & safety",
+      "channels": "Messaging channels",
+      "firefly": "Firefly & preferences",
+      "asr": "Speech recognition",
+      "tts": "Speech synthesis",
+      "networkHint": "Configure local proxy compatibility.",
+      "permissionsHint": "Manage file access and review shell sandbox guidance.",
+      "channelsHint": "Connect WeChat, Feishu and QQ.",
+      "fireflyHint": "Save chat preferences and stickers separately.",
+      "apiAdvancedHint": "Configure request, reply and tool limits.",
+      "preferences": "Chat preferences",
+      "saveRetrieval": "Save retrieval settings"
     },
     "modal": {
       "cancel": "Cancel"
+    },
+    "api": {
+      "chooseModel": "Choose a model or type one below"
     }
   }
 }

@@ -48,7 +48,7 @@ it("keeps email fields independently debounced and reads the bound input at save
 
 it("does not accidentally write a retired AMap credential if an old control is present", async()=>{
   const key=input("amap-key");const saveGeneral=vi.fn(async()=>({}));
-  Object.assign(window,{settings:{getGeneral:async()=>({}),saveGeneral}});await import("./plugins/panel");
+  Object.assign(window,{settings:{getGeneral:async()=>({}),saveGeneral}});await import("./search/panel");
   key.value="synthetic-weather-fixture";key.dispatchEvent(new Event("input"));key.dispatchEvent(new Event("change"));
   await vi.advanceTimersByTimeAsync(800);
   expect(saveGeneral).not.toHaveBeenCalled();
@@ -72,6 +72,6 @@ it("loads optional panels safely with absent controls and bridges", async () => 
   delete window.settings;
   delete window.user;
   await expect(import("./email/panel")).resolves.toBeDefined();
-  await expect(import("./plugins/panel")).resolves.toBeDefined();
+  await expect(import("./search/panel")).resolves.toBeDefined();
   await expect(import("./user/panel")).resolves.toBeDefined();
 });

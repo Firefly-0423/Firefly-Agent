@@ -17,7 +17,7 @@ const lacksControls = (form: Element, names: string[]) => names.forEach(name => 
 describe("settings navigation and ownership", () => {
   test("Firefly and appearance have entries while General keeps an SVG icon and its translated title", () => {
     expect(page.querySelector('[data-section="firefly"]')).not.toBeNull();
-    expect(region("firefly-panel").dataset.panel).toBe("firefly");
+    expect(page.getElementById("firefly-page")?.dataset.panel).toBe("firefly");
     hasControls(region("firefly-panel"), ["firefly-save-status"]);
     expect(page.querySelector('[data-section="appearance"]')).not.toBeNull();
     const general = page.querySelector('[data-section="general"]')!;

@@ -40,6 +40,7 @@ describe("knowledge settings page", () => {
       }),
     });
     await panel.loadKnowledgePanel();
+    expect(document.getElementById("embedding-dimensions-input")?.getAttribute("placeholder")).toBe("留空自动探测");
     const docs = document.getElementById("knowledge-imported-list")!;
     expect(docs.textContent).toContain("<img src=x>.txt");
     expect(docs.querySelector("img")).toBeNull();
@@ -50,24 +51,24 @@ describe("knowledge settings page", () => {
     const panel = await mountPage();
     installApi({ getData: async () => ({ importedDocs: [] }) });
     await panel.loadKnowledgePanel();
-    expect(text("knowledge-imported-list")).toContain("暂无导入文档");
+    expect(text("knowledge-imported-list")).toContain("暂无已索引文档");
   });
 
   it("shows unavailable feedback when the bridge or payload is missing", async () => {
     const panel = await mountPage();
     installApi(undefined);
     await panel.loadKnowledgePanel();
-    expect(text("knowledge-imported-list")).toContain("导入知识接口不可用");
+    expect(text("knowledge-imported-list")).toContain("文档索引接口不可用");
 
     installApi({ getData: async () => ({}) });
     await panel.loadKnowledgePanel();
-    expect(text("knowledge-imported-list")).toContain("导入知识接口不可用");
+    expect(text("knowledge-imported-list")).toContain("文档索引接口不可用");
   });
 
   it("shows failure feedback when reading imported documents rejects", async () => {
     const panel = await mountPage();
     installApi({ getData: async () => { throw new Error("disk error"); } });
     await panel.loadKnowledgePanel();
-    expect(text("knowledge-imported-list")).toContain("导入知识读取失败，请重试");
+    expect(text("knowledge-imported-list")).toContain("文档索引读取失败，请重试");
   });
 });

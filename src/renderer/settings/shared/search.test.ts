@@ -14,17 +14,18 @@ beforeEach(() => { document.body.innerHTML = html; });
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("settings navigation groups", () => {
-  it("keeps all 17 pages, starting with General, in five labelled groups", () => {
+  it("按六组展示 18 个页面，常规排在首位", () => {
     const layout = Array.from(document.querySelectorAll(".settings-nav__list > .settings-nav__group, .settings-nav__list > .nav-item"), node =>
       node.classList.contains("nav-item") ? (node as HTMLElement).dataset.section : `# ${node.getAttribute("data-i18n")}`);
     expect(layout).toEqual([
-      "# settings.layout.basic", "general", "appearance", "preferences", "user",
-      "# settings.layout.model", "api", "api-advanced",
-      "# settings.layout.agent", "firefly", "subagents", "memory", "knowledge", "plugins", "mcp",
-      "# settings.layout.connect", "channels", "asr", "tts",
-      "# settings.layout.about", "usage", "disclaimer",
+      "# settings.layout.basic", "general", "appearance", "user", "network",
+      "# settings.layout.model", "api", "api-advanced", "permissions",
+      "# settings.layout.agent", "firefly", "subagents", "memory",
+      "# settings.layout.connect", "plugins", "mcp", "channels",
+      "# settings.layout.voice", "asr", "tts",
+      "# settings.layout.about", "knowledge", "usage", "disclaimer",
     ]);
-    expect(buttons()).toHaveLength(17);
+    expect(buttons()).toHaveLength(18);
     expect(buttons()[0].classList.contains("is-active")).toBe(true);
     expect(buttons().filter(button => button.classList.contains("is-active"))).toHaveLength(1);
   });
@@ -53,11 +54,11 @@ describe("navigation without avatars", () => {
 describe("collecting searchable settings", () => {
   it("lists every page, and the rows and group titles inside them with their page", () => {
     const entries = collectSettingsEntries(document, buttons());
-    expect(entries.filter(item => item.page)).toHaveLength(17);
-    expect(entries.some(item => item.page && item.section === "knowledge" && item.pageTitle === "知识库")).toBe(true);
+    expect(entries.filter(item => item.page)).toHaveLength(18);
+    expect(entries.some(item => item.page && item.section === "knowledge" && item.pageTitle === "文档索引与缓存")).toBe(true);
     const language = entries.find(item => item.title === "语言" && !item.page);
     expect(language).toMatchObject({ section: "general", pageTitle: "常规" });
-    expect(entries.some(item => item.title === "本地文件" && item.section === "general")).toBe(true);
+    expect(entries.some(item => item.title === "本地文件" && item.section === "permissions")).toBe(true);
   });
 
   it("skips content hidden by its own conditional section but keeps whole pages that are not the active one", () => {
@@ -154,7 +155,7 @@ describe("search box", () => {
     const choice = items().find(item => item.querySelector(".settings-search-result__title")?.textContent === "文件访问权限")!;
     expect(choice).toBeDefined();
     choice.click();
-    expect(f.select).toHaveBeenCalledWith("general");
+    expect(f.select).toHaveBeenCalledWith("permissions");
     expect(scroll).toHaveBeenCalledTimes(1);
     expect(document.getElementById("plugin-file-card")!.classList.contains("is-search-hit")).toBe(true);
     expect(f.input.value).toBe("");

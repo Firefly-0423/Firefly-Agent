@@ -1139,3 +1139,27 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 .settings-shell .channels-credential-editor > .form-input { flex: 1 1 160px; min-width: 0; }
 .channels-credential-row [hidden] { display: none !important; }
 .channels-credential-feedback { color: var(--st-dot-bad); font-size: var(--ff-fs-caption, 11px); }
+
+.settings-shell button.settings-nav__group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.settings-shell button.settings-nav__group:hover { color: var(--rb-text-strong); }
+.settings-shell button.settings-nav__group::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+  margin: 0 4px 3px 8px;
+}
+.settings-shell button.settings-nav__group[aria-expanded="false"]::after { transform: rotate(-45deg); }
+.settings-shell .settings-nav__list .nav-item[hidden] { display: none; }
+#retrieval-form, #firefly-page #firefly-panel { margin-top: 28px; }

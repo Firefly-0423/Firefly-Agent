@@ -114,9 +114,8 @@ describe("settings section routing, hash initialization, IPC switch & lazy loadi
     expect(activeNavSections()).toEqual(["channels"]);
     expect(activeClassNavSections()).toEqual(["channels"]);
 
-    // channels is not listed in NAV_LABELS, so switchSection updates title/hint via NAV_LABELS.api fallback
-    expect(byId("section-title").textContent).toBe("API 设置");
-    expect(byId("section-hint").textContent).toBe("选择预设后只需要填写 API Key。");
+    expect(byId("section-title").textContent).toBe("消息渠道");
+    expect(byId("section-hint").textContent).toContain("微信");
 
     // loadChannelsPanel() ran at startup AND switchSection("channels") triggered the initialized refresh
     // (channelsGetStatus is called twice: once by loadChannelsPanel and once by startup proactive delivery check).
@@ -131,92 +130,14 @@ describe("settings section routing, hash initialization, IPC switch & lazy loadi
     expect(getAgentRouting).toHaveBeenCalledTimes(0);
   });
 
-  it("switches to music, disposes in-flight music refresh when leaving for unknown-section, and falls back to general without spurious requests", async () => {
-    const staleMusicStatus = deferred<QqMusicState>();
-    const freshMusicStatus = deferred<QqMusicState>();
-    const musicGetStatus = vi.fn<() => Promise<QqMusicState>>()
-      .mockReturnValueOnce(staleMusicStatus.promise)
-      .mockReturnValueOnce(freshMusicStatus.promise);
-    const tokenUsageHistory = vi.fn(async () => createUsageHistoryFixture());
-    const getAgentRouting = vi.fn(async () => createAgentRoutingFixture());
-
+  it("旧音乐入口回到常规且不读取播放器", async () => {
+    const getStatus = vi.fn();
     const { emitSwitchSection } = await mountSettingsPage({
-      hash: "#plugins",
-      settings: { getAgentRouting },
-      music: { getStatus: musicGetStatus, control: vi.fn() },
-      tokenUsage: { history: tokenUsageHistory },
+      hash: "#plugins", music: { getStatus, control: vi.fn() },
     });
-
-    expect(visiblePanelIds()).toEqual(["plugins-panel"]);
-    expect(musicGetStatus).toHaveBeenCalledTimes(0);
-    expect(tokenUsageHistory).toHaveBeenCalledTimes(0);
-    expect(getAgentRouting).toHaveBeenCalledTimes(0);
-
-    // Enter nested music panel via QQ Music link in plugins panel
-    byId<HTMLButtonElement>("music-platform-qq").click();
-
-    expect(visiblePanelIds()).toEqual(["music-panel"]);
-    expect(activeNavSections()).toEqual(["plugins"]);
-    expect(activeClassNavSections()).toEqual(["plugins"]);
-    expect(musicGetStatus).toHaveBeenCalledTimes(1);
-    expect(byId("qqmusic-status").textContent).toBe("尚未读取");
-    expect(tokenUsageHistory).toHaveBeenCalledTimes(0);
-    expect(getAgentRouting).toHaveBeenCalledTimes(0);
-
-    // Leave music for an unknown section -> falls back to general and calls disposeMusicPanel()
-    emitSwitchSection("unknown-section");
-
-    expect(visiblePanelIds()).toEqual(["general-form"]);
-    expect(byId("music-panel").classList.contains("is-hidden")).toBe(true);
-    expect(byId("placeholder-panel").classList.contains("is-hidden")).toBe(true);
-    expect(activeNavSections()).toEqual(["general"]);
-    expect(activeClassNavSections()).toEqual(["general"]);
-    expect(byId("section-title").textContent).toBe("通用设置");
-    expect(byId("section-hint").textContent).toBe("选择流萤的界面语言，切换后立即保存。");
-
-    // No spurious requests to music, usage, or subagents when falling back to general
-    expect(musicGetStatus).toHaveBeenCalledTimes(1);
-    expect(tokenUsageHistory).toHaveBeenCalledTimes(0);
-    expect(getAgentRouting).toHaveBeenCalledTimes(0);
-
-    // Late resolution of the stale music status must be ignored by disposeMusicPanel()
-    staleMusicStatus.resolve({
-      available: true,
-      playbackStatus: "playing",
-      title: "过期曲目",
-      artist: "旧歌手",
-      canPlay: false,
-      canPause: true,
-      canNext: true,
-      canPrev: true,
-    });
-    await flushMicrotasks();
-
-    expect(byId("qqmusic-status").textContent).toBe("尚未读取");
-    expect(byId("qqmusic-track").textContent).toBe("");
-    expect(byId("music-status-dot").classList.contains("is-connected")).toBe(false);
-
-    // Re-entering music issues a fresh request and renders the active state
     emitSwitchSection("music");
-    expect(visiblePanelIds()).toEqual(["music-panel"]);
-    expect(musicGetStatus).toHaveBeenCalledTimes(2);
-
-    freshMusicStatus.resolve({
-      available: true,
-      playbackStatus: "playing",
-      title: "稻香",
-      artist: "周杰伦",
-      albumTitle: "魔杰座",
-      canPlay: false,
-      canPause: true,
-      canNext: true,
-      canPrev: true,
-    });
-    await flushMicrotasks();
-
-    expect(byId("qqmusic-status").textContent).toBe("QQ Music：playing");
-    expect(byId("qqmusic-track").textContent).toBe("稻香 · 周杰伦 · 魔杰座");
-    expect(byId("music-status-dot").classList.contains("is-connected")).toBe(true);
+    expect(visiblePanelIds()).toEqual(["general-form"]);
+    expect(getStatus).not.toHaveBeenCalled();
   });
 
   it("lazy-loads usage, subagents, and memory-graph views via IPC onSwitchSection", async () => {
@@ -345,9 +266,25 @@ describe("settings section routing, hash initialization, IPC switch & lazy loadi
 
     expect(visiblePanelIds()).toEqual(["knowledge-panel"]);
     expect(activeNavSections()).toEqual(["knowledge"]);
-    expect(byId("section-title").textContent).toBe("知识库");
-    expect(byId("section-hint").textContent).toBe("管理已导入的参考文档");
+    expect(byId("section-title").textContent).toBe("文档索引与缓存");
+    expect(byId("section-hint").textContent).toBe("查看和删除已建立的文档索引");
     expect(getData).toHaveBeenCalledTimes(1);
     expect(byId("knowledge-imported-list").textContent).toContain("handbook.md");
+  });
+});
+
+describe("设置分层", () => {
+  afterEach(cleanupSettingsPage);
+  it("旧偏好链接进入流萤，切换到独立权限和网络页时只显示目标页", async () => {
+    await mountSettingsPage({ hash: "#preferences" });
+    expect(activeNavSections()).toEqual(["firefly"]);
+    expect(visiblePanelIds()).toEqual(["firefly-page"]);
+    expect(byId("firefly-page").contains(byId("preferences-form"))).toBe(true);
+    expect(byId("firefly-page").contains(byId("firefly-panel"))).toBe(true);
+    for (const [section, control] of [["permissions", "plugin-file-card"], ["network", "tun-fake-ip-compat-enabled"]]) {
+      document.querySelector<HTMLButtonElement>('[data-section="' + section + '"]')!.click();
+      expect(visiblePanelIds()).toEqual([section + "-panel"]);
+      expect(byId(section + "-panel").contains(byId(control))).toBe(true);
+    }
   });
 });

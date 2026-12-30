@@ -18,3 +18,9 @@ test("advanced runtime controls exclude every retired timeout and budget field",
 test("chat-owned Skills have no settings navigation, panel or host", () => {
   expect(settingsPage.querySelector('[data-section="skills"], [data-panel="skills"], #skills-panel')).toBeNull();
 });
+
+test("文档索引归入数据与说明，保留旧页面地址和管理入口", () => {
+  const group = settingsPage.querySelector('[data-i18n="settings.layout.about"]')!;
+  expect(group.nextElementSibling?.getAttribute("data-section")).toBe("knowledge");
+  expect(settingsPage.querySelector("#knowledge-imported-list")).not.toBeNull();
+});

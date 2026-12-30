@@ -23,7 +23,6 @@ import type { UiColors } from "../../../shared/ui-colors";
 import type { UiFont } from "../../../shared/ui-font";
 import type { UiIcon } from "../../../shared/ui-icon";
 import type { UiTheme } from "../../../shared/ui-theme";
-import type { CustomEndpointMode } from "../custom-endpoint-state";
 
 // 档案、界面配置与桥接接口各自描述，公共结果在文件内复用。
 type Acknowledgement = { ok: boolean; error?: string };
@@ -38,11 +37,12 @@ type ProfileDetails = {
 };
 
 type ModelProfileDraft = {
+  availableModels?: string[];
   ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   googleContextCaching?: boolean;
   responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;
-  summarizerProfileId?: string; classifierProfileId?: string;
+  summarizerProfileId?: string;
   id?: string; provider: string; displayName?: string; baseUrl: string; model: string;
   apiKey: string; clearApiKey?: boolean; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;
   reasoningLevels?: ReasoningLevelsConfig; contextWindowTokens?: number;
@@ -96,14 +96,7 @@ export type ModelSettings = {
   stickerEnabled: boolean; stickerSimilarityThreshold: number;
 };
 
-export type ModelPreset = {
-  mainModels: string[]; transport: ApiTransport;
-  providerName: string; shortName: string;
-  baseUrl: string; anthropicBaseUrl?: string;
-  iconUrl: string; websiteUrl?: string;
-  disabled?: boolean; hiddenInPresetList?: boolean;
-  customEndpointMode?: CustomEndpointMode;
-};
+export type { ModelPreset } from "../../../shared/model-presets";
 
 export type GeneralSettings = ChatAppearanceSettings & {
   maxParallelToolCalls: number; maxToolRounds: number; runTimeoutMinutes: number;
@@ -176,7 +169,7 @@ export type SettingsApi = {
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
   fetchModels?: (input: { profileId?: string; provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { profileId?: string; classifierProbeProfileId?: string; ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference; anthropicNative?: AnthropicNativeOptions }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number; classifierProbe?: "passed" | "unavailable" }>;
+  testConnection?: (config: { profileId?: string; ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference; anthropicNative?: AnthropicNativeOptions }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;

@@ -35,7 +35,7 @@ function embeddingDimensions(): number | undefined {
   return Math.max(1, Math.min(65536, Math.round(number)));
 }
 
-/** 绑定流萤表情包开关/尺寸/阈值与向量维度保存表单。 */
+/** 绑定流萤表情包和文档检索的独立保存表单。 */
 export function initFireflyPanel(): void {
   stickerEnabledInput.addEventListener("change", () => {
     syncStickerSendStatus();
@@ -51,14 +51,22 @@ export function initFireflyPanel(): void {
   });
 
   bindSettingsSubmit(fireflyPanel, setFireflySaveStatus, () => {
-    const dimensions = embeddingDimensions();
     return window.settings!.saveConfig({
       stickerEnabled: stickerEnabledInput.checked,
       stickerSize: getStickerSizeValue(),
       stickerSimilarityThreshold: parseFloat(stickerThresholdInput.value),
-      embeddingDimensions: dimensions,
     });
   });
+  const retrieval = document.getElementById("retrieval-form") as HTMLFormElement;
+  const status = document.getElementById("retrieval-status")!;
+  const report = (text: string, state = "") => {
+    status.textContent = text;
+    status.className = ("save-status " + state).trim();
+  };
+  embeddingDimensionsInput?.addEventListener("input", () => report(t("settings.status.dirty")));
+  bindSettingsSubmit(retrieval, report, () => window.settings!.saveConfig({
+    embeddingDimensions: embeddingDimensions(),
+  }));
 }
 
 /** 用单次 `getConfig()` 结果回填流萤面板控件。 */

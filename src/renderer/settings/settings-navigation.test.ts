@@ -30,11 +30,11 @@ describe("settings category navigation", () => {
     expect(buttons[0].hasAttribute("aria-current")).toBe(false);
   });
 
-  it("keeps existing nested tool panels reachable even without their own category button", () => {
+  it("falls back to general for the retired music panel", () => {
     const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".nav-item"));
     const panels = Array.from(document.querySelectorAll<HTMLElement>("[data-panel]"), panel => panel.dataset.panel!);
-    expect(panels).toContain("music");
-    expect(resolveSettingsSection("music", buttons, panels)).toBe("music");
+    expect(panels).not.toContain("music");
+    expect(resolveSettingsSection("music", buttons, panels)).toBe("general");
   });
 
   it("supports Home, End and wraparound without changing focus on external selection", () => {
@@ -63,5 +63,20 @@ describe("settings category navigation", () => {
 
 it("retains every first-level settings destination, with MCP servers and the sub-agents as their own entries", () => {
   document.body.innerHTML = html;
-  expect([...document.querySelectorAll<HTMLButtonElement>('.nav-item')].map(button => button.dataset.section)).toEqual(["general", "appearance", "preferences", "user", "api", "api-advanced", "firefly", "subagents", "memory", "knowledge", "plugins", "mcp", "channels", "asr", "tts", "usage", "disclaimer"]);
+  expect([...document.querySelectorAll<HTMLButtonElement>('.nav-item')].map(button => button.dataset.section)).toEqual(["general", "appearance", "user", "network", "api", "api-advanced", "permissions", "firefly", "subagents", "memory", "plugins", "mcp", "channels", "asr", "tts", "knowledge", "usage", "disclaimer"]);
+});
+
+it("收起分组时键盘跳过隐藏项，外部定位时展开目标组", () => {
+  document.body.innerHTML = html;
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".nav-item"));
+  bindSettingsNavigation(buttons, section => updateSettingsNavigation(buttons, section));
+  const group = document.querySelector<HTMLButtonElement>('[data-i18n="settings.layout.model"]')!;
+  group.click();
+  expect(group.getAttribute("aria-expanded")).toBe("false");
+  const network = buttons.find(button => button.dataset.section === "network")!;
+  network.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+  expect(document.activeElement).toBe(buttons.find(button => button.dataset.section === "firefly"));
+  updateSettingsNavigation(buttons, "permissions");
+  expect(group.getAttribute("aria-expanded")).toBe("true");
+  expect(buttons.find(button => button.dataset.section === "api")!.hidden).toBe(false);
 });

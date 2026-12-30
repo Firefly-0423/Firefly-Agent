@@ -18,7 +18,6 @@ import { setSaveStatus, setFireflySaveStatus, setPreferencesSaveStatus, setAppea
 import { initMemoryPanel, loadMemoryPanel } from "./memory/panel";
 import { initKnowledgePanel } from "./knowledge/panel";
 import { initSchedulerPanel } from "./scheduler/panel";
-import { initMusicShortcut } from "./music/panel";
 import { loadChannelsPanel, renderProactiveDeliveryAvailability } from "./channels/panel";
 import { t, subscribeLocaleChanged } from "./i18n";
 import "../ui/base.css";
@@ -26,7 +25,6 @@ import "../ui/theme";
 import "./email/panel";
 import "./search/panel";
 import "./user/panel";
-import "./plugins/panel";
 import "./plugins/permission";
 import "./rag/panel";
 import "./preferences/panel";
@@ -99,7 +97,6 @@ const sectionRouter = createSectionRouter();
 initSchedulerPanel();
 initMemoryPanel();
 initKnowledgePanel();
-initMusicShortcut(() => sectionRouter.switchSection("music"));
 // 启动请求按原来的顺序发出，面板切换仍可独立刷新。
 void loadConfig();
 void loadGeneralSettings();

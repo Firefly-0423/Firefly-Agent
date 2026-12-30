@@ -55,9 +55,9 @@ describe("settings legacy glue: memory imported doc delete & scheduler wiring (T
     const overlay = byId("ff-modal-overlay");
     expect(overlay.classList.contains("is-hidden")).toBe(false);
     expect(overlay.querySelector(".ff-modal")?.classList.contains("ff-modal--danger")).toBe(true);
-    expect(byId("ff-modal-title").textContent).toBe("删除导入知识");
+    expect(byId("ff-modal-title").textContent).toBe("删除文档索引");
     expect(byId("ff-modal-message").textContent).toBe(
-      "确定删除导入知识？\n\n文件：\n《manual.txt》\n\n删除后不可恢复，如需使用请重新导入。",
+      "确定删除文档索引？\n\n文件：\n《manual.txt》\n\n原文件不会被删除。如需再次索引，请重新导入。",
     );
     expect(byId("ff-modal-confirm").textContent).toBe("删除");
     expect(byId("ff-modal-cancel").textContent).toBe("取消");
@@ -135,7 +135,7 @@ describe("settings legacy glue: memory imported doc delete & scheduler wiring (T
       expect(deleteImportedDoc).toHaveBeenCalledTimes(3);
       expect(getData).toHaveBeenCalledTimes(2);
       expect(list.querySelector('[data-import-id="doc-x"]')).toBeNull();
-      expect(list.textContent).toBe("暂无导入文档");
+      expect(list.textContent).toBe("暂无已索引文档");
     } finally {
       consoleErrorSpy.mockRestore();
     }
