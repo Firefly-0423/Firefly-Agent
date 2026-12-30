@@ -31,6 +31,16 @@ async function consent(f: ReturnType<typeof fixture>, enabled: boolean) {
   op(f, "configure", { expectedRevision: revision, language: enabled, responseStyle: false, sourceText, sourceRef: await f.registry.capture(f.access, adapter, id) });
 }
 
+it("durably stages one reference without sending; simultaneous hints cannot spend its budget twice",async()=>{
+  const f=fixture(),source=await f.source(text),m=model({}),r=runner(f);
+  const first=await r.stage(f.actor,source.ref,m.value),again=await r.stage(f.actor,source.ref,m.value);
+  expect(first.id).toBeTruthy();expect(again.id).toBe(first.id);
+  expect(op(f,"get",{jobId:first.id}).phase).toBe("unsent");
+  expect(m.prepare).not.toHaveBeenCalled();expect(m.send).not.toHaveBeenCalled();expect(op(f,"state").budget.requests).toBe(0);
+  await Promise.all([r.run(f.actor,source.ref,m.value),r.recover(f.actor,()=>m.value),r.recover(f.actor,()=>m.value)]);
+  expect(m.send).toHaveBeenCalledTimes(1);expect(op(f,"state").budget.requests).toBe(1);await r.close();
+});
+
 it.each(["enqueue", "dispatch", "save", "apply"] as const)("rechecks live project scope at %s dispatch after an awaited source/job read", async operation => {
   const f = fixture(); await consent(f, true); const source = await f.source(text); let project: string | undefined;
   const actor = f.actorAuthority.bindActor(f.access, f.adapter, f.identity, { project: () => project });

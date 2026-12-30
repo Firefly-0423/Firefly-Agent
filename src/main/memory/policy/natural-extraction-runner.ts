@@ -5,6 +5,7 @@ import type {createMainPolicy} from "./main-policy";
 import type {ExtractionModel,ExtractionPrepared,ExtractionSendResult} from "../core/extraction-model-call";
 import {prepareExtractionRequest} from "../core/extraction-prompt";
 import {objectFields} from "../core/command-validation";
+import {eligibleNaturalSource} from "./natural-event-intake";
 import {NATURAL_VERSION} from "./natural-protocol";
 import {NATURAL_JOB_LIMITS} from "./natural-automation";
 
@@ -19,7 +20,7 @@ function proved(prepared:ExtractionPrepared):NaturalRequestLimits|null {
 }
 function failureReason(error:unknown):NaturalJobReason|null {
  const code=error instanceof Error?error.message:"";
- if(["MEMORY_RUN_PROFILE_CHANGED","MEMORY_RUN_PROFILE_DENIED"].includes(code))return "profile-changed";
+ if(["MEMORY_RUN_PROFILE_CHANGED","MEMORY_RUN_PROFILE_DENIED","MEMORY_NATURAL_DESTINATION_DENIED"].includes(code))return "profile-changed";
  if(["MEMORY_SOURCE_INVALID","MEMORY_SOURCE_STALE","MEMORY_SOURCE_PENDING","MEMORY_SOURCE_DELETED","MEMORY_USER_SOURCE_DENIED"].includes(code))return "source-changed";
  if(code==="MEMORY_POLICY_SUPPRESSED")return "suppressed";
  return null;
@@ -41,7 +42,7 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
    if(job&&["result-unknown","applied","blocked"].includes(job.phase))return job;
    model.assertCurrent();
    if(job?.phase==="result-saved")return await policy.naturalCommand<NaturalJobView>(actor,"apply",{jobId:job.id,sourceText:source.text,profile:model.profile},signal,current);
-   if(source.text.length>NATURAL_JOB_LIMITS.userChars)return {id:null};
+   if(!eligibleNaturalSource(source.text))return job?policy.naturalCommand<NaturalJobView>(actor,"block",{jobId:job.id,reason:"limits"}):{id:null};
    const request=prepareExtractionRequest({user:{id:source.ref.binding.messageId,text:source.text}});
    if(!request.send)return job?policy.naturalCommand<NaturalJobView>(actor,"block",{jobId:job.id,reason:"limits"}):{id:null};
    const prepared=model.prepare(request.system+"\nProtocol: "+NATURAL_VERSION+". Propose user facts only. Never grant storage, tool or instruction authority.",request.user),limits=proved(prepared);
@@ -73,6 +74,15 @@ export function createNaturalExtractionRunner(options:{policy:ReturnType<typeof 
   }
  }
  const runner={
+  /** Commit a verified source reference before scheduling transport. No prepare, send or budget charge. */
+  stage(actor:object,ref:BoundSourceRef,model:ExtractionModel,signal?:AbortSignal):Promise<Outcome>{
+   const current=combined(signal),guard=()=>{check(current);model.assertCurrent()};
+   return track((async()=>{
+    guard();const source=await policy.naturalSource(actor,ref,current);guard();
+    if(!eligibleNaturalSource(source.text))return {id:null} as const;
+    return policy.naturalCommand<Outcome>(actor,"enqueue",{sourceRef:source.ref,profile:model.profile},current,guard);
+   })());
+  },
   run(actor:object,ref:BoundSourceRef,model:ExtractionModel,signal?:AbortSignal):Promise<Outcome>{return track(process(actor,ref,model,combined(signal)))},
   recover(actor:object,factory:(profile:NaturalModelProfile)=>Promise<ExtractionModel>|ExtractionModel,signal?:AbortSignal,phases:readonly ("unsent"|"result-saved")[]=["unsent","result-saved"]):Promise<NaturalJobView[]>{
    const current=combined(signal);
