@@ -2,6 +2,7 @@ import {extractPreference,type Attribute} from "../core/extractor";
 import {assertContextSecretFree} from "../core/source-secret-screen";
 import {isSensitiveFactText} from "../core/extraction-validate";
 import {validateNaturalResponse} from "./natural-protocol";
+import {parseSensitiveDirective,type SensitiveDirective} from "./sensitive-directive";
 import {extractMaintenance,type MaintenanceClaim} from "./maintenance-extractor";
 
 export interface ExplicitCommandResult {
@@ -9,7 +10,7 @@ export interface ExplicitCommandResult {
  reason?:string;
 }
 type Kind="remember"|"again"|"correct"|"forget";
-type Intent={kind:Kind;clause:string;claim:MaintenanceClaim;matchValue:boolean}|{result:ExplicitCommandResult};
+type Intent={kind:Kind;clause:string;claim:MaintenanceClaim;matchValue:boolean}|{result:ExplicitCommandResult}|{sensitive:SensitiveDirective};
 const labels:readonly [RegExp,Attribute][]=[
  [/^(?:我的)?(?:回复语言|语言偏好)$|^(?:my )?(?:reply language|language preference)$/iu,"language"],
  [/^(?:我的)?(?:回复风格|回答风格)$|^(?:my )?response style$/iu,"response-style"],
@@ -19,6 +20,7 @@ const labels:readonly [RegExp,Attribute][]=[
 /** Classification never grants authority. A directive we cannot safely resolve must not
  * fall through to ordinary inference. Constrain the complete imperative, not substrings. */
 export function classifyExplicitMemoryCommand(text:string):Intent|null{
+ const sensitive=parseSensitiveDirective(text);if(sensitive)return {sensitive};
  // The established form-of-address imperative is itself an explicit instruction,
  // unlike a self-description ("I am", "我叫"). A temporary nickname never persists.
  const directAddress=/^\s*(?:(?:本次|这次|本会话|今天|今晚|暂时|临时|for now\b|today\b|tonight\b|this session\b)\s*[,，]?\s*)?(?:请\s*(?:暂时|临时|本次|这次)?\s*叫我|(?:please\s+)?call me\b)/iu.test(text.normalize("NFKC"));

@@ -11,6 +11,7 @@ import {requireMainSourceProvider} from "../core/main-source-provider";
 import type {createMainSourceRegistry} from "../sources/source-registry";
 import {extractPreference} from "../core/extractor";
 import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "./explicit-command";
+import {parseSensitiveDirective,sensitiveConfirmationStatement,SENSITIVE_PENDING_REASON,SENSITIVE_SETTINGS_SESSION} from "./sensitive-directive";
 import type {PolicyOutcome,PolicyCandidate,PolicyTransport,PolicyEvent} from "./policy-contracts";
 import type {SupportAudit} from "./fact-supports";
 import {NATURAL_VERSION,parseNaturalEdit} from "./natural-protocol";
@@ -139,7 +140,16 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
    if(checked.kind!=="user"||checked.sourceTrust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
    const text=await read(actor,ref);if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");naturalActor(token);if(options.workspaceNaturalContext?.(token)!==origin)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");return {ref,text};
   },
-  async manage(token:object):Promise<import("../../../shared/memory-contracts").FactView[]>{return command(actorContext(token),"manage",{})},
+  async manage(token:object,prepareSensitiveSource?:(ref:BoundSourceRef)=>void):Promise<import("../../../shared/memory-contracts").FactView[]>{
+   const actor=actorContext(token),rows=await command<import("../../../shared/memory-contracts").FactView[]>(actor,"manage",actor.sessionId===SENSITIVE_SETTINGS_SESSION?{settingsReview:true}:{});
+   const visible:typeof rows=[];
+   for(const item of rows){
+    if(!item.sensitiveCategory){visible.push(item);continue}
+    if(actor.sessionId!==SENSITIVE_SETTINGS_SESSION||!item.sourceRef.binding)continue;
+    try{const ref=item.sourceRef as BoundSourceRef;prepareSensitiveSource?.(ref);await read(actor,ref);visible.push(item)}catch{}
+   }
+   return visible;
+  },
   async recall(token:object):Promise<import("../../../shared/memory-contracts").FactView[]>{return command(actorContext(token),"recall",{})},
   async audit(token:object,factId:string):Promise<SupportAudit>{return command(actorContext(token),"audit",{factId:parseInternalId(factId)})},
   async reconcileSupports(token:object):Promise<unknown>{const actor=actorContext(token);return command(actor,"reconcileSupports",{generation:await command<number>(actor,"generation",{})},randomUUID())},
@@ -198,14 +208,23 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
    if(v.candidateId!==undefined)body.candidateId=parseInternalId(v.candidateId);
    if(v.factId!==undefined)body.factId=parseInternalId(v.factId);
    if(v.revision!==undefined)body.revision=positiveRevision(v.revision);
+   let sensitiveSource:BoundSourceRef|undefined;
    if(kind==="confirm"){
-    const binding=await command<{contentHash:string;scopeBinding:string}>(actor,"candidateBinding",{candidateId:body.candidateId,revision:body.revision});
+    const binding=await command<{contentHash:string;scopeBinding:string;sensitiveSource?:BoundSourceRef}>(actor,"candidateBinding",{candidateId:body.candidateId,revision:body.revision});
     if(v.contentHash!==undefined&&v.contentHash!==binding.contentHash)throw Error("MEMORY_CONFIRMATION_STALE");
-    body.contentHash=binding.contentHash;body.scopeBinding=binding.scopeBinding;
+    if(binding.sensitiveSource&&(actor.sessionId!==SENSITIVE_SETTINGS_SESSION||v.contentHash!==binding.contentHash))throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
+    sensitiveSource=binding.sensitiveSource;body.contentHash=binding.contentHash;body.scopeBinding=binding.scopeBinding;
    }
+   if(kind==="reject"&&actor.sessionId===SENSITIVE_SETTINGS_SESSION)body.settingsReview=true;
    if(v.sourceRef!==undefined){
     body.sourceRef=boundSource(actor,v.sourceRef);const text=await read(actor,body.sourceRef),parsed=extractPreference(text);
     if(parsed.kind==="rejected")throw new Error("MEMORY_POLICY_SECRET");
+    if(sensitiveSource){
+     if(text!==sensitiveConfirmationStatement(body.candidateId!,body.revision!,body.contentHash!))throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
+     const approval=requireMainAccess(actor.access).verifySource(body.sourceRef);
+     if(approval.kind!=="user"||approval.sourceTrust!=="direct-user-event")throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
+     body.sourceText=await read(actor,sensitiveSource);body.approvalText=text;
+    }
     if(["revise","resolve","correct","remember"].includes(kind as string)){
      if(kind==="correct"||kind==="revise"){
       const target=await command<{typed:import("../../../shared/memory-contracts").TypedUserFact|null}>(actor,"editBinding",{revision:body.revision,...(kind==="correct"?{factId:body.factId}:{candidateId:body.candidateId})});
@@ -218,8 +237,8 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
    }
    const event=Object.freeze({});events.set(event,{actor:token,body:structuredClone(body)});return event;
   },
-  async act(token:object,event:unknown):Promise<PolicyOutcome> {
-   return consumeEvent<PolicyOutcome>(token,event);
+  async act(token:object,event:unknown,assertCurrent?:()=>void):Promise<PolicyOutcome> {
+   return consumeEvent<PolicyOutcome>(token,event,undefined,assertCurrent);
   },
   async batchCandidates(token:object):Promise<PolicyCandidate[]> {
    const actor=actorContext(token);
@@ -233,15 +252,31 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
     after=page.at(-1)!.candidateId;
    }
   },
-  async candidates(token:object,input:{limit:number;cursor?:object}):Promise<{items:PolicyCandidate[];cursor:object|null}> {
+  async candidates(token:object,input:{limit:number;cursor?:object},prepareSensitiveSource?:(ref:BoundSourceRef)=>void):Promise<{items:PolicyCandidate[];cursor:object|null}> {
    const actor=actorContext(token),v=objectFields(input,["limit"],["cursor"]);
    if(!Number.isSafeInteger(v.limit)||(v.limit as number)<1||(v.limit as number)>100)throw new Error("MEMORY_INPUT_INVALID");
    const generation=await command<number>(actor,"generation",{});let after="";
    if(v.cursor!==undefined){const claim=v.cursor&&typeof v.cursor==="object"?cursors.get(v.cursor):undefined;if(!claim||claim.actor!==token)throw new Error("MEMORY_CURSOR_DENIED");if(claim.generation!==generation)throw new Error("MEMORY_CURSOR_STALE");after=claim.after;}
-   const items=await command(actor,"candidates",{generation,after,limit:(v.limit as number)+1}) as PolicyCandidate[];
+   const items=await command(actor,"candidates",{generation,after,limit:(v.limit as number)+1,...(actor.sessionId===SENSITIVE_SETTINGS_SESSION?{settingsReview:true}:{})}) as PolicyCandidate[];
    const more=items.length>(v.limit as number),selected=items.slice(0,v.limit as number);let cursor:object|null=null;
    if(more){cursor=Object.freeze({});cursors.set(cursor,{actor:token,generation,after:selected[selected.length-1].candidateId});}
-   return {items:selected,cursor};
+   const visible:PolicyCandidate[]=[];
+   for(const item of selected){
+    if(item.reason!==SENSITIVE_PENDING_REASON){visible.push(item);continue}
+    if(actor.sessionId!==SENSITIVE_SETTINGS_SESSION)continue;
+    try{
+     // Only the authenticated Settings user may temporarily re-read the exact
+     // source revision. The renderer receives the narrow fact, not a transcript.
+     prepareSensitiveSource?.(item.sourceRef);
+     const d=parseSensitiveDirective(await read(actor,item.sourceRef));
+     if(d&&d.kind!=="forget"){
+      const binding=await command<{contentHash:string;scopeBinding:string;sensitiveSource?:BoundSourceRef}>(actor,"candidateBinding",{candidateId:item.candidateId,revision:item.revision});
+      if(binding.sensitiveSource&&binding.contentHash===item.contentHash&&canonicalJson(binding.sensitiveSource)===canonicalJson(item.sourceRef))
+       visible.push({...item,assertion:d.kind==="correct"?d.assertion+"（替换 "+d.previousValue+"）":d.assertion,reviewState:"ready"});
+     }
+    }catch{ /* Stale or revoked original: do not expose a reviewable card. */ }
+   }
+   return {items:visible,cursor};
   },
  };
 }
