@@ -1,5 +1,5 @@
 import {it,expect} from "vitest";
-import {extractMaintenance} from "./maintenance-extractor";
+import {extractMaintenance,singleClaimText} from "./maintenance-extractor";
 // Named full-source semantics; deterministic, not real-LLM Chinese evaluation.
 const claims=[
  ["我现在默认改用 cmd","shell","cmd","default","one","change"],
@@ -30,3 +30,8 @@ const candidates=[
 ] as const;
 it.each(candidates)("unresolved full-source maintenance remains candidate: %s",text=>expect(extractMaintenance(text).kind).toBe("candidate"));
 it.each(["refresh_token=SECRET_CANARY_B4","My passphrase is SECRET_CANARY_B4"])("maintenance secret is reason only: %s",text=>expect(extractMaintenance(text)).toEqual({kind:"rejected",reason:"secret"}));
+
+it.each(["i know python and rust","\uFF29 know Python and Rust","I know Python and Rust"])("preserves English canonical display of multi-claim %s",text=>{
+ const parsed=extractMaintenance(text);expect(parsed.kind).toBe("claims");if(parsed.kind!=="claims")throw Error("missing claim");
+ expect(parsed.claims.map(c=>singleClaimText(c,text))).toEqual(["I know Python","I know Rust"]);
+});
