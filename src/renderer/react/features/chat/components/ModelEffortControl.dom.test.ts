@@ -252,3 +252,26 @@ test("moves focus to the keyboard-selected reasoning option so Space does not re
     await React.act(async () => root.unmount());
   }
 });
+
+test("同名 DeepSeek 档案在聊天菜单同时列出 Flash 和 Pro，点击 Pro 传递独立档案 ID", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const profiles = ["flash", "pro"].map(id => ({ id, provider: "DeepSeek", displayName: "DeepSeek", model: "deepseek-" + id }));
+  Object.defineProperty(window, "settings", { configurable: true, value: { listModelProfiles: async () => ({ profiles }) } });
+  Object.defineProperty(window, "chat", { configurable: true, value: {} });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSelectModelProfile = vi.fn();
+  try {
+    await React.act(async () => root.render(React.createElement(ModelEffortControl, { activeProfileId: "flash", onSelectModelProfile })));
+    const trigger = host.querySelector<HTMLButtonElement>(".ff-model-effort")!;
+    expect(trigger.textContent).toContain("deepseek-flash");
+    await React.act(async () => trigger.click());
+    const items = [...document.querySelectorAll<HTMLButtonElement>(".ff-model-list__item")];
+    expect(items.map(item => item.querySelector("small")?.textContent)).toEqual(["deepseek-flash", "deepseek-pro"]);
+    await React.act(async () => items[1].click());
+    expect(onSelectModelProfile).toHaveBeenCalledExactlyOnceWith("pro");
+  } finally { await React.act(async () => root.unmount()); }
+});
