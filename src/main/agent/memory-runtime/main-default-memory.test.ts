@@ -325,7 +325,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
     store=new ConversationTranscriptStore(transcriptData);sqlite=openOwner();repo=openRepo();f.repo=repo;runStore=new AgentRunStore(root);
     memory=makeMemory();await registerTrusted();
   }
-  return { ...f, getSession, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
+  return { ...f, getSession, invoke, reopenPhysicalOwners, get repo(){return repo;},get memory() { return memory; }, get runStore(){return runStore;}, sender, targets, event, settingsEvent, settingsWindow, sessions, settings, config, get store(){return store;}, user, input, call, select, sent, sentSignals, probes, historyCommands,createTrusted,bindTrusted,clearTrusted,createUnprovenHistory,orderTrustedHistory,faultOwnedHistoryRead,
     chooseModel: (profileId: string) => { sessions.get("session-a").modelProfileId = profileId; modelSelectionRevision++; },
     pauseNextProjectRead: (pause: () => Promise<void>) => { beforeProjectRead = pause; },
     pauseNatural: (operation?: string) => { pauseNaturalOperation = operation; }, stopProbe:()=>{naturalProbeOffline=true;}, holdProbe:(hold?:()=>Promise<void>)=>{beforeNaturalProbe=hold;}, restart: async () => { await memory.close(); memory = makeMemory(); },
@@ -4415,6 +4415,86 @@ it("never uses a successful forget receipt for a different authenticated turn",a
   expect(f.sent.at(-1)).not.toContain("English");
   expect(f.sent.at(-1)).toContain("Continue with something else");
  }finally{await run.close();admission.release();}
+});
+
+it("retains unrelated native origins on a real Chat replace-tail and canonical no-attachment revision",async()=>{
+ const f=await fixture("chat",{trustedHistory:true}),a=f.createTrusted("chat"),b=f.createTrusted("chat");
+ const {prepareTranscriptDispatch}=await import("../../conversation/transcript/conversation-transcript-coordinator");
+ const {historyOriginEvent}=await import("../../memory/history/history-origins");
+ f.select(a);await f.user(a,"Earlier independent note","keep-original");await primeHistory(f,a);
+ f.select(b);await f.user(b,"Unrelated session note","other-original");await primeHistory(f,b);
+ f.select(a);await f.user(a,"Original editable note","edit-original");await primeHistory(f,a);
+ const original=(await f.store.read(a)).entries.find(e=>e.turnId==="edit-original")!;
+ const earlier=(await f.store.read(a)).entries.find(e=>e.turnId==="keep-original")!;
+ const other=(await f.store.read(b)).entries.find(e=>e.turnId==="other-original")!;
+ const eventStatus=(sessionId:string,entry:import("../../conversation/transcript/conversation-transcript-types").TranscriptEntry)=>
+   f.repo.historyCommand({kind:"originStatus",scopeKey:MEMORY_SCOPE,body:{actorKey:MEMORY_ACTOR,providerId:"desktop-chat-user-v1",sessionId,event:historyOriginEvent(entry)}});
+ expect(eventStatus(a,original)).toEqual({valid:true});
+ expect(eventStatus(a,earlier)).toEqual({valid:true});
+ expect(eventStatus(b,other)).toEqual({valid:true});
+ const session=f.getSession(a),last=session.messages.findIndex((m:any)=>m.id==="edit-original"),text="Revised editable note";
+ const replacement={...session.messages[last],content:text};
+ expect(await f.invoke(IPC.CHATS_REPLACE_TAIL,{id:a,startIndex:last,messages:[replacement,{id:"assistant-edit-run",role:"model",content:"",answersUserMessageId:"edit-original",at:2000}]})).toMatchObject({id:a});
+ const admission=f.memory.authorizeRun(f.event,a);
+ try{
+  const dispatch={store:f.store,session:f.getSession(a),userTurnId:"edit-original",assistantTurnId:"assistant-edit-run",runId:"edit-run",forceUserContent:true,
+    rewind:{anchorUserTurnId:"edit-original",disposition:"replace_user" as const}};
+  await prepareTranscriptDispatch(dispatch);
+  await f.memory.afterTranscript(a,{userTurnId:"edit-original",transcriptRewind:{disposition:"replace_user"}});
+  const entries=(await f.store.read(a)).entries,rewind=entries.find(e=>e.kind==="turn_rewind"&&e.turnId==="edit-original")!;
+  expect(rewind).toMatchObject({kind:"turn_rewind",revision:2,payload:{anchorUserTurnId:"edit-original",disposition:"replace_user",reason:"edit",replacementUser:{text}}});
+  expect(rewind.kind==="turn_rewind"&&rewind.payload.replacementUser?.attachments).toBeUndefined();
+  const retired=f.historyCommands.filter(c=>c.kind==="retireOrigins"&&c.body.sessionId===a);
+  expect(retired.at(-1)?.body.entry).toEqual({kind:"turn_rewind",payload:{anchorUserTurnId:"edit-original",disposition:"replace_user"}});
+  expect(eventStatus(a,original)).toEqual({valid:false});
+  expect(eventStatus(a,earlier)).toEqual({valid:true});
+  expect(eventStatus(b,other)).toEqual({valid:true});
+  const run=await f.memory.openRun(f.input(a,"edit-run"));
+  try{
+   await expect(run.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+   expect(f.sent.at(-1)).toContain(text);
+   expect(f.sent.at(-1)).not.toContain("Original editable note");
+  }finally{await run.close();}
+ }finally{admission.release();}
+});
+
+it.each(["retain","remove"] as const)("retires only the edited origin and preserves canonical %s attachment data in actual transcript dispatch",async keep=>{
+ const f=await fixture("chat",{reopenedSqlite:true}),id="session-a";
+ const {message,attachment}=await attachmentUser(f,"Original synthetic attachment question");
+ const {prepareTranscriptDispatch}=await import("../../conversation/transcript/conversation-transcript-coordinator");
+ const {prepareMainAttachmentProjection,readMainAttachmentGrant}=await import("../../memory/context/main-attachment-projection");
+ const firstAdmission=f.memory.authorizeRun(f.event,id);
+ try{
+  const oldGrant=await f.memory.prepareAttachmentGrant(f.event,id,{userTurnId:message.id});
+  expect(readMainAttachmentGrant(oldGrant!)).toMatchObject({userRevision:1,userText:message.content});
+  const replacement={...message,content:"Revised synthetic attachment question",attachments:keep==="retain"?[attachment]:undefined};
+  await f.memory.mutate(f.event,id,[message.id],()=>{f.sessions.get(id).messages=[replacement,{id:"assistant-attachment-edit",role:"model",content:"",answersUserMessageId:message.id,at:2000}];return true});
+  expect(()=>readMainAttachmentGrant(oldGrant!)).toThrow(/MEMORY_/);
+ }finally{firstAdmission.release();}
+ const admission=f.memory.authorizeRun(f.event,id);
+ try{
+  await prepareTranscriptDispatch({store:f.store,session:f.getSession(id),userTurnId:message.id,assistantTurnId:"assistant-attachment-edit",runId:"attachment-edit",
+    forceUserContent:true,rewind:{anchorUserTurnId:message.id,disposition:"replace_user"}});
+  await f.memory.afterTranscript(id,{userTurnId:message.id,transcriptRewind:{disposition:"replace_user"}});
+  const entry=(await f.store.read(id)).entries.find(e=>e.kind==="turn_rewind")!;
+  expect(entry).toMatchObject({kind:"turn_rewind",revision:2,payload:{replacementUser:{text:"Revised synthetic attachment question"}}});
+  if(entry.kind!=="turn_rewind")throw Error("missing rewind");
+  const expected=keep==="retain"?[{kind:"image",name:attachment.name,filePath:attachment.filePath,mime:attachment.mime}]:undefined;
+  expect(entry.payload.replacementUser?.attachments).toEqual(expected);
+  expect(f.historyCommands.filter(c=>c.kind==="retireOrigins").at(-1)?.body.entry).toEqual({kind:"turn_rewind",payload:{anchorUserTurnId:message.id,disposition:"replace_user"}});
+  const grant=await f.memory.prepareAttachmentGrant(f.event,id,{userTurnId:message.id});
+  if(keep==="retain"){
+   expect(readMainAttachmentGrant(grant!)).toMatchObject({userRevision:2,userText:"Revised synthetic attachment question"});
+   await prepareMainAttachmentProjection(grant!,async()=>[{type:"text",text:"synthetic attachment projection"}]);
+  }else expect(grant).toBeUndefined();
+  const run=await f.memory.openRun(f.input(id,"attachment-edit"));
+  try{
+   await expect(run.call(f.call())).resolves.toMatchObject({text:"synthetic answer"});
+   expect(f.sent.at(-1)).toContain("Revised synthetic attachment question");
+   expect(f.sent.at(-1)).not.toContain("Original synthetic attachment question");
+   expect(f.sent.at(-1)?.includes("synthetic attachment projection")).toBe(keep==="retain");
+  }finally{await run.close();}
+ }finally{admission.release();}
 });
 
 it("holds an ambiguous explicit request and does not treat it as an ordinary preference",async()=>{

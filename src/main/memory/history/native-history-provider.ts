@@ -259,5 +259,14 @@ export function createNativeHistoryProvider(options:Options){
   try{const result=await options.history.query(options.actorToken,input);if(coverage.reason!=='not-acquired')return structuredClone(coverage);evidenceGate(queryEpoch);return {status:'queried',source:'native-h',coverage:partialCoverage?'partial':'complete',result}}
   catch(error){if(error instanceof Error&&error.message==='MEMORY_HISTORY_COVERAGE_INSUFFICIENT'){await cleanupHeads();return structuredClone(coverage)}throw error}
  }
- return Object.freeze({capture,captureShared,query,beforeMutation:async(kind:TranscriptMutation,entry?:TranscriptEntry,ticket?:object)=>{if(ticket&&entry&&handledTickets.get(ticket)===bytesHash(Buffer.from(JSON.stringify(entry)))){handledTickets.delete(ticket);return Promise.resolve()}if(kind==='delete'||kind==='repair'||entry?.kind==='turn_rewind')await options.history.retireOrigins(options.actorToken,kind,entry);return invalidate(kind)},invalidate,close(){if(!closing){closed=true;closing=invalidate('actor-teardown')}return closing}});
+ return Object.freeze({capture,captureShared,query,beforeMutation:async(kind:TranscriptMutation,entry?:TranscriptEntry,ticket?:object)=>{
+  if(ticket&&entry&&handledTickets.get(ticket)===bytesHash(Buffer.from(JSON.stringify(entry)))){handledTickets.delete(ticket);return Promise.resolve()}
+  if(kind==='delete'||kind==='repair'||entry?.kind==='turn_rewind'){
+   // Origin retirement needs only the rewind boundary; the full canonical entry
+   // (including optional attachment metadata) remains owned by the transcript store.
+   const boundary=entry?.kind==='turn_rewind'?{kind:entry.kind,payload:{anchorUserTurnId:entry.payload.anchorUserTurnId,disposition:entry.payload.disposition}}:undefined;
+   await options.history.retireOrigins(options.actorToken,kind,boundary);
+  }
+  return invalidate(kind);
+ },invalidate,close(){if(!closing){closed=true;closing=invalidate('actor-teardown')}return closing}});
 }

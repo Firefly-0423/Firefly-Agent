@@ -83,6 +83,22 @@ it('invalidates on mutation, close and forget without restoring authority from i
  expect(f.reads).toBeGreaterThan(reads);expect(f.commands.filter(c=>c.kind==='put').length).toBeGreaterThan(puts);
  await f.native.close();await f.native.close();await expect(f.native.capture()).rejects.toThrow(exactly("MEMORY_HISTORY_PROVIDER_DENIED"));
 });
+it.each(['delete','repair'] as const)('still retires all owned origins before invalidating native history on %s',async kind=>{
+ const f=await fixture(),event=historyOriginEvent((await f.store.read('session-a')).entries[0]);
+ const status=()=>f.repo.historyCommand({kind:'originStatus',scopeKey:'scope-a',body:{actorKey:'actor-a',providerId:'synthetic',sessionId:'session-a',event}});
+ expect(status()).toEqual({valid:true});
+ await f.native.capture();const old=await f.native.query({query:'harbor'});
+ if(old.status!=='queried')throw Error('expected native history');
+ try{
+  await f.native.beforeMutation(kind);
+  const retired=f.commands.filter(c=>c.kind==='retireOrigins').at(-1);
+  expect(retired?.body).toEqual({actorKey:'actor-a',providerId:'synthetic',sessionId:'session-a',mutation:kind});
+  expect(status()).toEqual({valid:false});
+  expect(()=>readHistoryEvidence(f.authority,f.actor,old.result.evidence)).toThrow(exactly("MEMORY_HISTORY_STALE"));
+  expect(await f.native.query({query:'harbor'})).toMatchObject({reason:'not-acquired'});
+ }finally{await f.native.close();}
+});
+
 it('partial tail and per-session record budget cannot yield partial publication',async()=>{
  const f=await fixture();fs.appendFileSync(path.join(storage.dataRoot,'transcripts','session-a','transcript.jsonl'),'BROKEN');expect(await f.native.capture()).toMatchObject({reason:'partial-source'});expect(f.commands.some(c=>c.kind==='put')).toBe(false);
 });
