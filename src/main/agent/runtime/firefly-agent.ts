@@ -121,6 +121,7 @@ export type FireflyRunOptions = {
   messages: ChatMessage[];
   resumeFromRunId?: string;
   runId?: string;
+  modelRequestTimeoutMs?: number;
   runTimeoutMs?: number;
   maxToolRounds?: number;
   maxParallelToolCalls?: number;

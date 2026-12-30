@@ -103,7 +103,6 @@ vi.mock("../features/diagnostics/memory-online-once/runner", () => ({ ADMISSION_
 vi.mock("../features/diagnostics/memory-online-once/main-entry", () => ({ createMainProbeEntry: vi.fn() }));
 vi.mock("../base/identity/create-splash-window", () => ({ createSplashWindow: vi.fn() }));
 vi.mock("../base/identity/startup-window-reveal", () => ({ revealStartupWindows: vi.fn() }));
-vi.mock("../features/music/bootstrap", () => ({ bootstrapMusicService: vi.fn() }));
 vi.mock("../platform/screenshot/screenshot-lifecycle", () => ({ initializeScreenshotService: vi.fn() }));
 vi.mock("./bootstrap-config", () => ({ bootstrapConfigGetters: vi.fn() }));
 vi.mock("../platform/permission/bootstrap", () => ({ bootstrapPermission: vi.fn() }));

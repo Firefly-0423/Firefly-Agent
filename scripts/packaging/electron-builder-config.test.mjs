@@ -70,14 +70,14 @@ test("the Firefly package identity is consistent and does not publish updates", 
   assert.match(source, /^publish: \[\]$/m);
 });
 
-test("the core package excludes retired music components and includes the QQ bridge", () => {
+test("the core package excludes retired music components and the QQ bridge", () => {
   assert.match(source, /-\s+"!dist\/components\/\*\*\/\*"/);
   assert.match(source, /-\s+"!models\/\*\*\/\*"/);
   assert.doesNotMatch(source, /vendor\/cloud-music-mcp/);
   assert.doesNotMatch(source, /-\s+models\/\*\*\/\*/);
   assert.doesNotMatch(source, /-\s+from: resources\/components/);
   assert.doesNotMatch(source, /-\s+from: resources\/bin\/mpv/);
-  assert.match(source, /-\s+from: src\/main\/platform\/music\/scripts\/qqmusic_gsmtc\.ps1/);
+  assert.doesNotMatch(source, /-\s+from: src\/main\/platform\/music\/scripts\/qqmusic_gsmtc\.ps1/);
   assert.match(source, /artifactName:\s+Firefly-Agent-Setup-\$\{version\}\.\$\{ext\}/);
 });
 

@@ -346,7 +346,6 @@ vi.mock("../platform/updater/github-app-updater", () => ({
 vi.mock("./protocols-bootstrap", () => ({ registerPrivilegedSchemes: vi.fn(), registerProtocolHandlers: vi.fn() }));
 vi.mock("../features/diagnostics/memory-online-once/runner", () => ({ ADMISSION_ROOT: "E:/admission" }));
 vi.mock("../features/diagnostics/memory-online-once/main-entry", () => ({ createMainProbeEntry: vi.fn(() => m.onlineEntry) }));
-vi.mock("../features/music/bootstrap", () => ({ bootstrapMusicService: vi.fn(() => ({})) }));
 vi.mock("../platform/screenshot/screenshot-lifecycle", () => ({ initializeScreenshotService: vi.fn(() => m.screenshot) }));
 vi.mock("../platform/git/git-service", () => ({ createGitService: vi.fn(() => ({})) }));
 vi.mock("../platform/git/git-executable", () => ({ resolveGitExecutable: vi.fn(async () => ({})) }));

@@ -1,8 +1,6 @@
 import { registerBrowserWorkspaceTool } from "./browser-workspace-tool";
 import type { BrowserWorkspaceExecutor } from "./browser-workspace-executor";
-import { loadGeneralSettings } from "../../platform/settings/settings-facade";
 import { loadModelSettings } from "../../model/config/model-settings";
-import type { GeneralSettings } from "../../platform/settings/general-settings";
 import { registerEmailTools } from "./email-tools";
 import { registerObsidianTools } from "../../knowledge/workspace/obsidian/obsidian-tools";
 import { registerDocumentTools } from "./document-tools";
@@ -19,12 +17,6 @@ import type { LspManager } from "../../platform/lsp/manager";
 import { registerLspTool } from "./lsp-tool";
 import "./built-in-tools";
 import "./legacy-memory-tools";
-import { MUSIC_TOOL_IDS } from "./music-tools";
-
-export function syncBuiltInToolToggles(preferences: GeneralSettings): void {
-  MUSIC_TOOL_IDS.forEach(toolId => toolRegistry.setEnabled(toolId, preferences.musicEnabled));
-}
-
 export function registerAllTools(services: {
   codeGitService: GitService; lspManager: LspManager;
   browserWorkspace?: BrowserWorkspaceExecutor; personalMemoryMode?: "legacy" | "smh";
@@ -48,5 +40,4 @@ export function registerAllTools(services: {
     };
   });
   for (const install of [registerLifeTools, registerEmailTools]) install();
-  syncBuiltInToolToggles(loadGeneralSettings());
 }

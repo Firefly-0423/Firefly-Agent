@@ -137,7 +137,7 @@ describe("Plain chat request and event contract", () => {
       expect(categories.runtimeAndToolLogs).toBeGreaterThan(0);
       expect(categories.conversation).toBeGreaterThan(0);
       expect(categories.tools).toBe(0);
-      expect(categories.skills).toBe(0);
+      expect(categories).not.toHaveProperty("skills");
     }
   });
   it("forwards provider chunks and merges usage reported separately at stream start and end", async () => {

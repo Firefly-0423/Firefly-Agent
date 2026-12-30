@@ -34,7 +34,6 @@ export type RunModelSettings = {
   anthropicNative?: import("../../model/providers/types").AnthropicNativeOptions;
   profileId?: string;
   summarizerProfileId?: string;
-  classifierProfileId?: string;
   contextWindowTokens: number;
   profileTargetCompactTokens?: number;
   globalTargetCompactTokens?: number;

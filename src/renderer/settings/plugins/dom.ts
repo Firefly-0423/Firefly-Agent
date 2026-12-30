@@ -3,6 +3,5 @@ function control<T extends HTMLElement | null>(id: string): T {
   return document.getElementById(id) as T;
 }
 
-export const musicEnabledCheckbox = control<HTMLInputElement | null>("plugin-music-enabled");
 export const permissionBlocksWrap = control<HTMLElement | null>("plugin-file-permission");
 export const permissionNote = control<HTMLElement | null>("plugin-file-note");

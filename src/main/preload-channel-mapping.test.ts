@@ -304,7 +304,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "chatStore.openInReactChatWindow", op: "invoke", channel: IPC.CHATS_OPEN_IN_REACT_WINDOW, callArgs: ["s-1"], expectedArgs: ["s-1"] },
   { path: "chatStore.notifyReactReady", op: "send", channel: IPC.CHATS_REACT_READY, callArgs: [], expectedArgs: [] },
 
-  // review, workspaceFiles, openInApp, codeGit, tokenUsage, music (19)
+  // review, workspaceFiles, openInApp, codeGit, tokenUsage (17)
   { path: "review.get", op: "invoke", channel: IPC.REVIEW_GET, callArgs: ["run-1"], expectedArgs: ["run-1"] },
   { path: "review.restore", op: "invoke", channel: IPC.REVIEW_RESTORE, callArgs: ["run-1"], expectedArgs: ["run-1"] },
   { path: "workspaceFiles.list", op: "invoke", channel: IPC.WORKSPACE_FILES_LIST, callArgs: ["s-1", "src"], expectedArgs: [{ sessionId: "s-1", relPath: "src" }] },
@@ -341,8 +341,6 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "telemetry.setEnabled", op: "invoke", channel: IPC.TELEMETRY_SET_ENABLED, callArgs: [false], expectedArgs: [{ enabled: false }] },
   { path: "telemetry.exportOtlp", op: "invoke", channel: IPC.TELEMETRY_EXPORT_OTLP, callArgs: ["0123456789abcdef0123456789abcdef"], expectedArgs: [{ traceId: "0123456789abcdef0123456789abcdef" }] },
   { path: "telemetry.clear", op: "invoke", channel: IPC.TELEMETRY_CLEAR, callArgs: [true], expectedArgs: [{ confirmed: true }] },
-  { path: "music.getStatus", op: "invoke", channel: IPC.MUSIC_QQ_GET_STATUS, callArgs: [], expectedArgs: [] },
-  { path: "music.control", op: "invoke", channel: IPC.MUSIC_QQ_CONTROL, callArgs: [{ action: "pause" }], expectedArgs: [{ action: "pause" }] },
 ];
 
 function resolveCallable(methodPath: string): (...args: unknown[]) => unknown {
@@ -394,10 +392,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(241); // Legacy Skills and the duplicate browser bridge are retired.
+    expect(mapped).toHaveLength(239); // QQ Music, legacy Skills and the duplicate browser bridge are retired.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(286);
+    expect(allExposedFunctions).toHaveLength(284);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

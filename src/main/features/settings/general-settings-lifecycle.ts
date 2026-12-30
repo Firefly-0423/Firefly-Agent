@@ -8,7 +8,6 @@ import { updateLocaleContext } from "../../base/identity/locale-context";
 import { validateSearchApiKey } from "../../platform/settings/search-backend-filter";
 import { getAppIconPath } from "../../platform/windows/app-icon";
 import { loadTrayIcon } from "../../platform/windows/tray-icon";
-import { syncBuiltInToolToggles } from "../../agent/tools/tool-registration";
 import { loadModelSettings, getPublicModelConfig } from "../../model/config/model-settings";
 import type { GeneralSettings } from "../../platform/settings/general-settings";
 import type { UiIcon } from "../../../shared/ui-icon";
@@ -112,7 +111,6 @@ function reactToProactive(before: GeneralSettings, after: GeneralSettings, deps:
 export function handleGeneralSettingsChanged(before: GeneralSettings, after: GeneralSettings, deps: Deps): void {
   const steps: Array<() => void> = [
     () => applyGeneralSettings(after, deps, before),
-    () => syncBuiltInToolToggles(after),
     () => reactToLocale(before, after),
     () => reactToThemeAndAppearance(before, after, deps),
     () => { if (before.uiIcon !== after.uiIcon) { applyUiIcon(after.uiIcon, deps); } },

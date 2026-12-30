@@ -148,7 +148,6 @@
     "sim:mix": "tsc -p tsconfig.sim.json && node dist/sim/main/features/diagnostics/sim/dmae-sim.js --scenario=mix",
     "sim:rescue": "tsc -p tsconfig.sim.json && node dist/sim/main/features/diagnostics/sim/dmae-sim.js --scenario=rescue",
     "sim:sweep": "tsc -p tsconfig.sim.json && node dist/sim/main/features/diagnostics/sim/dmae-sim.js --scenario=mix --rewardGain=3,5,7,10",
-    "smoke:music": "pnpm run build:main && node scripts/verify/music-smoke.mjs",
     "start": "node scripts/dev/launch-electron.mjs",
     "test": "node scripts/testing/run-tests.mjs",
     "test:eval": "node --test scripts/eval/memory-history/*.test.mjs",

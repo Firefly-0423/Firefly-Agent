@@ -403,7 +403,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
-          summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
+          summarizerProfileId: configuration.summarizerProfileId,
           responsesNativeCompaction: configuration.responsesNativeCompaction,
           googleContextCaching: configuration.googleContextCaching, ollamaNative: configuration.ollamaNative, anthropicNative: configuration.anthropicNative, profileId: configuration.profileId,
           explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: capacity.tokens,

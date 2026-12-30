@@ -167,7 +167,6 @@ import { createMainProbeEntry } from "../features/diagnostics/memory-online-once
 import { diagnosticSwitchesAllowed } from "../base/identity/startup-entry";
 import { createSplashWindow } from "../base/identity/create-splash-window";
 import { revealStartupWindows } from "../base/identity/startup-window-reveal";
-import { bootstrapMusicService } from "../features/music/bootstrap";
 import { initializeScreenshotService } from "../platform/screenshot/screenshot-lifecycle";
 import { bootstrapConfigGetters } from "./bootstrap-config";
 import { bootstrapPermission } from "../platform/permission/bootstrap";
@@ -340,12 +339,11 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
     ipc: shell.ipc,
   });
 
-  const music = bootstrapMusicService({ enabled: settingsForShell.musicEnabled });
 
   // 更新服务：检查和下载按需触发，安装必须走受控退出
   const update = createGitHubAppUpdateService({ currentVersion: app.getVersion(), isPackaged: app.isPackaged });
 
-  return { llm, social, embedding, proactive, git, resolveCodeGit, lsp, screenshot, music, update };
+  return { llm, social, embedding, proactive, git, resolveCodeGit, lsp, screenshot, update };
 }
 
 // ---- 提醒中心 ----

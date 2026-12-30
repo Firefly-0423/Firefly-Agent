@@ -7,7 +7,7 @@
 | `dev/` | 从源码启动 Electron；没设 `FIREFLY_ISOLATION_ROOT` 时，数据放在仓库的 `output/development-profile` | `pnpm run dev`、`pnpm start` |
 | `build/` | 构建 CLI 与原生截图辅助程序 | `pnpm run build:cli`、`pnpm run build:screenshot-helper` |
 | `packaging/` | 准备 MinGit及可选本地 mpv | `pnpm run prepare:mingit` |
-| `verify/` | 手动或自动验证构建产物及运行链路 | `pnpm run verify:screenshot-helper`、`pnpm run smoke:music` |
+| `verify/` | 手动或自动验证构建产物及运行链路 | `pnpm run verify:screenshot-helper` |
 | `ci/` | Vitest runner 与 worker 退出取证 | `./scripts/ci/run-vitest.ps1`；会运行测试 |
 | `perf/` | Chat Renderer 性能基线与记录处理 | `pnpm run perf:chat-baseline` |
 | `plugin-sdk/` | 本地 SDK、清单 schema 与示例验证 | `pnpm run check:plugin-sdk`、`pnpm run check:plugin-schema`、`pnpm run test:plugin-examples` |
@@ -17,9 +17,7 @@
 
 `packaging/prepare-mingit.mjs` 会根据 `vendor/mingit-manifest.json` 下载、校验并解压 MinGit 到 `resources/mingit/`。该目录是本地打包输入，已被 `.gitignore` 忽略。
 
-`pnpm run smoke:music` 只读取 Windows QQ Music 桌面会话状态，不改变播放。发布包通过 `electron-builder.yml` 携带 `qqmusic_gsmtc.ps1`；旧网易云组件与 mpv 不再进入有效打包链。
 
-该命令先运行 `build:main`，然后启动 Electron 中的 `src/main/features/music/music-smoke-entry.ts`。没有 QQ Music 会话时 `QQ_MUSIC_SESSION_NOT_FOUND` 也返回退出码 0，因此成功退出不证明播放器控制或应用内审批通过。
 
 `pnpm test` 经 `testing/run-tests.mjs` 启动 Vitest，并保留结果归档 reporter；`FIREFLY_TEST_REPORT_ROOT` 可显式指定归档目录。`security/` 中两项补丁仅接受脚本列出的依赖版本和文件哈希，修改已安装依赖，不改 manifest 或锁文件。`plugin-marketplace/` 只用于历史示例和旧版目录兼容，不由应用构建调用，也不发布。
 

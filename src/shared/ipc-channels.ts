@@ -154,8 +154,6 @@ export const IPC = {
   // ---- MUSIC ----
   MUSIC_OPEN_PLAYER: "music:open-player",
   MUSIC_OPEN_SETTINGS: "music:open-settings",
-  MUSIC_QQ_CONTROL: "music:qq:control",
-  MUSIC_QQ_GET_STATUS: "music:qq:get-status",
   // ---- PERMISSION ----
   PERMISSION_APPROVAL_REQUEST: "permission:approval-request",
   PERMISSION_APPROVAL_RESOLVE: "permission:approval-resolve",

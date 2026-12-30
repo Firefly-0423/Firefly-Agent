@@ -21,7 +21,6 @@ import type { GitService } from "../platform/git/git-service";
 import type { ResolvedGitExecutable } from "../platform/git/git-executable";
 import type { LspManager } from "../platform/lsp/manager";
 import type { ScreenshotService } from "../platform/screenshot/screenshot-lifecycle";
-import type { MusicBootstrap } from "../features/music/bootstrap";
 import type { AppUpdateService } from "../platform/updater/app-update-service";
 import type { LlmClient } from "../agent/services/llm/llm-client";
 import type { SocialContextService } from "../agent/services/social-context/social-context-service";
@@ -37,7 +36,6 @@ export interface StartedPlugins {
 
 export interface CoreServices {
   update: AppUpdateService;
-  music: MusicBootstrap;
   screenshot: ScreenshotService;
   lsp: LspManager;
   git: GitService;
@@ -187,7 +185,6 @@ export async function startCore(deps: CoreDependencies): Promise<CoreResult> {
     ["screenshot", "stopLocalResources", () => services.screenshot.shutdown()],
     ["lsp", "stopLocalResources", () => services.lsp.disposeAll()],
     ["git", "stopLocalResources", () => services.git.dispose()],
-    ["music", "stopLocalResources", () => services.music.shutdown()],
   ];
   for (const [id, phase, stop] of cleanups) {
     shutdown.register({
