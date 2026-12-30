@@ -66,8 +66,9 @@ function fact(item: MemoryPanelState["facts"][number]): MemoryPanelState["facts"
     ...(typeof item.projectRef === "string" && /^[a-f0-9]{16}$/.test(item.projectRef) ? { projectRef: item.projectRef } : {}),
     ...(typeof item.projectName === "string" && item.projectName ? { projectName: item.projectName.slice(0, 200) } : {}),
     ...(categoryOf(item) ? { attribute: categoryOf(item) } : {}),
-    ...(item.recall ? {recall:{generation:item.recall.generation,projectionRevision:item.recall.projectionRevision,visibilityRevision:item.recall.visibilityRevision,pinned:item.recall.pinned,visibility:item.recall.visibility,strength:item.recall.strength}} : {}),
-    ...(typeof item.sourceTitle === "string" && item.sourceTitle ? { sourceTitle: item.sourceTitle.slice(0, 200) } : {}) };
+    ...(item.sensitiveCategory==="dietary-restriction"||item.sensitiveCategory==="communication-need"?{sensitiveCategory:item.sensitiveCategory}:{}),
+    ...(!item.sensitiveCategory&&item.recall ? {recall:{generation:item.recall.generation,projectionRevision:item.recall.projectionRevision,visibilityRevision:item.recall.visibilityRevision,pinned:item.recall.pinned,visibility:item.recall.visibility,strength:item.recall.strength}} : {}),
+    ...(!item.sensitiveCategory&&typeof item.sourceTitle === "string" && item.sourceTitle ? { sourceTitle: item.sourceTitle.slice(0, 200) } : {}) };
 }
 function stateDto(state: MemoryPanelState): MemoryPanelState {
   const c = state.coverage;
@@ -77,12 +78,12 @@ function stateDto(state: MemoryPanelState): MemoryPanelState {
   return { facts: state.facts.map(fact), candidates: reviewable.map((item) => ({ candidateId: item.candidateId, revision: item.revision, attribute: item.attribute,
     reviewState: "ready",
     ...(item.time ? { time: { validFrom: item.time.validFrom, validTo: item.time.validTo, referenceTime: item.time.referenceTime } } : {}),
-    value: item.value, assertion: item.assertion, reason: item.reason, sourceRef: source(item.sourceRef), ...(item.occurredAt !== undefined ? { occurredAt: item.occurredAt } : {}),
+    value: item.reason==="sensitive-explicit-confirmation"?null:item.value, assertion: item.assertion, reason: item.reason, sourceRef: source(item.sourceRef), ...(item.occurredAt !== undefined ? { occurredAt: item.occurredAt } : {}),
       ...(typeof item.contentHash === "string" && /^[a-f0-9]{64}$/.test(item.contentHash) ? { contentHash: item.contentHash } : {}),
       ...(item.scope === "global" || item.scope === "project" ? { scope: item.scope } : {}),
       ...(typeof item.projectRef === "string" && /^[a-f0-9]{16}$/.test(item.projectRef) ? { projectRef: item.projectRef } : {}),
     ...(typeof item.projectName === "string" && item.projectName ? { projectName: item.projectName.slice(0, 200) } : {}),
-      ...(typeof item.sourceTitle === "string" && item.sourceTitle ? { sourceTitle: item.sourceTitle.slice(0, 200) } : {}) })),
+      ...(item.reason!=="sensitive-explicit-confirmation"&&typeof item.sourceTitle === "string" && item.sourceTitle ? { sourceTitle: item.sourceTitle.slice(0, 200) } : {}) })),
     backendStatus: { available: state.backendStatus.available, ...(state.backendStatus.reason ? { reason: state.backendStatus.reason } : {}) },
     coverage: { status: c.status, ...(c.reason ? { reason: c.reason } : {}), population: c.population, present: c.present, missing: c.missing, unknownDenied: c.unknownDenied,
       exactRatio: c.exactRatio, lowerRatio: c.lowerRatio, upperRatio: c.upperRatio, reasons: { ...c.reasons }, evidence: { status: "not-evaluated", eligible: null, ineligible: null, unknown: c.evidence.unknown, ratio: null } } };

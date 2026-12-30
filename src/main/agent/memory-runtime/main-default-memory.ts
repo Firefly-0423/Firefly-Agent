@@ -17,6 +17,7 @@ import type { MemorySettingsHost } from "../../memory/policy/memory-settings-ipc
 import { parseMemoryAutomationConfigure, type MemoryAutomationSettingsHost } from "../../memory/policy/memory-automation-settings-ipc";
 import { projectBatchTurnSnapshot, classifySAssistantSettlement } from "../../conversation/transcript/conversation-transcript-settlement";
 import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "../../memory/policy/explicit-command";
+import {sensitiveConfirmationStatement,SENSITIVE_PENDING_REASON} from "../../memory/policy/sensitive-directive";
 import {extractMaintenance} from "../../memory/policy/maintenance-extractor";
 import {workspacePersonalAttribute} from "../../memory/policy/workspace-personal-preference";
 import { eligibleNaturalSource, requireNaturalLoopback } from "../../memory/policy/natural-event-intake";
@@ -299,7 +300,9 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       corrected:"MEMORY_COMMAND_CORRECTED: corrected.",forgotten:"MEMORY_COMMAND_FORGOTTEN: forgotten.",
       "already-current":"MEMORY_COMMAND_ALREADY_CURRENT: already current.",
       "needs-clarification":"MEMORY_COMMAND_NEEDS_CLARIFICATION: ask the user which exact fact they mean. No change.",
-      "needs-confirmation":result.reason==="conflict"
+      "needs-confirmation":result.reason===SENSITIVE_PENDING_REASON
+        ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: a specific sensitive item is awaiting your independent confirmation in memory settings. Not saved yet; do not treat a chat reply as approval."
+        :result.reason==="conflict"
         ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: nothing changed. Request the exact replacement as a full correction, or use the memory settings if listed; a bare yes cannot confirm it."
         :result.reason==="fact-under-review"
           ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: an existing candidate is awaiting review; if listed, review that candidate in memory settings. No change."
@@ -1358,10 +1361,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
     },
   });
+  function prepareSensitiveReviewSource(core:Core,ref:import("../../../shared/memory-contracts").BoundSourceRef) {
+    // Register only the already-authorized original desktop source. A stale,
+    // deleted, temporary or inaccessible origin cannot supply review content.
+    if(ref.binding.providerId!==PROVIDER||ref.binding.sessionId===SETTINGS_SESSION||!owned(ref.binding.sessionId))return fail("MEMORY_ACTOR_DENIED");
+    recordOwned(core,ref.binding.sessionId);
+  }
   async function allCandidates(core: Awaited<ReturnType<typeof initialize>>) {
     const items: Awaited<ReturnType<typeof core.policy.candidates>>["items"] = [];
     let cursor: object | null = null;
-    do { const page = await core.policy.candidates(core.settingsActor, { limit: 100, ...(cursor ? { cursor } : {}) }); items.push(...page.items); cursor = page.cursor; } while (cursor);
+    do { const page = await core.policy.candidates(core.settingsActor, { limit: 100, ...(cursor ? { cursor } : {}) },ref=>prepareSensitiveReviewSource(core,ref)); items.push(...page.items); cursor = page.cursor; } while (cursor);
     if (options.batchPreviewUseModel && core.backend.batchSimulation) items.push(...await core.policy.batchCandidates(core.settingsActor));
     return items;
   }
@@ -1409,7 +1418,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const grant = settingsGrant(event);
       try { return await serialized(async () => {
         settingsSource.require(grant); const core = await resources(); settingsSource.require(grant);
-        const recalled = await core.policy.manage(core.settingsActor), pending = await allCandidates(core); settingsSource.require(grant);
+        const recalled = await core.policy.manage(core.settingsActor,ref=>prepareSensitiveReviewSource(core,ref)), pending = await allCandidates(core); settingsSource.require(grant);
         const needed = new Set([...recalled, ...pending].flatMap(item => item.projectKey === undefined ? [] : [item.projectKey]));
         // Names are decoration: resolved only for the projects shown, best effort, never able to fail the panel.
         const names = resolveProjectNames(needed, { listSessionIds: () => options.listSessionIds(), getSession: id => options.getSession(id), ...(options.listProjectBindings ? { listProjectBindings: () => options.listProjectBindings!() } : {}) });
@@ -1420,7 +1429,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         };
         const place = <T extends { projectKey?: string; sourceRef: { binding?: { sessionId?: string } } }>(item: T): Omit<T, "projectKey"> & { projectRef?: string; projectName?: string; sourceTitle?: string } => {
           const { projectKey, ...rest } = item;
-          const projectName = projectKey === undefined ? undefined : names.get(projectKey), sourceTitle = titleOf(item.sourceRef);
+          const sensitive=("sensitiveCategory" in item&&!!item.sensitiveCategory)||("reason" in item&&item.reason===SENSITIVE_PENDING_REASON);
+          const projectName = projectKey === undefined ? undefined : names.get(projectKey), sourceTitle = sensitive?undefined:titleOf(item.sourceRef);
           return { ...rest, ...(projectKey === undefined ? {} : { projectRef: projectRefOf(projectKey) }), ...(projectName ? { projectName } : {}), ...(sourceTitle ? { sourceTitle } : {}) };
         };
         const facts = recalled.map(place) as MemoryPanelState["facts"];
@@ -1449,7 +1459,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           settingsSource.require(grant);await core.recall.apply(core.settingsActor,cap);
           panelInvalidated();return {status:"active" as const,factId:id,factRevision:expectedRevision};
         }
-        let assertion = "",batchSession:string|undefined;
+        let assertion = "",batchSession:string|undefined,sensitiveConfirmation=false;
         if (action.kind === "confirm" || action.kind === "reject") {
           const selected = (await allCandidates(core)).find(candidate => candidate.candidateId === action.id);
           if (!selected) return fail("MEMORY_CANDIDATE_NOT_FOUND");
@@ -1458,7 +1468,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             if (selected.reviewState !== "ready" || !selected.assertion.trim()) return fail("MEMORY_POLICY_UNRESOLVED");
             if (!action.contentHash || action.contentHash !== selected.contentHash) return fail("MEMORY_CONFIRMATION_STALE");
           }
-          assertion = selected.assertion;
+          sensitiveConfirmation=selected.reason===SENSITIVE_PENDING_REASON;
+          assertion = sensitiveConfirmation?"":selected.assertion;
           if(selected.candidateId.startsWith("bp-"))batchSession=selected.sourceRef.binding?.sessionId;
         } else {
           const selected = await core.policy.audit(core.settingsActor, action.id);
@@ -1468,7 +1479,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         settingsSource.require(grant);
         const nonce = randomUUID(); let sourceRef: import("../../../shared/memory-contracts").BoundSourceRef | undefined;
         if (action.kind === "confirm" || action.kind === "correct") {
-          const text = action.kind === "correct" ? action.text! : `I confirm the selected memory (${action.id}, revision ${action.expectedRevision}): ${assertion}${action.text ? "\n" + action.text : ""}`;
+          if(sensitiveConfirmation&&action.text!==undefined)return fail("MEMORY_CONFIRMATION_STALE");
+          const text = action.kind === "correct" ? action.text! : sensitiveConfirmation?sensitiveConfirmationStatement(action.id,action.expectedRevision,action.contentHash!):`I confirm the selected memory (${action.id}, revision ${action.expectedRevision}): ${assertion}${action.text ? "\n" + action.text : ""}`;
           const extraction = extractPreference(text);
           if (extraction.kind === "rejected") return fail("MEMORY_POLICY_SECRET");
           if (action.kind === "correct") await core.policy.validateCorrection(core.settingsActor, action.id, action.expectedRevision, text);
@@ -1488,11 +1500,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           if(!consent.enabled)return fail("MEMORY_CANDIDATE_NOT_FOUND");
           const confirmed=await batchIntake.withCurrentQueue(queue,consent.epoch,async()=>{
             settingsSource.require(grant);
-            return core.policy.act(core.settingsActor,policyEvent);
+            return core.policy.act(core.settingsActor,policyEvent,()=>settingsSource.require(grant));
           });
           return confirmed??fail("MEMORY_CANDIDATE_NOT_FOUND");
         }
-        return core.policy.act(core.settingsActor, policyEvent);
+        return core.policy.act(core.settingsActor, policyEvent,()=>settingsSource.require(grant));
       });
       settingsActions.set(key, pending);
       try { return await pending; } finally { if (settingsActions.get(key) === pending) settingsActions.delete(key); settingsSource.release(grant); }

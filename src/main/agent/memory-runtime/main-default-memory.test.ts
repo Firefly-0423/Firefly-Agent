@@ -4437,3 +4437,29 @@ it("does not recognize a historical replacement without a current authenticated 
   }finally{await run.close()}
  }finally{admission.release()}
 });
+
+it("keeps a sensitive request pending until an actual Settings confirmation, without copying it into the confirmation event or the next conversation",async()=>{
+ const f=await fixture();await f.user("session-a","请记住：我不能吃花生","sensitive-u1");
+ const before=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(before.facts).toEqual([]);
+ expect(before.candidates).toHaveLength(1);
+ const c=before.candidates[0];expect(c).toMatchObject({reason:"sensitive-explicit-confirmation",assertion:"饮食禁忌：花生",reviewState:"ready"});
+ expect(c.sourceTitle).toBeUndefined();expect(f.sent).toEqual([]);
+ const action={kind:"confirm" as const,id:c.candidateId,expectedRevision:c.revision,contentHash:c.contentHash};
+ await expect(f.memory.settingsHost.applyAction(f.settingsEvent,{...action,contentHash:"0".repeat(64)})).rejects.toThrow(exactly("MEMORY_CONFIRMATION_STALE"));
+ expect((await f.store.read("memory-settings-user-events-v1")).entries).toHaveLength(0);
+ const saved=await f.memory.settingsHost.applyAction(f.settingsEvent,action);
+ expect(saved.status).toBe("active");
+ const events=(await f.store.read("memory-settings-user-events-v1")).entries;
+ expect(events).toHaveLength(1);expect(JSON.stringify(events)).toContain(c.contentHash);expect(JSON.stringify(events)).not.toContain("花生");
+ const after=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(after.candidates).toEqual([]);expect(after.facts).toHaveLength(1);
+ expect(after.facts[0]).toMatchObject({sensitiveCategory:"dietary-restriction",assertion:"饮食禁忌：花生"});
+ expect(after.facts[0].sourceTitle).toBeUndefined();expect(after.facts[0].recall).toBeUndefined();
+ // The ordinary model fixture is completely synthetic; another conversation has no sensitive M fact projection.
+ f.sessions.set("session-b",{id:"session-b",mode:"chat",messages:[],modelProfileId:"luna"});f.select("session-b");await f.user("session-b","请继续讲解数学","sensitive-u2");
+ const admission=f.memory.authorizeRun(f.event,"session-b"),run=await f.memory.openRun(f.input("session-b","sensitive-verify"));
+ await run.call(f.call());expect(f.sent).toHaveLength(1);expect(f.sent[0]).not.toContain("花生");await run.close();admission.release();
+ expect(await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:"forget",id:saved.factId!,expectedRevision:saved.factRevision!})).toMatchObject({status:"forgotten"});
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toEqual([]);
+});
