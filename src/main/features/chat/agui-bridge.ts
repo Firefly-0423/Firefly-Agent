@@ -15,6 +15,7 @@ import { queryRunStatus } from "./run-status-query";
 import { publicRunFailure } from "../../../shared/run-failure";
 import {readMainAttachmentGrant,type MainAttachmentGrant} from "../../memory/context/main-attachment-projection";
 import type {MainDesktopMemory} from "../../agent/memory-runtime/main-desktop-memory";
+import type {CommittedWorkspacePreferenceEdit} from "../../agent/memory-runtime/main-default-memory";
 import * as fs from "fs";
 import { app, IpcMainInvokeEvent, WebContents } from "electron";
 import { getAgentRunStore } from "../../agent/loop/run-store";
@@ -311,7 +312,8 @@ export function registerAgUiIpc(
   lifecycle?: AguiConversationLifecycle,
   ipcOption?: IpcScope,
   pendingTurns?: PendingTurnLifecycle,
-  memory?:Pick<MainDesktopMemory,"authorizeRun"|"afterTranscript"> & {
+  memory?:Pick<MainDesktopMemory,"authorizeRun"> & {
+    afterTranscript(id:string,input:Parameters<MainDesktopMemory["afterTranscript"]>[1],edit?:CommittedWorkspacePreferenceEdit):Promise<void>;
     authorizeSideRun?:(lease:SideChatLease)=>ReturnType<MainDesktopMemory["authorizeRun"]>;
     readonly usesCanonicalUserContent?:boolean;
     readonly retiresLegacyHistoryIndex?:boolean;
@@ -687,16 +689,31 @@ export function registerAgUiIpc(
           } : {}),
         });
         canonicalUserEntryId=canonicalUser?.id;
+        let committedEdit:CommittedWorkspacePreferenceEdit|undefined;
         if (editProjection) {
           assertCurrentEdit();
           const saved = chatsStore.replaceMessagesTail(conversationId, editProjection.index, [editProjection.user, editProjection.answer]);
           if (!saved || saved.messages.at(-1)?.id !== editProjection.answer.id) throw Error("WORK_CODE_TURN_EDIT_PROJECTION_FAILED");
           storedSession = saved;
           editProjected = true;
+          // Only this Main route witnessed both the canonical rewind and the exact visible user edit.
+          // A recovered display, request-shaped flag or legacy workspace metadata is not that evidence.
+          const bindingId=originScope?.binding.bindingId,revised=canonicalUser?.kind==="turn_rewind"?canonicalUser.payload.replacementUser:undefined;
+          const savedUser=saved.messages[editProjection.index];
+          if(!side&&bindingId&&originalEditProof&&originScope&&turnAttempt&&canonicalUser?.kind==="turn_rewind"&&
+             canonicalUser.turnId===canonicalUserTurnId&&canonicalUser.revision&&canonicalUser.payload.disposition==="replace_user"&&
+             revised?.text===editProjection.user.content&&savedUser?.role==="user"&&savedUser.id===canonicalUserTurnId&&savedUser.content===revised.text){
+            committedEdit={event:invocation,sessionId:conversationId,turnId:canonicalUserTurnId,revision:canonicalUser.revision,text:revised.text,bindingId,
+              current:()=>{try{return !abortSource.signal.aborted&&runsByConversation.get(conversationId)?.runId===executionId&&
+                turnAttempt?.current()===true&&turnAttempt.previous===originalEditProof&&originScope.directoryCurrent()&&!!assertEditTarget()}catch{return false}}};
+          }
           request.messages = saved.messages.slice(0, -1).map(({ role, content, at, modelContext }) => ({ role, content: modelContext?.trim() || content, at }));
           broadcastChatsChanged(origin);
         }
-        if (!side) await memory?.afterTranscript(conversationId, request);
+        if (!side && memory) {
+          if(committedEdit)await memory.afterTranscript(conversationId, request, committedEdit);
+          else await memory.afterTranscript(conversationId, request);
+        }
       } catch (failure) {
         abandonPreparedRun();
         throw failure;
