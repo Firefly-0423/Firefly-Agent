@@ -1,3 +1,5 @@
+import {DatabaseSync} from "node:sqlite";
+import {HistoryOrigins} from "../history/history-origins";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -126,4 +128,24 @@ it("rejects a public automatic-authorization flag without altering a saved job",
   const f = fixture(), q = await f.saved();
   expect(() => f.op("apply", { jobId: q.job.id, profile, sourceText: "I always prefer English for our chats", autoAdd: true })).toThrow("MEMORY_INPUT_INVALID");
   expect(f.op("get", { jobId: q.job.id }).phase).toBe("result-saved"); expect(q.apply()).toMatchObject({ outcome: { items: [{ status: "candidate" }] } }); expect(f.repo.current("scope-a")).toEqual([]);
+});
+
+it("forget clears already-saved proposals of that actor and slot without erasing other saved preferences",async()=>{
+ const f=fixture();await f.consent(true,false);
+ const initial=await f.saved(),active=initial.apply().outcome.items[0];
+ const pending=await f.saved("I always prefer Chinese","language","Chinese");
+ expect(pending.apply().outcome.items[0].status).toBe("candidate");
+ const sourceAllowed=(ref:typeof pending.ref)=>{const db=new DatabaseSync(f.databasePath,{readOnly:true});try{
+  return new HistoryOrigins(db,f.key).sourceAllowed("scope-a","actor-a",ref);
+ }finally{db.close()}};
+ const lang=await f.saved("I always prefer Chinese for our chats","language","Chinese");
+ const tool=await f.saved("My editor is Vim","tool","Vim");
+ const payload=(id:string)=>f.repo.readRows("jobs","scope-a").find(r=>r.id===id)?.payload as {result?:unknown[],phase:string};
+ expect(sourceAllowed(pending.ref)).toBe(true);expect(sourceAllowed(tool.ref)).toBe(true);
+ expect(JSON.stringify(payload(lang.job.id).result)).toContain("Chinese");
+ expect(JSON.stringify(payload(tool.job.id).result)).toContain("Vim");
+ await f.policy.act(f.actor,await f.policy.event(f.actor,{kind:"forget",factId:active.factId,revision:1,nonce:randomUUID()}));
+ expect(sourceAllowed(pending.ref)).toBe(false);expect(sourceAllowed(lang.ref)).toBe(false);expect(sourceAllowed(tool.ref)).toBe(true);
+ expect(payload(lang.job.id)).not.toHaveProperty("result");expect(payload(lang.job.id).phase).toBe("blocked");
+ expect(payload(tool.job.id).phase).toBe("result-saved");expect(JSON.stringify(payload(tool.job.id).result)).toContain("Vim");
 });

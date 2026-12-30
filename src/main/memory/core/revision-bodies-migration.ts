@@ -1,3 +1,5 @@
+import {PolicyRepository} from "../policy/policy-repository";
+import {Suppression} from "./suppression";
 import {subjectIndex} from "./subject-index";
 import type {DatabaseSync,SQLInputValue} from "node:sqlite";
 import type {FactView,SourceRef} from "../../../shared/memory-contracts";
@@ -84,7 +86,7 @@ function redactPriorForget(db:DatabaseSync,codec:RecordCodec,key:Uint8Array,remo
   repository.forgetInputs(target.scope,target.views.map(v=>v.provenance));
  }
  interface OldPolicy {id:string;state:string;revision:number;generation:number;actorKey:string;factId:string|null;sourceRef:SourceRef;evidenceId:string|null;fact:{subjectKey:string}}
- const owners=new Map<string,Set<string>>();
+ const owners=new Map<string,Set<string>>(),policy=new PolicyRepository(db,key),suppression=new Suppression(db,key);
  // Explicit ownership by fact ID comes first. An unbound candidate additionally
  // requires matching actor, previously invalidated slot, and a pre-forget generation.
  const rows=()=>db.prepare("SELECT id,scope_key,payload FROM policy_records ORDER BY scope_key,id").iterate();
@@ -97,6 +99,11 @@ function redactPriorForget(db:DatabaseSync,codec:RecordCodec,key:Uint8Array,remo
    const target=removed.get(lookup(scope,fid))!;return p.generation<target.generation&&target.subjects.has(p.fact.subjectKey)});
   if(!direct&&!indirect)continue;
   if(p.id!==id||typeof p.actorKey!=="string"||!p.sourceRef?.sourceId)invalid();
+  const targets=direct?[removed.get(lookup(scope,p.factId!))!]:[...(owners.get(lookup(scope,p.actorKey))??[])].map(fid=>removed.get(lookup(scope,fid))!).filter(target=>p.generation<target.generation&&target.subjects.has(p.fact.subjectKey));
+  for(const target of targets){
+   const refs=policy.forgetSaved(scope,p.actorKey,p.fact.subjectKey,target.generation);
+   suppression.includeOrigins(scope,target.id,[p.sourceRef,...refs]);
+  }
   repository.forgetInputs(scope,[{candidateId:p.id,evidenceId:p.evidenceId} satisfies Provenance]);
   const tomb={id,revision:p.revision+1,state:"forgotten",actorKey:p.actorKey,factId:p.factId,sourceRef:p.sourceRef,generation:p.generation};
   db.prepare("UPDATE policy_records SET revision=?,payload=? WHERE scope_key=? AND id=?").run(tomb.revision,codec.seal("policy-record",scope,id,tomb),scope,id);

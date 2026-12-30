@@ -377,3 +377,18 @@ it.each(["ingest","integrate"] as const)("temporary Main actor cannot %s into pe
  expect(f.repo.readRows("candidates","scope-a")).toEqual([]);
  f.reopen();expect(f.repo.current("scope-a")).toEqual([]);
 });
+
+it("a revised candidate keeps both evidence bodies until explicit forget, then loses only its known evidence",async()=>{
+ const f=fixture(),initial=await f.input("I prefer bash","history"),unrelated=await f.input("I prefer English");
+ const fresh=await f.source("I prefer cmd");
+ await f.policy.act(f.actor,await f.event("revise",{candidateId:initial.result.candidateId,revision:1,sourceRef:fresh.ref}));
+ const active=await f.policy.act(f.actor,await f.event("confirm",{candidateId:initial.result.candidateId,revision:2}));
+ const evidence=()=>JSON.stringify(f.repo.readRows("evidence","scope-a").map(r=>r.payload));
+ expect(evidence()).toMatch(/I prefer bash/);expect(evidence()).toMatch(/I prefer cmd/);
+ await f.policy.act(f.actor,await f.event("forget",{factId:active.factId,revision:1}));
+ for(let i=0;i<2;i++){
+  expect(evidence()).not.toMatch(/I prefer bash|I prefer cmd/);expect(evidence()).toContain("I prefer English");
+  expect((await f.policy.recall(f.actor)).some(c=>c.factId===unrelated.result.factId)).toBe(true);
+  if(!i)f.reopen();
+ }
+});

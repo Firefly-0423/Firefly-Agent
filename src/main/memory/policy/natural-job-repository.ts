@@ -10,7 +10,7 @@ import { SourceLedger } from "../core/source-ledger";
 import { Suppression } from "../core/suppression";
 import { transactionNow, withTransactionClock } from "../core/transaction-clock";
 import { NATURAL_JOB_LIMITS as limits } from "./natural-automation";
-import { factDigest, validateNaturalResponse, type NaturalProposal } from "./natural-protocol";
+import { factDigest, typedUserFact, validateNaturalResponse, type NaturalProposal } from "./natural-protocol";
 import type {TemporalSource} from "./fact-temporal";
 import type { IntegrationResult } from "./policy-contracts";
 
@@ -133,6 +133,23 @@ export class NaturalJobRepository {
     return rows.map(row => {
       const id = row.id as string, value = this.decode(scope, actor, id, row); if (value.kind !== "extraction") throw Error("MEMORY_DATA_INVALID"); return { id, job: value };
     });
+  }
+  /** Scrub pre-forget saved bodies only in this actor's exact slot; never retry a request. */
+  forgetSaved(scope:string, actor:string, slot:string, generation:number):BoundSourceRef[]{
+    if(!this.db.isTransaction)throw Error("MEMORY_TRANSACTION_REQUIRED");
+    const refs:BoundSourceRef[]=[];
+    for(const {id,job} of this.jobs(scope,actor)){
+      if(job.phase!=="result-saved"||job.binding.generation>=generation)continue;
+      const keep=job.result!.filter(p=>typedUserFact(actor,p).slotKey!==slot);
+      if(keep.length===job.result!.length)continue;
+      // A storage upgrade has no user event clock; retain the authenticated journal time.
+      withTransactionClock(this.db,()=>job.updatedAt,()=>{
+        if(!keep.length){this.blocked(scope,id,job,"suppressed");return}
+        job.result=keep;this.put(scope,id,job,job.binding.sourceRef.sourceId);
+      });
+      refs.push(job.binding.sourceRef);
+    }
+    return refs;
   }
   private control(scope: string, actor: string): NaturalAutomationConfig {
     const value = this.record(scope, actor, this.controlId(actor)); if (!value) return { revision: 0, language: false, responseStyle: false }; if (value.kind !== "consent") throw Error("MEMORY_DATA_INVALID"); return value.config;
@@ -260,7 +277,7 @@ export class NaturalJobRepository {
       }
       const id = parseInternalId(body.jobId), job = this.job(scope, actor, id);
       if (operation === "block") { if (!reasons.includes(body.reason as NaturalJobReason)) throw Error("MEMORY_INPUT_INVALID"); return job.phase === "applied" || job.phase === "blocked" ? this.view(id, job) : this.blocked(scope, id, job, body.reason as NaturalJobReason); }
-      if (operation === "apply" && job.phase === "applied") return this.view(id, job);
+      if (operation === "apply" && (job.phase === "applied" || (job.phase === "blocked" && job.reason === "suppressed"))) return this.view(id, job);
       if (job.phase !== (operation === "dispatch" ? "unsent" : operation === "save" ? "result-unknown" : "result-saved")) throw Error("MEMORY_NATURAL_JOB_STATE");
       const currentProfile = profile(body.profile), changed = this.recheck(scope, job, currentProfile, operation === "dispatch" ? undefined : body.sourceText); if (changed) return this.blocked(scope, id, job, changed);
       if (operation === "dispatch") {

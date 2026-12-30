@@ -423,12 +423,18 @@ export class PolicyRepository {
   const record=this.insert(scope,actor,gen,ref,parsed,"direct-preference",claim.context,claim.cardinality,at,project);
   return this.active(scope,record,"policyAccepted",ref,undefined,MAINTENANCE_VERSION);
  }
- execute(value:unknown):unknown {
-  const cmd=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(cmd.scopeKey);
-  if(cmd.kind==="naturalJob")return new NaturalJobRepository(this.db,this.key,{
+ private naturalJobs():NaturalJobRepository{
+  return new NaturalJobRepository(this.db,this.key,{
    snapshot:(scope,actor,ref)=>this.naturalSnapshot(scope,actor,ref),
    apply:(scope,actor,binding,text,proposals,current)=>this.proposeNatural(scope,actor,binding.generation,{actorKey:actor,generation:binding.generation,sourceRef:binding.sourceRef,sourceText:text,predecessor:binding.predecessor,policyVersion:NATURAL_VERSION,raw:JSON.stringify({facts:proposals.map(p=>({subject:"user",attribute:p.attribute==="address"?"form-of-address":p.attribute,value:p.value,polarity:p.polarity,quote:p.quote,status:"asserted",reason:"Validated saved user proposal"}))})},{captured:binding.consent,current}),
-  },this.fault,this.clock).execute(value);
+  },this.fault,this.clock);
+ }
+ forgetSaved(scope:string,actor:string,slot:string,generation:number):BoundSourceRef[]{
+  return this.naturalJobs().forgetSaved(scope,actor,slot,generation);
+ }
+ execute(value:unknown):unknown {
+  const cmd=objectFields(value,["kind","scopeKey","body"],["commandId"]),scope=parseInternalId(cmd.scopeKey);
+  if(cmd.kind==="naturalJob")return this.naturalJobs().execute(value);
   const input=objectFields(cmd.body,["actorKey"],["generation","sourceRef","extraction","policyVersion","kind","nonce","candidateId","factId","revision","limit","after","baseline","projectKey","contentHash","scopeBinding","sourceText","raw","predecessor","naturalEdit"]),actor=parseInternalId(input.actorKey);
   if(cmd.kind==="generation"){objectFields(input,["actorKey"]);return this.suppression.generation(scope);}
   if(cmd.kind==="naturalSnapshot"||cmd.kind==="candidateBinding"||cmd.kind==="editBinding"){
@@ -573,8 +579,9 @@ export class PolicyRepository {
     if(parsed.attribute!==record.extraction.attribute)throw new Error("MEMORY_POLICY_ATTRIBUTE_MISMATCH");
     if(this.suppression.sourceBlocked(scope,ref)||this.suppression.subjectBlocked(scope,record.fact.subjectKey))throw new Error("MEMORY_POLICY_SUPPRESSED");
     record.revision++;record.sourceRef=ref;record.extraction=parsed;record.fact=this.draft(actor,parsed,record.contextKey,record.cardinality,observed.occurredAt??null,null,record.projectKey);record.reason="explicit-revision";if(record.typed)record.typed=typedUserFact(actor,{attribute:record.typed.attribute,value:parsed.value!,polarity:"positive"});
+    const priorEvidence=this.facts.retainReplacedEvidence(scope,record.id,record.evidenceId);
     record.evidenceId=randomUUID();this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId:record.evidenceId,sourceRef:ref,text:parsed.text});
-    this.db.prepare("UPDATE candidates SET revision=?,source_id=?,parent_id=?,payload=? WHERE scope_key=? AND id=?").run(record.revision,ref.sourceId,record.evidenceId,this.codec.seal("candidates",scope,record.id,{sourceRef:ref,fact:record.fact}),scope,record.id);
+    this.db.prepare("UPDATE candidates SET revision=?,source_id=?,parent_id=?,payload=? WHERE scope_key=? AND id=?").run(record.revision,ref.sourceId,record.evidenceId,this.codec.seal("candidates",scope,record.id,{sourceRef:ref,fact:record.fact,priorEvidence}),scope,record.id);
     this.save(scope,record);return {status:"candidate",candidateId:record.id,candidateRevision:record.revision};
    }
    if(kind==="correct"||kind==="forget"||kind==="confirmFact"||kind==="deny"){
@@ -597,7 +604,9 @@ export class PolicyRepository {
       this.suppression.includeOrigins(scope,sibling.factId,this.supports.forget(scope,actor,sibling.factId));
      }
      const related=this.records(scope).filter(r=>r.actorKey===actor&&r.fact.subjectKey===owner.fact.subjectKey);
-     this.facts.forgetInputs(scope,related.map(r=>({candidateId:r.id,evidenceId:r.evidenceId})));
+     const savedSources=this.forgetSaved(scope,actor,owner.fact.subjectKey,this.suppression.generation(scope));
+     const prior=this.facts.forgetInputs(scope,related.map(r=>({candidateId:r.id,evidenceId:r.evidenceId})));
+     this.suppression.includeOrigins(scope,factId,[...related.map(r=>r.sourceRef),...savedSources,...prior]);
      for(const r of related){
       const tombstone:ForgottenPolicyRecord={id:r.id,revision:r.revision+1,state:"forgotten",actorKey:r.actorKey,factId:r.factId,sourceRef:r.sourceRef,generation:r.generation};
       this.db.prepare("UPDATE policy_records SET revision=?,payload=? WHERE scope_key=? AND id=?")
