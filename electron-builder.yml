@@ -59,6 +59,18 @@ extraFiles:
   - from: legal/MiniMax-document-themes-LICENSE.txt
     to: legal/MiniMax-document-themes-LICENSE.txt
 extraResources:
+  - from: resources/bin/tinyasr
+    to: bin/tinyasr
+    filter:
+      - firefly-tinyasr.exe
+      - model-catalog.json
+      - models/zh.tzf
+      - models/en-ru-uk.tzf
+      - models/tinylid.bin
+      - models/silero_vad.onnx
+      - licenses/Apache-2.0.txt
+      - licenses/Silero-MIT.txt
+      - licenses/NOTICE.txt
   - from: native/target/release/firefly-history-read.exe
     to: bin/firefly-history-read.exe
   - from: native/target/release/firefly-history-presence.exe

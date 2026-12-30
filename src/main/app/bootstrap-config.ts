@@ -34,12 +34,8 @@ export function bootstrapConfigGetters(environment: BootstrapConfigContext): voi
   configureMiniMaxCodingPlan(() => readSettings().searchEngine === "minimax", setting("searchMinimaxKey"));
   setAsrConfig(() => {
     const preferences = readSettings();
-    if (preferences.asrEngine === "mossland") return { engine: "mossland", apiKey: preferences.asrMosslandKey };
-    if (preferences.asrEngine !== "aliyun") return null;
-    return {
-      engine: "aliyun", appKey: preferences.asrAliyunAppKey, accessKeyId: preferences.asrAliyunAccessKeyId,
-      accessKeySecret: preferences.asrAliyunAccessKeySecret, language: preferences.asrLanguage,
-    };
+    // Legacy provider labels and credentials remain stored, but live ASR is always local.
+    return preferences.asrEngine === "off" ? null : { engine: "local", language: preferences.asrLanguage };
   });
   setTunFakeIpCompatGetter(setting("tunFakeIpCompatEnabled"));
 }

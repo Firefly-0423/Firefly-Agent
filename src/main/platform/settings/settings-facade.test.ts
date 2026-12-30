@@ -11,6 +11,12 @@ afterEach(() => rmSync(profile.root, { recursive: true, force: true }));
 const retired = { momentsEnabled: true, chatMomentsContextEnabled: true, fireflyMomentsPostingEnabled: true,
   fireflyMomentsReactionsEnabled: true, momentsCharacterReactionsEnabled: true, momentsLiveliness: "quiet" };
 const fresh = async () => { vi.resetModules(); return import("./settings-facade"); };
+it("defaults new installs to local Mandarin; retains legacy storage and explicit off", () => {
+  expect(normalize({})).toMatchObject({asrEngine:"local",asrLanguage:"zh"});
+  expect(normalize({asrEngine:"off",asrLanguage:"yue"})).toMatchObject({asrEngine:"off",asrLanguage:"yue"});
+  expect(normalize({asrEngine:"mossland",asrLanguage:"ja",asrMosslandKey:"legacy-fixture"})).toMatchObject({asrEngine:"mossland",asrLanguage:"ja",asrMosslandKey:"legacy-fixture"});
+  expect(normalize({asrLanguage:"../bad"})).toMatchObject({asrLanguage:"zh"});
+});
 it("drops retired Moments controls and no longer exposes historical Skill preferences", () => {
   const shared = { chatSocialContextEnabled: true, asrEngine: "mossland" as const,
     toolModeOverrides: { garden_search: { work: true } }, skillModeOverrides: { assessment: { work: false },

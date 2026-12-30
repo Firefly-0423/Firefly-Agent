@@ -16,9 +16,8 @@ import { createChannelMemoryAccountIdentity, type ChannelAdapter, type ChannelMe
 import { logger, LogTag } from "../../../../base/logging/logger";
 import { loadChannelsSettings } from "../../settings-store";
 import { admitSender } from "../../sender-gate";
-import { encryptionAvailable, readCredentialDocument, writeCredentials } from "../../../../platform/settings/credential-storage";
+import { readCredentialDocument, writeCredentials } from "../../../../platform/settings/credential-storage";
 import { loadGeneralSettings } from "../../../../platform/settings/settings-facade";
-import { loadTtsSettings } from "../../../../platform/settings/tts-settings";
 
 const LOG_PREFIX = "[WechatBot]";
 type PendingInboundMedia = { expiresAt: number; messageId: string; media: InboundMediaDescriptor };
@@ -458,17 +457,6 @@ function loadWechatPreferredName(): string {
   } catch { return "伙伴"; }
 }
 function isWechatAsrConfigured(): boolean {
-  try {
-    const config = loadGeneralSettings();
-    if (config.asrEngine === "local") return true;
-    if (!encryptionAvailable()) return false;
-    if (config.asrEngine === "mossland") {
-      const secret = config.asrMosslandKey || loadTtsSettings().mossland.apiKey;
-      return Boolean(typeof secret === "string" && secret.trim());
-    }
-    if (config.asrEngine !== "aliyun") return false;
-    return Boolean(typeof config.asrAliyunAppKey === "string" && config.asrAliyunAppKey.trim()
-      && typeof config.asrAliyunAccessKeyId === "string" && config.asrAliyunAccessKeyId.trim()
-      && typeof config.asrAliyunAccessKeySecret === "string" && config.asrAliyunAccessKeySecret.trim());
-  } catch { return false; }
+  try { return loadGeneralSettings().asrEngine !== "off"; }
+  catch { return false; }
 }

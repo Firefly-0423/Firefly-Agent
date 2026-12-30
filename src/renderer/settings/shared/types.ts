@@ -113,7 +113,7 @@ export type GeneralSettings = ChatAppearanceSettings & {
   asrEngine?: "off" | "mossland" | "aliyun" | "local";
   asrMosslandKey?: string; asrAliyunAppKey?: string;
   asrAliyunAccessKeyId?: string; asrAliyunAccessKeySecret?: string;
-  asrLanguage?: "zh" | "en" | "auto";
+  asrLanguage?: string;
   weatherSource: "open-meteo" | "amap"; weatherEnabled: boolean;
   amapKey: string; travelEnabled: boolean; musicEnabled: boolean;
   tunFakeIpCompatEnabled: boolean;
@@ -146,7 +146,7 @@ export type MemoryPanelApi = MemoryPolicyPanelApi & {
   getData: () => Promise<MemoryPanelPayload>;
 };
 
-export type SettingsApi = {
+export type SettingsApi = import("../../../shared/desktop-asr").DesktopAsrLanguageApi & {
   mail?: (input:import("../../../shared/mail").MailCommand)=>Promise<import("../../../shared/mail").MailView>;
   // 窗口及通用配置。
   close: () => void; minimize: () => void;

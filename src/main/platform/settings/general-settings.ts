@@ -17,7 +17,7 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   asrAliyunAccessKeySecret: string;
   asrAliyunAppKey: string;
   asrEngine: "off" | "aliyun" | "mossland" | "local";
-  asrLanguage: "zh" | "en" | "auto";
+  asrLanguage: string;
   /** 桌面听写与渠道语音转写共用的凭据。 */
   asrMosslandKey: string;
   /** 社交上下文抽取，默认关闭，开启后每轮多一次异步抽取。 */

@@ -1,5 +1,6 @@
 import type { DesktopAsrError, DesktopAsrResult } from "../../../../shared/desktop-asr";
 import type { AsrConfig } from "./asr-config";
+import { TinyAsrFailure } from "./tinyasr-stream";
 import type { AsrStreamSession } from "./asr-dispatcher";
 
 export const DESKTOP_ASR_LIMITS = Object.freeze({ recordingMs: 120_000, operationMs: 30_000, maxFrameBytes: 16_000, maxBytes: 3_840_000, maxFrames: 3_000 });
@@ -16,8 +17,13 @@ interface Recording {
 const failure = (code: DesktopAsrError): DesktopAsrResult => ({ ok: false, code });
 const validId = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{16,80}$/.test(id);
 function configured(config: AsrConfig | null): config is AsrConfig {
-  return !!config && (config.engine === "mossland" ? !!config.apiKey.trim()
-    : config.engine === "aliyun" && !!config.appKey.trim() && !!config.accessKeyId.trim() && !!config.accessKeySecret.trim());
+  if (!config) return false;
+  switch (config.engine) {
+    case "local": return true; // Native preflight reports missing/unavailable packs without touching credentials.
+    case "mossland": return !!config.apiKey.trim();
+    case "aliyun": return !!config.appKey.trim() && !!config.accessKeyId.trim() && !!config.accessKeySecret.trim();
+    default: return false;
+  }
 }
 
 /** Main-owned, memory-only, bounded recordings. Owners are trusted WebContents IDs. */
@@ -45,9 +51,9 @@ export class DesktopAsrService {
       session.phase = "recording";
       this.arm(owner, session, DESKTOP_ASR_LIMITS.recordingMs);
       return { ok: true };
-    } catch {
+    } catch (error) {
       this.cancel(owner, id);
-      return failure("service_error");
+      return failure(error instanceof TinyAsrFailure ? error.code : "service_error");
     }
   }
 
@@ -77,7 +83,7 @@ export class DesktopAsrService {
       ]);
       if (!result.ok) return result;
       return this.recordings.get(owner) === session ? result : failure("cancelled");
-    } catch { return failure("service_error"); }
+    } catch (error) { return failure(error instanceof TinyAsrFailure ? error.code : "service_error"); }
     finally { if (this.recordings.get(owner) === session) this.release(owner, session, "cancelled"); }
   }
 

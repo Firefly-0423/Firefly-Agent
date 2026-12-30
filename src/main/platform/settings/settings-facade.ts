@@ -34,7 +34,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   asrAliyunAccessKeyId: "",
   asrAliyunAccessKeySecret: "",
   asrAliyunAppKey: "",
-  asrEngine: "off",
+  asrEngine: "local",
   asrLanguage: "zh",
   asrMosslandKey: "",
   amapKey: "",
@@ -251,11 +251,11 @@ export function normalizeGeneralSettings(
     emailSmtpPass: asText(src.emailSmtpPass),
     emailFromName: asText(src.emailFromName),
     asrMosslandKey: asText(src.asrMosslandKey, asText(src.ttsMosslandKey)),
-    asrEngine: oneOfOptions(src.asrEngine, ["off", "aliyun", "mossland", "local"] as const, "off"),
+    asrEngine: oneOfOptions(src.asrEngine, ["off", "aliyun", "mossland", "local"] as const, "local"),
     asrAliyunAppKey: asText(src.asrAliyunAppKey),
     asrAliyunAccessKeyId: asText(src.asrAliyunAccessKeyId),
     asrAliyunAccessKeySecret: asText(src.asrAliyunAccessKeySecret),
-    asrLanguage: oneOfOptions(src.asrLanguage, ["zh", "en", "auto"] as const, "zh"),
+    asrLanguage: typeof src.asrLanguage === "string" && src.asrLanguage.length <= 48 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/i.test(src.asrLanguage) ? src.asrLanguage : "zh",
     screenshotHotkey: asText(src.screenshotHotkey).trim() || FALLBACK_SETTINGS.screenshotHotkey,
 
     ...normalizeChatAppearance(input),
@@ -294,7 +294,7 @@ function readFromDisk(): GeneralSettings {
   } catch {
     readHadFailed = true;
     logger.warn(LogTag.Runtime, "general settings read failed; writes blocked");
-    return { ...FALLBACK_SETTINGS };
+    return { ...FALLBACK_SETTINGS, asrEngine: "off" };
   }
 }
 
