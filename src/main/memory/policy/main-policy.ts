@@ -25,7 +25,7 @@ interface Event {actor:object;body:PolicyEvent}
 interface Cursor {actor:object;generation:number;after:string}
 
 /** Main-only synthetic seam. No renderer, IPC or production user ingress imports it. */
-export function createMainPolicy(options:{registry:ReturnType<typeof createMainSourceRegistry>;transport:PolicyTransport;resolveActor:(scope:string,identity:SourceIdentity)=>string|null;actorAuthority?:import("../core/main-actor-authority").MainActorAuthority}) {
+export function createMainPolicy(options:{/** Main-owned proof for Work/Code personal intake only. */workspaceNaturalContext?:(token:object)=>string|undefined;registry:ReturnType<typeof createMainSourceRegistry>;transport:PolicyTransport;resolveActor:(scope:string,identity:SourceIdentity)=>string|null;actorAuthority?:import("../core/main-actor-authority").MainActorAuthority}) {
  const actorAuthority=options.actorAuthority??createMainActorAuthority({resolveActor:options.resolveActor});
  const events=new WeakMap<object,Event>(),cursors=new WeakMap<object,Cursor>();
  function actorContext(value:unknown):Actor {
@@ -45,13 +45,16 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
   return options.registry.readEvidence(actor.access,actor.adapter,ref);
  }
  function naturalActor(token:object):Actor {
-  const actor=actorContext(token);if(resolveProject(actorAuthority.requireActor(token))!==undefined)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");return actor;
+  const actor=actorContext(token);if(resolveProject(actorAuthority.requireActor(token))!==undefined&&!options.workspaceNaturalContext?.(token))throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");return actor;
  }
  return {
   /** Internal Main capability only; no renderer actor/source constructors or auto flag. */
   async naturalCommand<T=unknown>(token:object,operation:string,value:unknown={},signal?:AbortSignal,assertAuthority?:()=>void):Promise<T> {
    const actor=naturalActor(token),body={...objectFields(value,[],["expectedRevision","language","responseStyle","sourceRef","sourceText","profile","jobId","token","limits","result","reason","profileId","definition","capture"])};
-   const current=()=>{naturalActor(token);assertAuthority?.()};
+   const origin=options.workspaceNaturalContext?.(token);
+   const current=()=>{naturalActor(token);if(options.workspaceNaturalContext?.(token)!==origin)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");assertAuthority?.()};
+   if(origin&&(operation==="enqueue"||operation==="configure"))throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+   if(operation==="capture"&&(body.capture as NaturalCapture|undefined)?.workspaceContext!==origin)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
    if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");
    if(body.sourceRef!==undefined){
     const ref=boundSource(actor,body.sourceRef),checked=requireMainAccess(actor.access).verifySource(ref);
@@ -62,6 +65,7 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    if(operation==="settle")throw Error("MEMORY_NATURAL_PROOF_REQUIRED");
    if(["dispatch","save","apply"].includes(operation)){
     const job=await command<NaturalJobView>(actor,"naturalJob",{operation:"get",jobId:parseInternalId(body.jobId)});
+    if(job.capture?.workspaceContext!==origin)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
     boundSource(actor,job.sourceRef);
    }
    return command<T>(actor,"naturalJob",{operation,...body},randomUUID(),signal,current);
@@ -74,9 +78,10 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    if(!job.capture||!expected.capture||job.capture.runId!==expected.capture.runId||job.capture.incarnation!==expected.capture.incarnation||
       canonicalJson(job.sourceRef)!==canonicalJson(expected.sourceRef))throw Error("MEMORY_SOURCE_STALE");
    const intake=job.capture;
+   if(intake.workspaceContext!==expected.capture.workspaceContext||intake.workspaceContext!==options.workspaceNaturalContext?.(token))throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
    const current=()=>{
     if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");
-    naturalActor(token);
+    naturalActor(token);if(intake.workspaceContext!==options.workspaceNaturalContext?.(token))throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
     const ref=boundSource(actor,job.sourceRef),source=requireMainAccess(actor.access).verifySource(ref);
     if(source.kind!=="user"||source.sourceTrust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
    };
@@ -89,20 +94,21 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    };
   },
   async naturalJobs(token:object,all=false):Promise<NaturalJobView[]> {
-   const actor=naturalActor(token);if(all&&actor.sessionId!=="memory-settings-user-events-v1")throw Error("MEMORY_ACTOR_DENIED");
+   const actor=naturalActor(token),origin=options.workspaceNaturalContext?.(token);if(all&&actor.sessionId!=="memory-settings-user-events-v1")throw Error("MEMORY_ACTOR_DENIED");
    const result=await command<{jobs:NaturalJobView[]}>(actor,"naturalJob",{operation:"list"});
    naturalActor(token);
-   return all?result.jobs:result.jobs.filter(job=>job.sourceRef.binding.providerId===actor.providerId&&job.sourceRef.binding.sessionId===actor.sessionId);
+   if(options.workspaceNaturalContext?.(token)!==origin)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+   return all?result.jobs:result.jobs.filter(job=>job.capture?.workspaceContext===origin&&job.sourceRef.binding.providerId===actor.providerId&&job.sourceRef.binding.sessionId===actor.sessionId);
   },
   async naturalSource(token:object,value:BoundSourceRef,signal?:AbortSignal):Promise<{ref:BoundSourceRef;text:string}> {
-   const actor=naturalActor(token),old=parseSourceRef(value);
+   const actor=naturalActor(token),origin=options.workspaceNaturalContext?.(token),old=parseSourceRef(value);
    if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");
    if(!old.binding||old.span||old.binding.providerId!==actor.providerId||old.binding.sessionId!==actor.sessionId)throw Error("MEMORY_ACTOR_DENIED");
    const ref=await options.registry.capture(actor.access,actor.adapter,{providerId:old.binding.providerId,sessionId:old.binding.sessionId,messageId:old.binding.messageId});
    if(canonicalJson(ref)!==canonicalJson(old))throw Error("MEMORY_SOURCE_STALE");
    boundSource(actor,ref);const checked=requireMainAccess(actor.access).verifySource(ref);
    if(checked.kind!=="user"||checked.sourceTrust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
-   const text=await read(actor,ref);if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");naturalActor(token);return {ref,text};
+   const text=await read(actor,ref);if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");naturalActor(token);if(options.workspaceNaturalContext?.(token)!==origin)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");return {ref,text};
   },
   async manage(token:object):Promise<import("../../../shared/memory-contracts").FactView[]>{return command(actorContext(token),"manage",{})},
   async recall(token:object):Promise<import("../../../shared/memory-contracts").FactView[]>{return command(actorContext(token),"recall",{})},
@@ -136,14 +142,14 @@ export function createMainPolicy(options:{registry:ReturnType<typeof createMainS
    if(target.typed)parseNaturalEdit(text,target.typed.attribute);
    else if(parsed.kind!=="direct")throw Error("MEMORY_POLICY_UNRESOLVED");
   },
-  async integrate(token:object,value:BoundSourceRef,signal?:AbortSignal):Promise<import("./policy-contracts").IntegrationResult> {
+  async integrate(token:object,value:BoundSourceRef,signal?:AbortSignal,options?:{desktopPreference:true;assertCurrent?:()=>void}):Promise<import("./policy-contracts").IntegrationResult> {
    const actor=actorContext(token),ref=boundSource(actor,value),project=resolveProject(actorAuthority.requireActor(token));
    const cancelled=()=>{if(signal?.aborted)throw new Error("MEMORY_POLICY_CANCELLED")};cancelled();
    const generation=await command<number>(actor,"generation",{});
    const baseline=await command<import("./policy-contracts").PolicyBaseline[]>(actor,"baseline",{});
    cancelled();const extraction=extractMaintenance(await read(actor,ref));cancelled();
-   const intent={sourceRef:ref,generation,extraction,policyVersion:MAINTENANCE_VERSION,...(project!==undefined?{projectKey:project}:{})};
-   return command(actor,"integrate",{...intent,baseline},"policy-integrate-"+digest({scope:actor.scopeKey,actor:actor.actorKey,...intent}),signal);
+   const intent={sourceRef:ref,generation,extraction,policyVersion:options?.desktopPreference?"desktop-preferences-v1":MAINTENANCE_VERSION,...(project!==undefined?{projectKey:project}:{})};
+   return command(actor,"integrate",{...intent,baseline},"policy-integrate-"+digest({scope:actor.scopeKey,actor:actor.actorKey,...intent}),signal,()=>{if(resolveProject(actorAuthority.requireActor(token))!==project)throw Error("MEMORY_PROJECT_INVALID");options?.assertCurrent?.()});
   },
   async ingest(token:unknown,value:SourceRef):Promise<PolicyOutcome> {
    const actor=actorContext(token),ref=boundSource(actor,value);

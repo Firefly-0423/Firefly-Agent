@@ -363,7 +363,8 @@ export class PolicyRepository {
   const b=objectFields(input,["actorKey","generation","sourceRef","extraction","baseline","policyVersion"],["projectKey"]);
   if(b.projectKey!==undefined&&!isProjectKey(b.projectKey))throw new Error("MEMORY_PROJECT_INVALID");
   const project=b.projectKey as string|undefined;
-  if(b.policyVersion!==MAINTENANCE_VERSION)throw new Error("MEMORY_POLICY_VERSION_INVALID");
+  const desktop=b.policyVersion==="desktop-preferences-v1";
+  if(!desktop&&b.policyVersion!==MAINTENANCE_VERSION)throw new Error("MEMORY_POLICY_VERSION_INVALID");
   const e=objectFields(b.extraction,["kind"],["reason","attribute","value","text","claims"]);
   let parsed:MaintenanceExtraction;
   if(e.kind==="rejected"){const rejected=extraction(b.extraction);if(rejected.kind!=="rejected")throw new Error("MEMORY_INPUT_INVALID");parsed=rejected;}
@@ -373,6 +374,9 @@ export class PolicyRepository {
   const baseline=parseBaseline(b.baseline);
   if(parsed.kind==="rejected")return {items:[{status:"rejected",reason:"secret"}]};
   if(parsed.kind==="candidate"){
+   // Unclassified workspace text is not a global user fact or a project convention;
+   // true personal statements can separately enter the bounded natural queue.
+   if(desktop&&(project!==undefined||["sensitive","temporary","ambiguous"].includes(parsed.reason)))return {items:[]};
    if(this.suppression.sourceBlocked(scope,ref))return {items:[{status:"suppressed",reason:"forgotten"}]};
    const origin=this.ledger.assertCurrent(scope,ref)?.published,at=origin?.occurredAt??null;
    const tentative=project===undefined&&origin?.role==="user"&&origin.trust==="direct-user-event"&&at!==null&&at<=transactionNow(this.db)
@@ -382,9 +386,10 @@ export class PolicyRepository {
    return {items:[{status:"candidate",candidateId:record.id,candidateRevision:1,reason:record.reason}]};
   }
   const observed=this.ledger.assertCurrent(scope,ref)!.published!;
-  return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.claims.length>1?singleClaimText(claim,parsed.text):parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project))};
+  const consent=desktop?this.naturalJobs().controlsForPolicy(scope,actor):undefined;
+  return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.claims.length>1?singleClaimText(claim,parsed.text):parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project,consent))};
  }
- private integrateClaim(scope:string,actor:string,gen:number,ref:BoundSourceRef,text:string,claim:MaintenanceClaim,at:number|null,trusted:boolean,baseline:PolicyBaseline[],projectOfSession?:string):PolicyOutcome {
+ private integrateClaim(scope:string,actor:string,gen:number,ref:BoundSourceRef,text:string,claim:MaintenanceClaim,at:number|null,trusted:boolean,baseline:PolicyBaseline[],projectOfSession?:string,consent?:NaturalAutomationConfig):PolicyOutcome {
   const parsed:Exclude<Extraction,{kind:"rejected"}>={kind:"direct",attribute:claim.attribute,value:claim.value,reason:"direct-preference",text};
   const project=projectForClaim(claim,projectOfSession);
   const key=subject(actor,claim.attribute,claim.context,claim.cardinality,claim.value,project);
@@ -392,6 +397,12 @@ export class PolicyRepository {
   const sameSlot=this.facts.current(scope).filter(f=>f.subjectKey===key),previous=sameSlot.find(f=>isFactEffectiveAt(f.time,transactionNow(this.db)));
   const owner=previous?this.records(scope).find(r=>r.actorKey===actor&&r.factId===previous.factId&&r.state==="active"):undefined;
   const candidate=(reason:string):PolicyOutcome=>{const record=this.insert(scope,actor,gen,ref,parsed,reason,claim.context,claim.cardinality,at,project);return {status:"candidate",candidateId:record.id,candidateRevision:1,reason}};
+  if(consent){
+   const enabled=claim.attribute==="language"?consent.language:claim.attribute==="response-style"?consent.responseStyle:false;
+   // Display names, tools and workspace conventions stay review-only. A category grant
+   // never authorizes silent correction, denial, or replacement of a competing fact.
+   if(!enabled||claim.operation!=="assert"||previous&&owner?.extraction.value!==claim.value)return candidate("confirmation-required");
+  }
   if(!previous&&sameSlot.length)return candidate("temporal-conflict");
   if(!trusted)return candidate("untrusted-origin");
   if(at===null)return candidate("unknown-time");

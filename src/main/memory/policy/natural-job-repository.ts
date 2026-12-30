@@ -9,6 +9,7 @@ import { canonicalJson } from "../core/repository-types";
 import { SourceLedger } from "../core/source-ledger";
 import { Suppression } from "../core/suppression";
 import { transactionNow, withTransactionClock } from "../core/transaction-clock";
+import {workspacePersonalAttribute,workspacePersonalProposals} from "./workspace-personal-preference";
 import { NATURAL_JOB_LIMITS as limits } from "./natural-automation";
 import { factDigest, typedUserFact, validateNaturalResponse, type NaturalProposal } from "./natural-protocol";
 import type {TemporalSource} from "./fact-temporal";
@@ -39,11 +40,13 @@ const integer = (value: unknown, max = Number.MAX_SAFE_INTEGER): number => {
 };
 function profile(value: unknown): Profile { const p = objectFields(value, ["id", "revision"]); return { id: parseInternalId(p.id), revision: positiveRevision(p.revision) }; }
 function capture(value:unknown):NaturalCapture {
-  const c=objectFields(value,["runId","incarnation"],["proof"]);
-  if(c.proof===undefined)return {runId:parseInternalId(c.runId),incarnation:parseInternalId(c.incarnation)};
+  const c=objectFields(value,["runId","incarnation"],["proof","workspaceContext"]);
+  if(c.workspaceContext!==undefined&&(typeof c.workspaceContext!=="string"||!/^(work|code)-[a-f0-9]{64}$/.test(c.workspaceContext)))throw Error("MEMORY_INPUT_INVALID");
+  const origin=c.workspaceContext===undefined?{}:{workspaceContext:c.workspaceContext as string};
+  if(c.proof===undefined)return {...origin,runId:parseInternalId(c.runId),incarnation:parseInternalId(c.incarnation)};
   const p=objectFields(c.proof,["assistantEntryId","settlementSeq"]);
   if(typeof p.assistantEntryId!=="string"||!p.assistantEntryId.trim()||p.assistantEntryId.length>256||/[\r\n]/.test(p.assistantEntryId))throw Error("MEMORY_INPUT_INVALID");
-  return {runId:parseInternalId(c.runId),incarnation:parseInternalId(c.incarnation),proof:{assistantEntryId:p.assistantEntryId,settlementSeq:positiveRevision(p.settlementSeq)}};
+  return {...origin,runId:parseInternalId(c.runId),incarnation:parseInternalId(c.incarnation),proof:{assistantEntryId:p.assistantEntryId,settlementSeq:positiveRevision(p.settlementSeq)}};
 }
 function config(value: unknown): NaturalAutomationConfig {
   const c = objectFields(value, ["revision", "language", "responseStyle"]); if (typeof c.language !== "boolean" || typeof c.responseStyle !== "boolean") throw Error("MEMORY_INPUT_INVALID");
@@ -159,6 +162,8 @@ export class NaturalJobRepository {
     }
     return refs;
   }
+  /** Read only inside an already open policy writer transaction. */
+  controlsForPolicy(scope:string,actor:string):NaturalAutomationConfig {return this.control(scope,actor)}
   private control(scope: string, actor: string): NaturalAutomationConfig {
     const value = this.record(scope, actor, this.controlId(actor)); if (!value) return { revision: 0, language: false, responseStyle: false }; if (value.kind !== "consent") throw Error("MEMORY_DATA_INVALID"); return value.config;
   }
@@ -273,6 +278,7 @@ export class NaturalJobRepository {
         const checked = this.source(scope, ref, body.sourceText), p = profile(body.profile), id = this.id(scope, actor, checked.ref);
         const intake=operation==="capture"?capture(body.capture):undefined;
         if(intake?.proof)throw Error("MEMORY_INPUT_INVALID");
+        if(intake?.workspaceContext&&!workspacePersonalAttribute(body.sourceText))return {id:null};
         if (checked.ref.binding.sessionId === SETTINGS) throw Error("MEMORY_USER_SOURCE_DENIED");
         // An existing journal is authoritative even if its enqueue receipt was damaged.
         // Never overwrite a sent/saved phase with a new unsent record.
@@ -296,7 +302,7 @@ export class NaturalJobRepository {
       const id = parseInternalId(body.jobId), job = this.job(scope, actor, id);
       if(operation==="settle"){
         const c=capture(body.capture);
-        if(!c.proof||!job.capture||c.runId!==job.capture.runId||c.incarnation!==job.capture.incarnation)throw Error("MEMORY_NATURAL_JOB_STATE");
+        if(!c.proof||!job.capture||c.runId!==job.capture.runId||c.incarnation!==job.capture.incarnation||c.workspaceContext!==job.capture.workspaceContext)throw Error("MEMORY_NATURAL_JOB_STATE");
         if(job.phase!=="unsent"||job.capture.proof)return this.view(id,job);
         const changed=this.recheck(scope,job,profile(body.profile));if(changed)return this.blocked(scope,id,job,changed);
         job.capture=c;this.put(scope,id,job,job.binding.sourceRef.sourceId);return this.view(id,job);
@@ -328,7 +334,7 @@ export class NaturalJobRepository {
         this.put(scope, id, job, job.binding.sourceRef.sourceId); return this.view(id, job);
       }
       const text = body.sourceText as string, checked = restore(text, job.result!, job.binding.sourceRef.binding.messageId,this.ledger.assertCurrent(scope,job.binding.sourceRef)!.published!);
-      job.outcome = this.hooks.apply(scope, actor, job.binding, text, checked, this.control(scope, actor)); job.phase = "applied"; delete job.result; delete job.reason;
+      job.outcome = this.hooks.apply(scope, actor, job.binding, text, job.capture?.workspaceContext?workspacePersonalProposals(text,checked):checked, this.control(scope, actor)); job.phase = "applied"; delete job.result; delete job.reason;
       this.put(scope, id, job, job.binding.sourceRef.sourceId); return this.view(id, job);
     } });
   }

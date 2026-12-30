@@ -8,7 +8,7 @@ export interface NaturalRequestLimits {requestBytes:number;outputTokens:number}
 
 export interface NaturalModelProfile {readonly id:string;readonly revision:number}
 /** Main-only authenticated intake receipt. A reference alone cannot authorize model execution. */
-export interface NaturalCapture {readonly runId:string;readonly incarnation:string;readonly proof?:{readonly assistantEntryId:string;readonly settlementSeq:number}}
+export interface NaturalCapture {readonly runId:string;readonly incarnation:string;/** Main-proved mode and workspace identity digest. Legacy Chat captures have none. */ readonly workspaceContext?:string;readonly proof?:{readonly assistantEntryId:string;readonly settlementSeq:number}}
 export interface NaturalJobView {
  readonly id:string;readonly revision:number;readonly phase:NaturalJobPhase;readonly sourceRef:BoundSourceRef;
  readonly capture?:NaturalCapture;readonly profile:NaturalModelProfile;readonly createdAt:number;readonly updatedAt:number;readonly reason?:NaturalJobReason;
