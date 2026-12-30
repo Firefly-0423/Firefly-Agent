@@ -294,7 +294,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       corrected:"MEMORY_COMMAND_CORRECTED: corrected.",forgotten:"MEMORY_COMMAND_FORGOTTEN: forgotten.",
       "already-current":"MEMORY_COMMAND_ALREADY_CURRENT: already current.",
       "needs-clarification":"MEMORY_COMMAND_NEEDS_CLARIFICATION: ask the user which exact fact they mean. No change.",
-      "needs-confirmation":"MEMORY_COMMAND_NEEDS_CONFIRMATION: ask for confirmation; nothing changed.",
+      "needs-confirmation":result.reason==="conflict"
+        ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: nothing changed. Request the exact replacement as a full correction, or use the memory settings if listed; a bare yes cannot confirm it."
+        :result.reason==="fact-under-review"
+          ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: an existing candidate is awaiting review; if listed, review that candidate in memory settings. No change."
+          :"MEMORY_COMMAND_NEEDS_CONFIRMATION: nothing changed. No confirmation is bound to this request; do not interpret a bare yes as consent or promise it was saved.",
       "not-stored":"MEMORY_COMMAND_NOT_STORED: nothing was saved."
     };
     return receipt[result.status];
@@ -315,6 +319,31 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   function verifiedPreference(id:string,ref:BoundSourceRef):PreferenceOrigin|undefined {
     const known=preferenceSources.get(id),live=preferenceOrigin(id);
     return known&&known.ref===canonicalJson(ref)&&known.origin.check()&&live?.check()&&known.origin.key===live.key?live:undefined;
+  }
+  const pendingPreferenceEdits=new Map<string,{bodyDigest:string;origin:PreferenceOrigin}>();
+  const userBodyDigest=(text:string)=>createHash("sha256").update(text).digest("hex");
+  /** Only the authenticated caption is read via its current source receipt; projected attachment contents never enter this route. */
+  async function acceptPreferenceSource(id:string,ref:BoundSourceRef,message:ChatMessage,origin:PreferenceOrigin|undefined,grant:object,validCaption:boolean){
+    preferenceSources.delete(id);
+    if(!validCaption||!origin?.check()||message.role!=="user"||message.modelContext||typeof message.content!=="string"||
+       preferenceOrigin(id)?.key!==origin.key)return;
+    authority.require(grant,id);
+    if(ref.binding.contentRevision===1){
+      if(!source.hasUserReceipt(grant,id,ref.binding.messageId,message.content))return;
+    }else{
+      // commitUserEdit already required a canonical replace_user, not merely metadata.
+      const core=await resources();
+      if(await core.registry.readEvidence(core.access,core.router.token,ref)!==message.content)return;
+      authority.require(grant,id);if(!origin.check()||preferenceOrigin(id)?.key!==origin.key)return;
+    }
+    const item:{ref:string;origin:PreferenceOrigin;notice?:string}={ref:canonicalJson(ref),origin};
+    preferenceSources.set(id,item);
+    while(preferenceSources.size>256)preferenceSources.delete(preferenceSources.keys().next().value!);
+    if(!classifyExplicitMemoryCommand(message.content))return;
+    item.notice=explicitNotice({status:"not-stored"});
+    const assertCurrent=()=>{authority.require(grant,id);if(!verifiedPreference(id,ref))throw Error("MEMORY_PROJECT_INVALID")};
+    try{assertCurrent();const core=await resources();item.notice=explicitNotice(await core.policy.applyExplicitCommand(records.get(id)!.actor,ref,ownerLifetime.signal,assertCurrent))??item.notice;}
+    catch{/* The chat is already committed; a failed memory transaction is not a success or another automatic save. */}
   }
   function sameHistoryClaim(a:OriginClaim,b:OriginClaim):boolean{
     return a.mode===b.mode&&a.bindingId===b.bindingId&&canonicalJson(a.audience)===canonicalJson(b.audience);
@@ -1040,7 +1069,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       try {
         memoryRun.bindSink(input.transcriptSink);
         if (input.pollRunAdjustments) {
-          const runGrant = grant, runContext = run;
+          const runGrant = grant, runContext = run, originalPreference=preferenceOrigin(id);
           const release = bindRunAdjustmentPoller(input.pollRunAdjustments, { sessionId: id, runId: input.runId }, (permit, commitHistory) => serialized(async () => {
             core.runAuthority.require(runGrant);
             const allowed = requireRunAdjustmentPermit(permit, { sessionId: id, runId: target.runId });
@@ -1048,14 +1077,24 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             if (!capture) return fail("MEMORY_RUN_ADJUSTMENT_DENIED");
             // Already committed to history (#96): finish its transcript entry only. Its source receipt
             // must already exist; it is never prepared again or minted from history.
+            const acceptCommittedAdjustment=async()=>{
+              if(!originalPreference?.check()||!source.hasUserReceipt(admission.grant,id,allowed.turnId,allowed.text))return;
+              const users=options.getSession(id)?.messages.filter(m=>m.id===allowed.turnId);
+              if(users?.length!==1||users[0].content!==allowed.text||users[0].attachments?.length||users[0].modelContext)return;
+              core.runAuthority.require(runGrant);
+              const ref=await core.registry.capture(core.access,core.router.token,{providerId:PROVIDER,sessionId:id,messageId:allowed.turnId});
+              if(!verifiedPreference(id,ref))await acceptPreferenceSource(id,ref,users[0],originalPreference,admission.grant,true);
+            };
             if (allowed.committed) {
               if (!source.hasUserReceipt(admission.grant, id, allowed.turnId, allowed.text)) return fail("MEMORY_RUN_ADJUSTMENT_DENIED");
-              return capture.commitRunAdjustment(permit, () => fail("MEMORY_RUN_ADJUSTMENT_DENIED"));
+              const committed=await capture.commitRunAdjustment(permit, () => fail("MEMORY_RUN_ADJUSTMENT_DENIED"));
+              try{await acceptCommittedAdjustment()}catch{/* Admission changes cannot undo a completed user insertion. */}
+              return committed;
             }
             // Do not hold the source queue while validating the old S/M/H boundary:
             // validation itself acquires source leases. The adapter owns the canonical
             // queue here, and the owner serializes this against desktop edits.
-            return capture.commitRunAdjustment(permit, () => source.mutate(() => {
+            const committed=await capture.commitRunAdjustment(permit, () => source.mutate(() => {
               core.runAuthority.require(runGrant);
               const ticket = source.prepareUserCommit(admission.grant, id, allowed.turnId);
               let message;
@@ -1068,6 +1107,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               source.finishUserCommit(ticket);
               return message;
             }));
+            try{await acceptCommittedAdjustment()}catch{/* No fallback receipt or resubmission after an unverified memory update. */}
+            return committed;
           }));
           adjustmentReleases.set(run, release);
         }
@@ -1713,6 +1754,12 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           if (!current || current.text !== pending.text || current.fingerprint !== pending.fingerprint) return fail("MEMORY_ATTACHMENT_DENIED");
           attachmentProofs.set(key, { ...pending, revision: ref.binding.contentRevision }); pendingAttachmentEdits.delete(key);
         }
+        const edit=pendingPreferenceEdits.get(key);pendingPreferenceEdits.delete(key);
+        if(edit){
+          const users=options.getSession(id)?.messages.filter(m=>m.id===input.userTurnId),message=users?.length===1?users[0]:undefined;
+          if(message&&typeof message.content==="string"&&userBodyDigest(message.content)===edit.bodyDigest)
+            await acceptPreferenceSource(id,ref,message,edit.origin,admission.grant,!message.attachments?.length||!!pending);
+        }
       }
       if (input.transcriptRewind) {
         const core=await resources(), state=records.get(id);
@@ -1768,18 +1815,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         });
         if (result !== false) {
           const ref=await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });
-          preferenceSources.delete(id);
-          if(!message.attachments?.length&&originalPreference?.check()){
-            const entry:{ref:string;origin:PreferenceOrigin;notice?:string}={ref:canonicalJson(ref),origin:originalPreference};
-            preferenceSources.set(id,entry);
-            if(classifyExplicitMemoryCommand(message.content)){
-              entry.notice=explicitNotice({status:"not-stored"});
-              const assertCurrent=()=>{authority.require(grant,id);if(!verifiedPreference(id,ref))throw Error("MEMORY_PROJECT_INVALID")};
-              try{assertCurrent();entry.notice=explicitNotice(await core.policy.applyExplicitCommand(records.get(id)!.actor,ref,ownerLifetime.signal,assertCurrent))??entry.notice;}
-              catch{/* The chat is already committed; never turn a failed memory transaction into a success or a second save. */}
-            }
-            while(preferenceSources.size>256)preferenceSources.delete(preferenceSources.keys().next().value!);
-          }
+          await acceptPreferenceSource(id,ref,message,originalPreference,grant,!message.attachments?.length||!!approvedAttachment);
           if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,textDigest:createHash("sha256").update(message.content).digest("hex"),origin:originalHistory});else originalHistoryUsers.delete(id);}
         return result;
       }).finally(() => {
@@ -1792,6 +1828,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         if (!owned(id) && !knownSessions.has(id)) return fail();
         const active = options.targets.getActive(); if (!active) return fail();
         const grant = bind(event, active.sessionId);
+        const editOrigin=active.sessionId===id?preferenceOrigin(id):undefined;
         compaction.cancel(id);
         if (isTemporary(id)) {
           // Nothing of a temporary conversation is in the source ledger, so there is nothing to retire there.
@@ -1802,7 +1839,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         const core = await resources();
         if (owned(id)) await record(id);
         for (const messageId of new Set(changedUsers)) {
-          attachments.revokeTurn(id, messageId); attachmentProofs.delete(attachmentKey(id, messageId)); pendingAttachmentEdits.delete(attachmentKey(id, messageId));
+          attachments.revokeTurn(id, messageId); attachmentProofs.delete(attachmentKey(id, messageId)); pendingAttachmentEdits.delete(attachmentKey(id, messageId));pendingPreferenceEdits.delete(attachmentKey(id,messageId));
         }
         for (const messageId of new Set(changedUsers)) await core.registry.prepareIdentityChange(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId });
         if (changedUsers.length) { revokeAdmission(id); await records.get(id)?.native.invalidate("history-remove"); }
@@ -1813,6 +1850,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             const users = options.getSession(id)?.messages.filter(message => message.id === messageId);
             const proof = users?.length === 1 ? attachmentClaim(id, users[0]) : undefined;
             if (proof) pendingAttachmentEdits.set(attachmentKey(id, messageId), proof);
+            const message=users?.length===1?users[0]:undefined;
+            if(editOrigin?.check()&&message?.role==="user"&&!message.modelContext&&typeof message.content==="string"&&(!message.attachments?.length||proof)){
+              pendingPreferenceEdits.set(attachmentKey(id,messageId),{origin:editOrigin,bodyDigest:userBodyDigest(message.content)});
+              while(pendingPreferenceEdits.size>256)pendingPreferenceEdits.delete(pendingPreferenceEdits.keys().next().value!);
+            }
           }
           return value;
         });
@@ -1846,7 +1888,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();projectGrantOffers.clear();releaseForeground.length=0; preferenceSources.clear();naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();projectGrantOffers.clear();releaseForeground.length=0; preferenceSources.clear();pendingPreferenceEdits.clear();naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();

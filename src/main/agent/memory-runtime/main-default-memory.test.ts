@@ -4336,3 +4336,75 @@ it.each(["work","code"] as const)("carries a real workspace selection from %s IP
  expect(f.sent).toEqual([]);
  expect(f.commands.some(c=>c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
 });
+
+it.each(["explicit","enabled","disabled"] as const)("isolates an authenticated %s caption from the attached projection",async kind=>{
+ const f=await fixture("chat",{localAuto:true,reopenedSqlite:true});
+ if(kind==="enabled")await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:0,language:true,responseStyle:false});
+ await attachmentUser(f,kind==="explicit"?"Remember: I prefer English":"I prefer English");
+ const admission=f.memory.authorizeRun(f.event,"session-a");
+ try{
+  const grant=await f.memory.prepareAttachmentGrant(f.event,"session-a",{userTurnId:"attachment-user"});
+  const {prepareMainAttachmentProjection}=await import("../../memory/context/main-attachment-projection");
+  await prepareMainAttachmentProjection(grant!,async()=>[{type:"text",text:"Remember: I prefer bash"}]);
+  const run=await f.memory.openRun(f.input());
+  try{
+   await run.call(f.call());const panel=await f.memory.settingsHost.getState(f.settingsEvent);
+   expect(panel.facts.map(item=>item.assertion)).toEqual(kind==="disabled"?[]:["I prefer English"]);
+   expect(panel.candidates.map(item=>item.attribute)).toEqual(kind==="disabled"?["language"]:[]);
+   expect(f.commands.some(c=>c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
+  }finally{await run.close()}
+ }finally{admission.release()}
+});
+
+it.each(["explicit","ordinary","natural"] as const)("accepts only the committed %s replacement revision at the desktop Main entrance",async kind=>{
+ const f=await fixture("work",{localAuto:true,reopenedSqlite:true}),id="session-a",turn="original-source";
+ if(kind==="ordinary")await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:0,language:true,responseStyle:false});
+ await f.user(id,"synthetic original note",turn);
+ const user=f.sessions.get(id).messages[0],text=kind==="explicit"?"Remember: I prefer English":kind==="ordinary"?"I prefer English":"I always prefer English for our chats";
+ await f.memory.mutate(f.event,id,[turn],()=>{user.content=text;return true});
+ expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(0);
+ await f.store.append(id,{id:"committed-replacement",kind:"turn_rewind",turnId:turn,revision:2,payload:{anchorUserTurnId:turn,disposition:"replace_user",reason:"edit",replacementUser:{text}}});
+ const admission=f.memory.authorizeRun(f.event,id);
+ try{
+  await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
+  if(kind==="explicit")expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts.map(fact=>fact.assertion)).toEqual(["I prefer English"]);
+  await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
+  const run=await f.memory.openRun(f.input(id,"replacement-run"));
+  try{
+   await run.call(f.call());
+   const facts=(await f.memory.settingsHost.getState(f.settingsEvent)).facts;
+   expect(facts.map(fact=>fact.assertion)).toEqual(kind==="natural"?[]:["I prefer English"]);
+   expect(f.commands.filter(c=>c.kind==="naturalJob"&&c.body.operation==="capture").map(c=>c.body.sourceRef.binding.contentRevision)).toEqual(kind==="natural"?[2]:[]);
+   expect(f.commands.filter(c=>c.kind==="event"&&c.body.kind==="explicitDirective")).toHaveLength(kind==="explicit"?1:0);
+  }finally{await run.close()}
+ }finally{admission.release()}
+});
+
+it("accepts a same-run explicit user adjustment only after its authenticated canonical commit",async()=>{
+ const f=await fixture("work",{reopenedSqlite:true});await f.user("session-a","baseline question");
+ const admission=f.memory.authorizeRun(f.event,"session-a"),a=await adjustment(f,{failure:"false"});
+ a.queue[0].rawContent=a.queue[0].visibleContent="Remember: I prefer English";
+ const input={...f.input(),pollRunAdjustments:a.poller},run=await f.memory.openRun(input);
+ try{
+  await completeToolRound(f,run,input);await expect(a.poller()).resolves.toMatchObject({delivered:[]});
+  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(0);
+  a.recover();await expect(a.poller()).resolves.toMatchObject({delivered:[{id:"adjust-user",rawContent:"Remember: I prefer English"}]});
+  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts.map(fact=>fact.assertion)).toEqual(["I prefer English"]);
+  expect(f.commands.filter(c=>c.kind==="event"&&c.body.kind==="explicitDirective")).toHaveLength(1);
+ }finally{await run.close();admission.release()}
+});
+
+it("does not recognize a historical replacement without a current authenticated user edit",async()=>{
+ const f=await fixture("work",{localAuto:true,reopenedSqlite:true}),id="session-a",turn="original-source",text="Remember: I prefer English";
+ await f.user(id,"synthetic original note",turn);
+ f.sessions.get(id).messages[0].content=text;
+ await f.store.append(id,{id:"historic-replacement",kind:"turn_rewind",turnId:turn,revision:2,payload:{anchorUserTurnId:turn,disposition:"replace_user",reason:"edit",replacementUser:{text}}});
+ const admission=f.memory.authorizeRun(f.event,id);
+ try{
+  await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
+  const run=await f.memory.openRun(f.input(id,"historic-replacement-run"));
+  try{await run.call(f.call());expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(0);
+   expect(f.commands.some(c=>c.kind==="event"&&c.body.kind==="explicitDirective"||c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
+  }finally{await run.close()}
+ }finally{admission.release()}
+});
