@@ -4278,3 +4278,26 @@ it.each(["exhausted","not-sent","revoked"] as const)("H3 actual pure Chat termin
   }
  }finally{await run.close();admission.release()}
 });
+
+it.each(["chat","work","code"] as const)("uses existing consent at the actual %s desktop user-source entrance",async mode=>{
+ const f=await fixture(mode,{localAuto:true,reopenedSqlite:true});
+ const run=await finishTurn(f,"I use PowerShell");
+ try{
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  const panel=await f.memory.settingsHost.getState(f.settingsEvent);
+  expect(panel.facts).toEqual([]);
+  expect(panel.candidates).toMatchObject([{attribute:"shell",reason:"confirmation-required"}]);
+  expect(f.commands.filter(c=>c.kind==="naturalJob"&&c.body.operation==="dispatch")).toHaveLength(0);
+ }finally{await run.close()}
+});
+it.each(["work","code"] as const)("settles the durable local personal preference queue in %s without exposing assistant text",async mode=>{
+ const f=await fixture(mode,{localAuto:true,reopenedSqlite:true}),text="I always prefer English for our chats";
+ const run=await finishTurn(f,text);const before=f.sent.length;
+ try{
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  const capture=f.commands.find(c=>c.kind==="naturalJob"&&c.body.operation==="capture");
+  expect(capture?.body.capture.workspaceContext).toMatch(new RegExp("^"+mode+"-[a-f0-9]{64}$"));
+  expect(f.sent.length-before).toBe(1);
+  expect(f.sent.at(-1)).toContain(text);
+ }finally{await run.close()}
+});

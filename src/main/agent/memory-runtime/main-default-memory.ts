@@ -16,6 +16,8 @@ import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from
 import type { MemorySettingsHost } from "../../memory/policy/memory-settings-ipc";
 import { parseMemoryAutomationConfigure, type MemoryAutomationSettingsHost } from "../../memory/policy/memory-automation-settings-ipc";
 import { projectBatchTurnSnapshot, classifySAssistantSettlement } from "../../conversation/transcript/conversation-transcript-settlement";
+import {extractMaintenance} from "../../memory/policy/maintenance-extractor";
+import {workspacePersonalAttribute} from "../../memory/policy/workspace-personal-preference";
 import { eligibleNaturalSource, requireNaturalLoopback } from "../../memory/policy/natural-event-intake";
 import { naturalConsentStatement } from "../../memory/policy/natural-job-repository";
 import { objectFields, parseInternalId, positiveRevision, textField } from "../../memory/core/command-validation";
@@ -285,6 +287,23 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if(!mode)return undefined;
     return historyClaim(id,mode,mode==="chat"?undefined:options.captureWorkspaceBindingForRun?.(id,mode));
   }
+  type PreferenceOrigin={key?:string;check:()=>boolean};
+  const preferenceSources=new Map<string,{ref:string;origin:PreferenceOrigin;notice?:string}>();
+  function preferenceOrigin(id:string):PreferenceOrigin|undefined {
+    if(!owned(id)||isTemporary(id))return undefined;
+    const mode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
+    const unchanged=()=>!closing&&owned(id)&&!isTemporary(id)&&(options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode)===mode;
+    if(mode==="chat")return projectOf(id)===undefined?{check:()=>unchanged()&&projectOf(id)===undefined}:undefined;
+    if(mode!=="work"&&mode!=="code")return undefined;
+    const claim=currentHistoryClaim(id);
+    if(projectOf(id)!==undefined&&(!claim||claim.audience.kind!=="project"||!claim.bindingId))return undefined;
+    const key=mode+"-"+createHash("sha256").update(canonicalJson(claim?{mode,binding:claim.bindingId,audience:claim.audience}:{mode,unbound:true})).digest("hex");
+    return {key,check:()=>unchanged()&&(claim?claim.check():projectOf(id)===undefined)};
+  }
+  function verifiedPreference(id:string,ref:BoundSourceRef):PreferenceOrigin|undefined {
+    const known=preferenceSources.get(id),live=preferenceOrigin(id);
+    return known&&known.ref===canonicalJson(ref)&&known.origin.check()&&live?.check()&&known.origin.key===live.key?live:undefined;
+  }
   function sameHistoryClaim(a:OriginClaim,b:OriginClaim):boolean{
     return a.mode===b.mode&&a.bindingId===b.bindingId&&canonicalJson(a.audience)===canonicalJson(b.audience);
   }
@@ -365,7 +384,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const actorAuthority = createMainActorAuthority({ resolveActor });
       const registry = createMainSourceRegistry(backend.transport, { coordinate: actorAuthority.coordinate }), access = registry.authority.access(SCOPE);
       const settingsActor = actorAuthority.bindActor(access, router.token, { providerId: PROVIDER, sessionId: SETTINGS_SESSION, messageId: "main-actor-binding" });
-      const policy = createMainPolicy({ registry, transport: backend.transport, actorAuthority, resolveActor });
+      const policy = createMainPolicy({ registry, transport: backend.transport, actorAuthority, resolveActor,
+        workspaceNaturalContext:token=>{
+          const id=actorAuthority.requireActor(token).sessionId;
+          if(id===SETTINGS_SESSION||records.get(id)?.actor!==token)return undefined;
+          const origin=preferenceOrigin(id);
+          if(!origin?.check())throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+          return origin.key;
+        } });
       const capturePolicy=policy;
       const recall = createMainRecall({ actorAuthority, transport: backend.transport });
       const history = createMainHistory({ actorAuthority, registry, transport: backend.transport, localRetrieval: backend.localRetrieval, onBudgetStats: createHistoryBudgetStatsRecorder(() => getStorageContext().files.historyBudgetStats).record });
@@ -530,24 +556,26 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop" ? true : run.identity.entry==="child"&&runOptions.guardWorkspaceFileResults ? "workspace-files" : false,
               ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: async (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
                 const message = options.getSession(id)?.messages.find(current => current.id === item.userTurnId);
-                if (options.getSession(id)?.mode !== "chat" || !message || message.role !== "user" || message.attachments?.length || message.modelContext) return;
+                if (!message || message.role !== "user" || message.attachments?.length || message.modelContext) return;
+                 const origin=verifiedPreference(id,item.sourceRef);
+                 if(!origin)return;
                 const key = naturalKey(id, run.identity.runId);
                 // The opt-in smoke journal still proves all settled turns; it is not production natural intake.
                 const route=learningRoutes.get(key);
-                if(route==="blocked" || (backend.batchJournal && !route))return;
+                if(route==="blocked" || (!origin.key && backend.batchJournal && !route))return;
                 if(route?.kind==="batch"){
                   naturalPending.delete(key);naturalPending.set(key,{sourceRef:item.sourceRef});
                   while(naturalPending.size>32)naturalPending.delete(naturalPending.keys().next().value!);
                   return;
                 }
-                if(!eligibleNaturalSource(item.userText)||projectOf(id)!==undefined)return;
+                if(extractMaintenance(item.userText).kind==="claims"||!eligibleNaturalSource(item.userText)||origin.key&&!workspacePersonalAttribute(item.userText))return;
                 const incarnation=options.store.historyOriginIncarnation(id);if(!incarnation)return;
                 // Only a currently authenticated direct-user reference is persisted; no model probe.
                 // Await the writer receipt before the provider can settle the foreground turn.
                 const profile=await configuredNaturalProfile({models,policy:capturePolicy},state.actor,id,run.identity.modelProfileId,run.profileRevision);
-                const current=()=>{profile.assertCurrent();runAuthority.require(grantsByContext.get(run)!);
+                const current=()=>{profile.assertCurrent();runAuthority.require(grantsByContext.get(run)!);if(!origin.check())throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
                   if(options.store.historyOriginIncarnation(id)!==incarnation)throw Error("MEMORY_SOURCE_STALE")};
-                await capturePolicy.naturalCommand(state.actor,"capture",{sourceRef:item.sourceRef,profile:profile.profile,capture:{runId:run.identity.runId,incarnation}},ownerLifetime.signal,current);
+                await capturePolicy.naturalCommand(state.actor,"capture",{sourceRef:item.sourceRef,profile:profile.profile,capture:{runId:run.identity.runId,incarnation,...(origin.key?{workspaceContext:origin.key}:{})}},ownerLifetime.signal,current);
                 naturalIdleDirty=true;
               } } : {}),
               ...(run.identity.entry === "desktop" ? { checkpointProjection: (proofs: readonly string[], eligible: number) =>
@@ -556,7 +584,12 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
                 return registry.capture(state.access, router.token, { providerId: PROVIDER, sessionId: id, messageId: current.userTurnId });
-              }, coordinator, selector, limits: { maxFacts: 8 } } } : {}),
+              }, coordinator:run.identity.entry!=="desktop"?coordinator:{onCommittedUserSource:async(token,ref,signal)=>{
+                 const origin=verifiedPreference(id,ref);if(!origin)return {items:[]};
+                 return capturePolicy.integrate(token,ref,signal,{desktopPreference:true,assertCurrent:()=>{
+                   runAuthority.require(grantsByContext.get(run)!);if(!origin.check())throw Error("MEMORY_PROJECT_INVALID");
+                 }});
+               }}, selector, limits: { maxFacts: 8 } } } : {}),
               history: { query: async (current, signal) => {
                 const assertCurrent = () => { runAuthority.require(grantsByContext.get(run)!); };
                 assertCurrent();
@@ -689,7 +722,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   }
   async function record(id: string) {return recordOwned(await resources(),id)}
   function assertNaturalSession(id:string,profileId:string) {
-    if(closing || !owned(id) || isTemporary(id) || options.getSession(id)?.mode!=="chat" || projectOf(id)!==undefined || selectedProfile(id)!==profileId)
+    if(closing || !preferenceOrigin(id)?.check() || selectedProfile(id)!==profileId)
       throw Error("MEMORY_RUN_PROFILE_CHANGED");
   }
   async function configuredNaturalProfile(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,profileId:string,liveRevision?:number){
@@ -743,6 +776,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       if(!job.capture){proved.add(job.id);continue;}
       const intake=job.capture;
       try{
+        if(intake.workspaceContext!==preferenceOrigin(id)?.key)continue;
         await core.policy.naturalSource(state.actor,job.sourceRef,ownerLifetime.signal);
         // Resolve the coordinated source and job before the transcript lease. Only
         // the final proof comparison and its single-writer acknowledgement run inside.
@@ -796,9 +830,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const sessions=new Set(jobs.filter(job=>job.phase===phase&&(!onlySession||job.sourceRef.binding.sessionId===onlySession)&&job.sourceRef.binding.providerId===PROVIDER).map(job=>job.sourceRef.binding.sessionId));
       for(const id of sessions){
         if(closing)return false;const session=options.getSession(id);
-        if(!session||session.mode!=="chat"||!owned(id)||isTemporary(id)||projectOf(id)!==undefined)continue;
+        const origin=preferenceOrigin(id);
+        if(!session||!origin?.check())continue;
         try{
-          const candidates=jobs.filter(job=>job.phase===phase&&job.sourceRef.binding.sessionId===id&&job.sourceRef.binding.providerId===PROVIDER);
+          const candidates=jobs.filter(job=>job.phase===phase&&job.capture?.workspaceContext===origin.key&&job.sourceRef.binding.sessionId===id&&job.sourceRef.binding.providerId===PROVIDER);
           const state=recordOwned(core,id),proved=await settleProvedCaptures(core,id,candidates);
           await core.natural.recover(state.actor,async(profile,job)=>{
             if(selectedProfile(id)!==profile.id)throw Error("MEMORY_RUN_PROFILE_CHANGED");
@@ -1680,7 +1715,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     appendUser<T>(event: Event, id: string, message: ChatMessage, commit: () => T): Promise<T> {
       // Prove the sender before cancelling. Input takes precedence before any queued work.
       try { authority.bind(event, id); } catch (error) { return Promise.reject(error); }
-      const originalHistory=currentHistoryClaim(id);
+      const originalHistory=currentHistoryClaim(id),originalPreference=preferenceOrigin(id);
       compaction.cancel(id);
       pendingUserWrites.set(id, (pendingUserWrites.get(id) ?? 0) + 1);
       return serialized(async () => {
@@ -1717,7 +1752,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           }
           return value;
         });
-        if (result !== false) {await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,textDigest:createHash("sha256").update(message.content).digest("hex"),origin:originalHistory});else originalHistoryUsers.delete(id);}
+        if (result !== false) {
+          const ref=await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });
+          preferenceSources.delete(id);
+          if(!message.attachments?.length&&originalPreference?.check()){
+            preferenceSources.set(id,{ref:canonicalJson(ref),origin:originalPreference});
+            while(preferenceSources.size>256)preferenceSources.delete(preferenceSources.keys().next().value!);
+          }
+          if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,textDigest:createHash("sha256").update(message.content).digest("hex"),origin:originalHistory});else originalHistoryUsers.delete(id);}
         return result;
       }).finally(() => {
         const remaining = (pendingUserWrites.get(id) ?? 1) - 1;
@@ -1763,7 +1805,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       if (closing) return;
       try {
         const session = options.getSession(input.sessionId);
-        if (!session || session.mode !== "chat" || !owned(input.sessionId) || isTemporary(input.sessionId)) return;
+        if (!session || !preferenceOrigin(input.sessionId)?.check()) return;
         const core = await resources();
         if (route === "blocked") return;
         if (route?.kind === "batch") {
@@ -1783,7 +1825,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();projectGrantOffers.clear();releaseForeground.length=0; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();projectGrantOffers.clear();releaseForeground.length=0; preferenceSources.clear();naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();

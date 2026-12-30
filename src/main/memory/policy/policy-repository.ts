@@ -22,6 +22,8 @@ import {isProjectKey,projectForClaim} from "./project-scope";
 import {policySubjectKey as subject} from "./fact-identity";
 import {NATURAL_VERSION,assertTypedUserFact,factDigest,naturalAssertion,parseNaturalEdit,tentativeLanguagePreference,typedUserFact,validateNaturalResponse,type NaturalProposal} from "./natural-protocol";
 import {NaturalJobRepository} from "./natural-job-repository";
+import {eligibleNaturalSource} from "./natural-event-intake";
+import {workspacePersonalAttribute} from "./workspace-personal-preference";
 import {automaticNaturalProposal} from "./natural-automation";
 import {canCoalesceTypedPeers,canReplaceEarlierInference} from "./typed-consolidation";
 
@@ -376,7 +378,14 @@ export class PolicyRepository {
   if(parsed.kind==="candidate"){
    // Unclassified workspace text is not a global user fact or a project convention;
    // true personal statements can separately enter the bounded natural queue.
-   if(desktop&&(project!==undefined||["sensitive","temporary","ambiguous"].includes(parsed.reason)))return {items:[]};
+   if(desktop&&!eligibleNaturalSource(parsed.text))return {items:[]};
+   if(desktop&&project!==undefined){
+    if(!this.suppression.sourceBlocked(scope,ref)&&!workspacePersonalAttribute(parsed.text)){
+     const pending=this.insert(scope,actor,gen,ref,parsed,parsed.reason,"default","one",null,project);
+     return {items:[{status:"candidate",candidateId:pending.id,candidateRevision:pending.revision,reason:pending.reason}]};
+    }
+    return {items:[]};
+   }
    if(this.suppression.sourceBlocked(scope,ref))return {items:[{status:"suppressed",reason:"forgotten"}]};
    const origin=this.ledger.assertCurrent(scope,ref)?.published,at=origin?.occurredAt??null;
    const tentative=project===undefined&&origin?.role==="user"&&origin.trust==="direct-user-event"&&at!==null&&at<=transactionNow(this.db)
