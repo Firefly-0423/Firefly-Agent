@@ -139,6 +139,8 @@ describe("Suppression.forget",()=>{
    return suppression.generation(SCOPE);
   });
   expect(generation).toBe(1);
+  const sealed=db.prepare("SELECT id,payload FROM deletion_markers WHERE scope_key=?").get(SCOPE)!;
+  expect(JSON.stringify(codec.open("deletion_markers",SCOPE,sealed.id as string,sealed.payload))).not.toContain("coffee");
   expect(suppression.sourceBlocked(SCOPE,{sourceId:"source-a",revision:1})).toBe(true);
   expect(suppression.sourceBlocked(SCOPE,{sourceId:"source-b",revision:2})).toBe(true);
   expect(suppression.sourceBlocked(SCOPE,{sourceId:"activation-source-b",revision:2})).toBe(true);

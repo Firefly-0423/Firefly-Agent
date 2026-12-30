@@ -1,4 +1,5 @@
-import {createHmac,hkdfSync,randomUUID,timingSafeEqual} from "node:crypto";
+import {subjectIndex} from "./subject-index";
+import {randomUUID,timingSafeEqual} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
 import type {SourceRef,FactDraft,FactView,MutationResult,ActivationReason} from "../../../shared/memory-contracts";
 import {objectFields,parseSourceRef,parseFact,parseInternalId,positiveRevision,textField} from "./command-validation";
@@ -39,20 +40,17 @@ export class FactRepository {
    .run(id,scope,revision,sourceId,parentId,state,this.seal(table,scope,id,payload));
   this.fault?.("after-record");
  }
- private subjectIndex(subject:string):Buffer{
-  const derived=Buffer.from(hkdfSync("sha256",this.key,Buffer.alloc(0),"FireflyMemorySubjectIndex-v1",32));
-  try{return createHmac("sha256",derived).update(subject,"utf8").digest()}finally{derived.fill(0)}
- }
+
  private projection(scope:string,factId:string):Projection{
   const row=this.row("current_facts",scope,factId);
   if(!row||row.state!=="active")throw new Error("MEMORY_FACT_NOT_FOUND");
   const projection=this.open<Projection>("current_facts",scope,factId,row.payload);
-  const index=this.subjectIndex(projection.view.subjectKey);
+  const index=subjectIndex(this.key,projection.view.subjectKey);
   if(projection.visibility!=="active"||projection.view.factId!==factId||projection.view.revision!==row.revision||!(row.subject_index instanceof Uint8Array)||row.subject_index.length!==index.length||!timingSafeEqual(index,row.subject_index))throw new Error("MEMORY_DATA_INVALID");
   return projection;
  }
  private assertNoIntervalConflict(scope:string,fact:FactDraft,exceptId?:string):void {
-  for(const row of this.db.prepare("SELECT id FROM current_facts WHERE scope_key=? AND subject_index=? AND state='active'").all(scope,this.subjectIndex(fact.subjectKey))){
+  for(const row of this.db.prepare("SELECT id FROM current_facts WHERE scope_key=? AND subject_index=? AND state='active'").all(scope,subjectIndex(this.key,fact.subjectKey))){
    if(row.id===exceptId)continue;
    const {subjectKey,assertion,assertionKind,time}=this.projection(scope,row.id as string).view;
    const previous=parseFact({subjectKey,assertion,assertionKind,time}),a=fact.time,b=previous.time;
@@ -146,7 +144,7 @@ export class FactRepository {
       if(event.intent!=="remember"||auth.reason!=="explicitUserConfirmed"||suppression.sourceBlocked(scope,eventRef)||suppression.sourceBlocked(scope,sourceRef))throw new Error("MEMORY_SUBJECT_SUPPRESSED");
       suppression.advance(scope);
      }else if(suppression.sourceBlocked(scope,sourceRef))throw new Error("MEMORY_SOURCE_SUPPRESSED");
-     const index=this.subjectIndex(fact.subjectKey);
+     const index=subjectIndex(this.key,fact.subjectKey);
      this.assertNoIntervalConflict(scope,fact);
      const id=randomUUID(),at=transactionNow(this.db),view:FactView={...fact,factId:id,revision:1,sourceRef,recordedAt:at,acceptedAt:at,supersededAt:null,activationReason:auth.reason as ActivationReason,policyVersion:auth.policyVersion as string|null,provenance:{candidateId,evidenceId:row.parent_id as string,activationSourceRef:eventRef}};
      const revisionId=this.appendRevision(scope,view);
@@ -159,7 +157,7 @@ export class FactRepository {
      const previous=this.projection(scope,id).view;if(previous.revision!==expected)throw new Error("MEMORY_REVISION_CONFLICT");
      if(this.source(scope,sourceRef).kind!=="user")throw new Error("MEMORY_ACCESS_DENIED");
      if(fact.subjectKey!==previous.subjectKey&&suppression.subjectBlocked(scope,fact.subjectKey))throw new Error("MEMORY_SUBJECT_SUPPRESSED");
-     const index=this.subjectIndex(fact.subjectKey);this.assertNoIntervalConflict(scope,fact,id);
+     const index=subjectIndex(this.key,fact.subjectKey);this.assertNoIntervalConflict(scope,fact,id);
      if(body.policyVersion!==undefined){
       const observation=new SourceLedger(this.db,this.key).assertCurrent(scope,sourceRef)?.published;
       if(body.policyVersion!=="main-maintenance-v1"||observation?.role!=="user"||observation.trust!=="direct-user-event"||fact.assertionKind!=="user-statement"||fact.subjectKey!==previous.subjectKey)throw new Error("MEMORY_ACTIVATION_DENIED");

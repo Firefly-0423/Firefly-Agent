@@ -29,6 +29,8 @@ it("migrates a real synthetic v13 writer: old forgotten revisions lose text, liv
   const db=new DatabaseSync(file);try{
    for(const sql of ["UPDATE fact_revisions SET state=state WHERE fact_id=?","DELETE FROM fact_revisions WHERE fact_id=?"])
     expect(()=>db.prepare(sql).run(meta.active)).toThrow("immutable revision");
+   for(const sql of ["UPDATE fact_revision_bodies SET payload=payload WHERE fact_id=?","DELETE FROM fact_revision_bodies WHERE fact_id=?"])
+    expect(()=>db.prepare(sql).run(meta.active)).toThrow("immutable revision body");
    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   }finally{db.close()}
  }finally{f.close()}
@@ -49,5 +51,14 @@ it("rolls back a stopped v13 conversion without a half-redacted ledger or change
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='fact_revision_bodies'").get()).toBeUndefined();
   expect(()=>db.prepare("UPDATE fact_revisions SET state=state WHERE fact_id=?").run(f.meta.active)).toThrow("immutable revision");
   initializeSchema(db,id,f.key);expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(14);
+ }finally{db.close();f.close()}
+});
+it("preserves an unknown v13 column instead of silently dropping it during migration",()=>{
+ const f=restoreV13Fixture(),db=new DatabaseSync(f.file);try{
+  db.exec("ALTER TABLE current_facts ADD COLUMN local_extension TEXT");
+  const id=db.prepare("SELECT database_id FROM memory_metadata").get()!.database_id as string;
+  expect(()=>initializeSchema(db,id,f.key)).toThrow("MEMORY_SCHEMA_UNSUPPORTED");
+  expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(13);
+  expect(db.prepare("SELECT local_extension FROM current_facts LIMIT 1").get()).toBeDefined();
  }finally{db.close();f.close()}
 });

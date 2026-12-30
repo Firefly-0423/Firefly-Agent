@@ -1,3 +1,4 @@
+import {subjectIndex} from "./subject-index";
 import type {DatabaseSync,SQLInputValue} from "node:sqlite";
 import type {FactView,SourceRef} from "../../../shared/memory-contracts";
 import {RecordCodec} from "./record-codec";
@@ -28,6 +29,11 @@ export function migrateFactBodies(db:DatabaseSync,key:Uint8Array|undefined,recre
   // Unknown extensions on replaced tables must not silently disappear.
   const owned=new Set(["fact_revision_identity","revisions_no_update","revisions_no_delete","revision_identity","current_subject_identity","current_identity_INSERT","current_identity_UPDATE",
    ...["current_facts","fact_revisions"].flatMap(t=>["INSERT","UPDATE"].map(op=>"state_"+t+"_"+op))]);
+  const base=["id","scope_key","revision","source_id","parent_id","state","payload"];
+  for(const [table,columns] of [["current_facts",[...base,"subject_index"]],["fact_revisions",[...base,"fact_id","event_kind"]]] as const){
+   const found=db.prepare("SELECT name FROM pragma_table_xinfo(?)").all(table);
+   if(found.length!==columns.length||found.some(r=>!(columns as readonly string[]).includes(r.name as string)))throw Error("MEMORY_SCHEMA_UNSUPPORTED");
+  }
   const other=db.prepare("SELECT name FROM sqlite_schema WHERE tbl_name IN ('fact_revisions','current_facts') AND type IN ('trigger','index') AND sql IS NOT NULL").all();
   if(other.some(r=>!owned.has(r.name as string)))throw Error("MEMORY_SCHEMA_UNSUPPORTED");
   // Do not let an unknown extension's foreign key cascade while replacing its parent.
@@ -68,9 +74,9 @@ function redactPriorForget(db:DatabaseSync,codec:RecordCodec,key:Uint8Array,remo
  if(!removed.size)return;
  const repository=new FactRepository(db,key);
  for(const r of db.prepare("SELECT scope_key,id,payload FROM deletion_markers").iterate()){
-  const scope=r.scope_key as string,id=r.id as string, m=codec.open<{factId:string;generation?:number;subjects?:string[];origins?:SourceRef[]}>("deletion_markers",scope,id,r.payload), target=removed.get(lookup(scope,m.factId));
+  const scope=r.scope_key as string,id=r.id as string, m=codec.open<{factId:string;generation?:number;subjects?:string[];subjectTokens?:string[];origins?:SourceRef[]}>("deletion_markers",scope,id,r.payload), target=removed.get(lookup(scope,m.factId));
   if(!target)continue;target.markerSeen=true;target.generation=m.generation??0;
-  if(!m.origins||!m.subjects){m.origins??=target.views.flatMap(v=>[v.sourceRef,v.provenance.activationSourceRef]);m.subjects??=[...target.subjects];
+  {m.origins??=target.views.flatMap(v=>[v.sourceRef,v.provenance.activationSourceRef]);m.subjectTokens??=[...new Set([...(m.subjects??[]),...target.subjects].map(s=>subjectIndex(key,s).toString("hex")))];delete m.subjects;
    db.prepare("UPDATE deletion_markers SET payload=? WHERE scope_key=? AND id=?").run(codec.seal("deletion_markers",scope,id,m),scope,id);}
  }
  for(const target of removed.values()){
