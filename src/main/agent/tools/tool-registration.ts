@@ -1,7 +1,6 @@
 import { registerBrowserWorkspaceTool } from "./browser-workspace-tool";
 import type { BrowserWorkspaceExecutor } from "./browser-workspace-executor";
 import { loadModelSettings } from "../../model/config/model-settings";
-import { registerEmailTools } from "./email-tools";
 import { registerObsidianTools } from "../../knowledge/workspace/obsidian/obsidian-tools";
 import { registerDocumentTools } from "./document-tools";
 import "./fs-tools";
@@ -39,5 +38,5 @@ export function registerAllTools(services: {
       apiKey: modelSettings.apiKey, explicitTransport: modelSettings.explicitTransport,
     };
   });
-  for (const install of [registerLifeTools, registerEmailTools]) install();
+  registerLifeTools();
 }

@@ -22,28 +22,12 @@ function input(id: string): HTMLInputElement {
   return element;
 }
 
-it("keeps email fields independently debounced and reads the bound input at save time", async () => {
-  const host = input("email-smtp-host");
-  const port = input("email-smtp-port");
-  const secure = input("email-smtp-secure");
-  const saveGeneral = vi.fn(async () => ({}));
-  Object.assign(window, { settings: { getGeneral: async () => ({}), saveGeneral } });
-  await import("./email/panel");
-  host.value = " first.invalid ";
-  host.dispatchEvent(new Event("input"));
-  port.value = "587";
-  port.dispatchEvent(new Event("input"));
-  host.value = " final.invalid ";
-  secure.checked = false;
-  secure.dispatchEvent(new Event("change"));
-  await vi.advanceTimersByTimeAsync(799);
-  expect(saveGeneral.mock.calls).toEqual([[{ emailSmtpSecure: false }]]);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(saveGeneral.mock.calls).toEqual([
-    [{ emailSmtpSecure: false }],
-    [{ emailSmtpHost: "final.invalid" }],
-    [{ emailSmtpPort: 587 }],
-  ]);
+it("旧邮箱输入框不再隐式保存授权码",async()=>{
+ const old=input("email-smtp-pass");const saveGeneral=vi.fn();
+ Object.assign(window,{settings:{saveGeneral}});
+ await import("./email/panel");
+ old.dispatchEvent(new Event("change"));await vi.advanceTimersByTimeAsync(1000);
+ expect(saveGeneral).not.toHaveBeenCalled();
 });
 
 it("does not accidentally write a retired AMap credential if an old control is present", async()=>{

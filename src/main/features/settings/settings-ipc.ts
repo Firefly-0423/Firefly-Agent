@@ -44,6 +44,7 @@ import type { syncVolcanoSearchMcp } from "./general-settings-lifecycle";
 import { logger, LogTag } from "../../base/logging/logger";
 
 export interface SettingsIpcDependencies {
+  mail?: ReturnType<typeof import("../mail/mail-host").createMailHost>["command"];
   desktopControl?: import("../../platform/computer-use/desktop-control-grant").DesktopControlGrant;
   getDesktopControlAvailableModes?: () => readonly import("../../../shared/desktop-control").DesktopWriteMode[];
   /** 每次经由 getter 实时读取，注册时可能尚为 null。 */
@@ -150,6 +151,11 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
       throw new Error("MODEL_SETTINGS_FORBIDDEN");
     }
   };
+
+  ipc.handle(IPC.SETTINGS_MAIL, (event: IpcMainInvokeEvent, input: import("../../../shared/mail").MailCommand) => {
+    if (!isSettingsSender(event) || !deps.mail) throw Error("MAIL_FORBIDDEN");
+    return deps.mail(input);
+  });
 
   const sendToAuxWindows = (channel: string, payload: unknown): void => {
     [reactChatWindow, sidebarWindow, settingsWindow].forEach((target) => {

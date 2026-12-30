@@ -1,3 +1,4 @@
+import {loadMailPanel} from "../email/panel";
 import type {} from "../../global";
 import { t } from "../i18n";
 import { apiForm, apiRuntimeForm } from "../api/dom";
@@ -100,6 +101,8 @@ export function createSectionRouter(): SectionRouter {
     showId("tasks", "tasks-panel");
     if (section === "tasks") void loadSchedulerPanel();
     show("plugins", pluginsPanel);
+    if(section==="plugins") void loadMailPanel();
+    else document.getElementById("mail-host")?.replaceChildren();
     showId("mcp", "mcp-panel");
     showId("channels", "channels-panel");
     if (section === "channels") void loadChannelsPanel();

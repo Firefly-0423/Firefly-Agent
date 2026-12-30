@@ -135,6 +135,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.getConfig", op: "invoke", channel: IPC.SETTINGS_GET_CONFIG, callArgs: [], expectedArgs: [] },
   { path: "settings.saveConfig", op: "invoke", channel: IPC.SETTINGS_SAVE_CONFIG, callArgs: [{ provider: "openai" }], expectedArgs: [{ provider: "openai" }] },
   { path: "settings.listModelProfiles", op: "invoke", channel: IPC.SETTINGS_MODEL_PROFILES_LIST, callArgs: [], expectedArgs: [] },
+  { path: "settings.mail", op: "invoke", channel: IPC.SETTINGS_MAIL, callArgs: [{op:"list"}], expectedArgs: [{op:"list"}] },
   { path: "settings.getAgentRouting", op: "invoke", channel: IPC.SETTINGS_AGENT_ROUTING_GET, callArgs: [], expectedArgs: [] },
   { path: "settings.updateAgentRouting", op: "invoke", channel: IPC.SETTINGS_AGENT_ROUTING_UPDATE, callArgs: [{ defaultProfileId: "p-1" }], expectedArgs: [{ defaultProfileId: "p-1" }] },
   { path: "settings.saveModelProfile", op: "invoke", channel: IPC.SETTINGS_MODEL_PROFILE_SAVE, callArgs: [{ id: "p-1" }], expectedArgs: [{ id: "p-1" }] },
@@ -392,10 +393,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(239); // QQ Music, legacy Skills and the duplicate browser bridge are retired.
+    expect(mapped).toHaveLength(240); // QQ Music, legacy Skills and the duplicate browser bridge are retired.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(284);
+    expect(allExposedFunctions).toHaveLength(285);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

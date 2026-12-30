@@ -1,0 +1,24 @@
+import {it,vi,expect} from "vitest";
+import {receive} from "./mail-transport";
+const client=vi.hoisted(()=>({on:vi.fn(),connect:vi.fn(),close:vi.fn(),mailboxOpen:vi.fn(),fetchAll:vi.fn(),fetchOne:vi.fn()}));
+vi.mock("imapflow",()=>({ImapFlow:class {constructor(){return client;}}}));
+const account={user:"me@example.org",password:"synthetic",host:"smtp.example.org",port:465,imap:"imap.example.org",receive:true,auto:true,model:"m",destination:"d"};
+it("只读打开 INBOX，首次和 UIDVALIDITY 变化时不读取存量，后续仅获取新增纯文本",async()=>{
+ const signal=new AbortController().signal;
+ client.mailboxOpen.mockResolvedValue({uidValidity:5n,uidNext:11});
+ const first=await receive(account,undefined,signal);
+ expect(first).toEqual({cursor:{validity:"5",next:11},messages:[]});
+ expect(client.mailboxOpen).toHaveBeenCalledWith("INBOX",{readOnly:true});
+ await receive(account,{validity:"4",next:1},signal);
+ expect(client.fetchAll).not.toHaveBeenCalled();
+ const source=Buffer.from("From: a@example.org\r\nSubject: hello\r\n\r\nMessage");
+ client.mailboxOpen.mockResolvedValue({uidValidity:5n,uidNext:13});
+ client.fetchAll.mockResolvedValue([{uid:11,size:source.length},{uid:12,size:999999}]);
+ client.fetchOne.mockResolvedValue({uid:11,source});
+ const second=await receive(account,first.cursor,signal);
+ expect(client.fetchAll).toHaveBeenCalledWith("11:12",{uid:true,size:true},{uid:true});
+ expect(client.fetchOne).toHaveBeenCalledTimes(1);
+ expect(second.messages).toMatchObject([{uid:11,from:"a@example.org",text:"Message"}]);
+ expect(second.cursor.next).toBe(13);
+ expect(client.close).toHaveBeenCalledTimes(3);
+});

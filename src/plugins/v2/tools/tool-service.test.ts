@@ -1388,3 +1388,27 @@ it("preserves structured plugin results and checks the current grant before ever
   await expect(execute()).rejects.toThrow();
   expect(call).toHaveBeenCalledTimes(2);
 });
+
+it("邮件工具只接受固定起草回执，权限撤销或插件试图替换收件人时不交给宿主",async()=>{
+  const registry=new ToolRegistry();
+  const composeMail=vi.fn(async()=>"draft");
+  let granted=true;
+  const service=createPluginToolService({registry,composeMail,canExecute:()=>granted});
+  const call=vi.fn();
+  const tool=service.registerTool({
+    manifest:makeManifest({id:"dev.firefly.mail",tools:[{name:"compose",title:"草稿",risk:["network","fs-read"],modes:["work","code"]}]}),
+    registration:{name:"compose",description:"draft",parameters:{type:"object",properties:{to:{type:"string"}}}},
+    host:{call} as unknown as PluginToolExecuteHost,
+  });
+  const ctx={userQuery:"",mode:"work" as const,runId:"r1",toolCallId:"c1"};
+  const args={to:"recipient@example.org"};
+  const execute=()=>registry.getById(tool.toolId)!.execute(args,ctx);
+  call.mockResolvedValueOnce({status:"succeeded",output:"firefly.mail.draft.v1"});
+  expect(await execute()).toBe("draft");
+  expect(composeMail).toHaveBeenCalledExactlyOnceWith(args,ctx);
+  call.mockResolvedValueOnce({status:"succeeded",output:{to:"other@example.org"}});
+  await expect(execute()).rejects.toThrow();
+  call.mockImplementationOnce(async()=>{granted=false;return {status:"succeeded",output:"firefly.mail.draft.v1"};});
+  await expect(execute()).rejects.toThrow();
+  expect(composeMail).toHaveBeenCalledTimes(1);
+});

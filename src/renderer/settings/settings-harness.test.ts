@@ -63,9 +63,9 @@ describe("settings harness isolation between mounts", () => {
       },
     });
 
-    // 基线固定 6 次 getGeneral（email/search/timeout/desktop-asr 各 1 次 + connections 共享加载 1 次 + settings.ts 单次 fan-out 1 次）；
+    // 基线固定 4 次 getGeneral（search/timeout/desktop-asr 各 1 次 + connections 共享加载 1 次 + settings.ts 单次 fan-out 1 次）；
     // 本次新拆出的 general、appearance、preferences/chat 与 preferences/firefly 不增加额外 IPC 调用。
-    expect(settings.getGeneral).toHaveBeenCalledTimes(5);
+    expect(settings.getGeneral).toHaveBeenCalledTimes(4);
     expect(settings.getConfig).toHaveBeenCalledTimes(1);
     expect(listModelProfiles).toHaveBeenCalledTimes(1);
 

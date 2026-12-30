@@ -112,7 +112,7 @@ describe("registerAllTools", () => {
     expect(mocks.registerDocumentTools).toHaveBeenCalledTimes(1);
     expect(mocks.registerLifeTools).toHaveBeenCalledTimes(1);
     expect(mocks.registerTravelTools).not.toHaveBeenCalled();
-    expect(mocks.registerEmailTools).toHaveBeenCalledTimes(1);
+    expect(mocks.registerEmailTools).not.toHaveBeenCalled();
     expect(mocks.toolRegistry.setEnabled).not.toHaveBeenCalledWith("weather", expect.anything());
   });
 

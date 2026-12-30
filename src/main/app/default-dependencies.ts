@@ -1,3 +1,4 @@
+import {createMailHost} from "../features/mail/mail-host";
 import {registerProjectRepairHost} from "../agent/tools/project-repair-observer";
 import { availableDesktopControlModes } from "../platform/computer-use/desktop-control-availability";
 import { DesktopControlGrant } from "../platform/computer-use/desktop-control-grant";
@@ -468,6 +469,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
   let desktopAsr: ReturnType<typeof registerDesktopAsrIpc> | undefined;
   // Agent Runtime 比插件管理器先构造，这里用一个可后填的引用在运行期转发宿主事件
   let pluginV2: PluginV2HostController | undefined;
+  let mailHost: ReturnType<typeof createMailHost> | undefined;
 
   const hasSwitch = (name: string): boolean => app.commandLine?.hasSwitch(name) === true;
 
@@ -1044,7 +1046,10 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
       });
     });
 
+    mailHost = createMailHost(()=>pluginV2,services.llm);
+    shutdown.register({id:"mail-host",phase:"quiesce",dispose:()=>mailHost?.close()});
     const releaseSettingsConnections = registerSettingsIpc({
+      mail:mailHost.command,
       desktopControl,
       getDesktopControlAvailableModes,
       ipc,
@@ -1170,12 +1175,12 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
       git: services.git,
       currentRun: id => sessionRunOwners.get(id)?.localCodeReview,
       getLocalModelProfiles: () => loadModelSettings().modelProfiles ?? [],
+      preferredLocalModelId: () => loadModelSettings().dedicatedModelProfiles?.review,
       acquireLocalModelLease: id => acquireSavedModelProfileLease(id),
       binding: id => {
         const session = readOrdinaryWorkspaceSession(id);
         return session?.mode === "code" ? session.workspaceBinding ?? undefined : undefined;
       },
-      preferredLocalModelId: () => loadModelSettings().dedicatedModelProfiles?.review,
     });
     const codeReviewIpc = registerCodeReviewConfirmationIpc({ ipc, controller: localCodeReview,
       getChatContents: () => reactChatWindow?.webContents, getActiveTarget: () => activeChatTargetRegistry.getActive(),
@@ -1497,6 +1502,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
 
         startPlugins: async (services, scheduler: SchedulerSubsystem, runtime) => {
           pluginV2 = await startPluginV2Bootstrap({
+            mailHost,
             ipc: shell.ipc,
             llmClient: services.llm,
             buildRunOptions: runtime.buildOptions,
@@ -1513,6 +1519,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             },
             onRunningStateChange: () => scheduler.engine.refreshPluginTasks(),
           });
+          mailHost?.changed();
           return {
             stop: async () => {
               await pluginV2?.stopAll("quit");

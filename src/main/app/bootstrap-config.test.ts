@@ -163,7 +163,7 @@ describe("bootstrapConfigGetters", () => {
     h.general = { ...h.general, searchEngine: "minimax", searchMinimaxKey: "fake-minimax-key" };
     expect(miniMaxEnabled()).toBe(true);
     expect(miniMaxKey()).toBe("fake-minimax-key");
-    expect(h.email.host).toEqual(expect.any(Function));
+    expect(h.email).toEqual({});
     expect(h.asr).toEqual(expect.any(Function));
   });
 
@@ -194,16 +194,9 @@ describe("bootstrapConfigGetters", () => {
     ]);
   });
 
-  it("uses the profile timezone, unified search and email settings", () => {
+  it("uses the profile timezone, unified search without activating legacy SMTP", () => {
     install();
     expect((h.timezone as () => string)()).toBe("America/New_York");
-    expect((h.email.enabled as () => boolean)()).toBe(true);
-    expect((h.email.host as () => string)()).toBe("smtp.example.com");
-    expect((h.email.port as () => number)()).toBe(587);
-    expect((h.email.secure as () => boolean)()).toBe(false);
-    expect((h.email.user as () => string)()).toBe("user@example.com");
-    expect((h.email.pass as () => string)()).toBe("pass");
-    expect((h.email.fromName as () => string)()).toBe("Firefly");
   });
 
   it("resolves the ASR config for mossland, aliyun and disabled engines", () => {

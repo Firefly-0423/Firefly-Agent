@@ -1163,3 +1163,16 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 .settings-shell button.settings-nav__group[aria-expanded="false"]::after { transform: rotate(-45deg); }
 .settings-shell .settings-nav__list .nav-item[hidden] { display: none; }
 #retrieval-form, #firefly-page #firefly-panel { margin-top: 28px; }
+
+.mail-host { padding: 18px 20px; color: var(--rb-text-strong); overflow-wrap: anywhere; }
+.mail-host:empty, .mail-host [hidden] { display: none; }
+.mail-host h2, .mail-host h3 { font-size: var(--ff-fs-body); margin: 12px 0; }
+.mail-host p { color: var(--rb-text-muted); line-height: 1.65; margin: 8px 0 14px; }
+.mail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.mail-actions > :first-child { margin-right: auto; }
+.mail-editor { border-top: 1px solid var(--st-divider); margin-top: 14px; padding: 12px 0; }
+.mail-editor label { display: block; margin: 12px 0; }
+.mail-editor input[type=checkbox] { margin-right: 8px; }
+.mail-editor .ff-input, .mail-editor textarea { display: block; width: 100%; margin: 6px 0; }
+.mail-editor textarea { color: inherit; font: inherit; background: transparent; padding: 10px; border: 1px solid var(--st-divider); border-radius: 8px; }
+.mail-editor button { margin-right: 8px; }

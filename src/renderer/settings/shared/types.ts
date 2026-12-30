@@ -147,6 +147,7 @@ export type MemoryPanelApi = MemoryPolicyPanelApi & {
 };
 
 export type SettingsApi = {
+  mail?: (input:import("../../../shared/mail").MailCommand)=>Promise<import("../../../shared/mail").MailView>;
   // 窗口及通用配置。
   close: () => void; minimize: () => void;
   getGeneral: () => Promise<GeneralSettings>;

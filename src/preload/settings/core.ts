@@ -34,6 +34,7 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         listModelProfiles: () => {
             return ipcRenderer.invoke(IPC.SETTINGS_MODEL_PROFILES_LIST);
         },
+        mail: (input: import("../../shared/mail").MailCommand) => ipcRenderer.invoke(IPC.SETTINGS_MAIL, input),
         getAgentRouting: () => {
             return ipcRenderer.invoke(IPC.SETTINGS_AGENT_ROUTING_GET);
         },

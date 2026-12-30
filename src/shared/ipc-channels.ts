@@ -221,6 +221,7 @@ export const IPC = {
   SCREENSHOT_SAVE_TEMP: "screenshot:save-temp",
   SCREENSHOT_START: "screenshot:start",
   // ---- SETTINGS ----
+  SETTINGS_MAIL: "settings:mail",
   SETTINGS_AGENT_ROUTING_GET: "settings:agent-routing:get",
   SETTINGS_AGENT_ROUTING_UPDATE: "settings:agent-routing:update",
   SETTINGS_CLOSE: "settings:close",

@@ -22,7 +22,6 @@ import { loadChannelsPanel, renderProactiveDeliveryAvailability } from "./channe
 import { t, subscribeLocaleChanged } from "./i18n";
 import "../ui/base.css";
 import "../ui/theme";
-import "./email/panel";
 import "./search/panel";
 import "./user/panel";
 import "./plugins/permission";
