@@ -43,6 +43,16 @@ export async function verifyNoBundledExtensions(unpackedDir) {
     catch (error) { if (error.code === "ENOENT") continue; throw error; }
     throw new Error("Retired bundled extension directory remains in the installer");
   }
+  const retiredCommandPaths = [
+    "bin/command-sandbox", "bin/firefly-command-host.exe", "bin/mxc_ffi.dll",
+    "app.asar.unpacked/bin/command-sandbox",
+    "app.asar.unpacked/dist/main/main/platform/command-sandbox",
+  ];
+  for (const relative of retiredCommandPaths) {
+    try { await lstat(path.join(resources, relative)); }
+    catch (error) { if (error.code === "ENOENT") continue; throw error; }
+    throw new Error("Retired command sandbox remains in the installer");
+  }
   const archive = path.join(resources, "app.asar");
   uncache(archive);
   const shipsRetired = listPackage(archive).some(entry => {
@@ -50,6 +60,14 @@ export async function verifyNoBundledExtensions(unpackedDir) {
     return retiredAsarPaths.some(prefix => relative === prefix || relative.startsWith(prefix + "/"));
   });
   if (shipsRetired) throw new Error("Retired bundled extension directory remains in app.asar");
+  const shipsRetiredCommand = listPackage(archive).some(entry => {
+    const relative = entry.replaceAll(path.win32.sep, "/").split("/").filter(Boolean).join("/").toLowerCase();
+    const name = path.posix.basename(relative);
+    return name === "firefly-command-host.exe" || name === "mxc_ffi.dll"
+      || ["bin/command-sandbox", "dist/main/main/platform/command-sandbox"]
+        .some(prefix => relative === prefix || relative.startsWith(prefix + "/"));
+  });
+  if (shipsRetiredCommand) throw new Error("Retired command sandbox remains in app.asar");
 }
 
 export async function verifyInstallerArtifacts(options = {}) {
