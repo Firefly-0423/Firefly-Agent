@@ -2382,10 +2382,12 @@ it("settings state reads only the listed memories' own source sessions when none
 it("a session that cannot be read never fails the settings list; the project fact just has no name", async () => {
   const f = await fixture("code",{trustedHistory:true});
   await confirmScopedShell(f,"alpha");
-  vi.spyOn(await import("../../features/sessions/chats-store"), "getSession").mockImplementation(() => { throw new Error("SESSION_READ_FAILED"); });
-  const state = await f.memory.settingsHost.getState(f.settingsEvent);
-  const fact = state.facts.find((item: any) => item.assertion.includes("bash")) as any;
-  expect(fact).toMatchObject({ scope: "project" }); expect(fact.projectName).toBeUndefined();
+  const unavailable=vi.spyOn(await import("../../features/sessions/chats-store"), "getSession").mockImplementation(() => { throw new Error("SESSION_READ_FAILED"); });
+  try {
+    const state = await f.memory.settingsHost.getState(f.settingsEvent);
+    const fact = state.facts.find((item: any) => item.assertion.includes("bash")) as any;
+    expect(fact).toMatchObject({ scope: "project" }); expect(fact.projectName).toBeUndefined();
+  } finally { unavailable.mockRestore(); }
 });
 
 
@@ -4372,7 +4374,7 @@ it.each(["explicit","enabled","disabled"] as const)("isolates an authenticated %
   const run=await f.memory.openRun(f.input());
   try{
    await run.call(f.call());const panel=await f.memory.settingsHost.getState(f.settingsEvent);
-   expect(panel.facts.map(item=>item.assertion)).toEqual(kind==="disabled"?[]:["I prefer English"]);
+   expect(panel.facts.map(item=>item.assertion)).toEqual(kind==="disabled"?[]:kind==="explicit"?["用户回复语言：en"]:["I prefer English"]);
    expect(panel.candidates.map(item=>item.attribute)).toEqual(kind==="disabled"?["language"]:[]);
    expect(f.commands.some(c=>c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
   }finally{await run.close()}
@@ -4390,13 +4392,13 @@ it.each(["explicit","ordinary","natural"] as const)("accepts only the committed 
  const admission=f.memory.authorizeRun(f.event,id);
  try{
   await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
-  if(kind==="explicit")expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts.map(fact=>fact.assertion)).toEqual(["I prefer English"]);
+  if(kind==="explicit")expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toMatchObject([{assertion:"用户回复语言：en",sourceRef:{binding:{messageId:turn,contentRevision:2}}}]);
   await f.memory.afterTranscript(id,{userTurnId:turn,transcriptRewind:{disposition:"replace_user"}});
   const run=await f.memory.openRun(f.input(id,"replacement-run"));
   try{
    await run.call(f.call());
    const facts=(await f.memory.settingsHost.getState(f.settingsEvent)).facts;
-   expect(facts.map(fact=>fact.assertion)).toEqual(kind==="natural"?[]:["I prefer English"]);
+   expect(facts.map(fact=>fact.assertion)).toEqual(kind==="natural"?[]:kind==="explicit"?["用户回复语言：en"]:["I prefer English"]);
    expect(f.commands.filter(c=>c.kind==="naturalJob"&&c.body.operation==="capture").map(c=>c.body.sourceRef.binding.contentRevision)).toEqual(kind==="natural"?[2]:[]);
    expect(f.commands.filter(c=>c.kind==="event"&&c.body.kind==="explicitDirective")).toHaveLength(kind==="explicit"?1:0);
   }finally{await run.close()}
@@ -4412,7 +4414,7 @@ it("accepts a same-run explicit user adjustment only after its authenticated can
   await completeToolRound(f,run,input);await expect(a.poller()).resolves.toMatchObject({delivered:[]});
   expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(0);
   a.recover();await expect(a.poller()).resolves.toMatchObject({delivered:[{id:"adjust-user",rawContent:"Remember: I prefer English"}]});
-  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts.map(fact=>fact.assertion)).toEqual(["I prefer English"]);
+  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toMatchObject([{assertion:"用户回复语言：en",sourceRef:{binding:{messageId:"adjust-user"}}}]);
   expect(f.commands.filter(c=>c.kind==="event"&&c.body.kind==="explicitDirective")).toHaveLength(1);
  }finally{await run.close();admission.release()}
 });
