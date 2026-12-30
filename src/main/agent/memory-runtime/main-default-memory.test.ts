@@ -4301,3 +4301,38 @@ it.each(["work","code"] as const)("settles the durable local personal preference
   expect(f.sent.at(-1)).toContain(text);
  }finally{await run.close()}
 });
+
+it.each(["chat","work","code"] as const)("handles explicit remember at authenticated %s append and never enqueues that command",async mode=>{
+ const f=await fixture(mode,{localAuto:true,reopenedSqlite:true});
+ await f.user("session-a","Remember: I prefer English","explicit-source");
+ const saved=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(saved.facts).toMatchObject([{revision:1}]);expect(saved.candidates).toEqual([]);
+ const admission=f.memory.authorizeRun(f.event,"session-a"),run=await f.memory.openRun(f.input("session-a","explicit-test"));
+ try{
+  await run.call(f.call());expect(f.sent.at(-1)).toContain("MEMORY_COMMAND_RECORDED");
+  expect(f.commands.filter(c=>c.kind==="naturalJob"&&["capture","dispatch"].includes(c.body.operation))).toHaveLength(0);
+  expect((await f.memory.settingsHost.getState(f.settingsEvent)).facts).toHaveLength(1);
+ }finally{await run.close();admission.release()}
+});
+it("holds an ambiguous explicit request and does not treat it as an ordinary preference",async()=>{
+ const f=await fixture("code",{localAuto:true,reopenedSqlite:true}),run=await finishTurn(f,"Forget it");
+ try{
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  expect(f.sent[0]).toContain("MEMORY_COMMAND_NEEDS_CLARIFICATION");
+  expect(f.commands.filter(c=>c.kind==="integrate"||c.kind==="naturalJob"&&c.body.operation==="capture")).toHaveLength(0);
+ }finally{await run.close()}
+});
+
+it.each(["work","code"] as const)("carries a real workspace selection from %s IPC only into its own explicit project facts",async mode=>{
+ const f=await fixture(mode,{trustedHistory:true,localAuto:true,reopenedSqlite:true,sqliteAtStorageRoot:true});
+ const a=f.createTrusted(mode),b=f.createTrusted(mode);
+ await f.bindTrusted(a,mode,path.join(f.root,"project-a"));await f.user(a,"Remember: I use PowerShell","a-shell");
+ await f.bindTrusted(b,mode,path.join(f.root,"project-b"));await f.user(b,"Forget my preferred shell","b-shell");
+ const before=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(before.facts).toHaveLength(1);
+ f.select(a);await f.user(a,"Forget my preferred shell","a-forget");
+ const after=await f.memory.settingsHost.getState(f.settingsEvent);
+ expect(after.facts).toHaveLength(0);
+ expect(f.sent).toEqual([]);
+ expect(f.commands.some(c=>c.kind==="naturalJob"&&c.body.operation==="capture")).toBe(false);
+});

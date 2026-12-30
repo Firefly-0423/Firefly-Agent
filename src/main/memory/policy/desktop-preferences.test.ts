@@ -59,6 +59,8 @@ it.each(["work","code"] as const)("binds a %s queue receipt to the original work
  const commit=await policy.prepareNaturalSettlement(a,job); origin=mode+"-"+"b".repeat(64);
  await expect(commit({assistantEntryId:"assistant-a",settlementSeq:3},()=>{})).rejects.toThrow("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
  await expect(policy.naturalCommand(a,"dispatch",{jobId:job.id,profile,token:randomUUID(),limits:{requestBytes:300,outputTokens:20}})).rejects.toThrow("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+ await expect(policy.naturalCommand(a,"get",{jobId:job.id})).rejects.toThrow("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+ await expect(policy.naturalCommand(a,"block",{jobId:job.id,reason:"cancelled"})).rejects.toThrow("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
  expect((await policy.naturalCommand<{budget:{requests:number}}>(a,"state")).budget.requests).toBe(0);
 });
 it("never promotes a repository or multi-clause sentence to the global preference queue",()=>{

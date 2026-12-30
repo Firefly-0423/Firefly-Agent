@@ -16,6 +16,7 @@ import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from
 import type { MemorySettingsHost } from "../../memory/policy/memory-settings-ipc";
 import { parseMemoryAutomationConfigure, type MemoryAutomationSettingsHost } from "../../memory/policy/memory-automation-settings-ipc";
 import { projectBatchTurnSnapshot, classifySAssistantSettlement } from "../../conversation/transcript/conversation-transcript-settlement";
+import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "../../memory/policy/explicit-command";
 import {extractMaintenance} from "../../memory/policy/maintenance-extractor";
 import {workspacePersonalAttribute} from "../../memory/policy/workspace-personal-preference";
 import { eligibleNaturalSource, requireNaturalLoopback } from "../../memory/policy/natural-event-intake";
@@ -286,6 +287,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const mode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
     if(!mode)return undefined;
     return historyClaim(id,mode,mode==="chat"?undefined:options.captureWorkspaceBindingForRun?.(id,mode));
+  }
+  function explicitNotice(result:ExplicitCommandResult):string|undefined {
+    const receipt:Record<ExplicitCommandResult["status"],string|undefined>={
+      "not-command":undefined,recorded:"MEMORY_COMMAND_RECORDED: saved.",
+      corrected:"MEMORY_COMMAND_CORRECTED: corrected.",forgotten:"MEMORY_COMMAND_FORGOTTEN: forgotten.",
+      "already-current":"MEMORY_COMMAND_ALREADY_CURRENT: already current.",
+      "needs-clarification":"MEMORY_COMMAND_NEEDS_CLARIFICATION: ask the user which exact fact they mean. No change.",
+      "needs-confirmation":"MEMORY_COMMAND_NEEDS_CONFIRMATION: ask for confirmation; nothing changed.",
+      "not-stored":"MEMORY_COMMAND_NOT_STORED: nothing was saved."
+    };
+    return receipt[result.status];
   }
   type PreferenceOrigin={key?:string;check:()=>boolean};
   const preferenceSources=new Map<string,{ref:string;origin:PreferenceOrigin;notice?:string}>();
@@ -558,7 +570,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 const message = options.getSession(id)?.messages.find(current => current.id === item.userTurnId);
                 if (!message || message.role !== "user" || message.attachments?.length || message.modelContext) return;
                  const origin=verifiedPreference(id,item.sourceRef);
-                 if(!origin)return;
+                 if(!origin||classifyExplicitMemoryCommand(item.userText))return;
                 const key = naturalKey(id, run.identity.runId);
                 // The opt-in smoke journal still proves all settled turns; it is not production natural intake.
                 const route=learningRoutes.get(key);
@@ -584,8 +596,9 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
                 return registry.capture(state.access, router.token, { providerId: PROVIDER, sessionId: id, messageId: current.userTurnId });
-              }, coordinator:run.identity.entry!=="desktop"?coordinator:{onCommittedUserSource:async(token,ref,signal)=>{
-                 const origin=verifiedPreference(id,ref);if(!origin)return {items:[]};
+              }, sourceNotice:ref=>verifiedPreference(id,ref)?preferenceSources.get(id)?.notice:undefined,
+                coordinator:run.identity.entry!=="desktop"?coordinator:{onCommittedUserSource:async(token,ref,signal)=>{
+                 const origin=verifiedPreference(id,ref);if(!origin||preferenceSources.get(id)?.notice)return {items:[]};
                  return capturePolicy.integrate(token,ref,signal,{desktopPreference:true,assertCurrent:()=>{
                    runAuthority.require(grantsByContext.get(run)!);if(!origin.check())throw Error("MEMORY_PROJECT_INVALID");
                  }});
@@ -726,16 +739,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       throw Error("MEMORY_RUN_PROFILE_CHANGED");
   }
   async function configuredNaturalProfile(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,profileId:string,liveRevision?:number){
-    assertNaturalSession(id,profileId);
+    const origin=preferenceOrigin(id);assertNaturalSession(id,profileId);
+    if(!origin?.check())throw Error("MEMORY_PROJECT_INVALID");
     const binding=core.models.extractionDefinition(profileId,liveRevision);
     requireNaturalLoopback(binding.definition.baseUrl);
-    const assertCurrent=()=>{ownerLifetime.signal.throwIfAborted();assertNaturalSession(id,profileId);binding.assertCurrent()};
+    const assertCurrent=()=>{ownerLifetime.signal.throwIfAborted();assertNaturalSession(id,profileId);if(!origin.check()||preferenceOrigin(id)?.key!==origin.key)throw Error("MEMORY_PROJECT_INVALID");binding.assertCurrent()};
     const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId,definition:binding.definition},ownerLifetime.signal,assertCurrent);
     assertCurrent();return {profile,assertCurrent};
   }
   async function naturalModel(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,liveRevision?:number,mode:"natural"|"saved"|"preview-local"|"preview"="natural",sessionId?:string,captured?:NaturalJobView):Promise<ExtractionModel> {
     const checkSession=()=>{
-      if(sessionId)assertNaturalSession(sessionId,id);
+      if(sessionId){assertNaturalSession(sessionId,id);if(captured?.capture&&captured.capture.workspaceContext!==preferenceOrigin(sessionId)?.key)throw Error("MEMORY_PROJECT_INVALID");}
     };
     checkSession();
     const requireLoopbackTrial=(address:string)=>{
@@ -1756,7 +1770,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const ref=await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });
           preferenceSources.delete(id);
           if(!message.attachments?.length&&originalPreference?.check()){
-            preferenceSources.set(id,{ref:canonicalJson(ref),origin:originalPreference});
+            const entry:{ref:string;origin:PreferenceOrigin;notice?:string}={ref:canonicalJson(ref),origin:originalPreference};
+            preferenceSources.set(id,entry);
+            if(classifyExplicitMemoryCommand(message.content)){
+              entry.notice=explicitNotice({status:"not-stored"});
+              const assertCurrent=()=>{authority.require(grant,id);if(!verifiedPreference(id,ref))throw Error("MEMORY_PROJECT_INVALID")};
+              try{assertCurrent();entry.notice=explicitNotice(await core.policy.applyExplicitCommand(records.get(id)!.actor,ref,ownerLifetime.signal,assertCurrent))??entry.notice;}
+              catch{/* The chat is already committed; never turn a failed memory transaction into a success or a second save. */}
+            }
             while(preferenceSources.size>256)preferenceSources.delete(preferenceSources.keys().next().value!);
           }
           if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,textDigest:createHash("sha256").update(message.content).digest("hex"),origin:originalHistory});else originalHistoryUsers.delete(id);}

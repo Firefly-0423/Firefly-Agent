@@ -56,10 +56,10 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
  }
  return {
   /** Authenticated, committed user input only. No model, transcript fallback or synthetic confirmation. */
-  async applyExplicitCommand(token:object,value:BoundSourceRef,signal?:AbortSignal):Promise<ExplicitCommandResult>{
+  async applyExplicitCommand(token:object,value:BoundSourceRef,signal?:AbortSignal,assertCurrent?:()=>void):Promise<ExplicitCommandResult>{
    const actor=actorContext(token),ref=boundSource(actor,value),project=resolveProject(actorAuthority.requireActor(token));
    const current=()=>{
-    if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");
+    if(signal?.aborted)throw Error("MEMORY_POLICY_CANCELLED");assertCurrent?.();
     if(resolveProject(actorAuthority.requireActor(token))!==project)throw Error("MEMORY_ACTOR_DENIED");
     const verified=requireMainAccess(actor.access).verifySource(ref);
     if(verified.kind!=="user"||verified.sourceTrust!=="direct-user-event")throw Error("MEMORY_USER_SOURCE_DENIED");
@@ -89,10 +89,13 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
     if(operation==="enqueue"||operation==="capture"||operation==="configure")body.sourceText=await read(actor,ref);
    }
    if(operation==="settle")throw Error("MEMORY_NATURAL_PROOF_REQUIRED");
-   if(["dispatch","save","apply"].includes(operation)){
-    const job=await command<NaturalJobView>(actor,"naturalJob",{operation:"get",jobId:parseInternalId(body.jobId)});
-    if(job.capture?.workspaceContext!==origin)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
-    boundSource(actor,job.sourceRef);
+   if(["get","block","dispatch","save","apply"].includes(operation)){
+    const job=await command<NaturalJobView>(actor,"naturalJob",{operation:"get",jobId:parseInternalId(body.jobId)},undefined,signal,current);
+    current();
+    if(job.capture?.workspaceContext!==origin||job.sourceRef.binding.providerId!==actor.providerId||job.sourceRef.binding.sessionId!==actor.sessionId)throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+    if(operation==="get")return job as T;
+    // Cancellation or stale-source retirement may still mark this exact session job blocked.
+    if(operation!=="block")boundSource(actor,job.sourceRef);
    }
    return command<T>(actor,"naturalJob",{operation,...body},randomUUID(),signal,current);
   },

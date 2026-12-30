@@ -45,6 +45,8 @@ export interface DefaultRunCaptureOptions {
   facts?: {
     currentUserSource(binding: { userTurnId: string; userRevision: number }): Promise<BoundSourceRef>;
     coordinator: ReturnType<typeof createMainUserFactCoordinator>;
+    /** Main-only status text; does not contain user content or authorize storage. */
+    sourceNotice?(ref:BoundSourceRef):string|undefined;
     selector: ReturnType<typeof createMainFactSelector>;
     limits: { maxFacts: number };
   };
@@ -221,7 +223,10 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
       }
       const historyResult = options.history ? await options.history.query({ userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }, signal) : undefined;
       const tokens = Array.isArray(historyResult) ? historyResult : historyResult?.tokens;
-      const contextNotice = Array.isArray(historyResult) ? undefined : historyResult?.notice;
+      const historyNotice = Array.isArray(historyResult) ? undefined : historyResult?.notice;
+      if(historyNotice!==undefined&&typeof historyNotice!=="string")contextFail("MEMORY_CONTEXT_INPUT_INVALID");
+      const sourceNotice=currentUserSourceRef&&options.facts?.sourceNotice?.(currentUserSourceRef);
+      const contextNotice=[sourceNotice,historyNotice].filter(Boolean).join("\n")||undefined;
       if (historyResult !== undefined && (!Array.isArray(tokens) || contextNotice !== undefined && typeof contextNotice !== "string")) contextFail("MEMORY_CONTEXT_INPUT_INVALID");
       const historyCoverage = Array.isArray(historyResult) ? undefined : historyResult?.coverage;
       const historyTokens = tokens?.slice();
