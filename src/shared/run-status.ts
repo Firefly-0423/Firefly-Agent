@@ -10,7 +10,20 @@ export interface RunPresentationIdentity {
   assistantTurnId: string;
   runId: string;
 }
+/** Exact Main canonical ordinary turn proof, persisted with the first frozen terminal.
+ * It is never supplied by a renderer and is usable only from a finished record. */
+export interface OrdinaryRunSettlement {
+  runId: string;
+  userTurnId: string;
+  assistantTurnId: string;
+  userEntryId: string;
+  assistantEntryId: string;
+  revision: number;
+  throughSeq: number;
+  digest: string;
+}
 export interface RunPresentationRecord extends RunPresentationIdentity {
+  ordinaryTurnSettlement?: OrdinaryRunSettlement;
   version: 1;
   /** Actual Main-resolved Work/Code binding at dispatch time. Old rows may have no proof. */
   workspaceScope?: Pick<import("./chat-types").ConversationWorkspaceBinding, "workspaceRoot" | "boundAt">;
