@@ -32,3 +32,22 @@ it("a durable receipt's known or unknown verification date cannot be changed by 
   expect(await read()).toEqual(original);
  }finally{f.close()}
 });
+
+it("factual receipt pointers are non-guidance and cannot be edited or appended without an existing project grant",async()=>{
+ const f=recallFixture(),project=projectKeyForWorkspaceRoot("D:\\fixture");try{
+  const read=()=>f.command("projectRead",{project}) as Promise<ProjectJournal>;
+  const save=(a:ProjectJournal,changes:Partial<ProjectJournal>)=>f.command("projectCas",{project,previous:a.revision,journal:{...a,...changes,revision:a.revision+1}},crypto.randomUUID());
+  const start=await read(),fact={sessionId:"fixture",runId:"run",callId:"tool",stepId:"run_verification_test",verificationType:"test" as const,verifiedAt:100};
+  await expect(save(start,{epoch:1,rootKey:"root",firstPassFacts:[fact]})).rejects.toThrow();
+  const open=await save(start,{epoch:1,rootKey:"root",write:true}) as ProjectJournal;
+  await expect(save(open,{firstPassFacts:[{...fact,stepId:"arbitrary output"}]})).rejects.toThrow();
+  await expect(save(open,{firstPassFacts:[{...fact,stdout:"synthetic"} as typeof fact]})).rejects.toThrow();
+  const accepted=await save(open,{firstPassFacts:[fact]}) as ProjectJournal;
+  await expect(save(accepted,{firstPassFacts:[{...fact,verifiedAt:200}]})).rejects.toThrow();
+  await expect(save(accepted,{firstPassFacts:[fact,fact]})).rejects.toThrow();
+  await expect(save(accepted,{rootKey:"other",epoch:2,firstPassFacts:[fact]})).rejects.toThrow();
+  const revoked=await save(accepted,{epoch:2,write:false}) as ProjectJournal;
+  await expect(save(revoked,{firstPassFacts:[fact,{...fact,runId:"another"}]})).rejects.toThrow();
+  expect((await read()).firstPassFacts).toEqual([fact]);
+ }finally{f.close()}
+});
