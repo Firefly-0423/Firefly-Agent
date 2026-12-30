@@ -58,7 +58,7 @@ export function classifyExplicitMemoryCommand(text:string):Intent|null{
  if(like){
   const value=like[1].trim(),proposal={subject:"user",attribute:"preference",value,quote:clause,status:"asserted",polarity:"positive",reason:"Direct self statement"};
   if(validateNaturalResponse(JSON.stringify({facts:[proposal]}),clause,"explicit-rule").length===1)
-   return {kind,clause,matchValue:kind==="forget",claim:{attribute:"preference",value:value.normalize("NFKC").toLowerCase(),context:"default",cardinality:"many",operation:"assert"}};
+   return {kind,clause,matchValue:kind==="forget",claim:{attribute:"preference",value:value.normalize("NFKC").toLowerCase().replace(/\s+/g," "),context:"default",cardinality:"many",operation:"assert"}};
  }
  return result("needs-clarification","exact-fact");
 }

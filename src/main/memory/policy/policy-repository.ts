@@ -337,8 +337,9 @@ export class PolicyRepository {
  private draft(actor:string,parsed:Exclude<Extraction,{kind:"rejected"}>,context:ContextKey="default",cardinality:"one"|"many"="one",referenceTime:number|null=null,validFrom:number|null=null,project?:string):FactDraft {
   return {subjectKey:subject(actor,parsed.attribute,context,cardinality,parsed.value,project),assertion:parsed.kind==="direct"?parsed.text:"",assertionKind:parsed.kind==="direct"?"user-statement":"inference",time:{validFrom,validTo:null,referenceTime}};
  }
- private insert(scope:string,actor:string,gen:number,ref:BoundSourceRef,parsed:Exclude<Extraction,{kind:"rejected"}>,reason:string,context:ContextKey="default",cardinality:"one"|"many"="one",referenceTime:number|null=null,project?:string):Candidate {
+ private insert(scope:string,actor:string,gen:number,ref:BoundSourceRef,parsed:Exclude<Extraction,{kind:"rejected"}>,reason:string,context:ContextKey="default",cardinality:"one"|"many"="one",referenceTime:number|null=null,project?:string,projection?:{assertion:string;typed?:TypedUserFact}):Candidate {
   const id=randomUUID(),evidenceId=parsed.kind==="direct"?randomUUID():null,fact=this.draft(actor,parsed,context,cardinality,referenceTime,null,project);
+  if(projection)fact.assertion=projection.assertion;
   if(evidenceId!==null){
    this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId,sourceRef:ref,text:parsed.text});
    this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:id,evidenceId,fact});
@@ -346,7 +347,7 @@ export class PolicyRepository {
   // Unknown/sensitive/free-form text may contain an unlabelled secret. Keep a
   // review reference and reason, never a second copy of its arbitrary body.
   const stored=parsed.kind==="direct"?parsed:{...parsed,text:""};
-  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:stored,contextKey:context,cardinality,...(project!==undefined?{projectKey:project}:{}),fact,evidenceId,reason,factId:null};this.save(scope,record);return record;
+  const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:stored,contextKey:context,cardinality,...(project!==undefined?{projectKey:project}:{}),fact,evidenceId,reason,factId:null,...(projection?.typed?{typed:projection.typed}:{})};this.save(scope,record);return record;
  }
  private active(scope:string,record:Candidate,reason:"policyAccepted"|"explicitUserConfirmed",event:SourceRef,support?:{sourceRef:BoundSourceRef;proof:ConfirmationProof},policyVersion=POLICY_VERSION):PolicyOutcome {
   if(record.extraction.kind!=="direct")throw new Error("MEMORY_POLICY_UNRESOLVED");
@@ -376,6 +377,23 @@ export class PolicyRepository {
        .run(tombstone.revision,this.codec.seal("policy-record",scope,r.id,tombstone),scope,r.id);
      }
      return {status:"forgotten",factId,factRevision:revision};
+ }
+ /** Explicitly admitted natural statements still use the ordinary fact-selection
+  * vocabulary. Keep exact user quotes as evidence, separate from this fact projection.
+  * Project/context-specific tools retain their existing legacy scoped subject identity. */
+ private explicitProjection(actor:string,claim:MaintenanceClaim,project:string|undefined,clause:string,key:string):{assertion:string;typed?:TypedUserFact}{
+  const attr=claim.attribute==="shell"?"tool":claim.attribute;
+  if(project===undefined&&claim.context==="default"&&(attr==="address"||attr==="language"||attr==="response-style"||attr==="tool"||attr==="preference")){
+   const typed=typedUserFact(actor,{attribute:attr,value:claim.value,polarity:"positive"});
+   if(typed.slotKey!==key||typed.legacyAttribute!==claim.attribute||typed.cardinality!==claim.cardinality||typed.canonicalValue!==claim.value)throw Error("MEMORY_DATA_INVALID");
+   return {assertion:naturalAssertion(typed),typed};
+  }
+  // A label-based explicit shell command is not itself a maintenance phrase.
+  // Generate only a recognized, finite shell statement, never an arbitrary assertion.
+  const recognized=extractMaintenance(clause);
+  if(recognized.kind==="claims"&&recognized.claims.length===1)return {assertion:clause};
+  if(claim.attribute==="shell"&&claim.context==="default"&&["bash","cmd","powershell"].includes(claim.value))return {assertion:"I prefer "+claim.value};
+  throw Error("MEMORY_POLICY_UNRESOLVED");
  }
  /** Resolve exact subject, project and revision inside the same SQLite transaction as
   * the mutation. No fuzzy global lookup and no caller-selected user identity. */
@@ -408,12 +426,18 @@ export class PolicyRepository {
     return {status:"needs-confirmation",reason:"fact-under-review"};
    if(owner.extraction.value===claim.value&&owner.typed?.polarity!=="negative")return {status:"already-current"};
    if(kind!=="correct"||claim.cardinality!=="one")return {status:"needs-confirmation",reason:"conflict"};
+   const projection=this.explicitProjection(actor,claim,project,d.clause,key);
    const next=this.draft(actor,parsed,claim.context,claim.cardinality,at,null,project);
+   next.assertion=projection.assertion;
    // Preserve any pre-existing validity range; correction is not a new duration.
    next.time={...fact.time,referenceTime:at};
    this.facts.applyWithinTransaction(scope,"correctFact",{factId:fact.factId,expectedRevision:fact.revision,sourceRef:ref,fact:next});
    owner.fact=next;owner.sourceRef=ref;owner.extraction=parsed;owner.revision++;
-   if(owner.typed){owner.typed=typedUserFact(actor,{attribute:owner.typed.attribute,value:parsed.value,polarity:"positive"});delete owner.evidenceSpan;}
+   if(projection.typed)owner.typed=projection.typed;
+   else delete owner.typed;
+   // An older natural span refers to another source. The exact full authenticated
+   // sourceRef, not that old span, now supports the correction.
+   delete owner.evidenceSpan;
    this.save(scope,owner);
    this.supports.add(scope,actor,this.facts.currentById(scope,fact.factId)!,ref,"explicitUserConfirmed",{nonce,targetId:fact.factId,targetRevision:fact.revision,action:"correct"});
    return {status:"corrected"};
@@ -423,7 +447,8 @@ export class PolicyRepository {
   const blocked=this.suppression.subjectBlocked(scope,key);
   if(blocked&&kind!=="again")return {status:"needs-confirmation",reason:"explicitly-remember-again"};
   if(blocked&&(head.firstObservedSuppressionGeneration!==gen||this.allRecords(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen)))return {status:"not-stored",reason:"stale-source"};
-  const row=this.insert(scope,actor,gen,ref,parsed,blocked?"explicit-remember":"explicit-first-add",claim.context,claim.cardinality,at,project);
+  const projection=this.explicitProjection(actor,claim,project,d.clause,key);
+  const row=this.insert(scope,actor,gen,ref,parsed,blocked?"explicit-remember":"explicit-first-add",claim.context,claim.cardinality,at,project,projection);
   // A Main action receipt is not a second user message. The originating authenticated
   // utterance remains the fact's source and confirmation proof in both branches.
   this.active(scope,row,"explicitUserConfirmed",this.eventSource(scope,commandId,blocked?"remember":"confirmation",{candidateId:row.id}),
