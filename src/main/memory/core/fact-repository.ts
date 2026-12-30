@@ -153,7 +153,7 @@ export class FactRepository {
      const view=this.projection(scope,id).view;if(view.revision!==expected)throw new Error("MEMORY_REVISION_CONFLICT");
      if(this.source(scope,sourceRef).kind!=="user")throw new Error("MEMORY_ACCESS_DENIED");
      const at=transactionNow(this.db);this.lifecycle(scope,view,this.row("current_facts",scope,id)!.parent_id as string,"forget",at);
-     this.db.prepare("UPDATE current_facts SET state='forgotten',payload=? WHERE id=? AND scope_key=?").run(this.seal("current_facts",scope,id,{view,visibility:"forgotten"}),id,scope);
+     this.db.prepare("UPDATE current_facts SET state='forgotten',payload=? WHERE id=? AND scope_key=?").run(this.seal("current_facts",scope,id,{visibility:"forgotten"}),id,scope);
      suppression.forget(scope,view,sourceRef,at);
      this.invalidate(scope,id,expected);return{id,revision:expected};
     }
