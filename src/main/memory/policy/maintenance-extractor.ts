@@ -42,3 +42,15 @@ export function extractMaintenance(text:string):MaintenanceExtraction {
  if(base.kind==="direct")return claims([claim(base.attribute,base.value!)]);
  return {...base,kind:"candidate"};
 }
+
+
+/** Only the two deterministic multi-claim grammar productions above call this.
+ * The source itself stays intact; the per-fact body must not copy another fact. */
+export function singleClaimText(claim:MaintenanceClaim,sourceText:string):string {
+ const names:Record<string,string>={python:"Python",rust:"Rust",typescript:"TypeScript",javascript:"JavaScript",go:"Go",bash:"bash",cmd:"cmd",powershell:"PowerShell"};
+ const tool=names[claim.value];if(!tool||claim.operation!=="assert")throw Error("MEMORY_DATA_INVALID");
+ const english=/^I /u.test(sourceText.trim());
+ if(claim.attribute==="programming-ability")return english?"I know "+tool:"\u6211\u4f1a"+tool;
+ if(claim.context!=="work"&&claim.context!=="personal")throw Error("MEMORY_DATA_INVALID");
+ return english?"I use "+tool+(claim.context==="work"?" for work":" personally"):(claim.context==="work"?"\u6211\u5de5\u4f5c\u7528":"\u6211\u4e2a\u4eba\u7528")+tool;
+}

@@ -62,3 +62,29 @@ it("preserves an unknown v13 column instead of silently dropping it during migra
   expect(db.prepare("SELECT local_extension FROM current_facts LIMIT 1").get()).toBeDefined();
  }finally{db.close();f.close()}
 });
+
+it("removes old deterministic multi-claim contamination from the retained sibling but keeps its independent history",()=>{
+ const f=restoreV13Fixture("v13-mixed-forget");try{
+  const repo=openMemoryRepository({databasePath:f.file,key:f.key});try{
+   expect(repo.history("scope-a",f.meta.active).map(v=>v.assertion)).toEqual(["I know Rust"]);
+   const db=new DatabaseSync(f.file,{readOnly:true});try{
+    const raw=(table:string,type:string)=>db.prepare("SELECT id,payload FROM "+table+" WHERE scope_key=?").all("scope-a").map(r=>new RecordCodec(f.key).open(type,"scope-a",r.id as string,r.payload));
+    for(const [t,type] of [["evidence","evidence"],["candidates","candidates"],["policy_records","policy-record"],["current_facts","current_facts"]]){
+     expect(JSON.stringify(raw(t,type))).not.toMatch(/I know Python and Rust/i);
+    }
+   }finally{db.close()}
+  }finally{repo.close()}
+ }finally{f.close()}
+});
+
+it("documents v13 candidate-revision loss: old evidence has no recorded fact or candidate identity",()=>{
+ const f=restoreV13Fixture("v13-mixed-forget"),db=new DatabaseSync(f.file,{readOnly:true});try{
+  const row=db.prepare("SELECT id,payload,parent_id FROM evidence WHERE scope_key=? AND source_id=?").get("scope-a",f.meta.oldEvidenceSource!.sourceId)!;
+  expect(row.parent_id).toBeNull();
+  expect(new RecordCodec(f.key).open("evidence","scope-a",row.id as string,row.payload)).toEqual({sourceRef:f.meta.oldEvidenceSource,text:"I prefer bash"});
+  expect(db.prepare("SELECT id FROM candidates WHERE scope_key=? AND parent_id=?").all("scope-a",row.id)).toEqual([]);
+  const policies=db.prepare("SELECT id,payload FROM policy_records WHERE scope_key=?").all("scope-a").map(r=>new RecordCodec(f.key).open("policy-record","scope-a",r.id as string,r.payload));
+  const assertions=db.prepare("SELECT id,payload FROM fact_revisions WHERE scope_key=? AND event_kind='assertion'").all("scope-a").map(r=>new RecordCodec(f.key).open("fact_revisions","scope-a",r.id as string,r.payload));
+  expect(JSON.stringify([policies,assertions])).not.toContain(row.id);
+ }finally{db.close();f.close()}
+});

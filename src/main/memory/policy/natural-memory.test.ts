@@ -493,3 +493,18 @@ it.each(["revoke","rewind","replace","delete","delete-before-apply","forget","de
  if(mode==="revoke")expect(f.repo.current(owner.scopeKey).map(v=>v.factId)).toEqual([confirmedId]);
  else if(mode!=="forget")expect(f.repo.current(owner.scopeKey)).toEqual([]);
 });
+
+it("overlapping source quotes in two valid slots retain independent facts without duplicate full-text evidence",async()=>{
+ const f=fixture(),text="I use Vim, I prefer English for our chats",s=await f.source(text),raw=JSON.stringify({facts:[
+  {subject:"user",attribute:"tool",value:"Vim",polarity:"positive",status:"asserted",quote:text,reason:"user statement"},
+  {subject:"user",attribute:"language",value:"English",polarity:"positive",status:"asserted",quote:"I prefer English for our chats",reason:"user statement"}
+ ]});
+ const proposed=await extract(f,s.ref,model(raw));expect(proposed.items).toHaveLength(2);
+ const candidates=(await f.policy.candidates(f.actor,{limit:20})).items;
+ const language=candidates.find(c=>c.attribute==="language")!,tool=candidates.find(c=>c.attribute==="tool")!;
+ const active=await confirm(f,language.candidateId,language.revision);
+ await f.policy.act(f.actor,await f.policy.event(f.actor,{kind:"forget",nonce:randomUUID(),factId:active.factId!,revision:1}));
+ const proofRows=f.repo.readRows("evidence","scope-a").map(row=>row.payload);
+ expect(JSON.stringify(proofRows)).not.toContain("English");expect(proofRows).toContainEqual(expect.objectContaining({sourceRef:s.ref,sourceSpan:{start:0,end:text.length}}));
+ expect(JSON.stringify(f.repo.readRows("candidates","scope-a").find(c=>c.id===tool.candidateId)?.payload)).toContain("Vim");
+});

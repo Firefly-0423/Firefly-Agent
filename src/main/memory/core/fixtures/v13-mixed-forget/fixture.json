@@ -1,0 +1,17 @@
+{
+  "testOnlyKey": "4cbdeef675c04e5dbb37565251f34ee1b42afa124aa87541848e3fa079602b1f",
+  "forgotten": "05a713c5-7f01-429f-bcbc-565d5e29340c",
+  "active": "2bcf248b-f714-4acc-85fc-e9f0e9ddcd8b",
+  "oldEvidenceSource": {
+    "sourceId": "32493bce-1ac7-4687-bdbd-98428ea4bf70",
+    "revision": 1,
+    "binding": {
+      "messageId": "52e48c70-68d1-4f5f-ba04-cb00a4c2e882",
+      "providerId": "synthetic",
+      "sessionId": "session-a",
+      "contentRevision": 1,
+      "generation": "743b28ad-9636-4a2a-b160-00fd69ca1687"
+    }
+  },
+  "activeHistory": []
+}

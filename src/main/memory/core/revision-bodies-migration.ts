@@ -1,3 +1,4 @@
+import {prepareV13MultiClaim} from "./v13-multi-claim";
 import {PolicyRepository} from "../policy/policy-repository";
 import {Suppression} from "./suppression";
 import {subjectIndex} from "./subject-index";
@@ -25,6 +26,7 @@ export function migrateFactBodies(db:DatabaseSync,key:Uint8Array|undefined,recre
  db.exec("BEGIN IMMEDIATE");
  try{
   if(!db.prepare("SELECT 1 FROM fact_revisions LIMIT 1").get()){
+   if(db.prepare("SELECT 1 FROM policy_records LIMIT 1").get()){if(!key)invalid();prepareV13MultiClaim(db,new RecordCodec(key));}
    db.exec(bodySchema);db.exec("PRAGMA user_version=14; COMMIT");return;
   }
   if(!key)invalid();
@@ -43,6 +45,7 @@ export function migrateFactBodies(db:DatabaseSync,key:Uint8Array|undefined,recre
    if(db.prepare("SELECT 1 FROM pragma_foreign_key_list(?) WHERE lower([table]) IN ('fact_revisions','current_facts')").get(row.name))throw Error("MEMORY_SCHEMA_UNSUPPORTED");
   }
   const codec=new RecordCodec(key),removed=new Map<string,Removed>();
+  const split=prepareV13MultiClaim(db,codec);
   db.exec(`CREATE TEMP TABLE f1_old_current AS SELECT * FROM current_facts; CREATE TEMP TABLE f1_old_revisions AS SELECT * FROM fact_revisions;
    DROP TABLE current_facts; DROP TABLE fact_revisions`);
   recreate();db.exec(bodySchema);
@@ -56,7 +59,7 @@ export function migrateFactBodies(db:DatabaseSync,key:Uint8Array|undefined,recre
     const v=codec.open<FactView>("fact_revisions",scope,id,r.payload);
     if(v.factId!==r.fact_id||v.revision!==r.revision||v.sourceRef.sourceId!==r.source_id||!v.provenance||typeof v.assertion!=="string")invalid();
     payload=codec.seal("fact_revisions",scope,id,revisionAudit(v));const forgotten=removed.get(lookup(scope,v.factId));
-    if(forgotten){forgotten.views.push({sourceRef:v.sourceRef,provenance:v.provenance});forgotten.subjects.add(v.subjectKey)}else live=v;
+    if(forgotten){forgotten.views.push({sourceRef:v.sourceRef,provenance:v.provenance});forgotten.subjects.add(v.subjectKey)}else{split(scope,v.factId,v);live=v;}
    }
    put.run(id,scope,r.revision,r.source_id,r.parent_id,r.state,payload,r.fact_id,r.event_kind);
    if(live)storeRevisionBody(db,codec,scope,id,live);
@@ -64,8 +67,13 @@ export function migrateFactBodies(db:DatabaseSync,key:Uint8Array|undefined,recre
   const current=db.prepare("INSERT INTO current_facts(id,scope_key,revision,source_id,parent_id,state,payload,subject_index) VALUES(?,?,?,?,?,?,?,?)");
   for(const r of db.prepare("SELECT * FROM f1_old_current").iterate()){
    const scope=r.scope_key as string,id=r.id as string,forgot=removed.has(lookup(scope,id));
-   if(forgot)codec.open("current_facts",scope,id,r.payload);
-   current.run(id,scope,r.revision,r.source_id,r.parent_id,r.state,forgot?codec.seal("current_facts",scope,id,{visibility:"forgotten"}):r.payload,r.subject_index);
+   let payload=r.payload;
+   if(forgot)codec.open("current_facts",scope,id,payload);
+   else if(r.subject_index!==null&&r.state==="active"){
+    const p=codec.open<{view:FactView}>("current_facts",scope,id,payload);
+    if(split(scope,id,p.view))payload=codec.seal("current_facts",scope,id,p);
+   }
+   current.run(id,scope,r.revision,r.source_id,r.parent_id,r.state,forgot?codec.seal("current_facts",scope,id,{visibility:"forgotten"}):payload,r.subject_index);
   }
   redactPriorForget(db,codec,key,removed);
   if(db.prepare("PRAGMA foreign_key_check").get())invalid();

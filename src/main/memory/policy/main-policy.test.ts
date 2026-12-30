@@ -392,3 +392,18 @@ it("a revised candidate keeps both evidence bodies until explicit forget, then l
   if(!i)f.reopen();
  }
 });
+
+it("forgets Python from a two-item confirmation without keeping it inside the independently supported Rust fact",async()=>{
+ const f=fixture(),both=await integrate(f,"I know Python and Rust",1000);
+ expect(both.result.items).toHaveLength(2);
+ await integrate(f,"I know Rust",2000);
+ const [python,rust]=both.result.items;
+ await f.policy.act(f.actor,await f.event("forget",{factId:python.factId,revision:1}));
+ for(let i=0;i<2;i++){
+  const survivor=(await f.policy.recall(f.actor)).find(v=>v.factId===rust.factId)!;
+  expect(survivor.assertion).toBe("I know Rust");
+  expect(f.repo.history("scope-a",rust.factId!).map(v=>v.assertion)).toEqual(["I know Rust"]);
+  expect(JSON.stringify(f.repo.readRows("evidence","scope-a"))).not.toMatch(/Python/i);
+  if(!i)f.reopen();
+ }
+});

@@ -1,3 +1,5 @@
+import {isolateOverlappingEvidence} from "../core/overlapping-evidence";
+import {singleClaimText} from "./maintenance-extractor";
 import {MemoryBatchRepository} from "./memory-batch-repository";
 import {extractMaintenance,MAINTENANCE_VERSION,type MaintenanceClaim,type ContextKey,type MaintenanceExtraction} from "./maintenance-extractor";
 import {createHash,randomUUID} from "node:crypto";
@@ -270,7 +272,10 @@ export class PolicyRepository {
   this.facts.applyWithinTransaction(scope,"appendEvidence",{evidenceId,sourceRef:ref,text:proposal.quote});
   this.facts.applyWithinTransaction(scope,"proposeCandidate",{candidateId:id,evidenceId,fact});
   const record:Candidate={id,revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,extraction:inference?{kind:"candidate",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:"",reason:"tentative-language"}:{kind:"direct",attribute:typed.legacyAttribute,value:typed.canonicalValue,text:assertion,reason:NATURAL_VERSION},contextKey:"default",cardinality:typed.cardinality,fact,evidenceId,reason:inference?"tentative-language":"model-needs-confirmation",factId:null,typed,evidenceSpan:proposal.span,...(old?{replaces:{candidateId:old.id,revision:old.revision}}:{})};
-  this.save(scope,record);return record;
+  this.save(scope,record);
+  const sourceCandidates=this.db.prepare("SELECT p.id,p.revision,p.payload FROM candidates c JOIN policy_records p ON p.id=c.id AND p.scope_key=c.scope_key WHERE c.scope_key=? AND c.source_id=?").all(scope,ref.sourceId);
+  isolateOverlappingEvidence(this.db,this.codec,scope,sourceCandidates.map(row=>this.decodeRow(scope,row)).filter((r):r is Candidate=>r.state!=="forgotten"&&r.actorKey===actor));
+  return record;
  }
  private naturalSnapshot(scope:string,actor:string,value:unknown):object {
   const ref=this.source(scope,value),head=this.ledger.assertCurrent(scope,ref)!;
@@ -377,7 +382,7 @@ export class PolicyRepository {
    return {items:[{status:"candidate",candidateId:record.id,candidateRevision:1,reason:record.reason}]};
   }
   const observed=this.ledger.assertCurrent(scope,ref)!.published!;
-  return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project))};
+  return {items:parsed.claims.map(claim=>this.integrateClaim(scope,actor,gen,ref,parsed.claims.length>1?singleClaimText(claim,parsed.text):parsed.text,claim,observed.occurredAt??null,observed.role==="user"&&observed.trust==="direct-user-event",baseline,project))};
  }
  private integrateClaim(scope:string,actor:string,gen:number,ref:BoundSourceRef,text:string,claim:MaintenanceClaim,at:number|null,trusted:boolean,baseline:PolicyBaseline[],projectOfSession?:string):PolicyOutcome {
   const parsed:Exclude<Extraction,{kind:"rejected"}>={kind:"direct",attribute:claim.attribute,value:claim.value,reason:"direct-preference",text};
