@@ -319,7 +319,7 @@ export function registerAgUiIpc(
     readonly retiresLegacyHistoryIndex?:boolean;
     canSkipEmptyHistoryBackfill?(id:string,userTurnId:string,authorization?:object):boolean;
     // 成功后的记忆处理独立执行，不把失败带回聊天。
-    onTurnSucceeded?:(input:{sessionId:string;runId:string})=>Promise<void>;
+    onTurnSucceeded?:(input:{sessionId:string;runId:string;localSettlement?:FireflyRunResult["localSettlement"]})=>Promise<void>;
     prepareAttachmentGrant?:(event:Electron.IpcMainInvokeEvent,sessionId:string,input:{userTurnId:string;authorization?:object})=>Promise<MainAttachmentGrant|undefined>;
   },
   ttsAutoRead?: AguiTtsAutoReadHook,
@@ -1070,7 +1070,7 @@ export function registerAgUiIpc(
 
     let explicitSuccessfulTerminal=false,ordinaryCompleted=false;
     async function captureCurrentTurnProof(){
-      if(side||!conversationId||!storedSession||turnAttempt&&!turnAttempt.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult
+      if(side||!conversationId||!storedSession||turnAttempt&&!turnAttempt.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult||runner.lastResult.localSettlement!==undefined
         ||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId
         ||!identity||!request.userTurnId||!request.assistantTurnId||!canonicalUserEntryId||!canonicalAssistantEntryId||!runOptions.transcriptSink
         ||request.resumeFromRunId||request.takeoverFromRunId||request.workspaceBindingSessionId!==undefined||request.channel||request.promptSource||request.promptChannel
@@ -1105,7 +1105,7 @@ export function registerAgUiIpc(
       chatsStore.retryRunTerminal(identity, frozen, (saved) => {
         if (saved) {
           activePendingTurns?.confirmPersistence(executionId, { finalMessageId: identity.assistantTurnId });
-          if(!side&&ordinaryCompleted&&runner.lastResult&&outcome.status==="success"&&!runOptions.codeWritePilot&&!runOptions.controlledResponses){
+          if(!side&&ordinaryCompleted&&runner.lastResult&&!runner.lastResult.localSettlement&&outcome.status==="success"&&!runOptions.codeWritePilot&&!runOptions.controlledResponses){
             void runWithUsageAttribution({feature:"memory"},async()=>memory?.onTurnSucceeded?.({sessionId:conversationId,runId:executionId})).catch(()=>undefined);
           }
           if(turnAttempt&&outcome.status==="success"){
@@ -1364,8 +1364,12 @@ export function registerAgUiIpc(
               runId: executionId,
               modelProfileId: request.modelProfileId,
             }));
-            if (!runOptions.codeWritePilot && runOptions.controlledResponses) void runWithUsageAttribution(
-              { feature: "memory" }, async () => memory?.onTurnSucceeded?.({ sessionId: conversationId, runId: executionId }),
+            // The local receipt only clears this run's learning route, and the
+            // older controlled S route keeps its existing receipt callback.
+            // An ordinary reply is notified by the durable saved callback below.
+            if (!runOptions.codeWritePilot && (response.localSettlement||runOptions.controlledResponses)) void runWithUsageAttribution(
+              { feature: "memory" }, async () => memory?.onTurnSucceeded?.({ sessionId: conversationId, runId: executionId,
+                ...(response.localSettlement?{localSettlement:response.localSettlement}:{}) }),
             ).catch(() => undefined);
             if (conversationMode !== "code" && extras?.sticker !== undefined) {
               emit({ type: "CUSTOM", name: "firefly.sticker", value: extras.sticker, threadId: threadKey, runId: executionId });
@@ -1419,7 +1423,7 @@ export function registerAgUiIpc(
           emit(deferredTerminal);
           deferredTerminal = null;
         }
-        if (conversationMode === "code" && succeeded) {
+        if (conversationMode === "code" && succeeded && runner.lastResult?.localSettlement!=="memory-forget") {
           startPlanReviewFlow({ sessionId: conversationId, threadId: threadKey, runId: executionId, authority:originScope,send: emit });
         }
         const proof=succeeded?await captureCurrentTurnProof().catch(()=>undefined):undefined;

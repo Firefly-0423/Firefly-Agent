@@ -4369,6 +4369,11 @@ it.each(["chat","work","code"] as const)("settles a successful explicit forget l
   expect(events).toContainEqual(expect.objectContaining({type:"RUN_FINISHED",result:expect.objectContaining({status:"success"})}));
   expect((await f.store.read(id)).entries).toContainEqual(expect.objectContaining({kind:"assistant",runId:"forget-lang-run",
     payload:{role:"assistant",content:reply}}));
+  const beforeCleanup=f.commands.length;
+  await f.memory.onTurnSucceeded({sessionId:id,runId:"forget-lang-run",localSettlement:"memory-forget"});
+  // This completion clears local bookkeeping, but must not wake/recover another learner.
+  expect(f.commands.slice(beforeCleanup)).toEqual([]);
+  expect(f.sent).toHaveLength(sentBefore);
  }finally{forgetAdmission.release();}
  await f.user(id,"Continue with a new topic","after-forget-lang");
  const laterAdmission=f.memory.authorizeRun(f.event,id),later=await f.memory.openRun(f.input(id,"after-forget-lang-run"));

@@ -47,6 +47,13 @@ afterEach(async () => {
 });
 
 describe("Runtime completion notifications", () => {
+  it("does not notify plugins or invoke post-turn effects for a local memory forget settlement", async () => {
+    const publish=vi.fn(async()=>{}),runtime=createAgentRuntime(dependencies({publishPluginHostEvent:publish}));
+    await expect(runtime.onRunFinished({...result,localSettlement:"memory-forget",terminal:{status:"success",externalEffectsMayContinue:false}},
+      "Forget my reply language",context)).resolves.toEqual({sticker:null});
+    expect(effects.finish).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
   it("publishes only turn metadata after successful effects without waiting for plugin listeners", async () => {
     let release!: () => void;
     const listener = new Promise<void>((resolve) => { release = resolve; });

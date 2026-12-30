@@ -1957,10 +1957,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
     },
     /** A successful desktop Chat turn may enqueue natural extraction. Never throws into chat. */
-    async onTurnSucceeded(input: { sessionId: string; runId: string }): Promise<void> {
+    async onTurnSucceeded(input: { sessionId: string; runId: string; localSettlement?: "memory-forget" }): Promise<void> {
       const key = naturalKey(input.sessionId, input.runId), item = naturalPending.get(key); naturalPending.delete(key);
       const route=learningRoutes.get(key); learningRoutes.delete(key);
-      if (closing) return;
+      // Retire only this run's bookkeeping; a local memory receipt must not wake the natural queue.
+      if (closing || input.localSettlement==="memory-forget") return;
       try {
         const session = options.getSession(input.sessionId);
         if (!session || !preferenceOrigin(input.sessionId)?.check()) return;

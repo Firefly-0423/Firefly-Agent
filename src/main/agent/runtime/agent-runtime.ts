@@ -368,6 +368,8 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
     runSContext,
     buildOptions,
     onRunFinished: async (result, query, context) => {
+      // A local memory receipt is not a plugin task or model turn.
+      if(result.localSettlement==="memory-forget")return {sticker:null};
       const controlled = context.source === "desktop" && context.mode === "chat" && rawDeps.sContext?.enabled === true
         && rawDeps.sContext.isControlledSession?.(context.conversationId) === true;
       const effects = controlled ? { sticker: null } : await onAgentRunFinished(result, query, finishDependencies(context.modelProfileId), context.channel as ChannelId | undefined, context.conversationId);
