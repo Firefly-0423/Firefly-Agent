@@ -11,7 +11,8 @@ export interface MosslandAsrConfig {
   engine: "mossland";
 }
 
-export type AsrConfig = AliyunAsrConfig | MosslandAsrConfig;
+export interface LocalAsrConfig { engine: "local"; language: string; }
+export type AsrConfig = AliyunAsrConfig | MosslandAsrConfig | LocalAsrConfig;
 
 type ConfigReader = () => AsrConfig | null;
 const configSlot: { read: ConfigReader | null } = { read: null };
