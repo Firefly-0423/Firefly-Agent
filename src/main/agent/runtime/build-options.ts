@@ -103,7 +103,6 @@ export type ModelSettingsLite = {
   anthropicNative?: import("../../model/providers/types").AnthropicNativeOptions;
   profileId?: string;
   summarizerProfileId?: string;
-  classifierProfileId?: string;
   contextWindowTokens?: number;
   multimodal?: boolean;
   stickerSimilarityThreshold?: number;
@@ -438,7 +437,8 @@ export async function buildAgentRunOptions(input: AguiRunInput, deps: BuildOptio
         ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
         responsesNativeCompaction: model.responsesNativeCompaction,
         googleContextCaching: model.googleContextCaching, ollamaNative: model.ollamaNative, anthropicNative: model.anthropicNative, profileId: model.profileId,
-        summarizerProfileId: model.summarizerProfileId, classifierProfileId: model.classifierProfileId },
+        summarizerProfileId: model.summarizerProfileId },
+      modelRequestTimeoutMs: deps.chatRequestTimeoutMs,
       maxParallelToolCalls: typeof general.maxParallelToolCalls === "number" ? Math.max(1, Math.min(8, Math.trunc(general.maxParallelToolCalls))) : 4,
       ...(typeof general.maxToolRounds === "number" && general.maxToolRounds >= 0 ? { maxToolRounds: Math.trunc(general.maxToolRounds) } : {}),
       ...(typeof general.runTimeoutMinutes === "number" && general.runTimeoutMinutes >= 0 ? { runTimeoutMs: Math.trunc(general.runTimeoutMinutes) * 60_000 } : {}),

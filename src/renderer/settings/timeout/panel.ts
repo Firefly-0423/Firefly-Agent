@@ -5,7 +5,7 @@ import {
 import { modelRequestTimeoutSecInput, modelRequestTimeoutSecReset } from "../api/dom";
 import { setSaveStatus, setRuntimeSaveStatus } from "../shared/save-status";
 import { parsePositiveIntOrThrow } from "../shared/parse";
-import type { TimeoutSettings } from "../../../shared/timeout-types";
+import { DEFAULT_CHAT_REQUEST_TIMEOUT_MS, type TimeoutSettings } from "../../../shared/timeout-types";
 
 function parseNonNegativeOrDefault(value: string, fallback: number): number {
   const numeric = Number(value);
@@ -18,7 +18,7 @@ export async function loadTimeoutSettings(): Promise<void> {
     const timeouts = await window.settings!.getTimeoutSettings();
     timeoutUserChoiceInput.value = String(timeouts.userChoiceTimeout / 1000);
     timeoutTestInput.value = String(timeouts.testTimeout);
-    modelRequestTimeoutSecInput.value = timeouts.modelRequestTimeoutSec != null ? String(timeouts.modelRequestTimeoutSec) : "";
+    modelRequestTimeoutSecInput.value = String((timeouts.chatRequestTimeout ?? DEFAULT_CHAT_REQUEST_TIMEOUT_MS) / 1000);
     const runtime = await window.settings!.getGeneral();
     maxParallelToolCallsInput.value = String(runtime.maxParallelToolCalls ?? 4);
     maxToolRoundsInput.value = String(runtime.maxToolRounds ?? 200);
@@ -31,9 +31,12 @@ export async function loadTimeoutSettings(): Promise<void> {
 
 function readTimeoutPatch(testOnly: boolean): Partial<TimeoutSettings> {
   if (testOnly) return { testTimeout: parsePositiveIntOrThrow(timeoutTestInput.value, "测试超时") };
+  const seconds = modelRequestTimeoutSecInput.value === "" ? DEFAULT_CHAT_REQUEST_TIMEOUT_MS / 1000
+    : Number(modelRequestTimeoutSecInput.value);
+  if (!Number.isInteger(seconds) || seconds < 10 || seconds > 600) throw "模型请求超时";
   return {
     userChoiceTimeout: 1000 * parsePositiveIntOrThrow(timeoutUserChoiceInput.value, "询问等待时间"),
-    modelRequestTimeoutSec: modelRequestTimeoutSecInput.value === "" ? undefined : parsePositiveIntOrThrow(modelRequestTimeoutSecInput.value, "模型请求超时"),
+    chatRequestTimeout: seconds * 1000,
   };
 }
 
@@ -70,5 +73,5 @@ function bindReset(button: HTMLButtonElement, input: HTMLInputElement, value: st
 }
 bindReset(timeoutTestReset, timeoutTestInput, "15000");
 bindReset(timeoutUserChoiceReset, timeoutUserChoiceInput, "60");
-bindReset(modelRequestTimeoutSecReset, modelRequestTimeoutSecInput, "");
+bindReset(modelRequestTimeoutSecReset, modelRequestTimeoutSecInput, String(DEFAULT_CHAT_REQUEST_TIMEOUT_MS / 1000));
 void loadTimeoutSettings();

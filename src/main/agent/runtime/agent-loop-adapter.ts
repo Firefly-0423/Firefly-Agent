@@ -156,10 +156,11 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       summarizeForProfile: createSecondaryModelTasks(options.settings, loadModelSettings).summarize,
     } : {}),
     config: {
-      ...(march7 ? { maxParallelToolCalls: 1, maxRounds: Math.min(options.maxToolRounds ?? 24, 24) } : {
+      ...(march7 ? { maxParallelToolCalls: 1, maxRounds: options.maxToolRounds && options.maxToolRounds > 0 ? Math.min(options.maxToolRounds, 24) : 24 } : {
         ...(options.maxParallelToolCalls !== undefined ? { maxParallelToolCalls: options.maxParallelToolCalls } : {}),
         ...(options.maxToolRounds !== undefined ? { maxRounds: options.maxToolRounds } : {}),
       }),
+      ...(options.modelRequestTimeoutMs !== undefined ? { modelRequestTimeoutMs: options.modelRequestTimeoutMs } : {}),
       ...(options.runTimeoutMs !== undefined ? { totalTimeoutMs: options.runTimeoutMs } : {}),
       ...(options.settings.contextWindowTokens !== undefined ? { contextWindowTokens: options.settings.contextWindowTokens } : {}),
       targetCompactWindowTokens: options.targetCompactWindowTokens,
