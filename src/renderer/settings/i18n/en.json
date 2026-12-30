@@ -361,6 +361,21 @@
           "scopeProjectNamed": "Project “{{name}}” only",
           "effectiveFrom": "Effective from {{time}}",
           "effectiveUntil": "Until {{time}}",
+          "pendingReason": {
+            "conflict": "Conflicts with an existing memory. Review and edit the existing one if needed, or reject this candidate.",
+            "confirmation": "This item requires your confirmation before it can be saved.",
+            "proposed": "Firefly proposed this memory from a conversation; you have not confirmed it yet.",
+            "unknownTime": "The time of this source or the previous memory is unknown, so no automatic update was made.",
+            "future": "The source is dated in the future and cannot yet be treated as a current fact.",
+            "outOfOrder": "The source cannot be reliably ordered after the existing record, so no automatic update was made.",
+            "priorReview": "The existing record changed or requires review, so it was not overwritten automatically.",
+            "unmatched": "The memory to change could not be uniquely matched.",
+            "untrusted": "The source identity has not been verified.",
+            "tentative": "The statement is tentative, rather than an established fact.",
+            "sensitive": "You explicitly requested this sensitive item. Confirm it separately; saving it does not send it to a model.",
+            "unknown": "No specific reason for pending confirmation is recorded."
+          },
+          "sensitiveLocal": "Kept only in memory management, not automatically sent to a model.",
           "pendingTag": "Pending",
           "pendingNeedsConfirm": "Remembered only after you confirm",
           "pendingUntitled": "Untitled pending item",
@@ -372,6 +387,19 @@
           "forget": "Forget",
           "viewSource": "Source",
           "source": {
+            "conversation": "Source conversation: {{title}}",
+            "unknownConversation": "Source conversation title unknown",
+            "validity": {
+              "valid": "Valid source",
+              "recorded": "Review recorded",
+              "pending": "Source pending verification",
+              "stale": "Source revision changed",
+              "deleted": "Source deleted",
+              "suppressed": "Source suppressed",
+              "untrusted": "Source unverified",
+              "future": "Source dated in the future",
+              "unknown": "Source validity unknown"
+            },
             "loading": "Loading source…",
             "failed": "Failed to load the source. Please retry.",
             "none": "No source details to show.",
@@ -412,6 +440,8 @@
             "forget": "Forgotten."
           },
           "reason": {
+            "factConflict": "Conflicts with an existing memory; nothing was saved. Edit the existing memory in the list if it is incorrect, or reject this candidate.",
+            "editConflict": "Conflicts with another existing memory; your edit was not saved. Review the existing memories first.",
             "revision": "This item was just updated. The list has been refreshed, please try again.",
             "notFound": "This item no longer exists. The list has been refreshed.",
             "secret": "This text contains sensitive information and cannot be saved.",

@@ -498,6 +498,19 @@
         "entries": {
           "title": "我的记忆",
           "source": {
+            "conversation": "来源对话：{{title}}",
+            "unknownConversation": "来源对话名称未知",
+            "validity": {
+              "valid": "来源有效",
+              "recorded": "复核已记录",
+              "pending": "来源等待核验",
+              "stale": "来源版本已变化",
+              "deleted": "来源已删除",
+              "suppressed": "来源已被排除",
+              "untrusted": "来源未核实",
+              "future": "来源时间在未来",
+              "unknown": "来源状态未知"
+            },
             "unknownTime": "时间未知",
             "statusPendingReview": "等待复核",
             "statusForgotten": "已遗忘",
@@ -535,6 +548,8 @@
           "referenceNeedsRestatement": "请在对话中重新说明想记住的偏好，或拒绝此记录。",
           "recordedAt": "记录于 {{time}}",
           "reason": {
+            "factConflict": "与已有记忆冲突，未保存。若原记忆有误，请在记忆列表中编辑原记忆，否则拒绝这条候选。",
+            "editConflict": "与另一条已有记忆冲突，未保存修改。请先检查已有记忆。",
             "unresolved": "无法确定修改后的内容，请换一种写法。",
             "secret": "这段内容包含敏感信息，无法保存。",
             "revision": "这条内容刚刚被更新，列表已刷新，请再试一次。",
@@ -543,6 +558,21 @@
             "backend": "记忆服务暂不可用。"
           },
           "pendingUntitled": "候选内容待明确",
+          "pendingReason": {
+            "conflict": "与已记住的内容冲突。请检查原记忆，必要时编辑原记忆，否则拒绝这条候选。",
+            "confirmation": "这条内容需要你确认后才可保存。",
+            "proposed": "流萤从对话中提议了这条记忆，尚未得到你的确认。",
+            "unknownTime": "无法确定来源或原记忆的时间，暂不自动更新。",
+            "future": "来源时间在未来，无法认定为当前事实。",
+            "outOfOrder": "来源时间比已有记录早或无法确认先后，暂不自动更新。",
+            "priorReview": "原记忆已变化或需要复核，暂不自动覆盖。",
+            "unmatched": "未能明确匹配要改变的原记忆。",
+            "untrusted": "来源身份尚未核实。",
+            "tentative": "原文含不确定表达，并非已确认事实。",
+            "sensitive": "本人明确提出的敏感项，须单独确认；保存不等于发送给模型。",
+            "unknown": "具体待确认原因未记录。"
+          },
+          "sensitiveLocal": "仅在记忆管理中保留，不自动发送给模型。",
           "pendingTag": "待确认",
           "pendingNeedsConfirm": "等你确认后才会记住",
           "loadFailed": "记忆读取失败，请重试。",
