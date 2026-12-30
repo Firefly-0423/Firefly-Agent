@@ -246,3 +246,26 @@ it("retains native isolation and navigation denial after installing the ordinary
     expect(f.trace.filter(entry => entry === "load")).toHaveLength(1);
   } finally { guest.destroy(); }
 });
+
+it.each(["wheel", "clear", "relayout"] as const)("discards only an expired visual receipt after %s, not the real DOM action", async change => {
+  const f = nativeFixture(), guest = createElectronBrowserGuest(f.session as any);
+  const receipt = vi.fn(), manual = vi.fn(), geometry = { x:10,y:20,width:30,height:40,viewportWidth:300,viewportHeight:200 };
+  guest.installCallbacks({ allowsNavigation: () => true, started() {}, changed() {}, failed() {}, destroyed() {}, manualInput:manual });
+  try {
+    await guest.loadURL("https://example.com/");
+    guest.setBounds({x:0,y:0,width:300,height:200});
+    let complete!: (value: unknown) => void;
+    (f.contents as any).executeJavaScriptInIsolatedWorld=vi.fn(()=>new Promise(resolve=>{complete=resolve;}));
+    const pending=guest.act!({kind:"click",url:"https://example.com/",snapshotId:"one",ref:"1"},receipt);
+    if(change==="wheel")f.contents.emit("before-mouse-event",{}, {type:"mouseWheel"});
+    else if(change==="clear")guest.clearActionMarker?.();
+    else guest.setBounds({x:1,y:0,width:300,height:200});
+    complete({ok:true,visualTarget:geometry});
+    expect(await pending).toBe(true);
+    expect(receipt).not.toHaveBeenCalled();
+    expect(manual).not.toHaveBeenCalled();
+    (f.contents as any).executeJavaScriptInIsolatedWorld=vi.fn(async()=>({ok:true,visualTarget:geometry}));
+    expect(await guest.act!({kind:"click",url:"https://example.com/",snapshotId:"two",ref:"1"},receipt)).toBe(true);
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(geometry);
+  } finally {guest.destroy();}
+});

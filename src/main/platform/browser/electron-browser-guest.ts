@@ -17,6 +17,10 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
     webviewTag: false, devTools: false, navigateOnDragDrop: false, disableDialogs: true } });
   const contents = view.webContents;
   const hud = createBrowserActionHud();
+  // Pure presentation revision: a human wheel or layout change may leave the
+  // original DOM action valid while making its previous point visually stale.
+  let visualRevision = 0;
+  function clearActionMarker(): void { visualRevision++; hud.clear(); }
   let lastBounds: import("./browser-service").BrowserBounds | undefined;
   let host: BrowserHostPort | undefined, destroying = false;
   let callbacks: Parameters<BrowserGuestPort<Session>["installCallbacks"]>[0] = {
@@ -48,8 +52,8 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
     });
   });
   contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp"); // Control, not a claim of complete cross-protocol egress proof.
-  contents.on("before-mouse-event", (_event, input) => { if (input.type === "mouseDown") { hud.clear(); callbacks.manualInput?.(); } else if (input.type === "mouseWheel") hud.clear(); });
-  contents.on("before-input-event", (_event, input) => { if (input.type === "keyDown") { hud.clear(); callbacks.manualInput?.(); } });
+  contents.on("before-mouse-event", (_event, input) => { if (input.type === "mouseDown") { clearActionMarker(); callbacks.manualInput?.(); } else if (input.type === "mouseWheel") clearActionMarker(); });
+  contents.on("before-input-event", (_event, input) => { if (input.type === "keyDown") { clearActionMarker(); callbacks.manualInput?.(); } });
   contents.on("will-navigate", (event, legacyUrl) => { if (!callbacks.allowsNavigation(event.url ?? legacyUrl)) event.preventDefault(); });
   contents.on("will-frame-navigate", event => { if (!callbacks.allowsNavigation(event.url)) event.preventDefault(); });
   contents.on("will-redirect", (event, legacyUrl) => { if (!callbacks.allowsNavigation(event.url ?? legacyUrl)) event.preventDefault(); });
@@ -58,7 +62,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   contents.on("certificate-error", (event, _url, _error, _certificate, callback) => rejectBrowserCertificate(event, callback));
   contents.on("did-start-navigation", (_event, url, _inPlace, main) => {
     if (!main) return;
-    hud.clear();
+    clearActionMarker();
     const identity = linkClick ? Object.freeze({}) : undefined;
     if (linkClick && identity) {
       if (linkClick.start) linkClick.ambiguous = true;
@@ -74,14 +78,14 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   // A crashed renderer leaves WebContents alive; notify the service and settle
   // its native work so the existing error/reload path can recover.
   // https://github.com/electron/electron/blob/v43.7.0/docs/api/web-contents.md#event-render-process-gone
-  contents.on("render-process-gone", () => { hud.clear(); cancelRendererWork(); historyWaiters.forEach(cancel => cancel()); callbacks.failed(); });
+  contents.on("render-process-gone", () => { clearActionMarker(); cancelRendererWork(); historyWaiters.forEach(cancel => cancel()); callbacks.failed(); });
   contents.on("destroyed", () => { hud.dispose(); offRouting(); cancelRendererWork(); historyWaiters.forEach(cancel => cancel()); callbacks.destroyed(); });
   function detach(): void {
-    hud.clear();
+    clearActionMarker();
     const attached = host; host = undefined;
     if (attached && !attached.isDestroyed()) attached.contentView.removeChildView(view);
   }
-  function stop(): void { hud.clear(); cancelRendererWork(); historyWaiters.forEach(cancel => cancel()); if (!contents.isDestroyed()) contents.stop(); }
+  function stop(): void { clearActionMarker(); cancelRendererWork(); historyWaiters.forEach(cancel => cancel()); if (!contents.isDestroyed()) contents.stop(); }
   function history(action: "back" | "forward" | "reload"): Promise<void> {
     if (contents.isDestroyed()) return Promise.reject(new Error("browser closed"));
     return new Promise((resolve, reject) => {
@@ -117,6 +121,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   }
   async function act(input: BrowserDomInput, visualReceipt?: (target: BrowserVisualTarget) => void): Promise<boolean | BrowserGuestActionReceipt> {
     if (input.kind !== "click" && input.kind !== "type") return false;
+    const visualRevisionAtStart = visualRevision;
     const click = input.kind === "click" ? { start: undefined as { identity: object; url: string } | undefined, ambiguous: linkClick !== undefined } : undefined;
     if (click) {
       if (linkClick) linkClick.ambiguous = true;
@@ -126,7 +131,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
       const result = await runDom(input, !!visualReceipt) as { ok?: unknown; navigation?: { url?: unknown }; visualTarget?: unknown } | null;
       if (result?.ok !== true) return false;
       const target = parseBrowserVisualTarget(result.visualTarget);
-      if (target && visualReceipt) { try { visualReceipt(target); } catch { /* presentation cannot fail an action */ } }
+      if (target && visualReceipt && visualRevisionAtStart === visualRevision) { try { visualReceipt(target); } catch { /* presentation cannot fail an action */ } }
       const start = click?.start;
       if (start && !click?.ambiguous && start.url === result.navigation?.url) {
         return { ok: true, navigation: { start: start.identity, url: start.url } };
@@ -138,13 +143,13 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   return Object.freeze({ contents, tools, observe, act, loadURL: (url: string) => rendererWork(() => contents.loadURL(url)), history,
     snapshot: () => ({ url: contents.getURL(), canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward() }),
     stop, detach, setBounds: (bounds: import("./browser-service").BrowserBounds) => {
-      if (!lastBounds || lastBounds.x !== bounds.x || lastBounds.y !== bounds.y || lastBounds.width !== bounds.width || lastBounds.height !== bounds.height) hud.clear();
+      if (!lastBounds || lastBounds.x !== bounds.x || lastBounds.y !== bounds.y || lastBounds.width !== bounds.width || lastBounds.height !== bounds.height) clearActionMarker();
       lastBounds = { ...bounds }; view.setBounds(bounds);
     },
-    clearActionMarker: () => hud.clear(),
+    clearActionMarker: () => clearActionMarker(),
     showActionMarker(kind: "click" | "type", target: BrowserVisualTarget) {
       if (!host || !lastBounds || destroying || contents.isDestroyed() || contents.isCrashed()) return;
-      try { void hud.show(host, target, lastBounds, contents.getZoomFactor(), kind); } catch { hud.clear(); }
+      try { void hud.show(host, target, lastBounds, contents.getZoomFactor(), kind); } catch { clearActionMarker(); }
     },
     attach(target: BrowserHostPort) { if (destroying || contents.isDestroyed() || target.isDestroyed()) throw new Error("browser view unavailable"); if (host === target) return; detach(); target.contentView.addChildView(view); host = target; },
     destroy() { if (destroying) return; destroying = true; hud.dispose(); detach(); stop(); if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false }); },
