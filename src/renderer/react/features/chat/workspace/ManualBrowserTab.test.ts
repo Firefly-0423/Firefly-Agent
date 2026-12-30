@@ -907,5 +907,11 @@ it("shows only the active controlled workspace tab's ephemeral action feedback a
     expect(feedback.textContent).toBe("browserWorkspace.agentTakeover.paused");
     expect(en.browserWorkspace.agentFeedback.type.running).toBeTruthy();
     expect(zhCN.browserWorkspace.agentFeedback.type.running).toBeTruthy();
+    for (const phase of ["running","done","failed","boundary","not_scrollable","unconfirmed"] as const) {
+      expect(en.browserWorkspace.agentFeedback.scroll[phase]).toBeTruthy();
+      expect(zhCN.browserWorkspace.agentFeedback.scroll[phase]).toBeTruthy();
+      await act(async()=>emit({...dto,agentAction:{kind:"scroll",phase}}));
+      expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.scroll."+phase);
+    }
   } finally { delete window.manualBrowserWorkspace; }
 });

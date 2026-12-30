@@ -111,6 +111,24 @@ const operation = String.raw`((input, captureVisual) => {
   }
   const state = globalThis.__fireflyBrowserDom;
   if (!state || state.document !== document || state.snapshotId !== input.snapshotId) return denied();
+  if (input.kind === 'scroll') {
+    if (document.visibilityState !== 'visible' || !['up','down'].includes(input.direction)
+      || (input.distance !== undefined && !['small','half','page'].includes(input.distance))) return denied();
+    const root = document.scrollingElement;
+    const noScroll = () => ({outcome:'not_scrollable',deltaY:0});
+    if (!root) return noScroll();
+    const viewport = root.clientHeight, max = root.scrollHeight - viewport;
+    const rootOverflow = getComputedStyle(root).overflowY;
+    const overflow = root === document.documentElement && (!rootOverflow || rootOverflow === 'visible') && document.body
+      ? getComputedStyle(document.body).overflowY : rootOverflow;
+    if (viewport <= 0 || max <= 0 || overflow === 'hidden' || overflow === 'clip') return noScroll();
+    const before = root.scrollTop, sign = input.direction === 'down' ? 1 : -1;
+    if ((sign < 0 && before <= 0) || (sign > 0 && before >= max - 0.5)) return {outcome:'boundary',deltaY:0};
+    const fraction = input.distance === 'small' ? 0.25 : input.distance === 'page' ? 1 : 0.5;
+    root.scrollBy({top:sign * Math.max(1,Math.round(viewport * fraction)),behavior:'instant'});
+    const deltaY = root.scrollTop - before;
+    return deltaY * sign > 0 ? {outcome:'moved',deltaY} : denied();
+  }
   const el = state.refs.get(input.ref);
   if (!el || !visible(el)) return denied();
   // Presentation receipt only; never another query or a prerequisite for an action.

@@ -2073,3 +2073,26 @@ it.each(["failed", "manual takeover", "tab detached", "run cancelled", "navigati
       }
     } finally { await f.service.dispose(); }
   });
+
+it.each([
+  [{outcome:"moved",deltaY:100},"done"],
+  [{outcome:"boundary",deltaY:0},"boundary"],
+  [{outcome:"not_scrollable",deltaY:0},"not_scrollable"],
+  [null,"unconfirmed"],
+] as const)("uses only the actual scroll result for toolbar feedback (%s), never a made-up pointer", async (result, phase) => {
+  const f = await authorizedLinkActionFixture(), marker = vi.fn(), clear = vi.fn();
+  const gate = deferred<void>(), started = deferred<void>();
+  f.guest.showActionMarker = marker; f.guest.clearActionMarker = clear;
+  f.guest.scroll = async () => {started.resolve(); await gate.promise; return result;};
+  try {
+    const pending=f.service.executeAgent(f.lease,{operation:"scroll",direction:"down",snapshotId:"link-snapshot"},f.run);
+    await started.promise;
+    expect(clear).toHaveBeenCalled();
+    expect(f.changed.at(-1)).toMatchObject({agentAction:{kind:"scroll",phase:"running"}});
+    expect(marker).not.toHaveBeenCalled();
+    gate.resolve();
+    expect(await pending).toEqual(result ? {ok:true,value:result} : {ok:false,code:"scroll_unconfirmed"});
+    expect(f.changed.at(-1)).toMatchObject({agentAction:{kind:"scroll",phase}});
+    expect(marker).not.toHaveBeenCalled();
+  } finally { gate.resolve(); await f.service.dispose(); }
+});

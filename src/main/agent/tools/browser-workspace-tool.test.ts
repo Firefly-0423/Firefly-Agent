@@ -11,7 +11,7 @@ describe("browser_workspace registered Main boundary", () => {
     const registered: any[] = []; registerBrowserWorkspaceTool(vi.fn(), { register: tool => registered.push(tool) });
     expect(registered).toHaveLength(1);
     expect(registered[0]).toMatchObject({ id: "browser_workspace", needsContext: true, ledgerPolicy: "bypass", risk: "network" });
-    expect(registered[0].inputSchema.properties.operation.enum).toEqual(["open", "navigate", "back", "forward", "reload", "observe", "click", "type", "close"]);
+    expect(registered[0].inputSchema.properties.operation.enum).toEqual(["open", "navigate", "back", "forward", "reload", "observe", "click", "type", "scroll", "close"]);
     expect(registered[0].inputSchema.properties).not.toHaveProperty("allow"); expect(registered[0].inputSchema.properties).not.toHaveProperty("script");
   });
   it("returns actual results as untrusted web content and propagates denial as a failed tool outcome", async () => {
@@ -73,6 +73,15 @@ it("reports a cancelled mutation as uncertain and never asks to repeat it", asyn
   await expect(tool.execute({ operation: "click", ref: "1", snapshotId: "snapshot" }, context())).rejects.toMatchObject({
     code: "BROWSER_CANCELLED", category: "semantic_failure", retryable: false,
     effectState: "unknown", message: expect.stringContaining("不要重复执行"),
+  });
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it("reports an unconfirmed displacement without prompting a retry or claiming the page failed to load", async () => {
+  const execute = vi.fn(async () => ({ ok:false as const, code:"scroll_unconfirmed" as const }));
+  const tool = createBrowserWorkspaceTool(execute);
+  await expect(tool.execute({operation:"scroll",direction:"down",snapshotId:"s"},context())).rejects.toMatchObject({
+    code:"BROWSER_SCROLL_UNCONFIRMED",retryable:false,effectState:"unknown",message:expect.stringMatching(/位移.*不要自动重复.*仍有控制授权/),
   });
   expect(execute).toHaveBeenCalledTimes(1);
 });

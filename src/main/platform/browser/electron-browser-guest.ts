@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { browserDomScript, browserOrdinaryLinkScript } from "./browser-dom-script";
-import type { BrowserDomInput, BrowserObservation } from "../../../shared/manual-browser";
+import type { BrowserDomInput, BrowserObservation, BrowserScrollInput, BrowserScrollReceipt } from "../../../shared/manual-browser";
 import { WebContentsView, type Session } from "electron";
 import type { BrowserGuestActionReceipt, BrowserGuestPort, BrowserHostPort } from "./browser-service";
 import { registerBrowserGuestRouting } from "./browser-guest-routing";
@@ -110,7 +110,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
   async function runDom(input: BrowserDomInput, captureVisual = false): Promise<unknown> {
     if (destroying || contents.isDestroyed() || contents.isCrashed() || contents.getURL() !== input.url || !callbacks.allowsNavigation(input.url)) throw new Error("browser page unavailable");
     const result: unknown = await rendererWork(() => contents.executeJavaScriptInIsolatedWorld(999, [{ code: browserDomScript(input, captureVisual) }], false));
-    if (destroying || contents.isDestroyed() || (input.kind === "observe" && contents.getURL() !== input.url) || !callbacks.allowsNavigation(contents.getURL())) throw new Error("browser page changed");
+    if (destroying || contents.isDestroyed() || ((input.kind === "observe" || input.kind === "scroll") && contents.getURL() !== input.url) || !callbacks.allowsNavigation(contents.getURL())) throw new Error("browser page changed");
     return result;
   }
   async function observe(hosts?: readonly string[]): Promise<BrowserObservation> {
@@ -118,6 +118,18 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
     const value = await runDom(input) as Partial<BrowserObservation> | null;
     if (!value || value.snapshotId !== input.snapshotId || value.url !== input.url || typeof value.title !== "string" || typeof value.text !== "string" || !Array.isArray(value.elements) || value.elements.length > 160) throw new Error("browser observation unavailable");
     return value as BrowserObservation;
+  }
+  async function scroll(input: BrowserScrollInput): Promise<BrowserScrollReceipt | null> {
+    clearActionMarker();
+    const r = await runDom(input) as Partial<BrowserScrollReceipt> | null;
+    if (!r || typeof r.deltaY !== "number" || !Number.isFinite(r.deltaY)) return null;
+    if (r.outcome === "moved" && (input.direction === "down" ? r.deltaY > 0 : r.deltaY < 0)) {
+      return { outcome: "moved", deltaY: r.deltaY };
+    }
+    if ((r.outcome === "boundary" || r.outcome === "not_scrollable") && r.deltaY === 0) {
+      return { outcome: r.outcome, deltaY: 0 };
+    }
+    return null;
   }
   async function act(input: BrowserDomInput, visualReceipt?: (target: BrowserVisualTarget) => void): Promise<boolean | BrowserGuestActionReceipt> {
     if (input.kind !== "click" && input.kind !== "type") return false;
@@ -140,7 +152,7 @@ export function createElectronBrowserGuest(session: Session): BrowserGuestPort<S
     } finally { if (click && linkClick === click) linkClick = undefined; }
   }
   const tools = createGuestTools(contents as unknown as GuestToolsContents);
-  return Object.freeze({ contents, tools, observe, act, loadURL: (url: string) => rendererWork(() => contents.loadURL(url)), history,
+  return Object.freeze({ contents, tools, observe, act, scroll, loadURL: (url: string) => rendererWork(() => contents.loadURL(url)), history,
     snapshot: () => ({ url: contents.getURL(), canGoBack: contents.navigationHistory.canGoBack(), canGoForward: contents.navigationHistory.canGoForward() }),
     stop, detach, setBounds: (bounds: import("./browser-service").BrowserBounds) => {
       if (!lastBounds || lastBounds.x !== bounds.x || lastBounds.y !== bounds.y || lastBounds.width !== bounds.width || lastBounds.height !== bounds.height) clearActionMarker();

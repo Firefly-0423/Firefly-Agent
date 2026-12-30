@@ -22,7 +22,9 @@ its action kind and lifecycle. A click/type geometry receipt is transient, comes
 from the target already validated by the original action, and is displayed only
 after success on the same visible document/owner. An action that navigates away,
 has no visible measurable target, is rejected, or is cancelled does not yield a
-position marker. Navigation/observation are shown by the existing host toolbar;
+position marker. Navigation/observation are shown by the existing host toolbar. Scroll clears the old
+point before execution and shows only its returned movement, boundary, unscrollable
+or unconfirmed state (no invented pointer);
 the visual layer does not dispatch or delay actions. Human takeover, detachment,
 stop, blur, navigation and run termination clear the marker.
 
