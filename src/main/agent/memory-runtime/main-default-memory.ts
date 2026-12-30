@@ -722,7 +722,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             // Duplicate display IDs cannot confer evidence authority.
             if(seen.has(message.id)){eligible.delete(message.id);continue;}
             seen.add(message.id);
-            if(message.role==="user" && typeof message.content==="string" && !message.attachments?.length && !message.modelContext)
+            if(message.role==="user" && typeof message.content==="string" && !message.attachments?.length && !message.modelContext && !classifyExplicitMemoryCommand(message.content))
               eligible.add(message.id);
           }
           return eligible;
@@ -739,7 +739,9 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 const state=recordOwned(core,queue.sessionId);
                 return Promise.all(turns.map(async turn=>{
                   const ref=await registry.capture(state.access,router.token,{providerId:PROVIDER,sessionId:queue.sessionId,messageId:turn.userTurnId});
-                  return policy.naturalSource(state.actor,ref as BoundSourceRef,ownerLifetime.signal);
+                  const source=await policy.naturalSource(state.actor,ref as BoundSourceRef,ownerLifetime.signal);
+                  if(source.ref.binding.contentRevision!==turn.userRevision||classifyExplicitMemoryCommand(source.text))throw Error("MEMORY_BATCH_SOURCE_CHANGED");
+                  return source;
                 }));
               },
               model:queue=>naturalModel(core,recordOwned(core,queue.sessionId).actor,selectedProfile(queue.sessionId),undefined,options.batchPreviewRestrictLoopback ? "preview-local" : "preview"),

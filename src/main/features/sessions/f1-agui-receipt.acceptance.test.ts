@@ -80,11 +80,12 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
   const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
   const {createMainDefaultMemory}=await import("../../agent/memory-runtime/main-default-memory"),{getAgentRunStore}=await import("../../agent/loop/run-store");
   const runStore=getAgentRunStore(edge.profile);
+  const reconciled:import("../../memory/core/memory-batch-worker-contract").BatchJournalReconcileResult[]=[];
   const memory=createMainDefaultMemory({
    getChatWindow:()=>edge.window,targets,getSession:store.getSession,getSessionKind:store.getSessionKind,getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,getSessionModelSelectionRevision:store.getSessionModelSelectionRevision,listSessionIds:()=>store.listSessions().map(x=>x.id),lookupSessionTitles:store.lookupSessionTitles,
    store:transcript,runReader:{get:id=>runStore.evidence(id),session:id=>runStore.session(id)},settings:()=>settings,
    openBackend:async()=>({transport:{sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>repo.contextCommand(c),policyCommand:async c=>repo.policyCommand(c),recallCommand:async c=>repo.recallCommand(c),historyCommand:async c=>repo.historyCommand(c)},
-    batchSimulation:true as const,batchJournal:{memoryBatchCommand:async command=>repo.memoryBatchCommand(command) as never},
+    batchSimulation:true as const,batchJournal:{memoryBatchCommand:async command=>{const result=repo.memoryBatchCommand(command);if(command.operation==="reconcile")reconciled.push(result as import("../../memory/core/memory-batch-worker-contract").BatchJournalReconcileResult);return result as never;}},
     endpointFactory:async()=>{throw Error("requires actual SQLite owner, not native legacy fallback")},close:async()=>{}})
   });
   const owner=createWorkspaceBindingOwner();
@@ -150,7 +151,7 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
     return raw;
    }finally{expected=undefined;}
   }
-  return {store,transcript,repo,runStore,memory,create,active,bind,turn,invoke,close:async()=>{expect(agui.hasActiveConversationRun()).toBe(false);await memory.close();owner.dispose();setReactChatWindow(null);transcriptOwner.close();repo.close();}};
+  return {store,transcript,repo,runStore,memory,reconciled,create,active,bind,turn,invoke,close:async()=>{expect(agui.hasActiveConversationRun()).toBe(false);await memory.close();owner.dispose();setReactChatWindow(null);transcriptOwner.close();repo.close();}};
  }
  const owner={scopeKey:"desktop-local-profile-v1",actorKey:"desktop-local-user-v1"};
  try {
@@ -168,11 +169,22 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
   await phase.turn(negatives,"chat","Synthetic rejected request","Never accepted",0,"failed");
   await phase.turn(negatives,"chat","Synthetic cancelled request","Never accepted",0,"cancelled");
   expect(phase.repo.memoryBatchCommand({operation:"recoverable",queue:negativesQueue})).toEqual([]);
+  // Explicit management may have a perfectly valid foreground terminal, but
+  // cannot be replayed as the learner's input by a later prepare or recovery.
+  const {classifyExplicitMemoryCommand}=await import("../../memory/policy/explicit-command");
+  for(const text of ["Remember that I like tea","Correct my preferred language to English","Remember my medical diagnosis is a synthetic fixture"]){
+    expect(classifyExplicitMemoryCommand(text)).toBeTruthy();
+    await phase.turn(one,"chat",text,"Synthetic management reply");
+  }
   for(let i=0;i<4;i++){
     await phase.turn(one,"chat","Synthetic preview turn "+i,"Synthetic preview answer "+i);
+    if(i<3)expect(phase.repo.memoryBatchCommand({operation:"recoverable",queue})).toEqual([]);
   }
   await expect.poll(()=>phase!.repo.memoryBatchCommand({operation:"recoverable",queue})).toHaveLength(1);
   const completed=phase.repo.memoryBatchCommand({operation:"recoverable",queue});
+  const ordinaryIds=phase.store.getSession(one)!.messages.filter(m=>m.role==="user"&&m.content.startsWith("Synthetic preview turn ")).map(m=>m.id);
+  const actual=phase.reconciled.flatMap(r=>r.batches).filter(batch=>completed.includes(batch.id)).at(-1);
+  expect(actual?.turns.map(t=>t.userTurnId)).toEqual(ordinaryIds);expect(ordinaryIds).toHaveLength(4);
   await phase.close();phase=await boot();
   expect(phase.repo.memoryBatchCommand({operation:"recoverable",queue})).toEqual(completed);
   const {projectBatchTurnSnapshot}=await import("../../conversation/transcript/conversation-transcript-settlement");
@@ -181,7 +193,7 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
       const row=phase!.store.getSession(one)?.runPresentations?.[assistant];
       return row?.phase==="finished"&&row.runId===runId?row.ordinaryTurnSettlement:undefined;
     }));
-  expect(view.turns).toHaveLength(4);
+  expect(view.turns).toHaveLength(7);
   for(const mode of ["work","code"] as const){
     const id=phase.create(mode);await phase.bind(id,mode);
     await phase.turn(id,mode,"Read the synthetic workspace fixture twice","Synthetic tool-backed answer",2);
