@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
-import {afterEach,expect,it} from "vitest";
+import {afterEach,expect,it,vi} from "vitest";
+// As with the existing SQLite policy suites, slow Windows I/O must not turn
+// a real source-lifecycle assertion into an unrelated default timeout.
+vi.setConfig({testTimeout:30_000,hookTimeout:30_000});
 import {createSmhFixture} from "../context/smh-fixture.test-support";
 import {RecordCodec} from "../core/record-codec";
 import {createMainFactSelector} from "../recall/main-fact-selector";
@@ -100,4 +103,63 @@ it("an earlier replacement card cannot revive the old fact after it is forgotten
  await expect(f.approve(pending)).rejects.toThrow();
  expect(await f.policy.manage(f.settings)).toEqual([]);
  expect((await f.policy.candidates(f.settings,{limit:10})).items).toEqual([]);
+});
+
+it.each(["edit","delete"] as const)("replaces a stale pending source after ordinary %s and accepts only the new review card",async(change)=>{
+ const f=fixture(),s=await f.source("请记住：我不能吃花生");
+ await f.policy.applyExplicitCommand(f.actor,s.ref);const old=await f.review();
+ await f.registry.prepareChange(f.access,f.adapter,s.ref);
+ let fresh:Awaited<ReturnType<typeof f.source>>["ref"];
+ if(change==="edit"){
+  f.write(s.id,{text:"请记住我不能吃花生。",role:"user",trust:"direct-user-event"});
+  fresh=await f.registry.reconcile(f.access,f.adapter,s.id);
+ }else{
+  const {createMainSourceProvider}=await import("../core/main-source-provider");
+  const deleted=createMainSourceProvider({providerId:"synthetic",authorize:()=>true,withLease:async(_id,run)=>run(async()=>({...s.id,generation:s.ref.binding.generation,contentRevision:s.ref.binding.contentRevision+1,state:"deleted",text:"",role:"user",trust:"direct-user-event"}))});
+  await expect(f.registry.reconcile(f.access,deleted,s.id)).rejects.toThrow("MEMORY_SOURCE_DELETED");
+  fresh=(await f.source("请记住我不能吃花生")).ref;
+ }
+ expect((await f.policy.candidates(f.settings,{limit:10})).items).toEqual([]);
+ expect(await f.policy.applyExplicitCommand(f.actor,fresh)).toMatchObject({status:"needs-confirmation",reason:"sensitive-explicit-confirmation"});
+ const next=await f.review();expect(next).toMatchObject({assertion:"饮食禁忌：花生",sourceRef:fresh});expect(next.candidateId).not.toBe(old.candidateId);
+ expect(f.records().find((r:any)=>r.id===old.candidateId)).toMatchObject({state:"invalidated",revision:2});
+ expect(JSON.stringify(f.records())).not.toContain("花生");
+ await expect(f.approve(old)).rejects.toThrow();
+ await f.approve(next);expect(await f.policy.manage(f.settings)).toMatchObject([{assertion:"饮食禁忌：花生",sourceRef:fresh}]);
+});
+it.each(["edit","delete"] as const)("rechecks the old active source after ordinary %s, never confirms a hidden old target or claims it is current",async(change)=>{
+ const f=fixture(),s=await f.source("请记住我不能吃花生");
+ await f.policy.applyExplicitCommand(f.actor,s.ref);await f.approve(await f.review());
+ await f.say("纠正我的饮食禁忌：花生改为鸡蛋");const card=await f.review();
+ const confirm=await f.source(sensitiveConfirmationStatement(card.candidateId,card.revision,card.contentHash!),{sessionId:SENSITIVE_SETTINGS_SESSION});
+ const event=await f.policy.event(f.settings,{kind:"confirm",nonce:randomUUID(),candidateId:card.candidateId,revision:card.revision,contentHash:card.contentHash,sourceRef:confirm.ref});
+ await f.registry.prepareChange(f.access,f.adapter,s.ref);
+ if(change==="edit"){
+  f.write(s.id,{text:"请解释一个普通问题",role:"user",trust:"direct-user-event"});await f.registry.reconcile(f.access,f.adapter,s.id);
+ }else{
+  const {createMainSourceProvider}=await import("../core/main-source-provider");
+  const deleted=createMainSourceProvider({providerId:"synthetic",authorize:()=>true,withLease:async(_id,run)=>run(async()=>({...s.id,generation:s.ref.binding.generation,contentRevision:s.ref.binding.contentRevision+1,state:"deleted",text:"",role:"user",trust:"direct-user-event"}))});
+  await expect(f.registry.reconcile(f.access,deleted,s.id)).rejects.toThrow("MEMORY_SOURCE_DELETED");
+ }
+ expect(await f.policy.manage(f.settings)).toEqual([]);
+ expect((await f.policy.candidates(f.settings,{limit:10})).items).toEqual([]);
+ await expect(f.policy.act(f.settings,event)).rejects.toThrow("MEMORY_CONFIRMATION_STALE");
+ expect(await f.say("纠正我的饮食禁忌：花生改为鸡蛋")).toMatchObject({status:"needs-clarification",reason:"sensitive-source-stale"});
+ expect(await f.say("请记住我不能吃花生")).toMatchObject({status:"needs-clarification",reason:"sensitive-source-stale"});
+ expect(await f.say("忘记我不能吃花生")).toMatchObject({status:"forgotten"});
+ expect(await f.say("重新记住我不能吃鸡蛋")).toMatchObject({status:"needs-confirmation",reason:"sensitive-explicit-confirmation"});
+ expect(f.repo.current("scope-a")).toEqual([]);
+ await f.approve(await f.review());expect(await f.policy.manage(f.settings)).toMatchObject([{assertion:"饮食禁忌：鸡蛋",revision:1}]);
+});
+
+it.each(["preview","confirm"] as const)("re-reads the actual old source provider before replacement %s if its version changed",async(step)=>{
+ const f=fixture(),s=await f.source("请记住我不能吃花生");await f.policy.applyExplicitCommand(f.actor,s.ref);await f.approve(await f.review());
+ await f.say("纠正我的饮食禁忌：花生改为鸡蛋");const old=await f.review();
+ // An ordinary source edit made outside the in-process observer must still be
+ // noticed on the independent Settings read, before it can affect memory.
+ f.write(s.id,{text:"请解释一个普通问题",role:"user",trust:"direct-user-event"});
+ if(step==="preview")expect((await f.policy.candidates(f.settings,{limit:10})).items).toEqual([]);
+ else await expect(f.approve(old)).rejects.toThrow();
+ expect(f.repo.current("scope-a")[0].revision).toBe(1);
+ expect(await f.policy.manage(f.settings)).toEqual([]);
 });

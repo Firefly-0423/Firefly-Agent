@@ -299,7 +299,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       "not-command":undefined,recorded:"MEMORY_COMMAND_RECORDED: saved.",
       corrected:"MEMORY_COMMAND_CORRECTED: corrected.",forgotten:"MEMORY_COMMAND_FORGOTTEN: forgotten.",
       "already-current":"MEMORY_COMMAND_ALREADY_CURRENT: already current.",
-      "needs-clarification":"MEMORY_COMMAND_NEEDS_CLARIFICATION: ask the user which exact fact they mean. No change.",
+      "needs-clarification":result.reason==="sensitive-source-stale"?"MEMORY_COMMAND_NEEDS_CLARIFICATION: the previous sensitive item's original source or independent support is no longer current. Nothing changed and no review card was created. Explain this and ask for a fresh explicit request; if needed forget the exact obsolete item first.": "MEMORY_COMMAND_NEEDS_CLARIFICATION: ask the user which exact fact they mean. No change.",
       "needs-confirmation":result.reason===SENSITIVE_PENDING_REASON
         ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: a specific sensitive item is awaiting your independent confirmation in memory settings. Not saved yet; do not treat a chat reply as approval."
         :result.reason==="conflict"

@@ -6,7 +6,7 @@ import {MemoryBatchRepository} from "./memory-batch-repository";
 import {extractMaintenance,MAINTENANCE_VERSION,type MaintenanceClaim,type ContextKey,type MaintenanceExtraction} from "./maintenance-extractor";
 import {createHash,createHmac,randomUUID} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
-import type {BoundSourceRef,FactDraft,SourceRef,TypedUserFact} from "../../../shared/memory-contracts";
+import type {BoundSourceRef,FactDraft,FactView,SourceRef,TypedUserFact} from "../../../shared/memory-contracts";
 import type {NaturalAutomationConfig} from "../../../shared/memory-automation-contracts";
 import {objectFields,parseInternalId,parseSourceRef,positiveRevision,textField} from "../core/command-validation";
 import {canonicalJson} from "../core/repository-types";
@@ -265,7 +265,9 @@ export class PolicyRepository {
   this.currentGeneration(scope,record.generation);
   if(record.revision!==positiveRevision(revision))throw new Error("MEMORY_REVISION_CONFLICT");
   if(record.state!=="candidate")throw new Error("MEMORY_CANDIDATE_NOT_FOUND");
-  this.source(scope,record.sourceRef);return record;
+  this.source(scope,record.sourceRef);
+  if(record.sensitive&&!this.sensitivePendingCurrent(scope,record))throw Error("MEMORY_CONFIRMATION_STALE");
+  return record;
  }
  private contentHash(scope:string,r:Candidate):string {return factDigest({version:2,scope,actor:r.actorKey,id:r.id,revision:r.revision,sourceRef:r.sourceRef,fact:r.fact,typed:r.typed??null,project:r.projectKey??null,...(r.sensitive?{sensitive:r.sensitive}:{})})}
  private invalidateCandidate(scope:string,r:Candidate,resolvedBy:string[]):void {
@@ -406,28 +408,63 @@ export class PolicyRepository {
  private sensitiveKey(actor:string,d:SensitiveDirective,value=d.value):string{
   return subject(actor,"preference","default","many",this.sensitiveToken(actor,d.category,value));
  }
+ /** The independent Settings approval does not replace the fact's original
+  * statement. Both must still be current for an active fact to be a target. */
+ private sensitiveOwnerCurrent(scope:string,actor:string,owner:Candidate,fact:FactView):boolean{
+  if(owner.actorKey!==actor||owner.projectKey!==undefined||owner.state!=="active"||!owner.sensitive||owner.factId!==fact.factId||
+    owner.fact.subjectKey!==fact.subjectKey||canonicalJson(owner.sourceRef)!==canonicalJson(fact.sourceRef)||
+    !isFactEffectiveAt(fact.time,transactionNow(this.db)))return false;
+  try{
+   const ref=this.source(scope,owner.sourceRef),published=this.ledger.assertCurrent(scope,ref)!.published;
+   if(!published||published.role!=="user"||published.trust!=="direct-user-event"||this.suppression.sourceBlocked(scope,ref)||
+     published.occurredAt!==undefined&&published.occurredAt>transactionNow(this.db))return false;
+   const audit=this.supports.audit(scope,actor,fact.factId,fact);
+   return audit.status==="eligible"&&audit.supports.some(s=>s.factRevision===fact.revision&&s.kind==="explicitUserConfirmed"&&s.proof&&s.validity==="valid");
+  }catch{return false}
+ }
+ private sensitiveReplacementTarget(scope:string,actor:string,category:SensitiveCategory,target:NonNullable<NonNullable<Candidate["sensitive"]>["replacement"]>){
+  const owner=this.records(scope).find(o=>o.actorKey===actor&&o.state==="active"&&o.factId===target.factId&&o.sensitive?.category===category);
+  const fact=this.facts.currentById(scope,target.factId);
+  return owner&&fact&&fact.revision===target.revision&&fact.subjectKey===target.subjectKey&&this.sensitiveOwnerCurrent(scope,actor,owner,fact)?{owner,fact}:null;
+ }
+ private sensitivePendingCurrent(scope:string,r:Candidate):boolean{
+  if(!r.sensitive||r.state!=="candidate"||r.projectKey!==undefined||r.generation!==this.suppression.generation(scope))return false;
+  try{
+   const ref=this.source(scope,r.sourceRef),head=this.ledger.assertCurrent(scope,ref)!,published=head.published;
+   return !!published&&published.role==="user"&&published.trust==="direct-user-event"&&head.observedSuppressionGeneration===r.generation&&
+    (published.occurredAt===undefined||published.occurredAt<=transactionNow(this.db))&&!this.sensitiveBlocked(scope,r)&&
+    (!r.sensitive.replacement||!!this.sensitiveReplacementTarget(scope,r.actorKey,r.sensitive.category,r.sensitive.replacement));
+  }catch{return false}
+ }
  private stageSensitive(scope:string,actor:string,commandId:string,ref:BoundSourceRef,d:SensitiveDirective,gen:number,at:number|null):ExplicitCommandResult{
   const key=this.sensitiveKey(actor,d),records=this.records(scope).filter(r=>r.actorKey===actor&&r.sensitive&&r.fact.subjectKey===key);
   const current=records.find(r=>r.state==="active"&&r.factId!==null),fact=current?.factId?this.facts.currentById(scope,current.factId):undefined;
+  for(const stale of records.filter(r=>r.state==="candidate"&&!this.sensitivePendingCurrent(scope,r))){
+   stale.reason="sensitive-source-stale";this.invalidateCandidate(scope,stale,[]);
+  }
   const pending=records.find(r=>r.state==="candidate"&&r.generation===gen);
   if(d.kind==="forget"){
    if(current&&fact){this.forgetOwned(scope,actor,commandId,current,fact.factId,fact.revision);return {status:"forgotten"}}
    if(pending){pending.state="rejected";pending.revision++;this.save(scope,pending);return {status:"forgotten"}}
    return {status:"needs-clarification",reason:"exact-fact"};
   }
-  if(current&&fact)return d.kind==="correct"?{status:"needs-confirmation",reason:"conflict"}:{status:"already-current"};
+  if(current){
+   if(!fact||!this.sensitiveOwnerCurrent(scope,actor,current,fact))return {status:"needs-clarification",reason:"sensitive-source-stale"};
+   return d.kind==="correct"?{status:"needs-confirmation",reason:"conflict"}:{status:"already-current"};
+  }
   let replacement:NonNullable<Candidate["sensitive"]>["replacement"];
   if(d.kind==="correct"){
    const oldKey=this.sensitiveKey(actor,d,d.previousValue),old=this.records(scope).find(r=>r.actorKey===actor&&r.state==="active"&&r.sensitive?.category===d.category&&r.fact.subjectKey===oldKey&&r.factId);
    const oldFact=old?.factId?this.facts.currentById(scope,old.factId):undefined;
-   if(!oldFact||this.supports.audit(scope,actor,oldFact.factId,oldFact).status!=="eligible")return {status:"needs-clarification",reason:"exact-fact"};
+   if(!old||!oldFact)return {status:"needs-clarification",reason:"exact-fact"};
+   if(!this.sensitiveOwnerCurrent(scope,actor,old,oldFact))return {status:"needs-clarification",reason:"sensitive-source-stale"};
    replacement={factId:oldFact.factId,revision:oldFact.revision,subjectKey:oldKey};
   }
   const blocked=this.suppression.subjectBlocked(scope,key);
   if(blocked&&d.kind!=="again")return {status:"needs-confirmation",reason:"explicitly-remember-again"};
   if(blocked&&(this.ledger.assertCurrent(scope,ref)!.firstObservedSuppressionGeneration!==gen||
     this.allRecords(scope).some(r=>r.sourceRef.sourceId===ref.sourceId&&r.generation<gen)))return {status:"not-stored",reason:"stale-source"};
-  if(pending)return {status:"needs-confirmation",reason:SENSITIVE_PENDING_REASON};
+  if(pending)return {status:"needs-confirmation",reason:canonicalJson(pending.sensitive?.replacement??null)===canonicalJson(replacement??null)?SENSITIVE_PENDING_REASON:"fact-under-review"};
   const extraction={kind:"candidate" as const,attribute:"preference" as const,value:this.sensitiveToken(actor,d.category,d.value),reason:SENSITIVE_PENDING_REASON,text:""};
   const record:Candidate={id:randomUUID(),revision:1,actorKey:actor,generation:gen,state:"candidate",sourceRef:ref,
    extraction,contextKey:"default",cardinality:"many",fact:{subjectKey:key,assertion:"",assertionKind:"inference",time:{validFrom:null,validTo:null,referenceTime:at}},
@@ -439,7 +476,7 @@ export class PolicyRepository {
   return this.suppression.sourceBlocked(scope,r.sourceRef)||this.suppression.subjectBlocked(scope,r.fact.subjectKey)&&!(r.sensitive?.again&&this.ledger.assertCurrent(scope,r.sourceRef)!.firstObservedSuppressionGeneration===r.generation);
  }
  private verifySensitiveSource(scope:string,actor:string,r:Candidate,text:unknown):SensitiveDirective{
-  if(!r.sensitive||typeof text!=="string"||this.sensitiveBlocked(scope,r))throw Error("MEMORY_CONFIRMATION_STALE");
+  if(!r.sensitive||typeof text!=="string"||!this.sensitivePendingCurrent(scope,r))throw Error("MEMORY_CONFIRMATION_STALE");
   const source=this.source(scope,r.sourceRef,text),head=this.ledger.assertCurrent(scope,source)!,p=head.published;
   const d=parseSensitiveDirective(text);
   if(!p||p.role!=="user"||p.trust!=="direct-user-event"||head.observedSuppressionGeneration!==r.generation||
@@ -461,8 +498,9 @@ export class PolicyRepository {
   const gen=this.suppression.generation(scope),newFact:FactDraft={...r.fact,assertion:s.assertion,assertionKind:"user-statement"};
   const replacement=r.sensitive!.replacement;
   if(replacement){
-   const previous=this.facts.currentById(scope,replacement.factId),owner=this.records(scope).find(o=>o.actorKey===actor&&o.state==="active"&&o.factId===replacement.factId&&o.sensitive?.category===s.category);
-   if(!previous||!owner||previous.revision!==replacement.revision||previous.subjectKey!==replacement.subjectKey||this.suppression.subjectBlocked(scope,newFact.subjectKey))throw Error("MEMORY_CONFIRMATION_STALE");
+   const target=this.sensitiveReplacementTarget(scope,actor,s.category,replacement);
+   if(!target||this.suppression.subjectBlocked(scope,newFact.subjectKey))throw Error("MEMORY_CONFIRMATION_STALE");
+   const {owner,fact:previous}=target;
    const edited=this.facts.applyWithinTransaction(scope,"correctFact",{factId:previous.factId,expectedRevision:previous.revision,sourceRef:r.sourceRef,fact:newFact});
    owner.fact=newFact;owner.extraction={...r.extraction,kind:"direct"};owner.sourceRef=r.sourceRef;owner.revision++;owner.generation=gen;this.save(scope,owner);
    this.supports.add(scope,actor,this.facts.currentById(scope,edited.id)!,approval,"explicitUserConfirmed",{nonce,targetId:previous.factId,targetRevision:previous.revision,action:"correct",contentHash:input.contentHash as string,scopeBinding:scope});
@@ -658,7 +696,8 @@ export class PolicyRepository {
       result={contentHash:this.pendingHash(scope,id,record),scopeBinding:scope};
      }else {
       const r=this.candidate(scope,actor,id,input.revision);
-      result={contentHash:this.contentHash(scope,r),scopeBinding:scope,...(r.sensitive?{sensitiveSource:r.sourceRef}:{})};
+      const replacement=r.sensitive?.replacement?this.sensitiveReplacementTarget(scope,actor,r.sensitive.category,r.sensitive.replacement):null;
+      result={contentHash:this.contentHash(scope,r),scopeBinding:scope,...(r.sensitive?{sensitiveSource:r.sourceRef}:{}) ,...(replacement?{sensitiveReplacementSource:replacement.owner.sourceRef}:{})};
      }
     }
     else{
@@ -697,15 +736,20 @@ export class PolicyRepository {
    if(!Number.isSafeInteger(body.limit)||(body.limit as number)<1||(body.limit as number)>101||typeof body.after!=="string")throw new Error("MEMORY_INPUT_INVALID");
    if(body.after)parseInternalId(body.after);
    if(cmd.kind==="batchCandidates")return this.batchCandidates(scope,actor,body.after as string,body.limit as number);
-   // Hide pending/stale/deleted records. Confirmed M recall is unchanged.
-   return this.records(scope).filter(r=>r.actorKey===actor&&r.generation===gen&&r.state==="candidate"&&(!r.sensitive||body.settingsReview===true)&&r.id>(body.after as string)).flatMap(r=>{
+   // Read the review list and any sensitive replacement's current support on
+   // the same transaction clock. Ordinary review semantics remain unchanged.
+   this.db.exec("BEGIN IMMEDIATE");
+   try{return withTransactionClock(this.db,this.clock,()=>{
+   const result=this.records(scope).filter(r=>r.actorKey===actor&&r.generation===gen&&r.state==="candidate"&&(!r.sensitive||body.settingsReview===true)&&r.id>(body.after as string)).flatMap(r=>{
     try {
      this.source(scope,r.sourceRef);
-     if(r.sensitive?this.sensitiveBlocked(scope,r):this.suppression.subjectBlocked(scope,r.fact.subjectKey)||this.suppression.sourceBlocked(scope,r.sourceRef))return [];
+     if(r.sensitive?!this.sensitivePendingCurrent(scope,r):this.suppression.subjectBlocked(scope,r.fact.subjectKey)||this.suppression.sourceBlocked(scope,r.sourceRef))return [];
      // Metadata comes from the current authenticated source, never a model or the read clock.
      return [{record:r,occurredAt:this.ledger.assertCurrent(scope,r.sourceRef)?.published?.occurredAt??null}];
     } catch { return []; } // One stale/pending/deleted source must not take down the panel.
    }).slice(0,body.limit as number).map(({record:r,occurredAt}):PolicyCandidate=>({candidateId:r.id,revision:r.revision,attribute:r.extraction.attribute,value:r.sensitive?null:r.typed?.value??r.extraction.value,reason:r.reason,sourceRef:r.sourceRef,assertion:r.fact.assertion,reviewState:r.extraction.kind==="direct"&&r.fact.assertion.trim()?"ready":"reference-only",occurredAt,...(r.fact.time.validFrom!==null||r.fact.time.validTo!==null?{time:r.fact.time}:{}),contentHash:this.contentHash(scope,r),...(r.typed?{typed:r.typed}:{}),...(r.projectKey!==undefined?{projectKey:r.projectKey}:{})}));
+   this.db.exec("COMMIT");return result;
+   })}catch(error){this.db.exec("ROLLBACK");throw error}
   }
   if(cmd.kind!=="ingest"&&cmd.kind!=="event"&&cmd.kind!=="reconcileSupports"&&cmd.kind!=="integrate"&&cmd.kind!=="proposeNatural")throw new Error("MEMORY_INPUT_INVALID");
   const commandId=parseInternalId(cmd.commandId);
@@ -719,7 +763,7 @@ export class PolicyRepository {
    // assertion merely because an old successful command receipt exists.
    if(typeof input.sourceText!=="string")throw Error("MEMORY_INPUT_INVALID");
    const ref=this.source(scope,input.sourceRef,input.sourceText);
-   if(this.suppression.sourceBlocked(scope,ref)||this.records(scope).some(r=>r.actorKey===actor&&r.sensitive&&r.state==="rejected"&&canonicalJson(r.sourceRef)===canonicalJson(ref)))throw Error("MEMORY_EXPLICIT_SOURCE_SUPPRESSED");
+   if(this.suppression.sourceBlocked(scope,ref)||this.records(scope).some(r=>r.actorKey===actor&&r.sensitive&&(r.state==="rejected"||r.state==="invalidated"&&r.reason==="sensitive-source-stale")&&canonicalJson(r.sourceRef)===canonicalJson(ref)))throw Error("MEMORY_EXPLICIT_SOURCE_SUPPRESSED");
   }:undefined;
   return executeTransaction({db:this.db,key:this.key,scope,commandId,request,fault:this.fault,clock:this.clock,admit,apply:()=>{
    if(explicit)return this.explicitDirective(scope,actor,commandId,input);

@@ -208,12 +208,12 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
    if(v.candidateId!==undefined)body.candidateId=parseInternalId(v.candidateId);
    if(v.factId!==undefined)body.factId=parseInternalId(v.factId);
    if(v.revision!==undefined)body.revision=positiveRevision(v.revision);
-   let sensitiveSource:BoundSourceRef|undefined;
+   let sensitiveSource:BoundSourceRef|undefined,sensitiveReplacementSource:BoundSourceRef|undefined;
    if(kind==="confirm"){
-    const binding=await command<{contentHash:string;scopeBinding:string;sensitiveSource?:BoundSourceRef}>(actor,"candidateBinding",{candidateId:body.candidateId,revision:body.revision});
+    const binding=await command<{contentHash:string;scopeBinding:string;sensitiveSource?:BoundSourceRef;sensitiveReplacementSource?:BoundSourceRef}>(actor,"candidateBinding",{candidateId:body.candidateId,revision:body.revision});
     if(v.contentHash!==undefined&&v.contentHash!==binding.contentHash)throw Error("MEMORY_CONFIRMATION_STALE");
     if(binding.sensitiveSource&&(actor.sessionId!==SENSITIVE_SETTINGS_SESSION||v.contentHash!==binding.contentHash))throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
-    sensitiveSource=binding.sensitiveSource;body.contentHash=binding.contentHash;body.scopeBinding=binding.scopeBinding;
+    sensitiveSource=binding.sensitiveSource;sensitiveReplacementSource=binding.sensitiveReplacementSource;body.contentHash=binding.contentHash;body.scopeBinding=binding.scopeBinding;
    }
    if(kind==="reject"&&actor.sessionId===SENSITIVE_SETTINGS_SESSION)body.settingsReview=true;
    if(v.sourceRef!==undefined){
@@ -223,6 +223,7 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
      if(text!==sensitiveConfirmationStatement(body.candidateId!,body.revision!,body.contentHash!))throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
      const approval=requireMainAccess(actor.access).verifySource(body.sourceRef);
      if(approval.kind!=="user"||approval.sourceTrust!=="direct-user-event")throw Error("MEMORY_CONFIRMATION_NOT_INDEPENDENT");
+     if(sensitiveReplacementSource)await read(actor,sensitiveReplacementSource);
      body.sourceText=await read(actor,sensitiveSource);body.approvalText=text;
     }
     if(["revise","resolve","correct","remember"].includes(kind as string)){
@@ -270,7 +271,11 @@ export function createMainPolicy(options:{/** Main-owned proof for Work/Code per
      prepareSensitiveSource?.(item.sourceRef);
      const d=parseSensitiveDirective(await read(actor,item.sourceRef));
      if(d&&d.kind!=="forget"){
-      const binding=await command<{contentHash:string;scopeBinding:string;sensitiveSource?:BoundSourceRef}>(actor,"candidateBinding",{candidateId:item.candidateId,revision:item.revision});
+      const binding=await command<{contentHash:string;scopeBinding:string;sensitiveSource?:BoundSourceRef;sensitiveReplacementSource?:BoundSourceRef}>(actor,"candidateBinding",{candidateId:item.candidateId,revision:item.revision});
+      if(binding.sensitiveReplacementSource){
+       prepareSensitiveSource?.(binding.sensitiveReplacementSource);
+       await read(actor,binding.sensitiveReplacementSource);
+      }
       if(binding.sensitiveSource&&binding.contentHash===item.contentHash&&canonicalJson(binding.sensitiveSource)===canonicalJson(item.sourceRef))
        visible.push({...item,assertion:d.kind==="correct"?d.assertion+"（替换 "+d.previousValue+"）":d.assertion,reviewState:"ready"});
      }
