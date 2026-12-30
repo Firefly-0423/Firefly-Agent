@@ -31,7 +31,8 @@ const readYaml = async (file) => parseYaml(await readFile(file, "utf8"));
 export async function verifyNoBundledExtensions(unpackedDir) {
   const resources = path.join(unpackedDir, "resources");
   const retiredAsarPaths = ["skills", "vendor/firefly-skills", "dist/main/plugin-marketplace"];
-  const externalPaths = [\n    path.join(resources, "music", "qqmusic_gsmtc.ps1"),
+  const externalPaths = [
+    path.join(resources, "music", "qqmusic_gsmtc.ps1"),
     path.join(unpackedDir, "skills"),
     path.join(resources, "firefly-skills"),
     path.join(resources, "plugin-marketplace"),
