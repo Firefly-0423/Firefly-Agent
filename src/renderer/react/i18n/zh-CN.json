@@ -111,6 +111,7 @@
       }
     },
     "agentTakeover": {
+      "observeRequired": "需重新观察页面",
       "taskOrigin": "本次任务：",
       "currentTab": "查看当前标签页",
       "active": "流萤正在查看并控制此页面",

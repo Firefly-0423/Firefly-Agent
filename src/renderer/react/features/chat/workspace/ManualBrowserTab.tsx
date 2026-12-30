@@ -483,15 +483,21 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
   const workspacePageId = workspaceId && scopeRef.current?.page && !scopeRef.current.page.closed ? scopeRef.current.page.browserId : undefined;
   const hasLiveWorkspacePage = !!workspacePageId && !!page.url && !page.error;
   const actionFeedback = active && isAgentTab && agentControlled && !pausedByUser && !page.closed ? page.agentAction : undefined;
+  // Handback asks for a new observation. Keep that instruction in the existing
+  // slim bar: adding/removing a flex row after observe would resize the guest
+  // and immediately invalidate the newly earned snapshot.
+  const workspaceNeedsObserve = !pausedByUser && agentBlockedReason === "observe_required";
+  const workspaceFeedbackKey = pausedByUser ? "browserWorkspace.agentTakeover.paused"
+    : actionFeedback ? "browserWorkspace.agentFeedback." + actionFeedback.kind + "." + actionFeedback.phase
+    : workspaceNeedsObserve ? "browserWorkspace.agentTakeover.observeRequired" : "browserWorkspace.agentTakeover.active";
   const workspaceTakeoverBar = !!workspaceId && agentControlled && !scopeRef.current?.closed && (
     <div className="ff-browser-agent-bar ff-browser-agent-bar--workspace" data-state={pausedByUser ? "paused" : "granted"}>
       {pausedByUser
         ? <span className="ff-browser-agent-bar__dot" aria-hidden="true" />
         : <img className="ff-browser-agent-bar__avatar" src={RUN_AVATAR_URLS.working} alt="" aria-hidden="true" draggable={false} />}
       <span className="ff-browser-agent-bar__label" role="status"
-        title={actionFeedback ? t("browserWorkspace.agentFeedback." + actionFeedback.kind + "." + actionFeedback.phase) : undefined}>
-        {t(pausedByUser ? "browserWorkspace.agentTakeover.paused" : actionFeedback
-          ? "browserWorkspace.agentFeedback." + actionFeedback.kind + "." + actionFeedback.phase : "browserWorkspace.agentTakeover.active")}
+        title={workspaceNeedsObserve && !actionFeedback ? t("browserWorkspace.observeRequired") : actionFeedback ? t(workspaceFeedbackKey) : undefined}>
+        {t(workspaceFeedbackKey)}
       </span>
       {pausedByUser ? (
         <Button size="sm" variant="primary" data-browser-resume-agent disabled={commandPending || !workspacePageId}
@@ -734,9 +740,6 @@ export function ManualBrowserTab({ sessionId, workspaceId, tabId, active = true,
         }} />}
         {workspaceTakeoverBar}
         {chrome.belowToolbar}
-        {!!workspaceId && agentControlled && !page.closed && !pausedByUser && agentBlockedReason === "observe_required" && (
-          <Note tone="info" role="status">{t("browserWorkspace.observeRequired")}</Note>
-        )}
         {/* Conversation-scoped legacy tabs */}
         {!workspaceId && !page.closed && page.browserId && pausedByUser && (
           <Note tone="info" role="status">

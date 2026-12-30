@@ -2096,3 +2096,29 @@ it.each([
     expect(marker).not.toHaveBeenCalled();
   } finally { gate.resolve(); await f.service.dispose(); }
 });
+
+it.each(["unchanged","resize","switch tab","blur"] as const)("after handback and a fresh observe, %s cannot fabricate a native scroll", async transition => {
+  const f=await authorizedLinkActionFixture();
+  const scroll=vi.fn(async()=>({outcome:"moved" as const,deltaY:100}));
+  f.guest.scroll=scroll;
+  try {
+    const current=await f.service.dispatch(f.sender,{kind:"get"});
+    if(!current.ok||!current.value)throw Error("missing fixture page");
+    const browserId=current.value.browserId;
+    expect(await f.service.dispatch(f.sender,{kind:"take-over-agent",browserId})).toMatchObject({ok:true,value:{pausedByUser:true}});
+    expect(await f.service.dispatch(f.sender,{kind:"resume-agent",browserId})).toMatchObject({ok:true,value:{pausedByUser:false,agentBlockedReason:"observe_required"}});
+    const observed=await f.service.executeAgent(f.lease,{operation:"observe"},f.run);
+    expect(observed).toMatchObject({ok:true,value:{snapshotId:"link-snapshot"}});
+    expect(f.changed.at(-1)).toMatchObject({agentAction:{kind:"observe",phase:"done"}});
+    expect(f.changed.at(-1)).not.toHaveProperty("agentBlockedReason","observe_required");
+    if(transition==="blur")(f.host as unknown as EventEmitter).emit("blur");
+    else if(transition==="switch tab")await f.service.dispatch(f.sender,{kind:"layout",browserId,bounds:null});
+    else await f.service.dispatch(f.sender,{kind:"layout",browserId,bounds:{x:0,y:0,width:300,height:transition==="resize"?160:200}});
+    const result=await f.service.executeAgent(f.lease,{operation:"scroll",direction:"down",snapshotId:"link-snapshot"},f.run);
+    if(transition==="unchanged"){
+      expect(result).toEqual({ok:true,value:{outcome:"moved",deltaY:100}});expect(scroll).toHaveBeenCalledOnce();
+    }else{
+      expect(result.ok).toBe(false);expect(scroll).not.toHaveBeenCalled();
+    }
+  } finally {await f.service.dispose();}
+});

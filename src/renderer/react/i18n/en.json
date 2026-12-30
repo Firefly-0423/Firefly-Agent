@@ -111,6 +111,7 @@
       }
     },
     "agentTakeover": {
+      "observeRequired": "Re-observe before continuing",
       "taskOrigin": "This task:",
       "currentTab": "View the current tab",
       "active": "Firefly is viewing and controlling this page",
