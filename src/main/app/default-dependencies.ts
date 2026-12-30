@@ -1175,6 +1175,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
         const session = readOrdinaryWorkspaceSession(id);
         return session?.mode === "code" ? session.workspaceBinding ?? undefined : undefined;
       },
+      preferredLocalModelId: () => loadModelSettings().dedicatedModelProfiles?.review,
     });
     const codeReviewIpc = registerCodeReviewConfirmationIpc({ ipc, controller: localCodeReview,
       getChatContents: () => reactChatWindow?.webContents, getActiveTarget: () => activeChatTargetRegistry.getActive(),

@@ -447,3 +447,6 @@
 #api-form .model-catalog-editor { font-size: var(--ff-fs-caption); color: var(--rb-text-muted); }
 #api-form .model-catalog-editor summary { cursor: pointer; }
 #api-form #additional-model-ids { width: 100%; min-height: 6em; resize: vertical; margin-top: 6px; }
+
+#model-window-list { display: grid; gap: 8px; max-height: 220px; overflow: auto; }
+#model-window-list label { display: grid; grid-template-columns: minmax(0, 1fr) 140px; align-items: center; gap: 8px; overflow-wrap: anywhere; }

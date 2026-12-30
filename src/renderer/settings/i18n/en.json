@@ -195,8 +195,8 @@
     "agentRouting": {
       "loading": "Loading role configuration…",
       "notice": "Ordinary companions follow the default model unless you choose another. Changing a profile binding starts a fresh task session on the next dispatch after the preceding task is complete; existing records are retained. Dedicated owners use their own entry points.",
-      "desktopOperator": "Dedicated desktop entry · uses the current session's selected model (development build only)",
-      "localReview": "Dedicated Code review · local rules by default; local model chosen when confirming review",
+      "desktopOperator": "Desktop control (development only)",
+      "localReview": "Code review · Local rules or model",
       "saved": "Role configuration saved",
       "saving": "Saving…",
       "independent": "Own model",
@@ -215,7 +215,12 @@
       "loadUnavailable": "Role configuration read interface unavailable",
       "saveFailed": "Saving failed: {{error}}",
       "loadFailed": "Loading role configuration failed: {{error}}",
-      "group": "Specialist sub-agents"
+      "group": "Specialist sub-agents",
+      "rulesDefault": "Local rules",
+      "sessionDefault": "Current conversation",
+      "localReviewHint": "Only compatible local models are listed. Review still requires confirmation",
+      "desktopOperatorHint": "Only for direct requests in Work or Code. Desktop approval is required",
+      "unavailable": "Model unavailable"
     },
     "providerUi": {
       "tagNative": "Native",
@@ -677,7 +682,8 @@
       "cancel": "Cancel"
     },
     "api": {
-      "chooseModel": "Choose a model or type one below"
+      "chooseModel": "Choose a model or type one below",
+      "localWindows": "Context windows for other local models (tokens). Leave blank for detection. Local review requires an explicit capacity."
     }
   }
 }

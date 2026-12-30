@@ -36,6 +36,7 @@ interface Dependencies<Run extends LocalCodeReviewRun> {
 }
 type FixtureDeps = Dependencies<FixtureRun> & { currentFixture(): LocalFixture | undefined };
 type LocalDeps = Dependencies<LocalCodeReviewRun> & { git: Pick<GitService, "diff" | "localReviewHead" | "localReviewDiff">;
+  preferredLocalModelId?: () => string | undefined;
   getLocalModelProfiles?: () => readonly SavedModelProfile[];
   acquireLocalModelLease?: (id: string) => SavedModelProfileLease | undefined };
 type Driver = { kind: "fixture"; deps: FixtureDeps } | { kind: "local"; deps: LocalDeps };
@@ -74,7 +75,10 @@ function createReviewConfirmation(driver: Driver) {
   return {
     listLocalModels(): readonly CodeReviewLocalModel[] {
       if (closed) return [];
-      return choices().map(({ profileId, label, modelId, url }) => ({ profileId, label, modelId, url }));
+      const preferred = driver.kind === "local" ? driver.deps.preferredLocalModelId?.() : undefined;
+      return choices().map(({ profileId, label, modelId, url }) => ({
+        profileId, label, modelId, url, ...(profileId === preferred ? { preferred: true as const } : {}),
+      }));
     },
     async preview(input: CodeReviewPreviewInput, rendererIsCurrent: () => boolean, targetSignal: AbortSignal): Promise<CodeReviewPreviewResult> {
       if (closed || targetSignal.aborted || !rendererIsCurrent()) return status("stale");

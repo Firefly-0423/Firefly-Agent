@@ -26,7 +26,7 @@ it("renders eleven agents and saves only one selected identity through the bridg
   };
   const updateAgentRouting = vi.fn(async () => view);
   await loadAgentRoutingPanel(root, { getAgentRouting: async () => view, updateAgentRouting });
-  expect(root.querySelectorAll('[data-routing-kind="agent"]')).toHaveLength(9);
+  expect(root.querySelectorAll('[data-routing-kind="agent"]')).toHaveLength(11);
   expect(root.querySelectorAll('[data-routing-kind="route"]')).toHaveLength(0);
   // 每个角色都带一句简介，且来自共享定义而不是 description（后者是给模型看的职责说明）
   const intros = [...root.querySelectorAll(".agent-routing-intro")].map(node => node.textContent);
@@ -171,10 +171,9 @@ it("lists eleven roles in one section card with ordinary model controls and dedi
   const list = heading.nextElementSibling!;
   expect(list.classList.contains("settings-list")).toBe(true);
   expect([...list.children].map(row => [row.tagName, row.classList.contains("setting-row")])).toEqual(SPECIALIST_AGENTS.map(() => ["LABEL", true]));
-  for (const [index,row] of Array.from(list.children).entries()) {
-    const dedicated=["review","ui-visual"].includes(SPECIALIST_AGENTS[index].id);
-    expect(row.querySelectorAll("select")).toHaveLength(dedicated?0:1);
-    expect(row.querySelectorAll("details.agent-routing-source")).toHaveLength(dedicated?0:1);
+  for (const row of Array.from(list.children)) {
+    expect(row.querySelectorAll("select")).toHaveLength(1);
+    expect(row.querySelectorAll("details.agent-routing-source")).toHaveLength(1);
     expect(row.querySelector("strong")?.textContent).toMatch(/·/);
   }
   expect(root.querySelector(".agent-setting-card, .channels-card, .settings-list .settings-list")).toBeNull();
@@ -187,8 +186,9 @@ it("describes March 7th and Welt as dedicated owners, without fake global model 
   await loadAgentRoutingPanel(root,{getAgentRouting:async()=>view});
   expect(root.querySelector("#routing-state-review")?.textContent).toContain("本地规则");
   expect(root.querySelector("#routing-state-ui-visual")?.textContent).toContain("开发版");
-  expect(root.querySelector('[data-routing-id="review"],[data-routing-id="ui-visual"]')).toBeNull();
-  expect(root.querySelectorAll("select").length).toBe(9);
+  expect(root.querySelectorAll('[data-routing-id="review"] option')).toHaveLength(1);
+  expect(root.querySelectorAll('[data-routing-id="ui-visual"] option')).toHaveLength(2);
+  expect(root.querySelectorAll("select").length).toBe(11);
 });
 
 it("同一供应商的不同模型显示在角色选项和配置来源中", async () => {
@@ -203,4 +203,15 @@ it("同一供应商的不同模型显示在角色选项和配置来源中", asyn
   const source = select.closest("label")!.querySelector("details")!;
   expect(source.textContent).toContain("DeepSeek · pro");
   expect(source.textContent).not.toContain("private-id");
+});
+
+it("独立模型失效时明确提示，保留恢复默认项，不显示内部档案 ID", async () => {
+  const root = document.createElement("div");
+  const view = getAgentRoutingView({ dedicatedModelProfiles:{ review:"removed-id", "ui-visual":"removed-id" } });
+  await loadAgentRoutingPanel(root,{getAgentRouting:async()=>view});
+  expect(root.textContent).not.toContain("removed-id");
+  for (const id of ["review","ui-visual"]) {
+    expect(root.querySelector("#routing-state-"+id)?.textContent).toBe("指定模型不可用，请重新选择");
+    expect(root.querySelector('select[data-routing-id="'+id+'"] option')?.getAttribute("value")).toBe("");
+  }
 });

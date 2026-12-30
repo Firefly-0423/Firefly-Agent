@@ -10,6 +10,7 @@ export interface SpecialistDefinition {
 }
 
 export interface AgentRoutingView {
+  localReviewProfileIds?: string[];
   profiles: Array<{ id: string; label: string }>;
   routes: Array<{ id: string; profileId?: string }>;
   agents: Array<SpecialistDefinition & { overrideProfileId?: string; effectiveProfileId?: string; error?: string }>;

@@ -705,6 +705,7 @@ export function registerAgUiIpc(
     request.useTranscriptContext = Boolean(request.userTurnId) && (Boolean(side) || Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
     const executionMode: AgentExecutionMode = conversationMode === "chat" ? "chat" : "work";
     let preparation;
+    let desktopGoal: string | undefined;
     try {
       const attachmentContext: MainBuildOptionsContext | undefined = !side && memory?.prepareAttachmentGrant && request.userTurnId
         ? { attachmentGrant: await memory.prepareAttachmentGrant(invocation, conversationId, { userTurnId: request.userTurnId, ...(memoryAuthorization ? { authorization: memoryAuthorization } : {}) }) }
@@ -728,8 +729,19 @@ export function registerAgUiIpc(
           }
         }
       }
-      const buildWithContext = (nextInput: AguiRunInput) => mainContext
-        ? optionBuilder!(nextInput, mainContext) : optionBuilder!(nextInput);
+      if (!side && !pilotToken && !request.channel && !request.promptSource && request.userTurnId && (conversationMode === "work" || conversationMode === "code") && !request.resumeFromRunId) {
+        for (let index = storedSession.messages.length - 1; index >= 0; index--) {
+          const latestUser = storedSession.messages[index];
+          if (latestUser?.role !== "user") continue;
+          if (latestUser.id === request.userTurnId) {
+            desktopGoal = parseDesktopOperatorRequest(latestUser.content);
+          }
+          break;
+        }
+      }
+      const buildContext = desktopGoal === undefined ? mainContext : { ...mainContext, desktopOperator: true as const };
+      const buildWithContext = (nextInput: AguiRunInput) => buildContext
+        ? optionBuilder!(nextInput, buildContext) : optionBuilder!(nextInput);
       preparation = await telemetry.track("build_options", () => buildWithContext({
         ...request,
         workDocuments: documents.map((entry) => ({
@@ -793,17 +805,7 @@ export function registerAgUiIpc(
     }
     runOptions.workReadScopes = readScopes;
     const writesTranscript = Boolean(request.userTurnId);
-    if (writesTranscript && (conversationMode === "work" || conversationMode === "code") && !request.resumeFromRunId) {
-      for (let index = storedSession.messages.length - 1; index >= 0; index--) {
-        const latestUser = storedSession.messages[index];
-        if (latestUser?.role !== "user") continue;
-        if (latestUser.id === request.userTurnId) {
-          const requestForMarch7 = parseDesktopOperatorRequest(latestUser.content);
-          if (requestForMarch7 !== undefined) runOptions.desktopOperatorRequest = requestForMarch7;
-        }
-        break;
-      }
-    }
+    if (desktopGoal !== undefined) runOptions.desktopOperatorRequest = desktopGoal;
     runOptions.transcriptSink = writesTranscript ? createTranscriptSink({
       store: transcriptStore,
       conversationId,

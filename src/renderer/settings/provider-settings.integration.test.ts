@@ -772,3 +772,27 @@ it("中转和本地连接可手填多个型号而不改变当前型号", async (
     model: "old-manual-model", availableModels: ["old-manual-model", "model-a", "model-b"],
   });
 });
+
+it("本地备用型号的独立容量随连接保存，删除型号时移除对应设置", async () => {
+  element<HTMLButtonElement>("add-profile-btn").click();
+  element<HTMLButtonElement>("provider-custom-tab").click();
+  document.querySelector<HTMLButtonElement>('[data-custom-endpoint-mode="local"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('[data-custom-endpoint-mode="local"]')?.getAttribute("aria-pressed")).toBe("true"));
+  const type = (id:string, value:string) => {
+    const input=element<HTMLInputElement>(id);
+    input.value=value;
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  };
+  type("base-url","http://127.0.0.1:18081/v1");
+  type("model-input","flash");
+  type("context-window-input","8192");
+  type("additional-model-ids","flash\npro\ntiny");
+  const field = document.querySelector<HTMLInputElement>('[data-model-window="pro"]')!;
+  field.value="16384";
+  field.dispatchEvent(new Event("input",{bubbles:true}));
+  type("additional-model-ids","flash\npro");
+  expect(document.querySelector('[data-model-window="tiny"]')).toBeNull();
+  element<HTMLFormElement>("api-form").requestSubmit();
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+  expect(saveProfile.mock.calls[0][0].modelWindows).toEqual({pro:16384});
+});

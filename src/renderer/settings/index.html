@@ -922,6 +922,10 @@
                 <summary data-i18n="settings.api.catalogTitle">可切换的模型</summary>
                 <label for="additional-model-ids" data-i18n="settings.api.catalogHint">每行一个模型 ID。获取列表后可编辑，保存后聊天、伙伴和摘要共用。</label>
                 <textarea id="additional-model-ids" class="ff-input" rows="4" spellcheck="false"></textarea>
+                <div id="model-window-fields" hidden>
+                  <p data-i18n="settings.api.localWindows">其他本地型号的上下文窗口（Token）。留空时尝试自动探测，瓦尔特仅列出已指定容量的兼容模型。</p>
+                  <div id="model-window-list"></div>
+                </div>
               </details>
               <datalist
                           id="model-input-suggestions"></datalist>

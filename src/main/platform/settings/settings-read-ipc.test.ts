@@ -134,8 +134,10 @@ it("persists individual routing identities through Main IPC without returning mo
   expect(model.loadModelSettings().specialistModelProfiles).toEqual({ architecture: "public-local" });
   model.saveModelSettings({ displayName: "unrelated fixture edit" });
   expect(model.loadModelSettings().specialistModelProfiles).toEqual({ architecture: "public-local" });
+  update(undefined,{kind:"agent",id:"ui-visual",profileId:"public-local"});
+  expect(model.loadModelSettings().dedicatedModelProfiles).toEqual({"ui-visual":"public-local"});
   const before = fs.readFileSync(path.join(state.directory, "model-settings.json"), "utf8");
   expect(() => update(undefined, { kind: "agent", id: "architecture", profileId: "missing" })).toThrow();
-  expect(()=>update(undefined,{kind:"agent",id:"review",profileId:"public-local"})).toThrow("SPECIALIST_MODEL_OWNED_ELSEWHERE");
+  expect(()=>update(undefined,{kind:"agent",id:"review",profileId:"public-local"})).toThrow("LOCAL_REVIEW_MODEL_UNAVAILABLE");
   expect(fs.readFileSync(path.join(state.directory, "model-settings.json"), "utf8")).toBe(before);
 });

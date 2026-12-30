@@ -460,3 +460,15 @@ it("旧档案移除分类绑定，保留独立摘要和原模型", () => {
   expect(loaded.modelProfiles?.[0]).toMatchObject({ model: profile.model, summarizerProfileId: "small" });
   expect(JSON.stringify(loaded)).not.toContain("classifierProfileId");
 });
+
+it("本地连接为额外型号单独保存窗口，不复用主型号容量或保留已删除的型号", () => {
+  const connection = { ...profile, provider:"自定义端点（本地）", baseUrl:"http://127.0.0.1:19876/v1", model:"flash",
+    availableModels:["flash","pro","tiny"], contextWindowTokens:8192,
+    modelWindows:{pro:16384, tiny:-1, removed:4096, flash:2048} };
+  const result = m.saveModelSettings({ modelProfiles:[connection] });
+  expect(result.modelProfiles?.map(item => [item.model,item.contextWindowTokens])).toEqual([
+    ["flash",8192],["pro",16384],["tiny",undefined],
+  ]);
+  expect(saved().modelProfiles[0].modelWindows).toEqual({pro:16384});
+  expect(m.normalizeModelSettings(saved()).modelProfiles?.[1].contextWindowTokens).toBe(16384);
+});

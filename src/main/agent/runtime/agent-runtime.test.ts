@@ -435,3 +435,18 @@ it("uses only the current selected A for ordinary side files, without enabling M
   expect(r.retrievalCurrent?.()).toBe(false);expect(listing.retrievalCurrent?.()).toBe(false);expect(found.retrievalCurrent?.()).toBe(false);
   expect(classify(file).ownerWorkspaceRead).toBeUndefined();
 });
+
+it("三月七只按主进程标记使用独立模型，绑定丢失时拒绝回退", async () => {
+  const authority = fixtureWorkspace("calendar-session","work",fs.realpathSync.native(temporary()));
+  const saved = savedSettings();
+  saved.modelProfiles.push({...saved.modelProfiles[0], id:"march",model:"march-model",apiKey:"march-key"});
+  const deps = dependencies({ loadModelSettings: () => ({...saved, dedicatedModelProfiles:{"ui-visual":"march"}}) as any });
+  deps.chatsStore.captureWorkspaceBindingForRun=vi.fn(()=>authority);
+  const runtime=createAgentRuntime(deps);
+  const input={sessionId:"calendar-session",mode:"work" as const,executionMode:"work" as const,modelProfileId:"calendar-profile",
+    messages:[{role:"user" as const,content:"三月七，观察"}],desktopOperator:true};
+  expect((await runtime.buildOptions(input)).options.settings.model).toBe("calendar-model");
+  expect((await runtime.buildOptions(input,{desktopOperator:true})).options.settings).toMatchObject({model:"march-model",profileId:"march",apiKey:"march-key"});
+  saved.modelProfiles.pop();
+  await expect(runtime.buildOptions(input,{desktopOperator:true})).rejects.toThrow("AGENT_MODEL_PROFILE_NOT_FOUND");
+});

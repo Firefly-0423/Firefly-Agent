@@ -31,7 +31,6 @@ describe("agent model routing", () => {
       expect(agent.effectiveProfileId).toBeUndefined();
       expect(agent.overrideProfileId).toBeUndefined();
       expect(agent.error).toBeUndefined();
-      expect(()=>updateAgentRouting(settings,{kind:"agent",id,profileId:"local-default"})).toThrow("SPECIALIST_MODEL_OWNED_ELSEWHERE");
     }
     expect(settings.specialistModelProfiles).toEqual({review:"local-code","ui-visual":"local-code"});
   });
@@ -103,4 +102,18 @@ it("三个伙伴独立使用主配置中的 Claude、GPT 和 DeepSeek，恢复�
   Object.assign(settings, updateAgentRouting(settings, { kind: "agent", id: roles[0], profileId: null }));
   expect(resolved()).toEqual(["DeepSeek", "GPT", "DeepSeek"]);
   expect(settings.defaultModelProfileId).toBe("DeepSeek");
+});
+
+it("独立审查仅接受可审查的本地连接，桌控绑定不改变普通伙伴或旧配置", () => {
+  const local = { ...profiles[1], provider:"自定义端点（本地）", explicitTransport:"openai" as const,
+    baseUrl:"http://127.0.0.1:12345/v1", contextWindowTokens:8192 };
+  const settings = { modelProfiles:[profiles[0], local], defaultModelProfileId:"local-default" };
+  expect(() => updateAgentRouting(settings,{kind:"agent",id:"review",profileId:"local-default"})).toThrow("LOCAL_REVIEW_MODEL_UNAVAILABLE");
+  const saved = {...settings,...updateAgentRouting(settings,{kind:"agent",id:"review",profileId:"local-code"})};
+  const both = {...saved,...updateAgentRouting(saved,{kind:"agent",id:"ui-visual",profileId:"local-default"})};
+  expect(both.dedicatedModelProfiles).toEqual({review:"local-code","ui-visual":"local-default"});
+  const view = getAgentRoutingView(both);
+  expect(view.agents.find(a=>a.id==="review")?.overrideProfileId).toBe("local-code");
+  expect(view.localReviewProfileIds).toEqual(["local-code"]);
+  expect(updateAgentRouting(both,{kind:"agent",id:"ui-visual",profileId:null}).dedicatedModelProfiles).toEqual({review:"local-code"});
 });

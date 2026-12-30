@@ -160,6 +160,7 @@ export function initApiPanel() {
       const profile = {
         id: apiState.editingProfileId,
         availableModels: fetchModels.availableModels(),
+        modelWindows: fetchModels.modelWindows(),
         ...readSecondaryProfileDraft(),
         responsesNativeCompaction: readResponsesCompactionDraft(),
         provider: apiState.activeProvider,

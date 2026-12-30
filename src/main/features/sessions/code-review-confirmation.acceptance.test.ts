@@ -61,7 +61,7 @@ afterAll(() => {
   fs.rmSync(isolation, { recursive: true, force: true });
 });
 
-async function setup({ wired = true, local = false } = {}) {
+async function setup({ wired = true, local = false, preferred = "" } = {}) {
   const id = ++sequence, root = path.join(isolation, "repo-" + id);
   fs.mkdirSync(root);
   const parent = new AbortController();
@@ -139,7 +139,7 @@ async function setup({ wired = true, local = false } = {}) {
   const bindingFor = (received: string) => captureFixtureWorkspace(owner,received,"code")?.binding;
   const controller = !wired ? undefined : local
     ? createLocalCodeReviewConfirmation({ git: gitService, currentRun: received => received === sessionId && activeRun ? localRun : undefined,
-        binding: bindingFor, getLocalModelProfiles: () => localModels, acquireLocalModelLease, now: () => now })
+        binding: bindingFor, preferredLocalModelId: () => preferred, getLocalModelProfiles: () => localModels, acquireLocalModelLease, now: () => now })
     : createCodeReviewConfirmation({ git: gitService, currentRun: received => received === sessionId ? activeRun : undefined,
         binding: bindingFor, currentFixture: () => fixture, now: () => now });
   const handlers = new Map<string, (event: unknown, payload: unknown) => Promise<unknown> | unknown>();
@@ -218,6 +218,19 @@ async function withLocalModel(run: (model: SavedModelProfile, calls: { path?: st
 }
 
 describe("Code Main + preload offline review confirmation", () => {
+  it("本地审查预选只用于界面，未显式选择仍按本地规则预览，模型移除后清除预选", async () => {
+    await withLocalModel(async (model, calls) => {
+      const f = await setup({local:true, preferred:model.id});
+      f.setLocalModels([model]);
+      expect(await f.api.listReadOnlyReviewLocalModels(f.sessionId)).toEqual([{
+        profileId:model.id, label:model.displayName, modelId:model.model, url:model.baseUrl + "/chat/completions", preferred:true,
+      }]);
+      expect((await f.preview([file], "staged")).destination.provider).toBe("local-rules");
+      f.setLocalModels([]);
+      expect(await f.api.listReadOnlyReviewLocalModels(f.sessionId)).toEqual([]);
+      expect(calls).toHaveLength(0);
+    });
+  });
   it("requires distinct selection and one confirmation before a clean request to the pinned local model", async () => {
     await withLocalModel(async (model, calls) => {
       const f = await setup({ local: true });

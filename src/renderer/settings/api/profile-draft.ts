@@ -76,6 +76,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
       apiForm.querySelector<HTMLTextAreaElement>("#additional-model-ids")?.value,
       modelInput.value, apiKeyInput.value, apiForm.querySelector<HTMLInputElement>("#api-key-clear")?.checked, transportSelect.value,
       contextWindowInput.value,
+      Array.from(apiForm.querySelectorAll<HTMLInputElement>("[data-model-window]"), field => [field.dataset.modelWindow,field.value]),
       ...Object.values(readSecondaryProfileDraft()),
       readAnthropicNativeDraft() ?? null,
       readGoogleCacheDraft() ?? null,

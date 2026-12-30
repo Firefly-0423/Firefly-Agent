@@ -308,6 +308,15 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       }
     }
     const dependencies = optionDependencies();
+    if (mainContext?.desktopOperator && !controlled && !mainContext.codeWritePilot &&
+        (input.mode === "work" || input.mode === "code") && !input.resumeFromRunId) {
+      dependencies.loadModelSettings = sessionProfile => {
+        const saved = rawDeps.loadModelSettings();
+        const id = saved.dedicatedModelProfiles?.["ui-visual"];
+        if (id && !saved.modelProfiles?.some(profile => profile.id === id)) throw Error("AGENT_MODEL_PROFILE_NOT_FOUND");
+        return resolveModelSettingsProfile(saved, id ?? sessionProfile);
+      };
+    }
     if (mainContext?.foregroundPublicQuery) dependencies.foregroundPublicQuery = true;
     if(mainContext?.workspaceAuthority!==undefined)dependencies.originalWorkspaceAuthority=mainContext.workspaceAuthority;
     if (mainContext?.codeWritePilot) {

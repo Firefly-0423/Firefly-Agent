@@ -35,6 +35,7 @@ import { isHarnessTier, normalizeTurnMeterRates, type HarnessTier } from "../../
 // 每个厂商各存一份配置：切走再切回来时，从这里把字段原样恢复。
 export type ProviderProfile = {
   availableModels?: string[];
+  modelWindows?: Record<string, number>;
   connectionId?: string;
   targetCompactWindowTokens?: number;
   harnessTier?: HarnessTier;
@@ -111,6 +112,7 @@ export type ModelSettings = {
   stickerSimilarityThreshold: number;
   stickerSize: StickerSize;
   stickerEnabled: boolean;
+  dedicatedModelProfiles?: Record<string, string>;
   specialistModelProfiles?: Record<string, string>;
   agentModelProfiles?: Record<string, string>;
   defaultModelProfileId?: string;
@@ -282,18 +284,27 @@ function expandConnections(connections: SavedModelProfile[]): SavedModelProfile[
       // 型号能力、计价和推理设置不能从另一个型号复制。
       const { provider, baseUrl, apiKey, explicitTransport, displayName, summarizerProfileId } = connection;
       choices.push({ id, connectionId: connection.id, provider, model, baseUrl, apiKey, explicitTransport, displayName,
+        contextWindowTokens: connection.modelWindows?.[model],
         summarizerProfileId: summarizerProfileId === id ? undefined : summarizerProfileId });
     }
   }
   return connections.concat(choices);
 }
 
-function modelCatalog(input: Partial<ProviderProfile>, provider: string): Pick<ProviderProfile, "availableModels"> {
+function modelCatalog(input: Partial<ProviderProfile>, provider: string): Pick<ProviderProfile, "availableModels" | "modelWindows"> {
   const defaults = presetModelsForEndpoint(provider, input.baseUrl ?? "");
   const candidates = Array.isArray(input.availableModels) ? input.availableModels : defaults;
   const models = [...new Set(candidates.filter((id): id is string =>
     typeof id === "string" && !!id.trim() && id.length <= 256 && !/[\x00-\x1f]/.test(id)).map(id => id.trim()))].slice(0, 1001);
-  return models.length || Array.isArray(input.availableModels) ? { availableModels: models } : {};
+  if (!models.length && !Array.isArray(input.availableModels)) return {};
+  const windows = input.modelWindows;
+  const modelWindows = isLocalModelEndpoint({provider, baseUrl:input.baseUrl}) && windows && typeof windows === "object" && !Array.isArray(windows)
+    ? Object.fromEntries(models.flatMap(id => {
+        if (id === input.model || !Object.hasOwn(windows, id)) return [];
+        const tokens = parseContextWindowTokens(windows[id], {local:true});
+        return tokens ? [[id,tokens]] : [];
+      })) : {};
+  return { availableModels:models, ...(Object.keys(modelWindows).length ? {modelWindows} : {}) };
 }
 
 export function normalizeModelSettings(input: Partial<ModelSettings> | null | undefined): ModelSettings {
@@ -362,6 +373,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
     ...secondaryBindings(resolveDefaultModelProfile(modelProfiles, input?.defaultModelProfileId)),
     defaultModelProfileId: typeof input?.defaultModelProfileId === "string" ? input.defaultModelProfileId : modelProfiles[0]?.id,
     agentModelProfiles: normalizeAgentModelProfiles(input?.agentModelProfiles),
+    dedicatedModelProfiles: normalizeAgentModelProfiles(input?.dedicatedModelProfiles),
     specialistModelProfiles: normalizeAgentModelProfiles(input?.specialistModelProfiles),
     stickerEnabled: input?.stickerEnabled === true,
     stickerSize: input?.stickerSize === "small" || input?.stickerSize === "large" ? input.stickerSize : "standard",
@@ -452,6 +464,9 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
   const previousBinding = listSavedModelProfiles(existing).find(item => item.id === input.id);
   const availableModels = input.availableModels ?? (previousBinding?.baseUrl === input.baseUrl &&
     previousBinding?.provider === input.provider ? previousBinding?.availableModels : undefined);
+  const modelWindows = input.modelWindows ?? (previousBinding?.baseUrl === input.baseUrl &&
+    previousBinding?.provider === input.provider && previousBinding?.explicitTransport === input.explicitTransport
+    ? previousBinding?.modelWindows : undefined);
   const summaryId = input.summarizerProfileId;
   if (summaryId !== undefined && (typeof summaryId !== "string" || (summaryId !== "" &&
     summaryId !== previousBinding?.summarizerProfileId &&
@@ -459,7 +474,7 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
     throw new Error("INVALID_SECONDARY_MODEL_BINDING");
   }
   if (previousBinding?.connectionId) throw new Error("MODEL_VARIANT_READ_ONLY");
-  const profile: SavedModelProfile = { ...modelCatalog({ ...input, availableModels }, input.provider), ...normalizeProviderProfile({ ...input,
+  const profile: SavedModelProfile = { ...modelCatalog({ ...input, availableModels, modelWindows }, input.provider), ...normalizeProviderProfile({ ...input,
     harnessTier: input.harnessTier ?? previousBinding?.harnessTier,
     meterRates: input.meterRates ?? (previousBinding?.model === input.model && previousBinding.baseUrl === input.baseUrl
       && previousBinding.provider === input.provider ? previousBinding.meterRates : undefined),

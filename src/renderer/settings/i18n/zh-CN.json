@@ -948,9 +948,9 @@
       "routeModel": "跟随角色路由 · {{model}}",
       "route": "跟随角色路由",
       "roleDefault": "跟随默认模型",
-      "notice": "普通伙伴默认跟随默认模型；需要时可单独选择。改变档案绑定后，上一任务结束后的下一次派遣会新建会话，保留旧记录。独立入口按各自的实际方式选择。",
-      "desktopOperator": "独立桌控 · 使用当前会话选择的模型（仅开发版）",
-      "localReview": "Code 独立审查 · 默认本地规则，确认审查时可选择本地模型",
+      "notice": "普通伙伴可跟随默认模型或单独设置。改绑后，下次派遣将新建会话，旧记录保留。瓦尔特仅预选审查方式，三月七默认跟随当前会话。",
+      "desktopOperator": "独立桌控（仅开发版）",
+      "localReview": "Code 审查 · 本地规则或本地模型",
       "missingProfile": "已不存在的档案：{{id}}",
       "loading": "正在读取角色配置…",
       "loadUnavailable": "角色配置读取接口不可用",
@@ -959,7 +959,12 @@
       "inherited": "跟随默认模型",
       "independentModel": "单独指定 · {{model}}",
       "independent": "单独指定",
-      "group": "专业子代理"
+      "group": "专业子代理",
+      "unavailable": "指定模型不可用，请重新选择",
+      "rulesDefault": "本地规则",
+      "sessionDefault": "跟随当前会话",
+      "localReviewHint": "只列出回环地址、免密且已设置上下文容量的 OpenAI 兼容本地模型。预览后仍需确认",
+      "desktopOperatorHint": "仅在 Work 或 Code 直接点名三月七时生效，仍需桌控授权"
     },
     "subagents": {
       "title": "子代理",
@@ -997,7 +1002,8 @@
         "default": "https://api.deepseek.com"
       },
       "anthropicHintMissing": "该厂商的 Anthropic 兼容地址未内置；请按服务商文档填写 Base URL，程序只追加 /v1/messages。",
-      "chooseModel": "选择模型，或在下方手动输入"
+      "chooseModel": "选择模型，或在下方手动输入",
+      "localWindows": "其他本地型号的上下文窗口（Token）。留空时尝试自动探测，瓦尔特仅列出已指定容量的兼容模型。"
     },
     "customEndpoint": {
       "transportHint": "请按自定义服务实际提供的接口类型选择；程序不会自动探测。",

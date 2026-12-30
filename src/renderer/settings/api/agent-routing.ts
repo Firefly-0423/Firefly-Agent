@@ -62,9 +62,15 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
       state.dataset.routingState = agent.error ? "error" : agent.overrideProfileId ? "independent" : routeBound ? "route" : "inherited";
       state.id = `routing-state-${agent.id}`;
       const dedicated = specialistModelOwner(agent.id);
+      const profiles = dedicated === "localReview"
+        ? view.profiles.filter(profile => view.localReviewProfileIds?.includes(profile.id)) : view.profiles;
+      const fallback = dedicated === "localReview" ? t("settings.agentRouting.rulesDefault")
+        : dedicated ? t("settings.agentRouting.sessionDefault") : t("settings.agentRouting.roleDefault");
       if (dedicated) {
-        state.dataset.routingState = dedicated;
-        state.textContent = t(`settings.agentRouting.${dedicated}`);
+        state.dataset.routingState = agent.error ? "error" : dedicated;
+        const selected = profiles.find(p => p.id === agent.overrideProfileId);
+        state.textContent = agent.error ? t("settings.agentRouting.unavailable")
+          : [dedicated === "localReview" ? t("settings.agentRouting.localReview") : t("settings.agentRouting.desktopOperator"), selected?.label].filter(Boolean).join(" · ");
       } else if (agent.error) {
         // 原始错误码只用于逻辑判断与悬停提示；界面展示友好文案。
         state.textContent = agent.error === UNCONFIGURED_ROUTE_ERROR ? t("settings.agentRouting.unconfiguredRefused") : agent.error;
@@ -83,11 +89,6 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
       const who = document.createElement("div");
       who.className = "agent-routing-who";
       who.append(avatar, identity);
-      if (dedicated) {
-        label.append(who);
-        list.append(label);
-        continue;
-      }
       const select = document.createElement("select");
       select.dataset.routingKind = "agent";
       select.dataset.routingId = agent.id;
@@ -95,18 +96,18 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
       select.setAttribute("aria-describedby", state.id);
       const empty = document.createElement("option");
       empty.value = "";
-      empty.textContent = t("settings.agentRouting.roleDefault");
+      empty.textContent = fallback;
       select.append(empty);
-      for (const profile of view.profiles) {
+      for (const profile of profiles) {
         const option = document.createElement("option");
         option.value = profile.id;
         option.textContent = profile.label;
         select.append(option);
       }
-      if (agent.overrideProfileId && !view.profiles.some(profile => profile.id === agent.overrideProfileId)) {
+      if (agent.overrideProfileId && !profiles.some(profile => profile.id === agent.overrideProfileId)) {
         const stale = document.createElement("option");
         stale.value = agent.overrideProfileId;
-        stale.textContent = t("settings.agentRouting.missingProfile", { id: agent.overrideProfileId });
+        stale.textContent = dedicated ? t("settings.agentRouting.unavailable") : t("settings.agentRouting.missingProfile", { id: agent.overrideProfileId });
         select.append(stale);
       }
       select.value = agent.overrideProfileId ?? "";
@@ -117,7 +118,10 @@ export async function loadAgentRoutingPanel(root: HTMLElement, bridge: RoutingBr
       const profileName = (id?: string) => view.profiles.find(profile => profile.id === id)?.label
         ?? t("settings.agentRouting.unconfigured");
       const sourceText = document.createElement("p");
-      sourceText.textContent = t("settings.agentRouting.sourceDescription", {
+      sourceText.textContent = dedicated
+        ? [dedicated === "localReview" ? t("settings.agentRouting.localReviewHint") : t("settings.agentRouting.desktopOperatorHint"), agent.overrideProfileId
+            ? profiles.find(p => p.id === agent.overrideProfileId)?.label ?? t("settings.agentRouting.unavailable") : fallback].join(" · ")
+        : t("settings.agentRouting.sourceDescription", {
         route: agent.modelProfile,
         selected: agent.overrideProfileId ? profileName(agent.overrideProfileId) : t("settings.agentRouting.roleDefault"),
         effective: profileName(agent.effectiveProfileId),

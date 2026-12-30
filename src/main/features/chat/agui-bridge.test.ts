@@ -130,12 +130,14 @@ describe("explicit March 7 Work ingress", () => {
     ] as const)("does not infer a Desktop Operator from %s history or another mode (%s)", async (mode, text, expected) => {
         session("conversation", mode, [user("old-march7", "三月七：这是历史消息", 1), user("march7-fixture-user", text, 2),
             { ...answer("march7-fixture-answer", "", 3), answersUserMessageId: "march7-fixture-user" }]);
-        const f = await bridge({ taskRevisionMode: mode, build: vi.fn(async () => built({}, text)) });
+        const build = vi.fn(async () => built({}, text));
+        const f = await bridge({ taskRevisionMode: mode, build });
         const ack = await f.run("conversation", { userTurnId: "march7-fixture-user", assistantTurnId: "march7-fixture-answer",
             messages: [{ role: "user", content: text }] });
         await f.idle();
         expect(ack.success).toBe(true);
         expect(agentOptions().desktopOperatorRequest).toBe(expected);
+        expect((build.mock.calls[0] as unknown as [unknown, {desktopOperator?:true}?])[1]?.desktopOperator).toBe(expected === undefined ? undefined : true);
     });
 });
 
