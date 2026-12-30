@@ -107,7 +107,7 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:hostSettings.loadGeneralSettings,loadModelSettings:()=>settings,loadUserProfile:()=>({}),socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:memory} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
   const agui=await import("../chat/agui-bridge");
    agui.registerAgUiIpc(runtime.buildOptions,()=>{},()=>edge.window,undefined,undefined,undefined,memory);
-  async function turn(id:string,mode:Mode,query:string,answer:string,toolRounds=0,negative?:"failed"|"cancelled"){
+  async function turn(id:string,mode:Mode,query:string,answer:string,toolRounds=0,negative?:"failed"|"cancelled",localForget=false){
    await active(id,mode);
    const before=wires.filter(w=>w.status===200&&w.label!=="natural").length,at=Date.now(),user=randomUUID(),assistant=randomUUID();
    expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:user,role:"user",content:query,at}})).toMatchObject({id});
@@ -128,6 +128,15 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
       return "";
     }
     expect(terminal).toMatchObject({type:"RUN_FINISHED",result:{status:"success"}});
+    if(localForget){
+      const record=store.getSession(id)?.runPresentations?.[assistant];
+      expect(record).toMatchObject({phase:"finished"});
+      expect(record?.ordinaryTurnSettlement).toBeUndefined();
+      expect(entries.filter(e=>e.kind==="assistant"&&e.runId===ack.runId)).toHaveLength(1);
+      expect(runStore.evidence(ack.runId)).toBeNull();
+      expect(wires.filter(w=>w.status===200&&w.label!=="natural")).toHaveLength(before);
+      return "";
+    }
     const committed=entries.filter(e=>e.kind==="assistant"&&e.runId===ack.runId&&e.turnId===assistant).at(-1);
     expect(committed).toMatchObject({kind:"assistant",payload:{content:answer}});
     // Normal renderer projection persists the actual transcript result through
@@ -176,6 +185,7 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
     expect(classifyExplicitMemoryCommand(text)).toBeTruthy();
     await phase.turn(one,"chat",text,"Synthetic management reply");
   }
+  await phase.turn(one,"chat","Forget that I like tea","no model",0,undefined,true);
   for(let i=0;i<4;i++){
     await phase.turn(one,"chat","Synthetic preview turn "+i,"Synthetic preview answer "+i);
     if(i<3)expect(phase.repo.memoryBatchCommand({operation:"recoverable",queue})).toEqual([]);
