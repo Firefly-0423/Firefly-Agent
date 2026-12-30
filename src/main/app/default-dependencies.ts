@@ -514,6 +514,27 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     beforeShutdown: () => workspaceFiles?.confirmBeforeShutdown() ?? Promise.resolve(true),
     prepareCleanShutdown: reason=>workspaceRestart?.prepareCleanQuit(reason),
   });
+  // Plugins start before Settings IPC. Both consumers must use the same host-owned draft state.
+  let mailHostClosed = false;
+  const closeMailHost = (): void => {
+    if (!mailHost || mailHostClosed) return;
+    mailHostClosed = true;
+    mailHost.close();
+  };
+  const ensureMailHost = (llm: Parameters<typeof createMailHost>[1]) => {
+    if (mailHostClosed) throw Error("MAIL_HOST_CLOSED");
+    if (!mailHost) {
+      mailHost = createMailHost(() => pluginV2, llm);
+      try {
+        shutdown.register({ id: "mail-host", phase: "quiesce", dispose: closeMailHost });
+      } catch (error) {
+        closeMailHost();
+        throw error;
+      }
+    }
+    return mailHost;
+  };
+
   // Confirmed quit closes grants before any later quiesce resource can run.
   shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => {if(workspaceRestart)workspaceRestart.freeze();else workspaceBindingOwner?.dispose();} });
 
@@ -1047,10 +1068,8 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
       });
     });
 
-    mailHost = createMailHost(()=>pluginV2,services.llm);
-    shutdown.register({id:"mail-host",phase:"quiesce",dispose:()=>mailHost?.close()});
     const releaseSettingsConnections = registerSettingsIpc({
-      mail:mailHost.command,
+      mail:ensureMailHost(services.llm).command,
       desktopControl,
       getDesktopControlAvailableModes,
       ipc,
@@ -1504,25 +1523,31 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
           }),
 
         startPlugins: async (services, scheduler: SchedulerSubsystem, runtime) => {
-          pluginV2 = await startPluginV2Bootstrap({
-            mailHost,
-            ipc: shell.ipc,
-            llmClient: services.llm,
-            buildRunOptions: runtime.buildOptions,
-            schedulerStore: scheduler.store,
-            runAgentTask: scheduler.runAgentTask,
-            getChatWebContents: () => reactChatWindow?.webContents ?? null,
-            getPanelWebContents: () => settingsWindow?.webContents ?? null,
-            focusMainWindow: () => {
-              const chat = reactChatWindow;
-              if (!chat || chat.isDestroyed()) return;
-              if (chat.isMinimized()) chat.restore();
-              chat.show();
-              chat.focus();
-            },
-            onRunningStateChange: () => scheduler.engine.refreshPluginTasks(),
-          });
-          mailHost?.changed();
+          const host = ensureMailHost(services.llm);
+          try {
+            pluginV2 = await startPluginV2Bootstrap({
+              mailHost: host,
+              ipc: shell.ipc,
+              llmClient: services.llm,
+              buildRunOptions: runtime.buildOptions,
+              schedulerStore: scheduler.store,
+              runAgentTask: scheduler.runAgentTask,
+              getChatWebContents: () => reactChatWindow?.webContents ?? null,
+              getPanelWebContents: () => settingsWindow?.webContents ?? null,
+              focusMainWindow: () => {
+                const chat = reactChatWindow;
+                if (!chat || chat.isDestroyed()) return;
+                if (chat.isMinimized()) chat.restore();
+                chat.show();
+                chat.focus();
+              },
+              onRunningStateChange: () => scheduler.engine.refreshPluginTasks(),
+            });
+            host.changed();
+          } catch (error) {
+            closeMailHost();
+            throw error;
+          }
           return {
             stop: async () => {
               await pluginV2?.stopAll("quit");

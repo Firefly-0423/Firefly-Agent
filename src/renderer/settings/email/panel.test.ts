@@ -24,3 +24,21 @@ it("生成的邮件显示为纯文本，用户修改后点确认才提交该份�
  document.querySelector<HTMLButtonElement>("[data-mail-send]")!.click();
  expect(mail).toHaveBeenLastCalledWith({op:"send",id:"id1",body:"更新后的内容",account:"a@example.org"});
 });
+
+it("keeps the edited local draft visible after the host returns from Cancel",async()=>{
+ document.body.innerHTML='<div id="mail-host"></div>';
+ const draft={id:"draft-one",account:"a@example.invalid",incoming:false,to:["b@example.invalid"],cc:[],subject:"Local",body:"Original",files:[]};
+ const view={enabled:true,status:"",models:[],accounts:[{user:"a@example.invalid",needsAuthorization:false}],drafts:[draft]};
+ const mail=vi.fn(async()=>view);
+ Object.assign(window,{settings:{mail}});
+ await loadMailPanel();
+ const body=document.querySelector("textarea")!;
+ body.value="Edited before Cancel";
+ body.dispatchEvent(new Event("input"));
+ document.querySelector<HTMLButtonElement>("[data-mail-send]")!.click();
+ // A cancelled native confirmation returns the still-existing host draft without a send.
+ await vi.waitFor(()=>expect(document.querySelector("textarea")).not.toBe(body));
+ expect(mail).toHaveBeenLastCalledWith({op:"send",id:draft.id,body:"Edited before Cancel",account:draft.account});
+ expect(document.querySelectorAll("[data-mail-send]")).toHaveLength(1);
+ expect(document.querySelector("textarea")!.value).toBe("Edited before Cancel");
+});

@@ -79,6 +79,8 @@ const m = vi.hoisted(() => {
   state.sideIngress = { startSide: vi.fn() };
   state.pluginManager = { kind: "plugin-manager", publishHostEvent: vi.fn(), isRunning: vi.fn(), stop: vi.fn(async () => {}) };
   state.pluginV2 = {
+    stateStore: { get: vi.fn(() => undefined), isToolGranted: vi.fn(() => false) },
+    status: vi.fn(() => "disabled"),
     collectTurnPluginContext: vi.fn(async () => "[v2 context]"),
     onContextChanged: vi.fn(),
     stopAll: vi.fn(async () => {}),
@@ -452,6 +454,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  await m.resources.get("mail-host")?.dispose();
   await m.resources.get("inspector-backends")?.dispose();
   m.resources.get("project-repair-observer")?.dispose();
   vi.restoreAllMocks();
@@ -1123,4 +1126,86 @@ it("composes exactly the real terminal and private side IPC owners in the deskto
     for (const channel of sideChannels) expect(m.ipcScope.removeHandler).toHaveBeenCalledWith(channel);
     expect(await get(IPC.USER_TERMINAL_OPEN)(otherFrame, "foreign-page", { sessionId: "parent", cols: 80, rows: 24 })).toEqual({ ok: false, code: "unauthorized" });
   } finally { f.close(); }
+});
+
+describe("real core order with the default MailHost assembly", () => {
+  async function actualCoreFixture() {
+    const fixture = await preparedTranscriptStartup(true);
+    const deps = fixture.deps;
+    deps.startPersistence?.();
+    await deps.startShell();
+    await deps.startCore(m.shellResult); // existing test seam only captures the real default dependency object
+    const actual = await vi.importActual<typeof import("./core-bootstrap")>("./core-bootstrap");
+    const services = { ...m.coreResult.services, llm: m.llmClient };
+    const noOp = () => {};
+    const core = {
+      ...m.coreDeps,
+      // Retain actual default startPlugins and registerCoreIpc. Only unrelated OS/UI startup is inert.
+      migrateStagedExternalContent: noOp, createLowCostServices: () => services,
+      initSandbox: noOp, initPlanMode: noOp, registerAllTools: noOp, initRag: noOp,
+      createRuntime: () => m.agentRuntime,
+      createChannels: () => ({ initialize: noOp, adaptersRegistered: Promise.resolve() }),
+      createScheduler: () => ({ ...m.scheduler, initialize: noOp }),
+      wireToastCenter: noOp,
+      shell: { ...m.shellResult, chat: { load: noOp }, windowManager: {
+        createPetWindow: noOp, onPetWindowReady: noOp, onPetWindowClosed: noOp,
+        setPetWindowAlwaysOnTop: noOp, applyPetWindowZoom: noOp,
+      } },
+      readiness: { transition: noOp, markDegraded: noOp }, activation: { markReady: noOp },
+      applyGeneralSettings: noOp, revealStartupWindows: async () => {}, markStartupWindowsReady: noOp,
+    };
+    return { start: () => actual.startCore(core), close: () => fixture.close(), root: fixture.dataRoot };
+  }
+
+  it("hands the same initialized MailHost to plugin bootstrap before Settings IPC and closes it once", async () => {
+    const { startPluginV2Bootstrap } = await import("./plugin-v2-bootstrap");
+    const { registerSettingsIpc } = await import("../features/settings/settings-ipc");
+    const { start, close: cleanup, root } = await actualCoreFixture();
+    try {
+      let host: NonNullable<Parameters<typeof startPluginV2Bootstrap>[0]["mailHost"]> | undefined;
+      let close: ReturnType<typeof vi.spyOn> | undefined;
+      vi.mocked(startPluginV2Bootstrap).mockImplementationOnce(async input => {
+        host = input.mailHost;
+        expect(host, "MailHost must already exist when the real core starts plugins").toBeDefined();
+        close = vi.spyOn(host!, "close");
+        expect(m.resources.get("mail-host")?.phase).toBe("quiesce");
+        // During bootstrap the controller has not been assigned. A compose must fail before load/transport.
+        await expect(host!.compose({}, { caller: "firefly" } as never)).rejects.toThrow("MAIL_REVOKED");
+        expect(existsSync(path.join(root, "mail-accounts.json"))).toBe(false);
+        return m.pluginV2;
+      });
+      await start();
+      const settings = vi.mocked(registerSettingsIpc).mock.calls.at(-1)?.[0];
+      expect(settings?.mail).toBe(host?.command);
+      expect(m.shutdown.register.mock.calls.filter(([r]:[{id:string}])=>r.id==="mail-host")).toHaveLength(1);
+      await m.resources.get("mail-host").dispose();
+      await m.resources.get("mail-host").dispose();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      await m.resources.get("mail-host")?.dispose();
+      cleanup();
+    }
+  });
+
+  it("closes the initialized host exactly once when plugin bootstrap fails before Settings IPC", async () => {
+    const { startPluginV2Bootstrap } = await import("./plugin-v2-bootstrap");
+    const { registerSettingsIpc } = await import("../features/settings/settings-ipc");
+    const { start, close: cleanup } = await actualCoreFixture();
+    try {
+      let close: ReturnType<typeof vi.spyOn> | undefined;
+      vi.mocked(startPluginV2Bootstrap).mockImplementationOnce(async input => {
+        expect(input.mailHost, "startup failure must still own an initialized MailHost").toBeDefined();
+        close = vi.spyOn(input.mailHost!, "close");
+        throw Error("TRUSTED_FIXTURE_PLUGIN_START_FAILED");
+      });
+      await expect(start()).rejects.toThrow("TRUSTED_FIXTURE_PLUGIN_START_FAILED");
+      expect(registerSettingsIpc).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+      await m.resources.get("mail-host").dispose();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      await m.resources.get("mail-host")?.dispose();
+      cleanup();
+    }
+  });
 });
