@@ -2,6 +2,7 @@ import {randomUUID} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
 import type {SourceRef,FactView} from "../../../shared/memory-contracts";
 import {purgeBatchPendingSources} from "./batch-pending-cleanup";
+import {revisionView} from "./revision-bodies";
 import {RecordCodec} from "./record-codec";
 import {canonicalJson} from "./repository-types";
 interface Marker {factId:string;sourceRef:SourceRef;forgetEvent:SourceRef;at:number;origins?:SourceRef[];subjects?:string[];generation?:number}
@@ -11,7 +12,7 @@ export class Suppression {
  constructor(private readonly db:DatabaseSync,key:Uint8Array){this.codec=new RecordCodec(key)}
  private assertions(scope:string,factId:string):FactView[]{
   return this.db.prepare("SELECT id,payload FROM fact_revisions WHERE scope_key=? AND fact_id=? AND event_kind='assertion'").all(scope,factId)
-   .map(row=>this.codec.open<FactView>("fact_revisions",scope,row.id as string,row.payload));
+   .map(row=>revisionView(this.db,this.codec,scope,row.id as string,row.payload));
  }
  private markers(scope:string):Marker[]{
   return this.db.prepare("SELECT id,payload FROM deletion_markers WHERE scope_key=?").all(scope).map(row=>{

@@ -4,6 +4,8 @@ import type {SourceRef,FactDraft,FactView,MutationResult,ActivationReason} from 
 import {objectFields,parseSourceRef,parseFact,parseInternalId,positiveRevision,textField} from "./command-validation";
 import {executeTransaction,type TransactionFault} from "./command-transactions";
 import {sealPayload,openPayload} from "./payload-codec";
+import {RecordCodec} from "./record-codec";
+import {revisionAudit,revisionView,storeRevisionBody} from "./revision-bodies";
 import {Suppression} from "./suppression";
 import {canonicalJson} from "./repository-types";
 import {SourceLedger} from "./source-ledger";
@@ -60,7 +62,8 @@ export class FactRepository {
  private appendRevision(scope:string,view:FactView):string{
   const id=randomUUID();
   this.db.prepare("INSERT INTO fact_revisions (id,scope_key,revision,source_id,parent_id,state,payload,fact_id,event_kind) VALUES (?,?,?,?,?,?,?,?,?)")
-   .run(id,scope,view.revision,view.sourceRef.sourceId,null,"recorded",this.seal("fact_revisions",scope,id,view),view.factId,"assertion");
+   .run(id,scope,view.revision,view.sourceRef.sourceId,null,"recorded",this.seal("fact_revisions",scope,id,revisionAudit(view)),view.factId,"assertion");
+  storeRevisionBody(this.db,new RecordCodec(this.key),scope,id,view);
   this.fault?.("after-record");return id;
  }
  private lifecycle(scope:string,view:FactView,target:string,kind:"supersession"|"forget",at:number){
@@ -174,6 +177,7 @@ export class FactRepository {
      const at=transactionNow(this.db);this.lifecycle(scope,view,this.row("current_facts",scope,id)!.parent_id as string,"forget",at);
      this.db.prepare("UPDATE current_facts SET state='forgotten',payload=? WHERE id=? AND scope_key=?").run(this.seal("current_facts",scope,id,{visibility:"forgotten"}),id,scope);
      this.forgetInputs(scope,suppression.forget(scope,view,sourceRef,at));
+     this.db.prepare("DELETE FROM fact_revision_bodies WHERE scope_key=? AND fact_id=?").run(scope,id);
      this.invalidate(scope,id,expected);return{id,revision:expected};
     }
    }
@@ -194,7 +198,7 @@ export class FactRepository {
   const superseded=new Map<number,number>(),views:FactView[]=[];
   for(const row of rows){
    if(row.event_kind==="assertion"){
-    const view=this.open<FactView>("fact_revisions",scope,row.id as string,row.payload);
+    const view=revisionView(this.db,new RecordCodec(this.key),scope,row.id as string,row.payload);
     if(view.factId!==factId||view.revision!==row.revision)throw new Error("MEMORY_DATA_INVALID");
     views.push(view);
    }else if(row.event_kind==="supersession"){
