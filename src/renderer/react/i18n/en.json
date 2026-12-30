@@ -560,12 +560,15 @@
       "limit": "Recording limit reached. Please use shorter segments.",
       "microphone_denied": "Microphone permission was denied. Allow it in system settings and retry.",
       "microphone_error": "Microphone unavailable. Check your device and retry.",
-      "service_error": "Transcription failed. Check ASR settings and network.",
+      "service_error": "Local transcription failed. Please retry.",
       "timeout": "Recording or transcription timed out. Please retry.",
       "unavailable": "Desktop dictation is unavailable in this environment.",
-      "unconfigured": "Choose a provider and enter credentials in Settings → ASR settings first."
+      "unconfigured": "Enable local speech recognition in Settings first.",
+      "model_missing": "Download the selected language pack in Settings first.",
+      "native_unavailable": "Local speech recognition resources are unavailable.",
+      "unsupported_language": "This recognition language is unavailable."
     },
-    "hint": "Audio goes to your selected ASR provider. Text fills the draft and is never sent automatically.",
+    "hint": "Recognition stays on this device. Text fills the draft and is never sent automatically.",
     "start": "Dictate",
     "starting": "Connecting…",
     "stop": "Stop and transcribe",
