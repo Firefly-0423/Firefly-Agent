@@ -107,14 +107,20 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadGeneralSettings:hostSettings.loadGeneralSettings,loadModelSettings:()=>settings,loadUserProfile:()=>({}),socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",defaultMemory:memory} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
   const agui=await import("../chat/agui-bridge");
    agui.registerAgUiIpc(runtime.buildOptions,()=>{},()=>edge.window,undefined,undefined,undefined,memory);
-  async function turn(id:string,mode:Mode,query:string,answer:string,toolRounds=0,negative?:"failed"|"cancelled",localForget=false){
+  async function turn(id:string,mode:Mode,query:string,answer:string,toolRounds=0,negative?:"failed"|"cancelled",localForget=false,edit=false){
    await active(id,mode);
-   const before=wires.filter(w=>w.status===200&&w.label!=="natural").length,at=Date.now(),user=randomUUID(),assistant=randomUUID();
-   expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:user,role:"user",content:query,at}})).toMatchObject({id});
-   expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:assistant,role:"model",content:"",answersUserMessageId:user,at:at+1}})).toMatchObject({id});
+   const before=wires.filter(w=>w.status===200&&w.label!=="natural").length,at=Date.now(),assistant=randomUUID();
+   const previous=store.getSession(id)!.messages,lastUser=previous.map(m=>m.role).lastIndexOf("user");
+   const user=edit?previous[lastUser].id:randomUUID();
+   const message={id:user,role:"user",content:query,at:edit?previous[lastUser].at:at},reply={id:assistant,role:"model",content:"",answersUserMessageId:user,at:at+1};
+   if(edit)expect(await invoke(IPC.CHATS_REPLACE_TAIL,{id,startIndex:lastUser,messages:[message,reply]})).toMatchObject({id});
+   else{
+     expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
+     expect(await invoke(IPC.CHATS_APPEND,{id,message:reply})).toMatchObject({id});
+   }
    expect(expected).toBeUndefined();expected={query,answer,remaining:toolRounds,fail:negative==="failed"};
    try{
-    const ack=await invoke(IPC.AGUI_RUN,{sessionId:id,messages:[{role:"user",content:query}],userTurnId:user,assistantTurnId:assistant});
+    const ack=await invoke(IPC.AGUI_RUN,{sessionId:id,messages:[{role:"user",content:query}],userTurnId:user,assistantTurnId:assistant,...(edit?{transcriptRewind:{disposition:"replace_user",anchorUserTurnId:user}}:{})});
     expect(ack).toMatchObject({success:true,runId:expect.any(String)});
     if(negative==="cancelled")await invoke(IPC.AGUI_CANCEL,ack.runId);
     let terminal:any;const deadline=Date.now()+25000;
@@ -142,7 +148,12 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
     // Normal renderer projection persists the actual transcript result through
     // its ordinary upsert; never supplies source/origin evidence.
     const stored=store.getSession(id);const row=stored?.messages.find(m=>m.id===assistant);expect(row).toBeDefined();
-    expect(stored?.runPresentations?.[assistant]).toMatchObject({phase:"finished",ordinaryTurnSettlement:{runId:ack.runId,assistantTurnId:assistant,assistantEntryId:committed!.id,userTurnId:user,revision:1}});
+    if(edit){
+      expect(entries.findLast(e=>e.kind==="turn_rewind")).toMatchObject({turnId:user,revision:2,payload:{disposition:"replace_user",replacementUser:{text:query}}});
+      // Chat's legacy rewind does not mint a new ordinary completion proof.
+      expect(stored?.runPresentations?.[assistant]?.ordinaryTurnSettlement).toBeUndefined();
+      expect(stored?.runPresentations?.[previous[lastUser+1].id]).toBeUndefined();
+    }else expect(stored?.runPresentations?.[assistant]).toMatchObject({phase:"finished",ordinaryTurnSettlement:{runId:ack.runId,assistantTurnId:assistant,assistantEntryId:committed!.id,userTurnId:user,revision:1}});
     if(row?.content!==answer)expect(await invoke(IPC.CHATS_UPSERT,{id,message:{...row,content:answer}})).toMatchObject({id});
     const newWires=wires.filter(w=>w.status===200&&w.label!=="natural").slice(before);expect(newWires).toHaveLength(1+toolRounds);
     if(toolRounds){
@@ -204,6 +215,8 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
       return row?.phase==="finished"&&row.runId===runId?row.ordinaryTurnSettlement:undefined;
     }));
   expect(view.turns).toHaveLength(7);
+  await phase.turn(one,"chat","Synthetic revised preview turn","Synthetic revised answer",0,undefined,false,true);
+  expect(phase.repo.memoryBatchCommand({operation:"recoverable",queue})).toEqual([]);
   for(const mode of ["work","code"] as const){
     const id=phase.create(mode);await phase.bind(id,mode);
     await phase.turn(id,mode,"Read the synthetic workspace fixture twice","Synthetic tool-backed answer",2);
