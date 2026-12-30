@@ -80,6 +80,28 @@
     "agentHint": "流萤打开网页后会显示在这里，你可以随时接管。",
     "agentMode": "代理浏览",
     "agentOpen": "打开流萤的浏览页",
+    "agentFeedback": {
+      "navigate": {
+        "running": "正在导航…",
+        "done": "导航完成",
+        "failed": "导航失败"
+      },
+      "observe": {
+        "running": "正在观察页面…",
+        "done": "页面观察完成",
+        "failed": "观察页面失败"
+      },
+      "click": {
+        "running": "正在点击…",
+        "done": "已点击",
+        "failed": "点击失败"
+      },
+      "type": {
+        "running": "正在输入…",
+        "done": "已输入",
+        "failed": "输入失败"
+      }
+    },
     "agentTakeover": {
       "taskOrigin": "本次任务：",
       "currentTab": "查看当前标签页",

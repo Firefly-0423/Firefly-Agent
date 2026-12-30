@@ -3,7 +3,9 @@
  * Addresses and navigation results must come through the Main browser boundary;
  * this module does not validate network targets or grant browser authority.
  */
+import type { BrowserActionFeedback } from "../../../../../shared/manual-browser";
 export interface BrowserPageState {
+  readonly agentAction?: BrowserActionFeedback;
   readonly conversationId: string | null;
   readonly workspaceId?: string;
   readonly tabId?: string;

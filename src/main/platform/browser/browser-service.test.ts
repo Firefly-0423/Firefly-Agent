@@ -2011,3 +2011,65 @@ it("does not return the last document if the native load fails while the guest r
     expect(await f.service.executeAgent(f.lease, { operation: "observe" }, f.run)).toEqual({ ok: false, code: "load_failed" });
   } finally { await f.service.dispose(); }
 });
+
+it("reports only actual workspace action lifecycle and displays a geometry marker only after a valid non-navigating receipt", async () => {
+  const f = await authorizedLinkActionFixture();
+  const geometry = { x: 10, y: 20, width: 30, height: 40, viewportWidth: 300, viewportHeight: 200 };
+  const action = deferred<void>(), started = deferred<void>();
+  const clear = vi.fn(), show = vi.fn();
+  f.guest.clearActionMarker = clear;
+  f.guest.showActionMarker = show;
+  f.guest.act = async (_input, receipt) => { started.resolve(); await action.promise; receipt?.(geometry); return true; };
+  try {
+    const pending = f.click();
+    await started.promise;
+    expect(f.changed.at(-1)).toMatchObject({ agentAction: { kind: "click", phase: "running" } });
+    expect(show).not.toHaveBeenCalled();
+    action.resolve();
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true });
+    expect(result).not.toHaveProperty("value.agentAction");
+    expect(result).not.toHaveProperty("value.visualTarget");
+    expect(f.changed.at(-1)).toMatchObject({ agentAction: { kind: "click", phase: "done" } });
+    expect(show).toHaveBeenCalledExactlyOnceWith("click", geometry);
+    const page = await f.service.dispatch(f.sender, { kind: "get" });
+    if (!page.ok || !page.value) throw Error("missing page");
+    await f.service.dispatch(f.sender, { kind: "take-over-agent", browserId: page.value.browserId });
+    expect(clear).toHaveBeenCalled();
+    expect(f.changed.at(-1)).not.toHaveProperty("agentAction");
+    expect(f.changed.at(-1)).toMatchObject({ pausedByUser: true });
+  } finally { await f.service.dispose(); }
+});
+it.each(["failed", "manual takeover", "tab detached", "run cancelled", "navigation"] as const)(
+  "does not display a position from a %s workspace action", async (outcome) => {
+    const f = await authorizedLinkActionFixture(), identity = {};
+    const geometry = { x:10,y:20,width:30,height:40,viewportWidth:300,viewportHeight:200 };
+    const marker = vi.fn(), clear = vi.fn(), action = deferred<void>(), started = deferred<void>();
+    f.guest.showActionMarker = marker; f.guest.clearActionMarker = clear;
+    f.guest.act = async (_input, receipt) => {
+      started.resolve(); await action.promise;
+      receipt?.(geometry);
+      if (outcome === "navigation") {
+        f.native.started(f.target, false, identity);
+        return { ok:true, navigation: { start:identity,url:f.target } };
+      }
+      return outcome !== "failed";
+    };
+    try {
+      const pending = f.click(); await started.promise;
+      if (outcome === "manual takeover") f.native.manualInput?.();
+      if (outcome === "run cancelled") f.runAbort.abort();
+      if (outcome === "tab detached") {
+        const page = await f.service.dispatch(f.sender, {kind:"get"});
+        if (!page.ok || !page.value) throw Error("missing page");
+        await f.service.dispatch(f.sender,{kind:"layout",browserId:page.value.browserId,bounds:null});
+      }
+      action.resolve(); await pending;
+      expect(marker).not.toHaveBeenCalled();
+      if (outcome === "failed") expect(f.changed.at(-1)).toMatchObject({ agentAction:{kind:"click",phase:"failed"} });
+      else if (outcome !== "navigation") {
+        expect(clear).toHaveBeenCalled();
+        expect(f.changed.at(-1)).not.toHaveProperty("agentAction");
+      }
+    } finally { await f.service.dispose(); }
+  });

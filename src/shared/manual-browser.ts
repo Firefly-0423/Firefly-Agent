@@ -3,6 +3,8 @@ export interface BrowserBounds { x: number; y: number; width: number; height: nu
 export type BrowserNetworkFailure = "permission_denied" | "owner_mismatch" | "cancelled" | "closed" | "network_unavailable" | "cleanup_failed";
 export type BrowserConnectionError = "restricted_address" | "dns_failed" | "dns_timeout" | "connection_failed";
 export type BrowserErrorCode = BrowserNetworkFailure | BrowserConnectionError | "blocked_url" | "load_failed" | "tab_limit" | "entry_not_started" | "observe_required" | "page_loading";
+/** Ephemeral Main-owned display state. It contains no page data or tool arguments. */
+export type BrowserActionFeedback = Readonly<{ kind: "navigate" | "observe" | "click" | "type"; phase: "running" | "done" | "failed" }>;
 export interface BrowserPageDto { browserId: string; conversationId: string; requestId: number; closed: boolean; loading: boolean; url: string; pendingUrl: string | null; canGoBack: boolean; canGoForward: boolean; error: BrowserErrorCode | null;
   /** Main-only discovery, bounded and non-authorizing. Navigation contains origin only. */
   blockedResourceHosts?: readonly string[]; blockedNavigationUrl?: string; blockedRequest?: boolean;
@@ -14,6 +16,7 @@ export interface BrowserPageDto { browserId: string; conversationId: string; req
   agentCanResume?: boolean;
   /** Presentation only: whether Firefly currently has takeover permission on this page. */
   agentControlled?: boolean;
+  agentAction?: BrowserActionFeedback;
 }
 export type BrowserReply<T> = { ok: true; value: T } | { ok: false; code: BrowserErrorCode };
 export type ManualBrowserCommand = { kind: "get" } | { kind: "open"; url: string } | { kind: "navigate"; browserId: string; url: string } | { kind: "history"; browserId: string; action: "back" | "forward" | "reload" } | { kind: "layout"; browserId: string; bounds: BrowserBounds | null } | { kind: "stop"; browserId: string } | { kind: "close"; browserId: string } | { kind: "take-over-agent"; browserId: string } | { kind: "resume-agent"; browserId: string } | { kind: "enable-agent" } | { kind: "disable-agent" };

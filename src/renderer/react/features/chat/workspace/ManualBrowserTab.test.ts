@@ -882,3 +882,30 @@ it("unified workspace tab shows one takeover button, slim active/paused bar with
   expect(host.querySelector("[data-browser-enable-agent]")).toBeNull();
   delete window.manualBrowserWorkspace;
 });
+
+it("shows only the active controlled workspace tab's ephemeral action feedback and clears it on pause", async () => {
+  const dto = { ...page(), workspaceId:"w", tabId:"t", conversationId:null, agentControlled:true };
+  let emit!: (p: import("../../../../../shared/manual-browser").BrowserWorkspacePageDto) => void;
+  const grant = { conversationId:null, workspaceId:"w", tabId:"t", status:"granted" as const,
+    agentControlled:true, scope:{mode:"manual" as const,web:true,hosts:[],resourceHosts:[],actions:["navigate" as const]},requestId:null };
+  window.manualBrowserWorkspace = {
+    getAvailability: async () => ({available:true}), getPermission:async()=>({ok:true,value:grant}),
+    requestPermission:vi.fn(), revokePermission:vi.fn(async()=>({ok:true as const,value:grant})),
+    getTabs:vi.fn(), newTab:vi.fn(), selectTab:vi.fn(), closeTab:vi.fn(),
+    execute: vi.fn(async (cmd: ManualBrowserCommand)=>({ok:true as const,value:cmd.kind==="get"?dto:null})),
+    onChanged: cb=>{emit=cb;return ()=>{};},
+  };
+  try {
+    await act(async()=>root.render(createElement(ManualBrowserTab,{workspaceId:"w",tabId:"t",active:true,isAgentTab:true,onClose})));
+    const feedback = host.querySelector(".ff-browser-agent-bar--workspace .ff-browser-agent-bar__label")!;
+    expect(feedback.textContent).toBe("browserWorkspace.agentTakeover.active");
+    await act(async()=>emit({...dto,agentAction:{kind:"type",phase:"running"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.type.running");
+    await act(async()=>emit({...dto,tabId:"other",agentAction:{kind:"click",phase:"done"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.type.running");
+    await act(async()=>emit({...dto,pausedByUser:true,agentAction:{kind:"type",phase:"done"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentTakeover.paused");
+    expect(en.browserWorkspace.agentFeedback.type.running).toBeTruthy();
+    expect(zhCN.browserWorkspace.agentFeedback.type.running).toBeTruthy();
+  } finally { delete window.manualBrowserWorkspace; }
+});

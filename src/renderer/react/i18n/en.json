@@ -80,6 +80,28 @@
     "agentHint": "Pages Firefly opens appear here, and you can take over at any time.",
     "agentMode": "Agent",
     "agentOpen": "Open Firefly's browsing page",
+    "agentFeedback": {
+      "navigate": {
+        "running": "Navigating...",
+        "done": "Navigation completed",
+        "failed": "Navigation failed"
+      },
+      "observe": {
+        "running": "Observing page...",
+        "done": "Page observed",
+        "failed": "Observation failed"
+      },
+      "click": {
+        "running": "Clicking...",
+        "done": "Clicked",
+        "failed": "Click failed"
+      },
+      "type": {
+        "running": "Typing...",
+        "done": "Typed",
+        "failed": "Typing failed"
+      }
+    },
     "agentTakeover": {
       "taskOrigin": "This task:",
       "currentTab": "View the current tab",

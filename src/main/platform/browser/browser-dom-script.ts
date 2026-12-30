@@ -46,7 +46,7 @@ export function browserOrdinaryLinkScript(): string {
 /** Fixed source in an isolated world. Only JSON data crosses this boundary;
  * callers cannot supply JavaScript, selectors, evaluation expressions or a CDP command.
  */
-const operation = String.raw`(input => {
+const operation = String.raw`((input, captureVisual) => {
   ${ordinaryLink}
   const denied = () => ({ok:false});
   if (location.href !== input.url || location.protocol !== 'https:') return denied();
@@ -113,14 +113,31 @@ const operation = String.raw`(input => {
   if (!state || state.document !== document || state.snapshotId !== input.snapshotId) return denied();
   const el = state.refs.get(input.ref);
   if (!el || !visible(el)) return denied();
+  // Presentation receipt only; never another query or a prerequisite for an action.
+  // Only the already-authorized target. Clipped/obscured/unmeasurable targets
+  // have no marker. No text, selectors, href or input value are included.
+  const visualTarget = () => {
+    if (!captureVisual) return {};
+    try {
+      if (window.visualViewport && window.visualViewport.scale !== 1) return {};
+      const rect = el.getBoundingClientRect(), viewportWidth = innerWidth, viewportHeight = innerHeight;
+      if (![rect.x,rect.y,rect.width,rect.height,viewportWidth,viewportHeight].every(Number.isFinite)) return {};
+      const x = Math.max(0,rect.left), y = Math.max(0,rect.top);
+      const right = Math.min(viewportWidth,rect.right), bottom = Math.min(viewportHeight,rect.bottom);
+      const width = right - x, height = bottom - y;
+      if (width <= 0 || height <= 0 || !el.contains(document.elementFromPoint(x + width/2,y + height/2))) return {};
+      return { visualTarget: { x,y,width,height,viewportWidth,viewportHeight } };
+    } catch { return {}; }
+  };
   if (input.kind === 'click' && clickable(el)) {
+    const visual = visualTarget();
     const anchor = el.closest('a[href]');
     useCurrentTab(anchor);
     // Navigation API identifies the actual link source, unlike a URL or
     // matching renderer window-open event. Listen only during this click.
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-sourceelement
     const nav = window.navigation;
-    if (!(anchor instanceof HTMLAnchorElement) || !nav) { el.click(); return {ok:true}; }
+    if (!(anchor instanceof HTMLAnchorElement) || !nav) { el.click(); return {ok:true,...visual}; }
     const href = anchor.href;
     let event, count = 0;
     const record = value => { if (++count === 1) event = value; };
@@ -130,15 +147,16 @@ const operation = String.raw`(input => {
       !event.defaultPrevented && !event.signal.aborted && event.downloadRequest === null &&
       event.formData === null && ['push','replace'].includes(event.navigationType) &&
       event.destination.url === href && safeUrl(href)) {
-      return {ok:true,navigation:{url:href}};
+      return {ok:true,navigation:{url:href},...visual};
     }
-    return {ok:true};
+    return {ok:true,...visual};
   }
   if (input.kind === 'type' && textInput(el) && typeof input.text === 'string' && input.text.length <= 4000) {
+    const visual = visualTarget();
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,input.text);
-    el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true};
+    el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true,...visual};
   }
   return denied();
 })`;
-export function browserDomScript(input: BrowserDomInput): string { return `${operation}(${JSON.stringify(input)})`; }
+export function browserDomScript(input: BrowserDomInput, captureVisual = false): string { return `${operation}(${JSON.stringify(input)}${captureVisual === true ? ",true" : ""})`; }
