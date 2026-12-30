@@ -195,7 +195,11 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
       }}:{}),
       clock:options.clock,lifecycleHooks:options.lifecycleHooks,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}) as any,
     getSettingsWindow: () => settingsWindow as any, targets, getSession, getSessionModelSelectionRevision: id => trustedStore?.getSessionModelSelectionRevision(id)??modelSelectionRevision,
-    ...(trustedStore?{getSessionKind:trustedStore.getSessionKind,getSessionForWorkspaceAccess:trustedStore.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:trustedStore.captureWorkspaceBindingForRun}:{}),
+    ...(trustedStore?{getSessionKind:(id:string)=>{
+      const current=trustedStore.getSessionKind(id);if(current)return current;
+      // Only legacy volatile fixtures may exist outside the real persisted store.
+      const tmp=sessions.get(id);return tmp?.mode==="chat"&&tmp.temporary===true?{mode:"chat" as const,temporary:true}:null;
+    },getSessionForWorkspaceAccess:trustedStore.getSessionForWorkspaceAccess,captureWorkspaceBindingForRun:trustedStore.captureWorkspaceBindingForRun}:{}),
     lookupSessionTitles: ids => trustedStore?.lookupSessionTitles(ids)??new Map(ids.map(id=>[id,sessions.get(id)?.title ?? ""])), listSessionIds: () => trustedHistoryOrder??trustedStore?.listSessions().map(x=>x.id)??[...sessions.keys()], store, ...(!options.withoutRunReader ? { runReader: runStore } : {}), settings: () => settings, batchSimulationModel: options.batchSimulationModel, batchPreviewUseModel: options.batchPreviewUseModel, batchPreviewRestrictLoopback: options.batchPreviewRestrictLoopback,
     openBackend: async () => { opened++; return { transport: { ...f.transport,
       recallCommand:async (command:unknown)=>{
@@ -303,7 +307,7 @@ async function fixture(mode: "chat" | "work" | "code" = "chat", options: { trust
   await registerTrusted();
   async function user(id = "session-a", content = "I prefer PowerShell", messageId = "u1", at = 1000) {
     const message = { id: messageId, role: "user" as const, content };
-    if(trustedStore)expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
+    if(trustedStore&&sessions.get(id)?.temporary!==true)expect(await invoke(IPC.CHATS_APPEND,{id,message})).toMatchObject({id});
     else await memory.appendUser(event, id, message, () => { sessions.get(id).messages.push(message); });
     await store.append(id, { id: messageId, kind: "user", turnId: messageId, revision: 1, at, payload: { text: content } });
   }
@@ -1067,12 +1071,12 @@ it('settings correction and forget update real policy revisions; stale submissio
  expect((await f.memory.settingsHost.auditSource(f.settingsEvent,confirmed.factId!)).status).toBe('forgotten');
 });
 it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in %s after forget without reacquiring unbound history',async id=>{
- const f=await fixture();await f.user('session-a','I prefer PowerShell');
+ const f=await fixture();await f.user('session-a','请叫我小林');
  const admission=f.memory.authorizeRun(f.event,'session-a'),first=await f.memory.openRun(f.input());
  await first.call(f.call());await first.close();admission.release();await f.store.checkpoint('session-a');
  const c=await candidate(f,'I prefer English');
  await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:'confirm',id:c.outcome.candidateId!,expectedRevision:c.outcome.candidateRevision!,contentHash:c.contentHash});
- const state=await f.memory.settingsHost.getState(f.settingsEvent),forgotten=state.facts.find(fact=>fact.assertion==='I prefer PowerShell')!;
+ const state=await f.memory.settingsHost.getState(f.settingsEvent),forgotten=state.facts.find(fact=>fact.attribute==='address'&&fact.assertion.includes('小林'))!;
  expect(forgotten).toBeDefined();
  await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:'forget',id:forgotten.factId,expectedRevision:forgotten.revision});
  if(id==='session-b')f.sessions.set(id,{id,mode:'chat',messages:[],modelProfileId:'luna'});f.select(id);
@@ -1082,7 +1086,7 @@ it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in
  await expect(run.call(f.call())).resolves.toMatchObject({text:'synthetic answer'});
  const request=f.sent.at(-1)!;
  expect(request).toContain('Which language do I prefer?');expect(request).toContain('I prefer English');
- expect(request).not.toContain('I prefer PowerShell');
+ expect(request).not.toContain('小林');
  expect(f.nativeStarts).toBeGreaterThanOrEqual(reads);expect(f.historyCommands.filter(command=>command.kind==='put')).toHaveLength(puts);
  // This fixture has legacy, non-SQLite source history: it is excluded before
  // F2 acquisition, not a partial result from an admitted historical source.
@@ -1091,7 +1095,7 @@ it.each(['session-a','session-b'])('keeps authorized S and remaining M usable in
  await run.bindSink(input.transcriptSink!).appendAssistant({message:{role:'assistant',content:'new permitted answer'}});await run.close();
  await f.user(id,'Continue our new conversation','next-user');
  const next=await f.memory.openRun(f.input(id,'next-after-forget'));await next.call(f.call());
- expect(f.sent.at(-1)).toContain('new permitted answer');expect(f.sent.at(-1)).not.toContain('I prefer PowerShell');await next.close();
+ expect(f.sent.at(-1)).toContain('new permitted answer');expect(f.sent.at(-1)).not.toContain('小林');await next.close();
 });
 it('settings reject retains historical source data and cannot accept injected actors or source references',async()=>{
  const f=await fixture(),c=await candidate(f);
@@ -1293,7 +1297,8 @@ it("denies a reentrant cancellation inside the retained attachment session check
  expect(materialized).toBe(0);expect(f.sent).toHaveLength(0);
 });
 it('admits an authorized attachment projection into S while only the original user text can become M',async()=>{
- const f=await fixture();await attachmentUser(f);f.memory.authorizeRun(f.event,'session-a');
+ const f=await fixture();await f.memory.automationHost.configure(f.settingsEvent,{expectedRevision:0,language:true,responseStyle:false});
+ await attachmentUser(f);f.memory.authorizeRun(f.event,'session-a');
  expect(f.memory.usesCanonicalUserContent).toBe(true);
  const grant=await f.memory.prepareAttachmentGrant(f.event,'session-a',{userTurnId:'attachment-user'});
  const {prepareMainAttachmentProjection,readMainAttachmentGrant}=await import('../../memory/context/main-attachment-projection');let reads=0;
@@ -2110,11 +2115,8 @@ it("a temporary session must be a Chat session", async () => {
 });
 
 it("a temporary chat bound to a workspace still reads and writes no project or global facts", async () => {
-  const f = await fixture("code");
-  const alpha = { workspaceRoot: "C:\\work\\alpha", displayName: "alpha", boundAt: 1 };
-  f.sessions.set("learn", { id: "learn", mode: "code", messages: [], modelProfileId: "luna", workspaceBinding: alpha }); f.select("learn");
-  await f.user("learn", "I prefer bash", "u-learn"); f.memory.authorizeRun(f.event, "learn");
-  const learn = await f.memory.openRun(f.input("learn", "run-learn")); await learn.call(f.call()); await learn.close();
+  const f = await fixture("code",{trustedHistory:true});
+  const seeded=await confirmScopedShell(f,"alpha"),alpha=f.getSession(seeded)!.workspaceBinding;
   const id = await temporarySession(f, "tmp-alpha"); f.sessions.get(id).workspaceBinding = alpha;
   const before = f.commands.length;
   const request = await temporaryTurn(f, id, "run-t", "u-t", "give me a terminal command");
@@ -2150,7 +2152,8 @@ it("remember, recall in a new session, correct, forget, and keep chatting withou
   expect(stated).toBeTruthy();
 
   const recalled = await turn("story-2", "你好");
-  expect(recalled).toContain(MEMORY_MARKER); expect(recalled).toContain("请叫我小林");
+  // Recall the saved address as data, not the original imperative as a new instruction.
+  expect(recalled).toContain(MEMORY_MARKER); expect(stated.assertion).toContain("小林"); expect(recalled).toContain(stated.assertion);
 
   const corrected = await f.memory.settingsHost.applyAction(f.settingsEvent, { kind: "correct", id: stated.factId, expectedRevision: stated.revision, text: "请叫我小萤" });
   expect(corrected).toMatchObject({ status: "active" });
@@ -2158,7 +2161,7 @@ it("remember, recall in a new session, correct, forget, and keep chatting withou
   expect(unrelated).toContain('harbor sapphire independent note');expect(unrelated).toContain('harbor emerald independent note');expect(unrelated).not.toContain(stated.assertion);
   // Correction retires only dependent or unproved H while the corrected fact remains usable.
   const afterCorrect = await turn("story-3", "请叫我什么");
-  expect(afterCorrect).toContain("请叫我小萤");
+  expect(afterCorrect).toContain("用户称呼：小萤");
   expect(afterCorrect).toContain("MEMORY_HISTORY_ORIGIN_UNPROVEN"); expect(afterCorrect).not.toContain(stated.assertion);
 
   expect(await f.memory.settingsHost.applyAction(f.settingsEvent, { kind: "forget", id: stated.factId, expectedRevision: corrected.factRevision! })).toMatchObject({ status: "forgotten" });
@@ -2185,6 +2188,22 @@ async function turnIn(f: Awaited<ReturnType<typeof fixture>>, id: string, mode: 
   return request;
 }
 const MEMORY_MARKER = "User-stated memory with source and time metadata";
+
+// These memory-boundary tests use the existing picker/Main owner, not metadata standing in for a folder grant.
+async function trustedPreferenceTurn(f:Awaited<ReturnType<typeof fixture>>,mode:"chat"|"code",workspace:string|null,text:string){
+ const id=f.createTrusted(mode);
+ if(workspace&&mode==="code")await f.bindTrusted(id,mode,path.join(f.root,workspace));
+ f.select(id);await f.user(id,text,"u-"+id);
+ const admission=f.memory.authorizeRun(f.event,id),run=await f.memory.openRun({...f.input(id,"run-"+id),conversationMode:mode});
+ try{await run.call(f.call());return {id,request:f.sent.at(-1)!}}finally{await run.close();admission.release()}
+}
+async function confirmScopedShell(f:Awaited<ReturnType<typeof fixture>>,workspace:string){
+ const result=await trustedPreferenceTurn(f,"code",workspace,"I prefer bash");
+ const panel=await f.memory.settingsHost.getState(f.settingsEvent),pending=panel.candidates.find(x=>x.attribute==="shell"&&x.reviewState==="ready"&&x.sourceRef.binding?.sessionId===result.id);
+ expect(pending).toBeDefined();
+ const outcome=await f.memory.settingsHost.applyAction(f.settingsEvent,{kind:"confirm",id:pending!.candidateId,expectedRevision:pending!.revision,contentHash:pending!.contentHash!});
+ expect(outcome).toMatchObject({status:"active"});return result.id;
+}
 
 it("automation settings require the current settings frame and strict CAS before recording consent", async () => {
   const f = await fixture(); expect(f.memory.automationHost).toBeDefined();
@@ -2240,34 +2259,34 @@ it("settings off/on remains responsive during a blocked send and removes that re
 });
 
 it("a tool preference stated in one project is injected only into that project's sessions", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  const same = await turnIn(f, "ask-alpha", "code", "alpha", "give me a terminal command");
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  const {request:same}=await trustedPreferenceTurn(f,"code","alpha","give me a terminal command");
   expect(same).toContain(MEMORY_MARKER); expect(same).toContain("I prefer bash");
-  const other = await turnIn(f, "ask-beta", "code", "beta", "give me a terminal command");
+  const {request:other}=await trustedPreferenceTurn(f,"code","beta","give me a terminal command");
   expect(other).not.toContain(MEMORY_MARKER); expect(other).not.toContain("I prefer bash");
-  const chat = await turnIn(f, "ask-chat", "chat", null, "give me a terminal command");
+  const {request:chat}=await trustedPreferenceTurn(f,"chat",null,"give me a terminal command");
   expect(chat).not.toContain(MEMORY_MARKER); expect(chat).not.toContain("I prefer bash");
 });
 
 it("a global preference stated in Chat still reaches every project", async () => {
-  const f = await fixture("chat");
-  await turnIn(f, "learn-chat", "chat", null, "请叫我小林");
-  const alpha = await turnIn(f, "ask-alpha", "code", "alpha", "hello there");
-  expect(alpha).toContain(MEMORY_MARKER); expect(alpha).toContain("请叫我小林");
+  const f = await fixture("chat",{trustedHistory:true});
+  await trustedPreferenceTurn(f, "chat", null, "请叫我小林");
+  const {request:alpha}=await trustedPreferenceTurn(f, "code", "alpha", "hello there");
+  expect(alpha).toContain(MEMORY_MARKER); expect(alpha).toContain("用户称呼：小林");
 });
 
 it("rebinding a session to another workspace changes which project facts it sees", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  f.sessions.set("mover", { id: "mover", mode: "code", messages: [], modelProfileId: "luna", workspaceBinding: binding("beta") });
-  f.select("mover"); await f.user("mover", "give me a terminal command", "u-mover-1"); let admission = f.memory.authorizeRun(f.event, "mover");
-  let run = await f.memory.openRun(f.input("mover", "run-mover-1")); await run.call(f.call());
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  const mover=f.createTrusted("code");await f.bindTrusted(mover,"code",path.join(f.root,"beta"));
+  f.select(mover); await f.user(mover, "give me a terminal command", "u-mover-1"); let admission = f.memory.authorizeRun(f.event, mover);
+  let run = await f.memory.openRun(f.input(mover, "run-mover-1")); await run.call(f.call());
   expect(f.sent.at(-1)).not.toContain(MEMORY_MARKER);
   await run.close(); admission.release();
-  f.sessions.get("mover").workspaceBinding = binding("alpha");
-  await f.user("mover", "give me a terminal command", "u-mover-2"); admission = f.memory.authorizeRun(f.event, "mover");
-  run = await f.memory.openRun(f.input("mover", "run-mover-2")); await run.call(f.call());
+  await f.bindTrusted(mover,"code",path.join(f.root,"alpha"));
+  await f.user(mover, "give me a terminal command", "u-mover-2"); admission = f.memory.authorizeRun(f.event, mover);
+  run = await f.memory.openRun(f.input(mover, "run-mover-2")); await run.call(f.call());
   expect(f.sent.at(-1)).toContain(MEMORY_MARKER); expect(f.sent.at(-1)).toContain("I prefer bash");
   await run.close(); admission.release();
 });
@@ -2302,9 +2321,9 @@ it("an unbound session never reads project history", async () => {
 
 // ── The settings view says where a memory applies and which project it belongs to ──
 it("settings state labels a project fact with its project name and a global fact as global, without exposing the project key", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  await turnIn(f, "learn-chat", "chat", null, "请叫我小林");
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  await trustedPreferenceTurn(f, "chat", null, "请叫我小林");
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   const byText = (text: string) => state.facts.find((fact: any) => fact.assertion.includes(text)) as any;
   expect(byText("bash")).toMatchObject({ scope: "project", projectName: "alpha", attribute: "shell" });
@@ -2313,9 +2332,9 @@ it("settings state labels a project fact with its project name and a global fact
 });
 
 it("settings state tells two same-named projects apart by an opaque reference that is not the project key", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-work", "code", "app", "I prefer bash", "C:\\work\\app");
-  await turnIn(f, "learn-home", "code", "app", "I prefer bash", "C:\\personal\\app");
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,path.join("work","app"));
+  await confirmScopedShell(f,path.join("personal","app"));
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   const projectFacts = state.facts.filter((fact: any) => fact.scope === "project") as any[];
   expect(projectFacts.map(fact => fact.projectName)).toEqual(["app", "app"]);
@@ -2328,20 +2347,24 @@ it("settings state tells two same-named projects apart by an opaque reference th
 });
 
 it("settings state names the conversation a fact came from, and leaves it out when the session is gone or untitled", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-title", "chat", null, "请叫我小林");
-  await turnIn(f, "learn-untitled", "code", "alpha", "I prefer bash");
-  f.sessions.get("learn-title").title = "  周末聊天  ";
+  const f = await fixture("code",{trustedHistory:true});
+  const named=await trustedPreferenceTurn(f, "chat", null, "请叫我小林");
+  const project=await confirmScopedShell(f,"alpha");
+  const sessionStore=await import("../../features/sessions/chats-store");sessionStore.renameSession(named.id,"  周末聊天  ");
+  // Older stores may have an empty display title; only that metadata is replaced.
+  const realRead=sessionStore.getSession;const display=vi.spyOn(sessionStore,"getSession").mockImplementation(id=>{
+    const current=realRead(id);return current&&id===project?{...current,title:""}:current;
+  });
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   const byText = (text: string) => state.facts.find((fact: any) => fact.assertion.includes(text)) as any;
   expect(byText("小林").sourceTitle).toBe("周末聊天"); expect(byText("bash")).not.toHaveProperty("sourceTitle");
-  f.sessions.delete("learn-title");
+  display.mockRestore();sessionStore.deleteSession(named.id);
   expect(((await f.memory.settingsHost.getState(f.settingsEvent)).facts.find((fact: any) => fact.assertion.includes("小林")) as any)).not.toHaveProperty("sourceTitle");
 });
 it("a project fact keeps its scope but loses the name once no session is bound to that project any more", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  f.sessions.delete("learn-alpha");
+  const f = await fixture("code",{trustedHistory:true});
+  const id=await confirmScopedShell(f,"alpha");
+  (await import("../../features/sessions/chats-store")).deleteSession(id);
   const fact = (await f.memory.settingsHost.getState(f.settingsEvent)).facts.find((item: any) => item.assertion.includes("bash")) as any;
   expect(fact.scope).toBe("project"); expect(fact.projectName).toBeUndefined();
 });
@@ -2357,9 +2380,9 @@ it("settings state reads only the listed memories' own source sessions when none
   expect(new Set(get.mock.calls.map(([id]) => id))).toEqual(new Set(["learn-chat"]));
 });
 it("a session that cannot be read never fails the settings list; the project fact just has no name", async () => {
-  const f = await fixture("code");
-  await turnIn(f, "learn-alpha", "code", "alpha", "I prefer bash");
-  vi.spyOn(f.sessions, "get").mockImplementation(() => { throw new Error("SESSION_READ_FAILED"); });
+  const f = await fixture("code",{trustedHistory:true});
+  await confirmScopedShell(f,"alpha");
+  vi.spyOn(await import("../../features/sessions/chats-store"), "getSession").mockImplementation(() => { throw new Error("SESSION_READ_FAILED"); });
   const state = await f.memory.settingsHost.getState(f.settingsEvent);
   const fact = state.facts.find((item: any) => item.assertion.includes("bash")) as any;
   expect(fact).toMatchObject({ scope: "project" }); expect(fact.projectName).toBeUndefined();
