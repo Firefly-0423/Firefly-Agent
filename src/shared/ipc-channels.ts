@@ -110,6 +110,9 @@ export const IPC = {
   CODE_REVIEW_PREVIEW: "code-review:preview",
   CODE_WRITE_PILOT: "code-write-pilot:request",
   // ---- DESKTOP ----
+  DESKTOP_ASR_LANGUAGES: "desktop-asr:languages",
+  DESKTOP_ASR_LANGUAGE_STATUS: "desktop-asr:language-status",
+  DESKTOP_ASR_LANGUAGE_INSTALL: "desktop-asr:language-install",
   DESKTOP_ASR_CANCEL: "desktop-asr:cancel",
   DESKTOP_ASR_FRAME: "desktop-asr:frame",
   DESKTOP_ASR_START: "desktop-asr:start",

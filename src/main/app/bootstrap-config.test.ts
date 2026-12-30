@@ -206,19 +206,13 @@ describe("bootstrapConfigGetters", () => {
     expect((h.email.fromName as () => string)()).toBe("Firefly");
   });
 
-  it("resolves the ASR config for mossland, aliyun and disabled engines", () => {
+  it("uses only the native local ASR for enabled legacy and local settings; preserves off", () => {
     install();
-    expect((h.asr as () => unknown)()).toEqual({ engine: "mossland", apiKey: "moss-key" });
-
-    h.general = general({ asrEngine: "aliyun" }) as unknown as Record<string, unknown>;
-    expect((h.asr as () => unknown)()).toEqual({
-      engine: "aliyun",
-      appKey: "ali-app",
-      accessKeyId: "ali-id",
-      accessKeySecret: "ali-secret",
-      language: "zh",
-    });
-
+    expect((h.asr as () => unknown)()).toEqual({ engine: "local", language: "zh" });
+    for (const asrEngine of ["aliyun", "local"] as const) {
+      h.general = general({ asrEngine, asrLanguage: "yue" }) as unknown as Record<string, unknown>;
+      expect((h.asr as () => unknown)()).toEqual({ engine: "local", language: "yue" });
+    }
     h.general = general({ asrEngine: "off" }) as unknown as Record<string, unknown>;
     expect((h.asr as () => unknown)()).toBeNull();
   });

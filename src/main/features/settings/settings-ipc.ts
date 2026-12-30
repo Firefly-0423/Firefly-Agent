@@ -349,6 +349,11 @@ export function registerSettingsIpc(deps: SettingsIpcDependencies): () => void {
     if (!isGeneralWriter(event)) {
       throw new Error("GENERAL_SETTINGS_FORBIDDEN");
     }
+    if ("asrEngine" in settings || "asrLanguage" in settings) {
+      if (!isSettingsSender(event)) throw Error("GENERAL_SETTINGS_FORBIDDEN");
+      if ("asrEngine" in settings && settings.asrEngine !== "off" && settings.asrEngine !== "local") throw Error("GENERAL_SETTINGS_INVALID");
+      if ("asrLanguage" in settings && (typeof settings.asrLanguage !== "string" || settings.asrLanguage.length > 48 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/i.test(settings.asrLanguage))) throw Error("GENERAL_SETTINGS_INVALID");
+    }
     if ("publicWebQueryEnabled" in settings) {
       if (!isSettingsSender(event)) throw new Error("GENERAL_SETTINGS_FORBIDDEN");
       if (typeof settings.publicWebQueryEnabled !== "boolean") throw new Error("GENERAL_SETTINGS_INVALID");

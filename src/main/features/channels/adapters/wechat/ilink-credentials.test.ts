@@ -71,12 +71,12 @@ it("retains usable legacy credentials when migration encryption fails", async ()
   expect(fs.readFileSync(file, "utf8")).toBe(original);
 });
 
-it("uses the Settings owner for encrypted ASR and fails closed if system protection is revoked", () => {
+it("legacy encrypted ASR config enables local recognition without using the old key", () => {
   writeCredentials(path.join(state.directory, "app-settings.json"), {
     asrEngine: "aliyun", asrAliyunAppKey: "app-key", asrAliyunAccessKeyId: "id", asrAliyunAccessKeySecret: "asr-secret",
   }, GENERAL_CREDENTIAL_FIELDS);
   const adapter = new ILinkBotAdapter();
   expect((adapter as unknown as { isAsrConfigured(): boolean }).isAsrConfigured()).toBe(true);
   state.available = false;
-  expect((adapter as unknown as { isAsrConfigured(): boolean }).isAsrConfigured()).toBe(false);
+  expect((adapter as unknown as { isAsrConfigured(): boolean }).isAsrConfigured()).toBe(true);
 });

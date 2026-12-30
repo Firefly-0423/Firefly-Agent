@@ -182,6 +182,15 @@ describe("settings IPC", () => {
     expect(deps.saveGeneralSettings).toHaveBeenCalledWith({ [key]: true });
   });
 
+  it("accepts local language selection and off; old provider labels cannot be newly selected", async () => {
+    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL,{asrEngine:"aliyun"})).rejects.toThrow("GENERAL_SETTINGS_INVALID");
+    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL,{asrLanguage:22})).rejects.toThrow("GENERAL_SETTINGS_INVALID");
+    const chat=host("react");
+    await expect(invoke(IPC.SETTINGS_SAVE_GENERAL,{asrLanguage:"yue"},{sender:chat.webContents,senderFrame:chat.webContents.mainFrame})).rejects.toThrow("GENERAL_SETTINGS_FORBIDDEN");
+    expect(await invoke(IPC.SETTINGS_SAVE_GENERAL,{asrEngine:"local",asrLanguage:"yue"})).toMatchObject({asrEngine:"local",asrLanguage:"yue"});
+    expect(await invoke(IPC.SETTINGS_SAVE_GENERAL,{asrEngine:"off"})).toMatchObject({asrEngine:"off"});
+  });
+
   it("runs only the lifecycle actions selected by saved general settings", async () => {
     const invalidate = vi.fn(); deps.proactiveLifecycle.getProactiveChatService = () => ({ invalidate });
     await invoke(IPC.SETTINGS_SAVE_GENERAL, { language: "en" });

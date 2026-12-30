@@ -7,14 +7,14 @@ import { TinyAsrFailure, type LocalRecognition } from "./tinyasr-stream";
 import { TINYASR_MODEL_REVISION, loadTinyAsrCatalog, chooseTinyAsrPack, inspectTinyAsrPack, positiveFile, type VerifiedTinyAsrFiles } from "./tinyasr-model-catalog";
 export { TINYASR_MODEL_REVISION } from "./tinyasr-model-catalog";
 export interface TinyAsrPaths { root: string; cache: string; }
-async function installedPaths(): Promise<TinyAsrPaths> {
+export async function resolveTinyAsrPaths(): Promise<TinyAsrPaths & { userData: string }> {
   if (process.platform !== "win32" || process.arch !== "x64") throw new TinyAsrFailure("native_unavailable");
   const { app } = await import("electron");
   const resources = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources");
   const storage = getStorageContext();
   const cache = path.join(storage.dataRoot, "asr", "tinyasr", TINYASR_MODEL_REVISION, "models");
   assertRuntimePathsOwned(storage.profile, [cache]);
-  return { root: path.join(resources, "bin", "tinyasr"), cache };
+  return { root: path.join(resources, "bin", "tinyasr"), cache, userData: storage.dataRoot };
 }
 interface Plan extends TinyAsrPaths { exe: string; pack: string; packSpec: string; }
 export async function planRecognition(paths: TinyAsrPaths, language: string, signal?: AbortSignal, verified?: VerifiedTinyAsrFiles): Promise<Plan> {
@@ -68,7 +68,7 @@ export function decodePcm(plan: Plan, language: string, pcm: Buffer, signal: Abo
     child.stdin.end(pcm);
   });
 }
-export function nativeRecognition(resolvePaths = installedPaths): LocalRecognition {
+export function nativeRecognition(resolvePaths: () => Promise<TinyAsrPaths> = resolveTinyAsrPaths): LocalRecognition {
   let ready: Plan | undefined;
   const verified: VerifiedTinyAsrFiles = new Map();
   return {

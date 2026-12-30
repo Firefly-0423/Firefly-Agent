@@ -144,6 +144,9 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.resolveInputModalities", op: "invoke", channel: IPC.SETTINGS_RESOLVE_INPUT_MODALITIES, callArgs: [{ provider: "openai", model: "gpt-4o", inputModalities: ["text", "image"], inputModalitiesSource: "user" }], expectedArgs: [{ provider: "openai", model: "gpt-4o", inputModalities: ["text", "image"], inputModalitiesSource: "user" }] },
   { path: "settings.testConnection", op: "invoke", channel: IPC.SETTINGS_TEST_CONNECTION, callArgs: [{ provider: "anthropic", baseUrl: "https://api.example.com", model: "claude", apiKey: "sk-test" }], expectedArgs: [{ provider: "anthropic", baseUrl: "https://api.example.com", model: "claude", apiKey: "sk-test" }] },
   { path: "settings.getGeneral", op: "invoke", channel: IPC.SETTINGS_GET_GENERAL, callArgs: [], expectedArgs: [] },
+  { path: "settings.listAsrLanguages", op: "invoke", channel: IPC.DESKTOP_ASR_LANGUAGES, callArgs: [], expectedArgs: [] },
+  { path: "settings.getAsrLanguageStatus", op: "invoke", channel: IPC.DESKTOP_ASR_LANGUAGE_STATUS, callArgs: ["yue"], expectedArgs: ["yue"] },
+  { path: "settings.installAsrLanguage", op: "invoke", channel: IPC.DESKTOP_ASR_LANGUAGE_INSTALL, callArgs: ["yue"], expectedArgs: ["yue"] },
   { path: "settings.getDesktopGrant", op: "invoke", channel: IPC.DESKTOP_CONTROL_GET, callArgs: [], expectedArgs: [] },
   { path: "settings.selectDesktopControlMode", op: "invoke", channel: IPC.DESKTOP_CONTROL_SELECT_MODE, callArgs: ["background"], expectedArgs: ["background"] },
   { path: "settings.revokeDesktopControl", op: "invoke", channel: IPC.DESKTOP_CONTROL_REVOKE, callArgs: [], expectedArgs: [] },
@@ -392,10 +395,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(239); // QQ Music, legacy Skills and the duplicate browser bridge are retired.
+    expect(mapped).toHaveLength(242); // Three explicit ASR pack actions; QQ Music, legacy Skills and the duplicate browser bridge are retired.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(284);
+    expect(allExposedFunctions).toHaveLength(287);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

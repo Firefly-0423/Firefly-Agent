@@ -77,6 +77,7 @@ import {
 } from "../platform/settings/settings-facade";
 import { getCurrentAppIconPath, markStartupPhaseReady, reactChatWindow, setGetCurrentAppIconPath, sidebarWindow, settingsWindow, } from "../platform/windows/window-state";
 import { acquireSavedModelProfileLease, getDefaultModelProfile, getCachedSavedModelProfile, listCachedSavedModelProfileIds, loadModelSettings, saveModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
+import { registerTinyAsrSettingsIpc } from "../features/settings/tinyasr-settings-ipc";
 import { registerSettingsIpc } from "../features/settings/settings-ipc";
 import { applyGeneralSettings, handleGeneralSettingsChanged, syncVolcanoSearchMcp, } from "../features/settings/general-settings-lifecycle";
 import { registerMemoryUserToolIpc } from "../features/memory/memory-user-ipc";
@@ -1065,6 +1066,8 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     shutdown.register({ id: "model-connection-listener", phase: "quiesce", dispose: releaseSettingsConnections });
 
     const settingsContents = () => (settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null);
+    const tinyAsrSettingsIpc = registerTinyAsrSettingsIpc({ ipc, getSettingsContents: settingsContents });
+    shutdown.register({ id: "tinyasr-settings", phase: "quiesce", dispose: () => tinyAsrSettingsIpc.dispose() });
     const ttsEngines: Record<TtsEngineId, TtsEngine> = {
       mossland: new MosslandTtsEngine({
         getApiKey: () => loadTtsSettings().mossland.apiKey,
