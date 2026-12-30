@@ -6,7 +6,7 @@ import { createBrowserWorkspaceExecutor } from "../../agent/tools/browser-worksp
 import type { BrowserSessionPort } from "./browser-network-binding";
 
 const instances: ReturnType<typeof createManualBrowserWorkspace>[] = [];
-function fixture(confirm = vi.fn(async () => true), options: { clearStorageData?: () => Promise<void>; taskForeground?: AbortSignal; onTaskEntryChanged?: () => void } = {}) {
+function fixture(confirm = vi.fn(async () => true), options: { clearStorageData?: () => Promise<void>; taskForeground?: AbortSignal; onTaskEntryChanged?: () => void; scroll?: () => Promise<void> } = {}) {
   const profile = {}, cancel = new AbortController(), frame = {}, effects: string[] = [];
   const contents = Object.assign(new EventEmitter(), { id: 10, mainFrame: frame, isDestroyed: () => false });
   const host: BrowserHostPort = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false,
@@ -16,6 +16,8 @@ function fixture(confirm = vi.fn(async () => true), options: { clearStorageData?
     createSession: () => ({ session: {}, persistent: false, installRequestHandler() {}, denyPermissions() {}, setProxy: async () => {}, closeAllConnections: async () => {},
       clearStorageData: async () => { effects.push("storage"); await options.clearStorageData?.(); }, clearCache: async () => {}, clearAuthCache: async () => {}, clearHostResolverCache: async () => {}, runningWorkerCount: () => 0 } satisfies BrowserSessionPort<object>),
     createView: session => { let url = "", destroyed = false; return {
+      observe: async () => ({ snapshotId: "view", url, title: "", text: "", elements: [] }),
+      scroll: async () => { effects.push("scroll"); await options.scroll?.(); return { outcome: "moved" as const, deltaY: 100 }; },
       contents: { id: 20, session, isDestroyed: () => destroyed }, loadURL: async target => { effects.push("load"); url = target; }, history: async () => {}, snapshot: () => ({ url, canGoBack: true, canGoForward: false }),
       stop() {}, attach: () => { effects.push("attach"); }, detach: () => { effects.push("detach"); }, setBounds() {}, installCallbacks() {}, destroy: () => { destroyed = true; },
     } satisfies BrowserGuestPort<object>; },
@@ -276,4 +278,51 @@ it("still reports cancelled if an external abort arrives while browser_workspace
   await expect(pending).resolves.toEqual({ ok: false, code: "cancelled" });
   expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: null } });
   expect(f.service.getRunLease("chat-1", "run-1")).toBeNull();
+});
+
+it("scrolls the visible controlled tab once per foreground observation, never after manual takeover", async () => {
+  const f = fixture(), tabId = await firstTab(f);
+  await f.permission({ kind: "request", tabId, scope: { mode: "manual", web: true, hosts: [], actions: ["navigate"] } });
+  const page = await f.command({kind:"open",tabId,url:"https://example.com/"});
+  const browserId = (page as any).value.browserId;
+  await f.command({kind:"layout",tabId,browserId,bounds:{x:0,y:0,width:400,height:200}});
+  const run = {conversationId:"s",runId:"r",signal:new AbortController().signal,isCurrent:()=>true};
+  const exec = (command: Record<string,unknown>) => f.service.executeAgent(f.currentOwner(),command,run);
+  const scroll = {operation:"scroll",snapshotId:"view",direction:"down"};
+  expect((await exec(scroll)).ok).toBe(false);
+  expect(await f.command({kind:"enable-agent",tabId})).toMatchObject({ok:true});
+  expect((await exec(scroll)).ok).toBe(false);
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  expect((await exec({...scroll,text:"unexpected"})).ok).toBe(false);
+  expect((await exec({...scroll,direction:"right"})).ok).toBe(false);
+  expect((await exec({...scroll,distance:"forever"})).ok).toBe(false);
+  expect(await exec(scroll)).toEqual({ok:true,value:{outcome:"moved",deltaY:100}});
+  expect((await exec(scroll)).ok).toBe(false);
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  await f.command({kind:"take-over-agent",tabId,browserId});
+  expect((await exec(scroll)).ok).toBe(false);
+  expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
+});
+
+it.each(["switch tab","stop run"] as const)("discards an in-flight scroll receipt after %s", async transition => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = fixture(undefined,{scroll:()=>gate}), tabId = await firstTab(f);
+  await f.permission({kind:"request",tabId,scope:{mode:"manual",web:true,hosts:[],actions:["navigate"]}});
+  const page = await f.command({kind:"open",tabId,url:"https://example.com/"});
+  const browserId = (page as any).value.browserId;
+  await f.command({kind:"layout",tabId,browserId,bounds:{x:0,y:0,width:400,height:200}});
+  await f.command({kind:"enable-agent",tabId});
+  const cancel = new AbortController(), run = {conversationId:"s",runId:"r",signal:cancel.signal,isCurrent:()=>!cancel.signal.aborted};
+  const exec = (command: Record<string,unknown>) => f.service.executeAgent(f.currentOwner(),command,run);
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  const action={operation:"scroll",direction:"up",snapshotId:"view"};
+  const pending=exec(action);
+  try {
+    await vi.waitFor(()=>expect(f.effects).toContain("scroll"));
+    if(transition==="switch tab") await f.command({kind:"new-tab"}); else cancel.abort();
+  } finally { release(); }
+  expect((await pending).ok).toBe(false);
+  expect((await exec(action)).ok).toBe(false);
+  expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
 });

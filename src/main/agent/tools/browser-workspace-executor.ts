@@ -1,7 +1,7 @@
 import type { ToolContext } from "../../tooling/registry/tool-context";
 import type { BrowserRunLease, createBrowserService, TrustedBrowserOwner } from "../../platform/browser/browser-service";
-import type { BrowserObservation, BrowserOwnedPageDto, BrowserReply } from "../../../shared/manual-browser";
-export type BrowserWorkspaceExecutor = (command: Record<string, unknown>, context?: ToolContext) => Promise<BrowserReply<BrowserOwnedPageDto | BrowserObservation | null>>;
+import type { BrowserObservation, BrowserScrollReceipt, BrowserOwnedPageDto, BrowserReply } from "../../../shared/manual-browser";
+export type BrowserWorkspaceExecutor = (command: Record<string, unknown>, context?: ToolContext) => Promise<BrowserReply<BrowserOwnedPageDto | BrowserObservation | BrowserScrollReceipt | null>>;
 /** Main composition injects the real host binding and active-run registry. No
  * renderer WebContents IDs, browser DTOs or model-supplied owners are authority. */
 export function createBrowserWorkspaceExecutor(options: {

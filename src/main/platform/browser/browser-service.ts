@@ -21,7 +21,7 @@ export interface BrowserHostPort {
   on(event: string, listener: () => void): unknown; removeListener(event: string, listener: () => void): unknown;
 }
 export interface TrustedBrowserOwner { readonly host: BrowserHostPort; readonly topFrame: object; readonly profile: object; readonly conversationId: string | null; readonly workspaceId?: string; readonly ownerSessionId: string; readonly generation: number; readonly signal: AbortSignal }
-import type { BrowserBounds, BrowserErrorCode, BrowserOwnedPageDto as BrowserPageDto, BrowserReply, ManualBrowserCommand, BrowserPermissionScope, BrowserOwnedPermissionDto as BrowserPermissionDto, BrowserAction, BrowserDomInput, BrowserObservation, BrowserWorkspaceCommand } from "../../../shared/manual-browser";
+import type { BrowserBounds, BrowserErrorCode, BrowserOwnedPageDto as BrowserPageDto, BrowserReply, ManualBrowserCommand, BrowserPermissionScope, BrowserOwnedPermissionDto as BrowserPermissionDto, BrowserAction, BrowserDomInput, BrowserObservation, BrowserScrollInput, BrowserScrollReceipt, BrowserWorkspaceCommand } from "../../../shared/manual-browser";
 export type { BrowserBounds, BrowserErrorCode, BrowserOwnedPageDto as BrowserPageDto, BrowserReply, ManualBrowserCommand } from "../../../shared/manual-browser";
 export interface TrustedBrowserRun { readonly conversationId: string; readonly runId: string; readonly signal: AbortSignal; isCurrent(): boolean }
 export interface BrowserRunLease {
@@ -41,6 +41,7 @@ export type BrowserGuestActionReceipt = { readonly ok: true; readonly navigation
 export interface BrowserGuestPort<S extends object> extends BrowserViewPort<S> {
   loadURL(url: string): Promise<void>; history(action: "back" | "forward" | "reload"): Promise<void>;
   observe?(hosts?: readonly string[]): Promise<BrowserObservation>; act?(input: BrowserDomInput): Promise<boolean | BrowserGuestActionReceipt>;
+  scroll?(input: BrowserScrollInput): Promise<BrowserScrollReceipt | null>;
   /** Window-browser tools (find, zoom, print...). Offered only for an ordinary-browsing tab; see `useTab`. */
   tools?: BrowserGuestTools;
   snapshot(): { url: string; canGoBack: boolean; canGoForward: boolean };
@@ -107,7 +108,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
   const registered = new WeakSet<object>();
   const gateOpen = options.gateOpen === true;
   const manualBrowsing = options.manualBrowsing === true && !!options.confirmPermission;
-  const AGENT_WORKSPACE_TAKEOVER_SCOPE: BrowserPermissionScope = Object.freeze({ mode: "agent", web: true, hosts: Object.freeze([]), resourceHosts: Object.freeze([]), actions: Object.freeze(["navigate", "observe", "click", "type"] as BrowserAction[]) });
+  const AGENT_WORKSPACE_TAKEOVER_SCOPE: BrowserPermissionScope = Object.freeze({ mode: "agent", web: true, hosts: Object.freeze([]), resourceHosts: Object.freeze([]), actions: Object.freeze(["navigate", "observe", "click", "type", "scroll"] as BrowserAction[]) });
   const agentPolicy: BrowserPermissionScope | undefined = options.permissionPolicy && options.confirmPermission
     ? Object.freeze({ mode: "agent", hosts: Object.freeze([...options.permissionPolicy.hosts]), actions: Object.freeze([...options.permissionPolicy.actions]) }) : undefined;
   const policy: BrowserPermissionScope | undefined = manualBrowsing
@@ -126,8 +127,9 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     const pending = owner.pending; owner.pending = undefined; pending?.cancel.abort();
   }
   function permits(owner: Owner, action: BrowserAction): boolean {
+    if (action === "scroll") return isAgentWorkspaceGrant(owner); // Never widen legacy conversation/host grants.
     return gateOpen || owner.grant?.actions.includes(action) === true
-      || (isAgentWorkspaceGrant(owner) && ["navigate", "observe", "click", "type"].includes(action));
+      || (isAgentWorkspaceGrant(owner) && AGENT_WORKSPACE_TAKEOVER_SCOPE.actions.includes(action));
   }
   /** Private-network grants are manual-only, name one exact host:port, and are never an Agent scope. */
   function localGrant(owner: Owner): boolean { return owner.grant?.mode === "manual" && parseLocalAuthority(owner.grant.hosts[0]) !== null; }
@@ -923,7 +925,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
   function isRunLease(authority: TrustedBrowserOwner | BrowserRunLease): authority is BrowserRunLease {
     return "kind" in authority && authority.kind === "run";
   }
-  async function executeAgent(authority: TrustedBrowserOwner | BrowserRunLease, input: unknown, run: TrustedBrowserRun): Promise<BrowserReply<BrowserPageDto | BrowserObservation | null>> {
+  async function executeAgent(authority: TrustedBrowserOwner | BrowserRunLease, input: unknown, run: TrustedBrowserRun): Promise<BrowserReply<BrowserPageDto | BrowserObservation | BrowserScrollReceipt | null>> {
     const lease = isRunLease(authority) ? authority : null;
     const owner = lease ? leasedSlots.get(lease.conversationId) : owners.get(authority as TrustedBrowserOwner);
     if (!isRunLease(authority) && authority.workspaceId !== undefined && (!owner || !isAgentWorkspaceGrant(owner))) return fail("owner_mismatch");
@@ -947,8 +949,10 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     const workspaceAgent = isAgentWorkspaceGrant(owner!);
     if (!input || typeof input !== "object" || Array.isArray(input)) return fail("permission_denied");
     const raw = input as Record<string, unknown>;
-    const keys = ["operation", "browserId", "url", "snapshotId", "ref", "text"];
-    if (Object.keys(raw).some(key => !keys.includes(key)) || !["open", "navigate", "back", "forward", "reload", "observe", "click", "type", "close"].includes(String(raw.operation))) return fail("permission_denied");
+    const keys = raw.operation === "scroll" ? ["operation", "browserId", "snapshotId", "direction", "distance"] : ["operation", "browserId", "url", "snapshotId", "ref", "text"];
+    if (raw.operation === "scroll" && (raw.direction !== "up" && raw.direction !== "down"
+      || raw.distance !== undefined && raw.distance !== "small" && raw.distance !== "half" && raw.distance !== "page")) return fail("permission_denied");
+    if (Object.keys(raw).some(key => !keys.includes(key)) || !["open", "navigate", "back", "forward", "reload", "observe", "click", "type", "scroll", "close"].includes(String(raw.operation))) return fail("permission_denied");
     for (const key of keys.filter(key => key !== "operation")) if (raw[key] !== undefined && typeof raw[key] !== "string") return fail("permission_denied");
     const command = raw as unknown as BrowserWorkspaceCommand;
     const action: BrowserAction = ["open", "navigate", "back", "forward", "reload"].includes(command.operation) ? "navigate" : command.operation === "close" ? "navigate" : command.operation as BrowserAction;
@@ -1007,7 +1011,7 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
     const cellSignal = command.operation === "close" ? undefined : cell?.abort.signal;
     owner!.agentBusy = true;
     try {
-      const operation = (async (): Promise<BrowserReply<BrowserPageDto | BrowserObservation | null>> => {
+      const operation = (async (): Promise<BrowserReply<BrowserPageDto | BrowserObservation | BrowserScrollReceipt | null>> => {
         if (!stillCurrent()) return fail("cancelled");
         if (command.operation === "open") {
           if (!allowedUrl(owner!, command.url, true)) return fail("blocked_url");
@@ -1114,6 +1118,16 @@ export function createBrowserService<S extends object>(options: BrowserServiceOp
         if (!observed || !observed.foreground || observed.requestId !== requestId || observed.runId !== run.runId || observed.value.snapshotId !== command.snapshotId) {
           invalidateObservation(cell);
           return fail(lease !== null ? "observe_required" : "permission_denied");
+        }
+        if (command.operation === "scroll") {
+          // Single visible-document action: consume the same foreground observation used for click/type.
+          if (!cell.guest.scroll || !command.direction || !selectBrowserRoute()) return fail("permission_denied");
+          cell.observation = undefined;
+          if (!stillCurrent() || !samePresentation() || cell.page.requestId !== requestId) return fail("cancelled");
+          const receipt = await cell.guest.scroll({ kind: "scroll", snapshotId: observed.value.snapshotId, url: observed.value.url,
+            direction: command.direction, distance: command.distance });
+          if (!stillCurrent() || !usable(cell) || !samePresentation() || cell.page.requestId !== requestId) return fail("cancelled");
+          return receipt ? { ok: true, value: receipt } : fail("scroll_unconfirmed");
         }
         const selected = observed.value.elements.find(element => element.ref === command.ref);
         if (!selected || !cell.guest.act

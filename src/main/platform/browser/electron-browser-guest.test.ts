@@ -246,3 +246,21 @@ it("retains native isolation and navigation denial after installing the ordinary
     expect(f.trace.filter(entry => entry === "load")).toHaveLength(1);
   } finally { guest.destroy(); }
 });
+
+it("reports only measured scroll results, rejects inconsistent results and a replaced page", async () => {
+  const f = nativeFixture(), guest = createElectronBrowserGuest(f.session as any), url = "https://example.com/";
+  const input = {kind:"scroll",url,snapshotId:"latest",direction:"down",distance:"half"} as const;
+  guest.installCallbacks({ allowsNavigation: () => true, started() {}, changed() {}, failed() {}, destroyed() {} });
+  try {
+    await guest.loadURL(url);
+    const execute = vi.fn().mockResolvedValueOnce({outcome:"moved",deltaY:125,extra:"omit"})
+      .mockResolvedValueOnce({outcome:"moved",deltaY:0}).mockResolvedValueOnce({outcome:"moved",deltaY:-1})
+      .mockResolvedValueOnce({outcome:"boundary",deltaY:2}).mockResolvedValueOnce({outcome:"not_scrollable",deltaY:0});
+    Object.assign(f.contents,{executeJavaScriptInIsolatedWorld:execute});
+    expect(await guest.scroll!(input)).toEqual({outcome:"moved",deltaY:125});
+    for (let i=0;i<3;i++) expect(await guest.scroll!(input)).toBeNull();
+    expect(await guest.scroll!(input)).toEqual({outcome:"not_scrollable",deltaY:0});
+    execute.mockImplementationOnce(async () => { await f.contents.loadURL(url+"next"); return {outcome:"moved",deltaY:10}; });
+    await expect(guest.scroll!(input)).rejects.toThrow("page changed");
+  } finally { guest.destroy(); }
+});

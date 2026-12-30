@@ -87,7 +87,7 @@
       "activeTitle": "Firefly controls this tab (click to stop)",
       "cancel": "Cancel",
       "confirm": "Allow",
-      "confirmSubtitle": "Allow Firefly to browse public sites in this tab until you stop sharing.",
+      "confirmSubtitle": "Allow Firefly to browse public sites and scroll up or down in this tab. You can stop sharing anytime.",
       "confirmTitle": "Let Firefly control this tab",
       "enable": "Let Firefly control",
       "enableTitle": "Allow Firefly to view and control this tab",
