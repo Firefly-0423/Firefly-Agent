@@ -80,14 +80,45 @@
     "agentHint": "流萤打开网页后会显示在这里，你可以随时接管。",
     "agentMode": "代理浏览",
     "agentOpen": "打开流萤的浏览页",
+    "agentFeedback": {
+      "navigate": {
+        "running": "正在导航…",
+        "done": "导航完成",
+        "failed": "导航失败"
+      },
+      "observe": {
+        "running": "正在观察页面…",
+        "done": "页面观察完成",
+        "failed": "观察页面失败"
+      },
+      "click": {
+        "running": "正在点击…",
+        "done": "已点击",
+        "failed": "点击失败"
+      },
+      "type": {
+        "running": "正在输入…",
+        "done": "已输入",
+        "failed": "输入失败"
+      },
+      "scroll": {
+        "running": "正在滚动…",
+        "done": "页面已滚动",
+        "failed": "滚动未执行",
+        "boundary": "已到页面边界",
+        "not_scrollable": "页面不可滚动",
+        "unconfirmed": "滚动结果未确认"
+      }
+    },
     "agentTakeover": {
+      "observeRequired": "需重新观察页面",
       "taskOrigin": "本次任务：",
       "currentTab": "查看当前标签页",
       "active": "流萤正在查看并控制此页面",
       "activeTitle": "流萤已接管此标签页（点击停止接管）",
       "cancel": "取消",
       "confirm": "允许接管",
-      "confirmSubtitle": "允许流萤在此标签页浏览公共网站，直到你停止接管。",
+      "confirmSubtitle": "允许流萤在此标签页浏览公共网站，包括上下滚动；你可以随时停止接管。",
       "confirmTitle": "让流萤接管当前标签页",
       "enable": "让流萤接管",
       "enableTitle": "允许流萤查看并控制当前标签页",

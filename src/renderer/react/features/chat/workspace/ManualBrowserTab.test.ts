@@ -882,3 +882,88 @@ it("unified workspace tab shows one takeover button, slim active/paused bar with
   expect(host.querySelector("[data-browser-enable-agent]")).toBeNull();
   delete window.manualBrowserWorkspace;
 });
+
+it("shows only the active controlled workspace tab's ephemeral action feedback and clears it on pause", async () => {
+  const dto = { ...page(), workspaceId:"w", tabId:"t", conversationId:null, agentControlled:true };
+  let emit!: (p: import("../../../../../shared/manual-browser").BrowserWorkspacePageDto) => void;
+  const grant = { conversationId:null, workspaceId:"w", tabId:"t", status:"granted" as const,
+    agentControlled:true, scope:{mode:"manual" as const,web:true,hosts:[],resourceHosts:[],actions:["navigate" as const]},requestId:null };
+  window.manualBrowserWorkspace = {
+    getAvailability: async () => ({available:true}), getPermission:async()=>({ok:true,value:grant}),
+    requestPermission:vi.fn(), revokePermission:vi.fn(async()=>({ok:true as const,value:grant})),
+    getTabs:vi.fn(), newTab:vi.fn(), selectTab:vi.fn(), closeTab:vi.fn(),
+    execute: vi.fn(async (cmd: ManualBrowserCommand)=>({ok:true as const,value:cmd.kind==="get"?dto:null})),
+    onChanged: cb=>{emit=cb;return ()=>{};},
+  };
+  try {
+    await act(async()=>root.render(createElement(ManualBrowserTab,{workspaceId:"w",tabId:"t",active:true,isAgentTab:true,onClose})));
+    const feedback = host.querySelector(".ff-browser-agent-bar--workspace .ff-browser-agent-bar__label")!;
+    expect(feedback.textContent).toBe("browserWorkspace.agentTakeover.active");
+    await act(async()=>emit({...dto,agentAction:{kind:"type",phase:"running"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.type.running");
+    await act(async()=>emit({...dto,tabId:"other",agentAction:{kind:"click",phase:"done"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.type.running");
+    await act(async()=>emit({...dto,pausedByUser:true,agentAction:{kind:"type",phase:"done"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentTakeover.paused");
+    expect(en.browserWorkspace.agentFeedback.type.running).toBeTruthy();
+    expect(zhCN.browserWorkspace.agentFeedback.type.running).toBeTruthy();
+    for (const phase of ["running","done","failed","boundary","not_scrollable","unconfirmed"] as const) {
+      expect(en.browserWorkspace.agentFeedback.scroll[phase]).toBeTruthy();
+      expect(zhCN.browserWorkspace.agentFeedback.scroll[phase]).toBeTruthy();
+      await act(async()=>emit({...dto,agentAction:{kind:"scroll",phase}}));
+      expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.scroll."+phase);
+    }
+  } finally { delete window.manualBrowserWorkspace; }
+});
+
+it("does not shrink the native viewport for the workspace handback/re-observe notice", async () => {
+  const dto = { ...page(), workspaceId:"w", tabId:"t", conversationId:null, agentControlled:true };
+  const paused = {...dto, pausedByUser:true, agentBlockedReason:"observe_required" as const};
+  const resumed = {...dto, pausedByUser:false, agentBlockedReason:"observe_required" as const};
+  let emit!: (p: import("../../../../../shared/manual-browser").BrowserWorkspacePageDto) => void;
+  const grant = { conversationId:null, workspaceId:"w", tabId:"t", status:"granted" as const,
+    agentControlled:true, scope:{mode:"manual" as const,web:true,hosts:[],resourceHosts:[],actions:["navigate" as const]},requestId:null };
+  const wsExecute = vi.fn(async (cmd: ManualBrowserCommand)=>({ok:true as const,value:cmd.kind==="get"?paused:cmd.kind==="resume-agent"?resumed:null}));
+  window.manualBrowserWorkspace = {
+    getAvailability: async () => ({available:true}), getPermission:async()=>({ok:true,value:grant}),
+    requestPermission:vi.fn(), revokePermission:vi.fn(async()=>({ok:true as const,value:grant})),
+    getTabs:vi.fn(), newTab:vi.fn(), selectTab:vi.fn(), closeTab:vi.fn(), execute:wsExecute,
+    onChanged: cb=>{emit=cb;return ()=>{};},
+  };
+  // JSDOM has no flex layout. Model a separate status row's occupied height
+  // from the real rendered component structure, then exercise its real layout effect.
+  let height=300;
+  vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+    const separate = Array.from(host.querySelectorAll('[role="status"]')).some(node=>
+      node.textContent==="browserWorkspace.observeRequired" && !node.closest(".ff-browser-agent-bar--workspace"));
+    const offset=this.classList.contains("ff-browser-workspace__viewport")&&separate?40:0;
+    return {x:0,left:0,y:80+offset,top:80+offset,width:400,height:height-offset,right:400,bottom:80+height,toJSON(){}};
+  });
+  const lastBounds = () => {
+    const cmd = wsExecute.mock.calls.map(c=>c[0]).findLast(c=>c.kind==="layout");
+    return cmd?.kind==="layout"?cmd.bounds:null;
+  };
+  try {
+    await act(async()=>root.render(createElement(ManualBrowserTab,{workspaceId:"w",tabId:"t",active:true,isAgentTab:true,onClose})));
+    expect(host.querySelector("[data-browser-resume-agent]")).not.toBeNull();
+    const before = lastBounds();
+    expect(before).toEqual({x:0,y:80,width:400,height:300});
+    await act(async()=>host.querySelector<HTMLButtonElement>("[data-browser-resume-agent]")!.click());
+    await act(async()=>resize?.());
+    expect(lastBounds()).toEqual(before);
+    const label = host.querySelector(".ff-browser-agent-bar--workspace .ff-browser-agent-bar__label")!;
+    expect(label.textContent).toBe("browserWorkspace.agentTakeover.observeRequired");
+    expect(label.getAttribute("title")).toBe("browserWorkspace.observeRequired");
+    await act(async()=>emit({...resumed, agentAction:{kind:"observe",phase:"running"}}));
+    expect(label.textContent).toBe("browserWorkspace.agentFeedback.observe.running");
+    await act(async()=>emit({...dto, agentAction:{kind:"observe",phase:"done"}}));
+    await act(async()=>resize?.());
+    expect(label.textContent).toBe("browserWorkspace.agentFeedback.observe.done");
+    expect(lastBounds()).toEqual(before);
+    expect(en.browserWorkspace.agentTakeover.observeRequired).toBeTruthy();
+    expect(zhCN.browserWorkspace.agentTakeover.observeRequired).toBeTruthy();
+    // Genuine geometry changes still pass through the existing bridge.
+    height=260;await act(async()=>resize?.());
+    expect(lastBounds()).toEqual({x:0,y:80,width:400,height:260});
+  } finally { delete window.manualBrowserWorkspace; }
+});

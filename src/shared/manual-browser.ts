@@ -2,7 +2,9 @@
 export interface BrowserBounds { x: number; y: number; width: number; height: number }
 export type BrowserNetworkFailure = "permission_denied" | "owner_mismatch" | "cancelled" | "closed" | "network_unavailable" | "cleanup_failed";
 export type BrowserConnectionError = "restricted_address" | "dns_failed" | "dns_timeout" | "connection_failed";
-export type BrowserErrorCode = BrowserNetworkFailure | BrowserConnectionError | "blocked_url" | "load_failed" | "tab_limit" | "entry_not_started" | "observe_required" | "page_loading";
+export type BrowserErrorCode = BrowserNetworkFailure | BrowserConnectionError | "blocked_url" | "load_failed" | "tab_limit" | "entry_not_started" | "observe_required" | "page_loading" | "scroll_unconfirmed";
+/** Ephemeral Main-owned display state. It contains no page data or tool arguments. */
+export type BrowserActionFeedback = Readonly<{ kind: "navigate" | "observe" | "click" | "type" | "scroll"; phase: "running" | "done" | "failed" | "boundary" | "not_scrollable" | "unconfirmed" }>;
 export interface BrowserPageDto { browserId: string; conversationId: string; requestId: number; closed: boolean; loading: boolean; url: string; pendingUrl: string | null; canGoBack: boolean; canGoForward: boolean; error: BrowserErrorCode | null;
   /** Main-only discovery, bounded and non-authorizing. Navigation contains origin only. */
   blockedResourceHosts?: readonly string[]; blockedNavigationUrl?: string; blockedRequest?: boolean;
@@ -14,6 +16,7 @@ export interface BrowserPageDto { browserId: string; conversationId: string; req
   agentCanResume?: boolean;
   /** Presentation only: whether Firefly currently has takeover permission on this page. */
   agentControlled?: boolean;
+  agentAction?: BrowserActionFeedback;
 }
 export type BrowserReply<T> = { ok: true; value: T } | { ok: false; code: BrowserErrorCode };
 export type ManualBrowserCommand = { kind: "get" } | { kind: "open"; url: string } | { kind: "navigate"; browserId: string; url: string } | { kind: "history"; browserId: string; action: "back" | "forward" | "reload" } | { kind: "layout"; browserId: string; bounds: BrowserBounds | null } | { kind: "stop"; browserId: string } | { kind: "close"; browserId: string } | { kind: "take-over-agent"; browserId: string } | { kind: "resume-agent"; browserId: string } | { kind: "enable-agent" } | { kind: "disable-agent" };
@@ -26,7 +29,7 @@ export interface ManualBrowserApi {
   onChanged(listener: (page: BrowserPageDto) => void): () => void;
 }
 
-export type BrowserAction = "navigate" | "observe" | "click" | "type";
+export type BrowserAction = "navigate" | "observe" | "click" | "type" | "scroll";
 export interface BrowserPermissionScope { readonly hosts: readonly string[]; readonly actions: readonly BrowserAction[];
   readonly mode?: "manual" | "agent"; readonly resourceHosts?: readonly string[];
   /** Manual only: ordinary web browsing of any public HTTPS site. Carries no host lists and never an Agent action. */
@@ -85,7 +88,11 @@ export interface BrowserObservation {
   readonly snapshotId: string; readonly url: string; readonly title: string; readonly text: string;
   readonly elements: readonly { ref: string; tag: string; role: string; name: string; value?: string; href?: string }[];
 }
-export type BrowserDomInput = { kind: "observe"; snapshotId: string; url: string; hosts?: readonly string[] }
+export type BrowserScrollDirection = "up" | "down";
+export type BrowserScrollDistance = "small" | "half" | "page";
+export type BrowserScrollInput = { kind: "scroll"; snapshotId: string; url: string; direction: BrowserScrollDirection; distance?: BrowserScrollDistance };
+export type BrowserScrollReceipt = { readonly outcome: "moved" | "boundary" | "not_scrollable"; readonly deltaY: number };
+export type BrowserDomInput = BrowserScrollInput | { kind: "observe"; snapshotId: string; url: string; hosts?: readonly string[] }
   | { kind: "click" | "type"; snapshotId: string; url: string; ref: string; text?: string; hosts?: readonly string[] };
-export type BrowserWorkspaceOperation = "open" | "navigate" | "back" | "forward" | "reload" | "observe" | "click" | "type" | "close";
-export interface BrowserWorkspaceCommand { operation: BrowserWorkspaceOperation; browserId?: string; url?: string; snapshotId?: string; ref?: string; text?: string }
+export type BrowserWorkspaceOperation = "open" | "navigate" | "back" | "forward" | "reload" | "observe" | "click" | "type" | "scroll" | "close";
+export interface BrowserWorkspaceCommand { operation: BrowserWorkspaceOperation; browserId?: string; url?: string; snapshotId?: string; ref?: string; text?: string; direction?: BrowserScrollDirection; distance?: BrowserScrollDistance }

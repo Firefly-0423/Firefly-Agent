@@ -80,14 +80,45 @@
     "agentHint": "Pages Firefly opens appear here, and you can take over at any time.",
     "agentMode": "Agent",
     "agentOpen": "Open Firefly's browsing page",
+    "agentFeedback": {
+      "navigate": {
+        "running": "Navigating...",
+        "done": "Navigation completed",
+        "failed": "Navigation failed"
+      },
+      "observe": {
+        "running": "Observing page...",
+        "done": "Page observed",
+        "failed": "Observation failed"
+      },
+      "click": {
+        "running": "Clicking...",
+        "done": "Clicked",
+        "failed": "Click failed"
+      },
+      "type": {
+        "running": "Typing...",
+        "done": "Typed",
+        "failed": "Typing failed"
+      },
+      "scroll": {
+        "running": "Scrolling...",
+        "done": "Page scrolled",
+        "failed": "Scroll failed",
+        "boundary": "Page boundary reached",
+        "not_scrollable": "Page is not scrollable",
+        "unconfirmed": "Scroll result unconfirmed"
+      }
+    },
     "agentTakeover": {
+      "observeRequired": "Re-observe before continuing",
       "taskOrigin": "This task:",
       "currentTab": "View the current tab",
       "active": "Firefly is viewing and controlling this page",
       "activeTitle": "Firefly controls this tab (click to stop)",
       "cancel": "Cancel",
       "confirm": "Allow",
-      "confirmSubtitle": "Allow Firefly to browse public sites in this tab until you stop sharing.",
+      "confirmSubtitle": "Allow Firefly to browse public sites and scroll up or down in this tab. You can stop sharing anytime.",
       "confirmTitle": "Let Firefly control this tab",
       "enable": "Let Firefly control",
       "enableTitle": "Allow Firefly to view and control this tab",

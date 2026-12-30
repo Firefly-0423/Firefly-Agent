@@ -285,3 +285,50 @@ it.each(["own anchor", "other source", "script event", "cancelled navigation", "
     f.dom.window.close();
   }
 );
+
+describe("one foreground document scroll", () => {
+  function scrollFixture() {
+    const f = page(), w = f.dom.window, doc = w.document, root = doc.documentElement;
+    let top = 0, height = 1200;
+    Object.defineProperties(root, {
+      clientHeight: { get: () => 400 }, scrollHeight: { get: () => height },
+      scrollTop: { get: () => top },
+      scrollBy: { value: ({top: dy, behavior}: ScrollToOptions) => {
+        expect(behavior).toBe("instant");
+        top = Math.min(height - 400, Math.max(0, top + (dy ?? 0)));
+      } },
+    });
+    Object.defineProperty(doc, "scrollingElement", { value: root });
+    const url = String(w.location), id = "fixture";
+    f.run({ kind: "observe", url, snapshotId: id });
+    return { ...f, root, runScroll: (direction: string, distance?: string, snapshotId = id) =>
+      f.run({kind:"scroll", direction, distance, url, snapshotId}), shortPage: () => { height = 400; }, getTop: () => top };
+  }
+  it("moves by one bounded preset and reports measured displacement", () => {
+    const f = scrollFixture();
+    try {
+      expect(f.runScroll("down")).toEqual({outcome:"moved", deltaY:200});
+      expect(f.runScroll("down","page")).toEqual({outcome:"moved", deltaY:400});
+      expect(f.runScroll("up","small")).toEqual({outcome:"moved", deltaY:-100});
+    } finally { f.dom.window.close(); }
+  });
+  it("distinguishes a boundary from a non-scrollable document", () => {
+    const f = scrollFixture();
+    try {
+      expect(f.runScroll("up")).toEqual({outcome:"boundary",deltaY:0});
+      f.shortPage();
+      expect(f.runScroll("down")).toEqual({outcome:"not_scrollable",deltaY:0});
+    } finally { f.dom.window.close(); }
+  });
+  it("does not scroll without a matching snapshot, a valid preset, or on a locked document", () => {
+    const f = scrollFixture();
+    try {
+      expect(f.runScroll("down","page","stale")).toEqual({ok:false});
+      expect(f.runScroll("left")).toEqual({ok:false});
+      expect(f.runScroll("down","unbounded")).toEqual({ok:false});
+      f.root.style.overflowY = "hidden";
+      expect(f.runScroll("down")).toEqual({outcome:"not_scrollable",deltaY:0});
+      expect(f.getTop()).toBe(0);
+    } finally { f.dom.window.close(); }
+  });
+});

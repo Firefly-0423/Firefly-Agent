@@ -46,7 +46,7 @@ export function browserOrdinaryLinkScript(): string {
 /** Fixed source in an isolated world. Only JSON data crosses this boundary;
  * callers cannot supply JavaScript, selectors, evaluation expressions or a CDP command.
  */
-const operation = String.raw`(input => {
+const operation = String.raw`((input, captureVisual) => {
   ${ordinaryLink}
   const denied = () => ({ok:false});
   if (location.href !== input.url || location.protocol !== 'https:') return denied();
@@ -111,16 +111,51 @@ const operation = String.raw`(input => {
   }
   const state = globalThis.__fireflyBrowserDom;
   if (!state || state.document !== document || state.snapshotId !== input.snapshotId) return denied();
+  if (input.kind === 'scroll') {
+    if (document.visibilityState !== 'visible' || !['up','down'].includes(input.direction)
+      || (input.distance !== undefined && !['small','half','page'].includes(input.distance))) return denied();
+    const root = document.scrollingElement;
+    const noScroll = () => ({outcome:'not_scrollable',deltaY:0});
+    if (!root) return noScroll();
+    const viewport = root.clientHeight, max = root.scrollHeight - viewport;
+    const rootOverflow = getComputedStyle(root).overflowY;
+    const overflow = root === document.documentElement && (!rootOverflow || rootOverflow === 'visible') && document.body
+      ? getComputedStyle(document.body).overflowY : rootOverflow;
+    if (viewport <= 0 || max <= 0 || overflow === 'hidden' || overflow === 'clip') return noScroll();
+    const before = root.scrollTop, sign = input.direction === 'down' ? 1 : -1;
+    if ((sign < 0 && before <= 0) || (sign > 0 && before >= max - 0.5)) return {outcome:'boundary',deltaY:0};
+    const fraction = input.distance === 'small' ? 0.25 : input.distance === 'page' ? 1 : 0.5;
+    root.scrollBy({top:sign * Math.max(1,Math.round(viewport * fraction)),behavior:'instant'});
+    const deltaY = root.scrollTop - before;
+    return deltaY * sign > 0 ? {outcome:'moved',deltaY} : denied();
+  }
   const el = state.refs.get(input.ref);
   if (!el || !visible(el)) return denied();
+  // Presentation receipt only; never another query or a prerequisite for an action.
+  // Only the already-authorized target. Clipped/obscured/unmeasurable targets
+  // have no marker. No text, selectors, href or input value are included.
+  const visualTarget = () => {
+    if (!captureVisual) return {};
+    try {
+      if (window.visualViewport && window.visualViewport.scale !== 1) return {};
+      const rect = el.getBoundingClientRect(), viewportWidth = innerWidth, viewportHeight = innerHeight;
+      if (![rect.x,rect.y,rect.width,rect.height,viewportWidth,viewportHeight].every(Number.isFinite)) return {};
+      const x = Math.max(0,rect.left), y = Math.max(0,rect.top);
+      const right = Math.min(viewportWidth,rect.right), bottom = Math.min(viewportHeight,rect.bottom);
+      const width = right - x, height = bottom - y;
+      if (width <= 0 || height <= 0 || !el.contains(document.elementFromPoint(x + width/2,y + height/2))) return {};
+      return { visualTarget: { x,y,width,height,viewportWidth,viewportHeight } };
+    } catch { return {}; }
+  };
   if (input.kind === 'click' && clickable(el)) {
+    const visual = visualTarget();
     const anchor = el.closest('a[href]');
     useCurrentTab(anchor);
     // Navigation API identifies the actual link source, unlike a URL or
     // matching renderer window-open event. Listen only during this click.
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-sourceelement
     const nav = window.navigation;
-    if (!(anchor instanceof HTMLAnchorElement) || !nav) { el.click(); return {ok:true}; }
+    if (!(anchor instanceof HTMLAnchorElement) || !nav) { el.click(); return {ok:true,...visual}; }
     const href = anchor.href;
     let event, count = 0;
     const record = value => { if (++count === 1) event = value; };
@@ -130,15 +165,16 @@ const operation = String.raw`(input => {
       !event.defaultPrevented && !event.signal.aborted && event.downloadRequest === null &&
       event.formData === null && ['push','replace'].includes(event.navigationType) &&
       event.destination.url === href && safeUrl(href)) {
-      return {ok:true,navigation:{url:href}};
+      return {ok:true,navigation:{url:href},...visual};
     }
-    return {ok:true};
+    return {ok:true,...visual};
   }
   if (input.kind === 'type' && textInput(el) && typeof input.text === 'string' && input.text.length <= 4000) {
+    const visual = visualTarget();
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,input.text);
-    el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true};
+    el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true,...visual};
   }
   return denied();
 })`;
-export function browserDomScript(input: BrowserDomInput): string { return `${operation}(${JSON.stringify(input)})`; }
+export function browserDomScript(input: BrowserDomInput, captureVisual = false): string { return `${operation}(${JSON.stringify(input)}${captureVisual === true ? ",true" : ""})`; }

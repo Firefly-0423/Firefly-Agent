@@ -4,7 +4,7 @@ import { validatePublicBrowserUrl } from "./browser-service";
 import { isAccountPath } from "../../../shared/browser-account-policy";
 import type { createBrowserService, BrowserHostPort, BrowserInvokeEvent, BrowserRunLease, BrowserToolTarget, TrustedBrowserOwner, TrustedBrowserRun } from "./browser-service";
 import { parseBrowserToolRequest, type BrowserToolErrorCode, type BrowserToolReply, type BrowserToolRequest } from "../../../shared/browser-tools";
-import type { BrowserObservation, BrowserOwnedPageDto, BrowserReply, BrowserWorkspacePageDto, BrowserWorkspacePermissionDto, BrowserWorkspaceStateDto } from "../../../shared/manual-browser";
+import type { BrowserObservation, BrowserScrollReceipt, BrowserOwnedPageDto, BrowserReply, BrowserWorkspacePageDto, BrowserWorkspacePermissionDto, BrowserWorkspaceStateDto } from "../../../shared/manual-browser";
 
 type Service = ReturnType<typeof createBrowserService<object>>;
 interface Tab { id: string; owner: TrustedBrowserOwner; cancel: AbortController; service: Service; off(): void }
@@ -275,7 +275,7 @@ export function createManualBrowserWorkspace(options: {
     authority?: TrustedBrowserOwner | BrowserRunLease,
     input?: unknown,
     run?: TrustedBrowserRun,
-  ): Promise<BrowserReply<BrowserWorkspacePageDto | BrowserObservation | null>> {
+  ): Promise<BrowserReply<BrowserWorkspacePageDto | BrowserObservation | BrowserScrollReceipt | null>> {
     if (!authority || !run || stopping) return fail("owner_mismatch");
     const host = hosts.get(authority.host);
     if (!host || authority.signal.aborted || host.owner?.signal.aborted || !run.isCurrent()) return fail("owner_mismatch");
@@ -345,7 +345,7 @@ export function createManualBrowserWorkspace(options: {
     if (!result.ok) return result;
     const value = result.value;
     if (value && "browserId" in value) return workspacePage(host, tab, value);
-    return result as BrowserReply<BrowserObservation | null>;
+    return result as BrowserReply<BrowserObservation | BrowserScrollReceipt | null>;
   }
   function getRunLease(conversationId: string, runId: string): BrowserRunLease | null {
     const entry = runLeases.get(runKey(conversationId, runId));
