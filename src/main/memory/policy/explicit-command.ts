@@ -19,8 +19,11 @@ const labels:readonly [RegExp,Attribute][]=[
 /** Classification never grants authority. A directive we cannot safely resolve must not
  * fall through to ordinary inference. Constrain the complete imperative, not substrings. */
 export function classifyExplicitMemoryCommand(text:string):Intent|null{
+ // The established form-of-address imperative is itself an explicit instruction,
+ // unlike a self-description ("I am", "我叫"). A temporary nickname never persists.
+ const directAddress=/^\s*(?:(?:本次|这次|本会话|今天|今晚|暂时|临时|for now\b|today\b|tonight\b|this session\b)\s*[,，]?\s*)?(?:请\s*(?:暂时|临时|本次|这次)?\s*叫我|(?:please\s+)?call me\b)/iu.test(text.normalize("NFKC"));
  const directLabel=/^\s*(?:请)?(?:帮我)?把我的(?:回复语言|语言偏好|回复风格|回答风格|称呼|昵称|默认\s*shell)\s*(?:改成|改为|更正为|纠正为)/iu.test(text);
- const match=directLabel?[text,"纠正",text.replace(/^\s*(?:请)?(?:帮我)?/u,"")]:/^\s*(?:请(?:你)?\s*|please\s+)?(重新记住|再次记住|记住|记下|记一下|帮我记住|纠正|更正|忘记|忘掉|删掉这条记忆|remember again\b|remember\b|correct\b|forget\b)\s*[:：,，]?\s*([\s\S]*?)\s*$/iu.exec(text);
+ const match=directAddress?[text,"remember",text]:directLabel?[text,"纠正",text.replace(/^\s*(?:请)?(?:帮我)?/u,"")]:/^\s*(?:请(?:你)?\s*|please\s+)?(重新记住|再次记住|记住|记下|记一下|帮我记住|纠正|更正|忘记|忘掉|删掉这条记忆|remember again\b|remember\b|correct\b|forget\b)\s*[:：,，]?\s*([\s\S]*?)\s*$/iu.exec(text);
  if(!match)return null;
  const verb=match[1].toLowerCase(),kind:Kind=/重新|再次|again/u.test(verb)?"again":/纠正|更正|correct/u.test(verb)?"correct":/忘|删|forget/u.test(verb)?"forget":"remember";
  const result=(status:ExplicitCommandResult["status"],reason:string):Intent=>({result:{status,reason}});
@@ -31,6 +34,16 @@ export function classifyExplicitMemoryCommand(text:string):Intent|null{
  if(isSensitiveFactText(text)||screening.kind==="candidate"&&screening.reason==="sensitive")return result("needs-confirmation","sensitive");
  const clause=match[2].trim().replace(/^that\s+(?=I\s|my\s)/iu,"");
  if(!clause||/[\r\n?？;；“”「」\x22]/u.test(clause))return result("needs-clarification","single-fact");
+ if(directAddress){
+  const normalized=clause.normalize("NFKC");
+  if(/临时|暂时|今天|今晚|本次|这次|本会话|\b(?:for now|today|tonight|tomorrow|this session|later)\b/iu.test(normalized))
+   return result("not-stored","temporary");
+  if(/^(?:please\s+)?call me\s+(?:at|on)\s+/iu.test(normalized))return result("needs-clarification","exact-fact");
+  const named=extractPreference(normalized.replace(/^please\s+/iu,""));
+  return named.kind==="direct"&&named.attribute==="address"&&named.value?
+   {kind,clause,claim:{attribute:"address",value:named.value,context:"default",cardinality:"one",operation:"assert"},matchValue:false}:
+   result("needs-clarification","exact-fact");
+ }
  if(kind==="forget"){
   const label=labels.find(([p])=>p.test(clause.replace(/[.。!！]$/u,"")));
   if(label)return {kind,clause,claim:{attribute:label[1],value:"",context:"default",cardinality:"one",operation:"assert"},matchValue:false};

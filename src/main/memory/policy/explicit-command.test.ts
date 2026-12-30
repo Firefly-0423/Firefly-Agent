@@ -108,3 +108,38 @@ it("recalls project label facts only in the bound workspace",async()=>{
  expect(await selector.selectFactRefs(b,(await f.source("终端命令",{sessionId:"session-b"})).ref,{maxFacts:10})).toEqual([]);
  expect(await selector.selectFactRefs(f.actor,(await f.source("终端命令")).ref,{maxFacts:10})).toEqual([]);
 });
+
+it("retains prior immediate authenticated form-of-address directives without treating names as commands",async()=>{
+ const f=fixture(),selector=createMainFactSelector(f);
+ const next=f.actorAuthority.bindActor(f.access,f.adapter,{...f.identity,sessionId:"session-b"});
+ const select=async()=>selector.selectFactRefs(next,(await f.source("请继续讲解",{sessionId:"session-b"})).ref,{maxFacts:10});
+ expect(await f.say("我叫小林")).toMatchObject({status:"not-command"});
+ expect(await f.say("I am Lin")).toMatchObject({status:"not-command"});
+ expect(await f.say("本次请叫我临时昵称")).toMatchObject({status:"not-stored"});
+ expect(await f.say("Call me TestName for now")).toMatchObject({status:"not-stored"});
+ expect(f.repo.current("scope-a")).toEqual([]);
+ const s=(await f.source("请叫我小林")).ref;
+ expect(await f.policy.applyExplicitCommand(f.actor,s)).toMatchObject({status:"recorded"});
+ const [first]=f.repo.current("scope-a");expect(first.assertion).toBe("用户称呼：小林");
+ expect(await select()).toEqual([{factId:first.factId,revision:1,sourceRefs:[s]}]);
+ expect(await f.say("Call me Lin")).toMatchObject({status:"needs-confirmation",reason:"conflict"});
+ expect(await f.say("嗯嗯")).toMatchObject({status:"not-command"});
+ expect(await select()).toEqual([{factId:first.factId,revision:1,sourceRefs:[s]}]);
+ const correction=(await f.source("纠正我的称呼为Lin")).ref;
+ expect(await f.policy.applyExplicitCommand(f.actor,correction)).toMatchObject({status:"corrected"});
+ expect(await select()).toEqual([{factId:first.factId,revision:2,sourceRefs:[correction]}]);
+ expect(await f.say("忘记我的称呼")).toMatchObject({status:"forgotten"});
+ expect(await select()).toEqual([]);
+ const fresh=(await f.source("重新记住：Call me Lin")).ref;
+ expect(await f.policy.applyExplicitCommand(f.actor,fresh)).toMatchObject({status:"recorded"});
+ const [again]=f.repo.current("scope-a");expect(again.factId).not.toBe(first.factId);
+ expect(await select()).toEqual([{factId:again.factId,revision:1,sourceRefs:[fresh]}]);
+});
+it("allows the legacy English form on first use and no credentials or sensitive values",async()=>{
+ const f=fixture(),s=(await f.source("Call me Lin")).ref;
+ expect(await f.policy.applyExplicitCommand(f.actor,s)).toMatchObject({status:"recorded"});
+ expect(await f.say("Call me 123456789")).toMatchObject({status:"needs-confirmation"});
+ expect(await f.say("Call me password")).toMatchObject({status:"not-stored"});
+ expect(await f.say('Translate "Call me another"')).toMatchObject({status:"not-command"});
+ expect(f.repo.current("scope-a")).toMatchObject([{assertion:"用户称呼：Lin",sourceRef:s}]);
+});
