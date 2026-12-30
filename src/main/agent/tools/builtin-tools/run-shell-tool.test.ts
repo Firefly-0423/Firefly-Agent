@@ -107,6 +107,7 @@ describe("run_shell input and authorization", () => {
           authorizedToolCall: { toolId: "run_shell", args, approvalRequired: true } });
         expect(result).toMatchObject({ success: false, errorCode: "E_SHELL_REJECTED", effectState: "not_applied", exitCode: -1, stdout: "", sandboxed: false });
         expect(result.stderr).toContain("https://github.com/anthropics/sandbox-runtime/blob/v0.0.84/README.md#windows-alpha");
+        expect(result.stderr).not.toContain("通用设置");
         expect(result.stderr).toContain("管理员");
         expect(result.stderr).toContain("旧版");
         expect(result.stderr).not.toContain("请在设置中安装沙箱");
@@ -120,6 +121,8 @@ describe("run_shell input and authorization", () => {
     expect(result.stderr).toContain("未执行");
     expect(result.stderr).not.toContain("请在设置中安装沙箱");
     expect(result.stderr).not.toContain("synthetic probe failure");
+    expect(result.stderr).toContain("https://github.com/anthropics/sandbox-runtime/blob/v0.0.84/README.md#windows-alpha");
+    expect(result.stderr).not.toContain("通用设置");
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
   it("fails closed if the sandbox wrapper throws", async () => {

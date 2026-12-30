@@ -4,21 +4,21 @@ import { JSDOM } from "jsdom";
 import { describe, expect, it } from "vitest";
 
 const load = (file: string) => readFileSync(resolve(__dirname, file), "utf8");
-describe("Windows SRT setup guide", () => {
-  it("offers only a manual HTTPS link to the official pinned release guide in Permissions", () => {
+describe("General settings SRT guide retirement", () => {
+  it("does not expose the retired Windows SRT setup row", () => {
     const doc = new JSDOM(load("index.html")).window.document;
-    const links = doc.querySelectorAll('#windows-srt-setup-guide');
-    expect(links).toHaveLength(1);
-    const link = links[0];
-    expect(link.closest('[data-panel="permissions"]')).not.toBeNull();
-    expect(link.tagName).toBe("A");
-    expect(link.getAttribute("href")).toBe("https://github.com/anthropics/sandbox-runtime/blob/v0.0.84/README.md#windows-alpha");
-    expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toContain("noopener");
-    expect(link.hasAttribute("onclick")).toBe(false);
+    const permissions = doc.querySelector('[data-panel="permissions"]');
+    expect(permissions).not.toBeNull();
+    expect(permissions?.querySelector('[data-i18n="panel.plugins.file.permFull"]')).not.toBeNull();
+    expect(doc.querySelector("#windows-srt-setup-guide")).toBeNull();
+    expect(doc.querySelector('[data-i18n^="panel.general.srtSetup."]')).toBeNull();
+  });
+
+  it("removes the dedicated locale entries without removing General settings", () => {
     for (const locale of ["en", "zh-CN"]) {
-      const entry = JSON.parse(load(`i18n/${locale}.json`)).settings.panel.general.srtSetup;
-      expect(entry.title).toBeTruthy(); expect(entry.desc).toBeTruthy(); expect(entry.link).toBeTruthy();
+      const general = JSON.parse(load(`i18n/${locale}.json`)).settings.panel.general;
+      expect(general.heading).toBeTruthy();
+      expect(general).not.toHaveProperty("srtSetup");
     }
   });
 });

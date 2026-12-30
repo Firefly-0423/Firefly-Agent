@@ -64,7 +64,7 @@
       "api": "模型配置",
       "network": "网络与代理",
       "permissions": "权限与安全",
-      "permissionsHint": "管理本地文件访问权限，查看命令沙箱说明。",
+      "permissionsHint": "设置流萤访问本地文件时的权限。",
       "networkHint": "设置桌面端与本地代理的兼容方式。",
       "channelsHint": "管理微信、飞书和 QQ 等消息渠道。",
       "saveRetrieval": "保存检索设置"
@@ -87,11 +87,6 @@
     },
     "panel": {
       "general": {
-        "srtSetup": {
-          "title": "Windows AI Shell 沙箱",
-          "desc": "仅受限 AI 命令需要。首次安装和必要升级需自行完成一次管理员确认；请先核对旧版共存影响。",
-          "link": "官方安装与升级说明"
-        },
         "toastSound": {
           "title": "提醒音效",
           "desc": "流萤有事等你确认或任务跑完时，右下角弹窗的提示音。"

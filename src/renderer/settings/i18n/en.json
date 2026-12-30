@@ -541,11 +541,6 @@
         }
       },
       "general": {
-        "srtSetup": {
-          "title": "Windows AI Shell sandbox",
-          "desc": "Only required for restricted AI commands. First-time setup or a required upgrade needs manual administrator approval once. Check compatibility with older versions first.",
-          "link": "Official setup and upgrade guide"
-        },
         "heading": "General",
         "subheading": "Manage language and desktop behavior.",
         "language": {
@@ -671,7 +666,7 @@
       "asr": "Speech recognition",
       "tts": "Speech synthesis",
       "networkHint": "Configure local proxy compatibility.",
-      "permissionsHint": "Manage file access and review shell sandbox guidance.",
+      "permissionsHint": "Control access to local files.",
       "channelsHint": "Connect WeChat, Feishu and QQ.",
       "fireflyHint": "Save chat preferences and stickers separately.",
       "apiAdvancedHint": "Configure request, reply and tool limits.",
