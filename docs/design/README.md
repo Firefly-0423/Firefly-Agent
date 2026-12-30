@@ -25,7 +25,7 @@
 | [desktop-approval-preview.md](desktop-approval-preview.md) | 桌面写入审批：拒绝并停止、查看脱敏摘要 | 部分实现 |
 | [browser-control.md](browser-control.md) | 代理浏览器授权、操作与候选动作 | 部分实现 |
 | [code-git-live-refresh.md](code-git-live-refresh.md) | Git 监听刷新与运行中审查边界 | 部分实现 |
-| [command-sandbox.md](command-sandbox.md) | 命令沙箱严格通道：策略、平台矩阵与十一步计划 | 设计目标（第 1 步策略已提交） |
+| [command-sandbox.md](command-sandbox.md) | 历史 Windows MXC 命令沙箱设计（已退役，不是现行权限或打包合同） | 历史归档 |
 
 ## L2 model / tooling / conversation：模型、工具与会话契约
 
