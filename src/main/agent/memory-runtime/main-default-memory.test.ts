@@ -1778,8 +1778,47 @@ it.each(["live", "restart"] as const)("uses auto-detected local context for natu
   expect(f.settings.modelProfiles![0].contextWindowTokens).toBeUndefined();
 });
 
+it("a configured cloud Chat still works but its successful first durable statement does not grant background cloud egress",async()=>{
+  const f=await fixture("chat"),run=await finishTurn(f,"My editor is Vim"),before=f.sent.length;
+  await f.memory.onTurnSucceeded({sessionId:"session-a",runId:"run-a"});
+  expect(f.sent.length).toBe(before);
+  expect(f.commands.filter(c=>c.kind==="naturalJob" && ["enqueue","dispatch"].includes(c.body.operation))).toHaveLength(0);
+  await run.close();
+});
+
+it("four ordinary small-talk turns do not bind or dispatch any natural extraction",async()=>{
+  const f=await fixture("chat",{localAuto:true});
+  for(const [i,text] of ["你好","哦哦","好啦","thanks!"].entries()){
+    const id="chat-small-"+i;
+    f.sessions.set(id,{id,mode:"chat",messages:[],modelProfileId:"luna"});f.select(id);
+    const run=await finishTurn(f,text,"run-small-"+i,id),before=f.sent.length;
+    await f.memory.onTurnSucceeded({sessionId:id,runId:"run-small-"+i});
+    expect(f.sent.length).toBe(before);await run.close();
+  }
+  expect(f.commands.filter(c=>c.kind==="naturalJob" && ["profile","enqueue","dispatch"].includes(c.body.operation))).toHaveLength(0);
+});
+
+it.each(["success","interrupted"] as const)("supplemental wakes use the exact authenticated SQLite settlement (%s), never its assistant text",async result=>{
+  const id="session-a",runId="proof-1",quote="我平时用 VS Code",f=await fixture("chat",{localAuto:true,reopenedSqlite:true});
+  await f.user(id,quote,"proof-user");
+  const admission=f.memory.authorizeRun(f.event,id)!,input=f.input(id,runId),run=await f.memory.openRun(input);
+  try{
+    await run.call(f.call());
+    const binding={runId,assistantTurnId:"assistant-"+runId,userTurnId:"proof-user",userRevision:1};
+    const assistantEntryId=await input.transcriptSink!.appendSAssistant({binding,message:{role:"assistant",content:"assistant-private-fixture"}});
+    // An unrelated notification cannot manufacture a successful reply.
+    const wake=()=>f.memory.onTurnSucceeded({sessionId:id,runId:"other-settled-run"});
+    const before=f.sent.length;await wake();expect(f.sent.length).toBe(before);
+    await input.transcriptSink!.settleSAssistant({binding:{...binding,assistantEntryId},result,safeReason:result==="success"?"completed":"cancelled"});
+    f.respond(async()=>extractionAnswer(quote));
+    await Promise.all([wake(),wake(),wake()]);
+    expect(f.sent.length-before).toBe(result==="success"?1:0);
+    if(result==="success"){expect(f.sent.at(-1)).toContain(quote);expect(f.sent.at(-1)).not.toContain("assistant-private-fixture");}
+  }finally{await run.close();admission.release();}
+});
+
 it("ordinary Chat proposes a new natural fact after retirement, then settings confirmation reaches another session's request", async () => {
-  const f = await fixture("chat"), run = await finishTurn(f, "我平时用 VS Code");
+  const f = await fixture("chat",{localAuto:true}), run = await finishTurn(f, "我平时用 VS Code");
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
   const pending = await f.memory.settingsHost.getState(f.settingsEvent);
   expect(pending.facts).toEqual([]);
@@ -1801,7 +1840,7 @@ it("ordinary Chat proposes a new natural fact after retirement, then settings co
 });
 
 it.each(["unsent", "result-unknown", "result-saved"] as const)("new Main owner recovers journal %s using only the owned authenticated source", async phase => {
-  const f = await fixture("chat"), quote = "我平时用 VS Code";
+  const f = await fixture("chat",{localAuto:true}), quote = "我平时用 VS Code";
   if (phase !== "result-unknown") f.pauseNatural(phase === "unsent" ? "dispatch" : "apply");
   const run = await finishTurn(f, quote);
   const answer = () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute: "tool", value: "VS Code", polarity: "positive", status: "asserted", quote, reason: "direct user statement" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } });
@@ -1818,7 +1857,7 @@ it.each(["unsent", "result-unknown", "result-saved"] as const)("new Main owner r
 });
 
 it("new Main owner fences a saved result when host profile configuration changed while closed", async () => {
-  const f = await fixture("chat"); f.pauseNatural("apply"); const run = await finishTurn(f, "我平时用 VS Code");
+  const f = await fixture("chat",{localAuto:true}); f.pauseNatural("apply"); const run = await finishTurn(f, "我平时用 VS Code");
   f.respond(async () => { const response = await extractionAnswer("我平时用 VS Code"), body = await response.json(); return Response.json({ ...body, usage: { prompt_tokens: 50, completion_tokens: 10 } }); });
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close(); f.pauseNatural(); const before = f.sent.length;
   await f.memory.close(); f.settings.modelProfiles![0].apiKey = "synthetic-replaced-key"; await f.restart();
@@ -1834,7 +1873,7 @@ it.each([
   ["preference", "I like tea", "tea", "coffee", "用户喜好：tea", "用户喜好：coffee", "positive"],
   ["tool", "I don't use Vim", "Vim", "Emacs", "用户使用工具（否定）：Vim", "用户使用工具（否定）：Emacs", "negative"],
 ] as const)("settings prefilled %s edit preserves typed value and identity through UI/IPC/SQLite (%s)", async (attribute, text, value, replacement, before, after, polarity) => {
-  const f = await fixture("chat"), run = await finishTurn(f, text);
+  const f = await fixture("chat",{localAuto:true}), run = await finishTurn(f, text);
   f.respond(async () => Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ facts: [{ subject: "user", attribute, value, polarity, status: "asserted", quote: text, reason: "direct self statement" }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 10 } }));
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
   const ipc = createMemorySettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.settingsHost });
@@ -1870,7 +1909,7 @@ it.each([
 });
 
 it.each(["用户使用工具：＂Emacs＂", "用户使用工具：如果我用 Emacs", "用户喜好：tea"])("prefilled settings edit rejects quoted, hypothetical or foreign-category input: %s", async text => {
-  const f = await fixture("chat"), run = await finishTurn(f, "我平时用 VS Code");
+  const f = await fixture("chat",{localAuto:true}), run = await finishTurn(f, "我平时用 VS Code");
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" }); await run.close();
   const ipc = createMemorySettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.settingsHost }), c = (await ipc.getMemoryPanelState(f.settingsEvent)).candidates[0];
   const accepted = await ipc.applyMemoryPanelAction(f.settingsEvent, { kind: "confirm", id: c.candidateId, expectedRevision: c.revision, contentHash: c.contentHash });
@@ -1880,7 +1919,7 @@ it.each(["用户使用工具：＂Emacs＂", "用户使用工具：如果我用 
 });
 
 it("a successful Chat turn ignores old enabled shadow control, calls only natural extraction, and preserves old rows", async () => {
-  const f = await fixture(), db = new DatabaseSync(f.databasePath);
+  const f = await fixture("chat",{localAuto:true}), db = new DatabaseSync(f.databasePath);
   const scope = MEMORY_SCOPE, actorKey = MEMORY_ACTOR, kind = "control";
   // Exact pre-retirement control identity and encrypted payload, including the enabled switch.
   const id = "shadow-control-" + createHmac("sha256", f.key).update("FireflyShadowRecord-v1")
@@ -1916,7 +1955,7 @@ it.each(["work", "code"] as const)("a successful %s turn makes no extraction cal
 });
 
 it("a turn without a matching success makes no extraction call", async () => {
-  const f = await fixture(), run = await finishTurn(f, "My editor is Vim");
+  const f = await fixture("chat",{localAuto:true}), run = await finishTurn(f, "My editor is Vim");
   const before = f.sent.length;
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "other-run" });
   await run.close(); await f.memory.close();
@@ -1924,7 +1963,7 @@ it("a turn without a matching success makes no extraction call", async () => {
 });
 
 it("a profile changed after the run prevents extraction", async () => {
-  const f = await fixture(), run = await finishTurn(f, "My editor is Vim");
+  const f = await fixture("chat",{localAuto:true}), run = await finishTurn(f, "My editor is Vim");
   const before = f.sent.length;
   f.settings.modelProfiles![0].apiKey = "synthetic-replaced-key";
   await f.memory.onTurnSucceeded({ sessionId: "session-a", runId: "run-a" });
@@ -2103,7 +2142,7 @@ it("a settings frame revoked during consent preflight cannot write a new consent
 });
 
 it("the actual automation checkbox crosses IPC/Main/SQLite and an opted-in ADD reaches another session as user data", async () => {
-  const f = await fixture("chat"); expect(f.memory.automationHost).toBeDefined();
+  const f = await fixture("chat",{localAuto:true}); expect(f.memory.automationHost).toBeDefined();
   const ipc = createMemoryAutomationSettingsIpc({ getSettingsWindow: () => f.settingsWindow, host: f.memory.automationHost });
   const dom = new JSDOM("<section></section>"), root = dom.window.document.querySelector("section")!;
   try {
@@ -2121,7 +2160,7 @@ it("the actual automation checkbox crosses IPC/Main/SQLite and an opted-in ADD r
 });
 
 it("settings off/on remains responsive during a blocked send and removes that result's automatic authority", async () => {
-  const f = await fixture("chat"); expect(f.memory.automationHost).toBeDefined();
+  const f = await fixture("chat",{localAuto:true}); expect(f.memory.automationHost).toBeDefined();
   await f.memory.automationHost.configure(f.settingsEvent, { expectedRevision: 0, language: true, responseStyle: false });
   const quote = "I always prefer English for our chats", run = await finishTurn(f, quote);
   let arrived!: () => void, release!: () => void; const started = new Promise<void>(resolve => { arrived = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });

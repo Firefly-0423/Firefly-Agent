@@ -41,6 +41,8 @@ type Options = {
   lifetime: AbortSignal;
   lifecycleHooks?: RunLifecycleHooks;
   onChanged?(id: string): void;
+  /** Published compression only; manual edits and cancellation are not intake events. */
+  onPublished?(id: string): void;
   settings(): ModelSettings;
   getSession(id: string): ChatSession | null | undefined;
   isRunning(id: string): boolean;
@@ -261,6 +263,7 @@ export function createDesktopConversationCompaction(options: Options) {
           });
         });
         outcome = "success"; afterTokens = after;
+        try { options.onPublished?.(id); } catch { /* Observers never change checkpoint success. */ }
         changed(id);
         return published;
       } catch {

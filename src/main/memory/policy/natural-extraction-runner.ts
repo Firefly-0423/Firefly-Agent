@@ -20,7 +20,8 @@ function proved(prepared:ExtractionPrepared):NaturalRequestLimits|null {
 }
 function failureReason(error:unknown):NaturalJobReason|null {
  const code=error instanceof Error?error.message:"";
- if(["MEMORY_RUN_PROFILE_CHANGED","MEMORY_RUN_PROFILE_DENIED","MEMORY_NATURAL_DESTINATION_DENIED"].includes(code))return "profile-changed";
+ if(code==="MEMORY_NATURAL_DESTINATION_DENIED")return "scope-denied";
+ if(["MEMORY_RUN_PROFILE_CHANGED","MEMORY_RUN_PROFILE_DENIED"].includes(code))return "profile-changed";
  if(["MEMORY_SOURCE_INVALID","MEMORY_SOURCE_STALE","MEMORY_SOURCE_PENDING","MEMORY_SOURCE_DELETED","MEMORY_USER_SOURCE_DENIED"].includes(code))return "source-changed";
  if(code==="MEMORY_POLICY_SUPPRESSED")return "suppressed";
  return null;
