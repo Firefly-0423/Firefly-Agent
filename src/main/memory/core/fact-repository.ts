@@ -78,8 +78,8 @@ export class FactRepository {
   const candidate=this.row("candidates",scope,candidateId),evidence=this.row("evidence",scope,evidenceId);
   if(!candidate||candidate.parent_id!==evidenceId||!evidence)throw Error("MEMORY_DATA_INVALID");
   const previous=this.open<{priorEvidence?:string[]}>("candidates",scope,candidateId,candidate.payload);
-  const body=this.open<{sourceRef:SourceRef;text?:string;sourceSpan?:{start:number;end:number};priorCandidates?:string[]}>("evidence",scope,evidenceId,evidence.payload);
-  if(!body.sourceRef||(typeof body.text!=="string"&&!body.sourceSpan))throw Error("MEMORY_DATA_INVALID");
+  const body=this.open<{sourceRef:SourceRef;text?:string;sourceSpan?:{start:number;end:number};quoteOmitted?:true;priorCandidates?:string[]}>("evidence",scope,evidenceId,evidence.payload);
+  if(!body.sourceRef||(typeof body.text!=="string"&&!body.sourceSpan&&body.quoteOmitted!==true))throw Error("MEMORY_DATA_INVALID");
   body.priorCandidates=[...new Set([...(body.priorCandidates??[]),candidateId])];
   this.db.prepare("UPDATE evidence SET payload=? WHERE scope_key=? AND id=?").run(this.seal("evidence",scope,evidenceId,body),scope,evidenceId);
   return [...new Set([...(previous.priorEvidence??[]),evidenceId])];

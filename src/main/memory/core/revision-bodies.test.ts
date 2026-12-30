@@ -88,3 +88,21 @@ it("documents v13 candidate-revision loss: old evidence has no recorded fact or 
   expect(JSON.stringify([policies,assertions])).not.toContain(row.id);
  }finally{db.close();f.close()}
 });
+
+it("migrates still-attributed old natural evidence after the surviving fact was normally corrected",()=>{
+ const f=restoreV13Fixture("v13-natural-corrected-forget"),scope="scope-a";
+ try{
+  const readEvidence=()=>{const db=new DatabaseSync(f.file,{readOnly:true});try{return db.prepare("SELECT id,payload FROM evidence WHERE scope_key=?").all(scope).map(r=>new RecordCodec(f.key).open("evidence",scope,r.id as string,r.payload))}finally{db.close()}};
+  expect(readEvidence()).toContainEqual(expect.objectContaining({sourceRef:f.meta.oldEvidenceSource,text:"I use Vim, I prefer English for our chats"}));
+  for(let i=0;i<2;i++){
+   const repo=openMemoryRepository({databasePath:f.file,key:f.key});try{
+   expect(repo.history(scope,f.meta.active)).toEqual(f.meta.activeHistory);
+   expect(repo.history(scope,f.meta.independent!)).toHaveLength(1);
+   expect(()=>repo.history(scope,f.meta.forgotten)).toThrow("MEMORY_FACT_NOT_FOUND");
+   expect(JSON.stringify(readEvidence())).not.toContain("English");
+   expect(readEvidence()).toContainEqual({sourceRef:f.meta.oldEvidenceSource,quoteOmitted:true});
+   expect(readEvidence()).toContainEqual(expect.objectContaining({sourceRef:f.meta.oldEvidenceSource,text:"I like tea"}));
+   }finally{repo.close()}
+  }
+ }finally{f.close()}
+});
