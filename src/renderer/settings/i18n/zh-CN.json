@@ -822,35 +822,6 @@
           "desc": "通过 SMTP 发送邮件，可带附件。需填写邮箱 SMTP 授权码（非登录密码）。"
         }
       },
-      "asr": {
-        "vadThresholdHint": "麦克风音量低或环境安静时调小（如 0.005），环境吵时调大。默认 0.01。",
-        "vadThreshold": "VAD 音量阈值（0.001 ~ 0.5）",
-        "vadSilenceHint": "用户说话后停顿多久判定为说完。有人想词慢就填大一点（如 3000），反应快就填小一点（如 800）。默认 1000ms。",
-        "vadSilence": "VAD 静默阈值（毫秒）",
-        "subheading": "语音识别服务配置",
-        "showTranscriptTitle": "通话中显示文字转写",
-        "showTranscriptHint": "开启后通话窗口显示实时识别文字和流萤回复文字",
-        "mosslandKey": "API Key",
-        "mosslandHint": "与 Mossland TTS 共用同一 API Key。上传音频后返回完整转写文本，不提供实时中间字幕。",
-        "mosslandConfig": "Mossland 配置",
-        "languageZh": "中文",
-        "languageLabel": "识别语言",
-        "languageEn": "英文",
-        "heading": "ASR 设置",
-        "engineTitle": "语音识别引擎",
-        "engineOff": "关闭",
-        "engineMossland": "Mossland（轮次结束后转写）",
-        "engineLocal": "本地（占位，敬请期待）",
-        "engineLabel": "ASR 服务商",
-        "engineHint": "阿里云支持实时中间结果；Mossland 会在每轮说话结束后返回完整文本。",
-        "engineAliyun": "阿里云（实时语音识别）",
-        "callTitle": "通话设置",
-        "aliyunHint": "阿里云 → 智能语音交互控制台 → 创建项目获取 AppKey。AccessKey 在 RAM 访问控制台获取（ram.console.aliyun.com/manage/ak）。Token 会自动获取，无需手动填写。",
-        "aliyunConfig": "阿里云配置",
-        "aliyunAppKey": "App Key",
-        "aliyunAccessKeySecret": "AccessKey Secret",
-        "aliyunAccessKeyId": "AccessKey ID"
-      },
       "disclaimer": {
         "subheading": "使用本软件前，请阅读并理解以下条款。",
         "section9": {
