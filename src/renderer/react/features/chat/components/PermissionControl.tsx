@@ -1,3 +1,4 @@
+import { matchesModelChoice } from "../../../../../shared/model-choice";
 import { Popover, Switch } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
@@ -12,7 +13,7 @@ interface PermissionSettingsApi {
   getPermissionLevel?: () => Promise<{ level: PermissionLevel }>;
   getGovernanceSettings?: () => Promise<GovernanceSettingsSnapshot>;
   saveGovernanceSettings?: (partial: Partial<GovernanceSettingsSnapshot>) => Promise<GovernanceSettingsSnapshot>;
-  listModelProfiles?: () => Promise<{ profiles: { id: string; model: string; displayName?: string }[]; defaultModelProfileId?: string }>;
+  listModelProfiles?: () => Promise<{ profiles: { id: string; bindingId?: string; model: string; displayName?: string }[]; defaultModelProfileId?: string }>;
 }
 
 function normalizePermissionLevel(choice: unknown): PermissionLevel {
@@ -63,10 +64,12 @@ function ProjectLessonPermissions({ scope, targetPending }: { scope?: ProjectLes
       // Use the same public model selection order as the composer. A fresh ticket
       // under a different target than the one on screen is not consent.
       const profile = scope.profileId
-        ? catalog?.profiles.find(profile => profile.id === scope.profileId)
-        : catalog?.profiles.find(profile => profile.id === catalog.defaultModelProfileId) ?? catalog?.profiles[0];
-      if (sequence.current === request && grant && profile && sameLessonTarget(grant.target, {
-        sessionId: scope.sessionId, bindingId: scope.bindingKey, profileId: profile.id,
+        ? catalog?.profiles.find(profile => matchesModelChoice(profile, scope.profileId))
+        : catalog?.profiles.find(profile => matchesModelChoice(profile, catalog.defaultModelProfileId)) ?? catalog?.profiles[0];
+      const defaultId = catalog?.defaultModelProfileId;
+      const shownId = scope.profileId ?? (profile && defaultId && matchesModelChoice(profile, defaultId) ? defaultId : profile?.id);
+      if (sequence.current === request && grant && profile && shownId && sameLessonTarget(grant.target, {
+        sessionId: scope.sessionId, bindingId: scope.bindingKey, profileId: shownId,
       })) setSnapshot({ grant, model: profile.displayName || profile.model });
     } catch { /* Main denied or a navigation retired this view. */ }
     finally { if (sequence.current === request) { changing.current = false; setPending(undefined); } }

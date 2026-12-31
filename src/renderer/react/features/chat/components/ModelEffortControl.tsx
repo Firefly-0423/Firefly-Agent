@@ -1,3 +1,4 @@
+import { matchesModelChoice, modelBindingId } from "../../../../../shared/model-choice";
 import { Popover } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Brain, Cpu, Info, Plus } from "lucide-react";
@@ -7,7 +8,7 @@ import { useTranslation } from "../../../i18n";
 import { computeReasoningDropdown, type ReasoningDropdownView } from "../../../../lib/reasoning-dropdown";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../../../shared/reasoning";
 
-interface ModelProfile { id: string; provider: string; displayName?: string; model: string; }
+interface ModelProfile { id: string; bindingId?: string; provider: string; displayName?: string; model: string; }
 interface ModelCatalogApi {
   listModelProfiles?: () => Promise<{ profiles: ModelProfile[]; defaultModelProfileId?: string }>;
 }
@@ -186,8 +187,8 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     };
   }, [sessionId, activeProfileId]);
 
-  const active = activeProfileId ? profiles.find(item => item.id === activeProfileId)
-    : profiles.find(item => item.id === defaultProfileId) ?? profiles[0];
+  const active = activeProfileId ? profiles.find(item => matchesModelChoice(item, activeProfileId))
+    : profiles.find(item => matchesModelChoice(item, defaultProfileId)) ?? profiles[0];
   const sharedName = active?.displayName && profiles.some(item =>
     item.id !== active.id && item.displayName === active.displayName && item.model !== active.model);
   const modelName = (sharedName ? active?.model : active?.displayName) || active?.model || t("modelSelector.chooseModel");
@@ -283,7 +284,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
                       key={profile.id}
                       className={`ff-model-list__item${selected ? " is-active" : ""}`}
                       aria-pressed={selected}
-                      onClick={() => chooseModel(profile.id)}
+                      onClick={() => chooseModel(modelBindingId(profile))}
                     >
                       <ProviderBadge provider={profile.provider} model={profile.model} size={16} />
                       <span className="ff-model-list__name">

@@ -1,3 +1,4 @@
+import { matchesModelChoice } from "../../../../../shared/model-choice";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Cpu } from "lucide-react";
 import { formatContextWindowTokens } from "../../../../../shared/context-window";
@@ -8,6 +9,7 @@ import "./ModelModePanel.css";
 interface ModelProfile {
   provider: string;
   id: string;
+  bindingId?: string;
   model: string;
   displayName?: string;
   multimodal?: boolean;
@@ -131,8 +133,8 @@ export function ModelModePanel() {
       || item.provider.toLowerCase().includes(keyword) || item.model.toLowerCase().includes(keyword)
       || (item.displayName && item.displayName.toLowerCase().includes(keyword))) : candidates;
     return [...matches].sort((left, right) => {
-      if (left.id === defaultId) return -1;
-      if (right.id === defaultId) return 1;
+      if (matchesModelChoice(left, defaultId)) return -1;
+      if (matchesModelChoice(right, defaultId)) return 1;
       const leftProvider = getProviderSortKey(left.provider), rightProvider = getProviderSortKey(right.provider);
       return leftProvider !== rightProvider ? leftProvider - rightProvider : left.model.localeCompare(right.model);
     });
@@ -152,7 +154,7 @@ export function ModelModePanel() {
   else content = <div className="model-panel__grid">
     {profiles.length === 0
       ? <PanelEmpty hint={t("modelPanel.emptyHint")} title={t("modelPanel.emptyTitle")} icon={<Cpu size={24} strokeWidth={1.5} />} />
-      : visibleProfiles.map(profile => <ProfileCard key={profile.id} profile={profile} isDefault={profile.id === defaultId} t={t} selectDefault={catalogue.selectDefault} remove={catalogue.remove} />)}
+      : visibleProfiles.map(profile => <ProfileCard key={profile.id} profile={profile} isDefault={matchesModelChoice(profile, defaultId)} t={t} selectDefault={catalogue.selectDefault} remove={catalogue.remove} />)}
     {profiles.length > 0 && visibleProfiles.length === 0 && <div className="model-panel__empty">{t("modelPanel.noMatch")}</div>}
   </div>;
   return <div className="model-panel">

@@ -253,11 +253,11 @@ test("moves focus to the keyboard-selected reasoning option so Space does not re
   }
 });
 
-test("同名 DeepSeek 档案在聊天菜单同时列出 Flash 和 Pro，点击 Pro 传递独立档案 ID", async () => {
+test.each([false, true])("同名连接的 Flash / Pro 各显示一次；明确点击始终固定具体型号（默认已切换：%s）", async promoted => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  const profiles = ["flash", "pro"].map(id => ({ id, provider: "DeepSeek", displayName: "DeepSeek", model: "deepseek-" + id }));
+  const profiles = ["flash", "pro"].map(id => ({ id: id === (promoted ? "pro" : "flash") ? "connection" : id, bindingId: id, provider: "DeepSeek", displayName: "DeepSeek", model: "deepseek-" + id }));
   Object.defineProperty(window, "settings", { configurable: true, value: { listModelProfiles: async () => ({ profiles }) } });
   Object.defineProperty(window, "chat", { configurable: true, value: {} });
   const host = document.createElement("main");

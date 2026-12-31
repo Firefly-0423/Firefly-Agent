@@ -42,11 +42,13 @@ export function writeSecondaryProfileDraft(profile?: SavedProfileLite): void {
   const select = document.getElementById("summary-profile-select") as HTMLSelectElement | null;
   if (!select) return;
   select.replaceChildren(new Option(t("settings.secondaryModels.primary"), ""));
-  for (const candidate of apiState.profiles) {
-    if (candidate.id === profile?.id) continue;
-    select.add(new Option([candidate.displayName || candidate.provider, candidate.model].join(" · "), candidate.id));
-  }
   const wanted = profile?.summarizerProfileId;
+  for (const candidate of apiState.profiles) {
+    const concrete = candidate.bindingId ?? candidate.id;
+    if (candidate.id === profile?.id && wanted !== concrete) continue;
+    // Reopening a saved legacy connection binding must not repin it merely by saving the form.
+    select.add(new Option([candidate.displayName || candidate.provider, candidate.model].join(" · "), wanted === candidate.id ? candidate.id : concrete));
+  }
   if (wanted && !Array.from(select.options).some(option => option.value === wanted)) {
     select.add(new Option(t("settings.secondaryModels.unavailable"), wanted));
   }
