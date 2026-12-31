@@ -64,6 +64,18 @@ export function planClaimedByMessage(sessionId: string, assistantId: string): Pl
   });
 }
 
+/**
+ * Main admitted the explicit resume. This reattaches presentation only, and cannot
+ * revive a different, completed, cancelled or replaced plan, or approve any plan.
+ */
+export function planResumeAdmitted(sessionId: string, previousRunId: string, assistantId: string, runId: string): PlanReviewUpdate {
+  return onPlan(sessionId, (plan) =>
+    plan.phase === "executing" && !!plan.executionAssistantId && plan.executionRunId === previousRunId
+      && runId !== previousRunId
+      ? { ...plan, executionAssistantId: assistantId, executionRunId: runId }
+      : undefined);
+}
+
 /** The claiming message's run got its id; the first run id sticks. */
 export function planRunStarted(sessionId: string, assistantId: string, runId: string): PlanReviewUpdate {
   return onPlan(sessionId, (plan) =>

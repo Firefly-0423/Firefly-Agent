@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  planApproved, planClaimedByMessage, planCompleted, planDispatchFailed, planProposed, planRunEnded, planRunStarted,
+  planApproved, planClaimedByMessage, planCompleted, planDispatchFailed, planProposed, planResumeAdmitted, planRunEnded, planRunStarted,
   type PlanReviewBySession,
 } from "./plan-review-state";
 
@@ -53,6 +53,22 @@ describe("plan review state", () => {
     expect(planCompleted(S, "plans/other.md", "run-1")(running)).toBe(running);
   });
 
+  it("changes the presentation owner only for the admitted resume of that in-progress plan", () => {
+    const prior=planRunStarted(S,"assistant-1","run-1")(planClaimedByMessage(S,"assistant-1")(executing()));
+    const resumed=planResumeAdmitted(S,"run-1","assistant-2","run-2")(prior);
+    expect(resumed[S]).toEqual({...prior[S],executionAssistantId:"assistant-2",executionRunId:"run-2"});
+    expect(planRunEnded(S,"assistant-1","run-1","failed")(resumed)).toBe(resumed);
+    expect(planCompleted(S,"plans/p.md","run-2")(resumed)[S]?.phase).toBe("completed");
+    expect(planResumeAdmitted(S,"run-1","assistant-3","run-3")(resumed)).toBe(resumed);
+    expect(planResumeAdmitted("other","run-1","assistant-2","run-2")(prior)).toBe(prior);
+    expect(planResumeAdmitted(S,"other","assistant-2","run-2")(prior)).toBe(prior);
+  });
+  it("never revives a reviewed, failed, completed or cancelled plan from a resume", () => {
+    const prior=planRunStarted(S,"assistant-1","run-1")(planClaimedByMessage(S,"assistant-1")(executing()));
+    const finished=[proposed(),planCompleted(S,"plans/p.md","run-1")(prior),planRunEnded(S,"assistant-1","run-1","failed")(prior),
+      planRunEnded(S,"assistant-1","run-1","cancelled")(prior)];
+    for (const stale of finished) expect(planResumeAdmitted(S,"run-1","assistant-2","run-2")(stale)).toBe(stale);
+  });
   it("ends a claimed plan whose run never started", () => {
     const claimed = planClaimedByMessage(S, "assistant-1")(executing());
     expect(planRunEnded(S, "assistant-1", undefined, "failed")(claimed)[S]?.phase).toBe("failed");
