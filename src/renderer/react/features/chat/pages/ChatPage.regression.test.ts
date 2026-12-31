@@ -440,12 +440,12 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
     queues["session-b"] = [{ id: "b-waiting", rawContent: "Other task", visibleContent: "Other task", enqueuedAt: 1 }];
     interrupted["session-a"] = { kind: "work_code", runId: "run-old", mode, reason: "timeout", updatedAt: 1, rounds: 3, todoCount: 0 };
     await mount(mode);
-    const resume = buttonByText(t("workspaceNotices.resumeTask"));
-    expect(resume).toBeDefined();
-    await act(async () => { resume!.click(); }); await flush();
+    expect(buttonByText(t("workspaceNotices.resumeTask"))).toBeUndefined();
+    expect($(".ff-harness-recovery")).toBeNull();
+    await type("继续此任务"); await click("#send"); await flush();
     expect(runCalls).toHaveLength(1);
     expect(runCalls[0]).toMatchObject({ sessionId: "session-a", resumeFromRunId: "run-old" });
-    expect(runCalls[0].messages.at(-1)).toMatchObject({ role: "user", content: t("chatPage.resumeLastTaskMessage") });
+    expect(runCalls[0].messages.at(-1)).toMatchObject({ role: "user", content: "继续此任务" });
     // The page runs one recovery pass on open (nothing queued yet); the resume then claims exactly once.
     expect(await claims()).toEqual([["session-a", "empty"], ["session-a", `claimed ${runCalls[0].userTurnId}`]]);
     expect(sessions["session-b"].messages).toEqual([]);
@@ -467,13 +467,12 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
     expect(runCalls).toHaveLength(1);
     expect(runCalls[0]).toMatchObject({sessionId:"session-a", resumeFromRunId:"run-old"});
   });
-  test("a stale recovery button cannot silently dispatch a different or fresh task", async () => {
+  test("a stale displayed recovery cannot silently dispatch a different or fresh task", async () => {
     sessions = {"session-a": session("session-a", "work")};
     interrupted["session-a"] = recovery("work");
     await mount("work");
-    const resume=buttonByText(t("workspaceNotices.resumeTask"))!;
     interrupted["session-a"] = recovery("work", "replacement");
-    await act(async () => resume.click()); await flush();
+    await type("继续"); await click("#send"); await flush();
     expect(page.chatStore.pendingEnqueue).not.toHaveBeenCalled();
     expect(runCalls).toEqual([]);
   });
@@ -503,7 +502,7 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
     let release!: (value: InterruptedRunSummary | null)=>void;
     const answer=new Promise<InterruptedRunSummary|null>(resolve=>{release=resolve;});
     vi.mocked(page.agui.getInterruptedRun!).mockImplementation(id=>id==="session-a"?answer:Promise.resolve(null));
-    await act(async () => buttonByText(t("workspaceNotices.resumeTask"))!.click());
+    await type("继续"); await click("#send");
     await click("#select-b"); await flush();
     await act(async () => release(recovery("work"))); await flush();
     expect(runCalls).toEqual([]);
@@ -514,7 +513,7 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
     interrupted["session-a"]=recovery("code");
     acks=[{success:false,error:"AGENT_RUN_RECOVERY_BUSY"}];
     await mount("code");
-    await act(async()=>buttonByText(t("workspaceNotices.resumeTask"))!.click()); await flush();
+    await type("继续"); await click("#send"); await flush();
     expect(runCalls).toHaveLength(1);
     expect(buttonByText(t("workspaceNotices.takeoverAndRestart"))).toBeUndefined();
     expect(page.chatStore.pendingCompleteDispatch).toHaveBeenCalledWith("session-a",runCalls[0].userTurnId);
@@ -525,15 +524,15 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
     interrupted["session-a"]=recovery("work");
     acks=[{success:false,error:"SESSION_RUN_ACTIVE:old-live"}];
     await mount("work");
-    await act(async()=>buttonByText(t("workspaceNotices.resumeTask"))!.click()); await flush();
+    await type("继续"); await click("#send"); await flush();
     expect(runCalls).toHaveLength(1);
     expect(buttonByText(t("workspaceNotices.takeoverAndRestart"))).toBeUndefined();
     expect(page.agui.cancel).not.toHaveBeenCalled();
   });
-  test("double clicking the same recovery card sends one exact intent", async () => {
+  test("double submitting the same explicit continue sends one exact intent", async () => {
     sessions={"session-a":session("session-a","work")};interrupted["session-a"]=recovery("work");
     await mount("work");
-    const button=buttonByText(t("workspaceNotices.resumeTask"))!;
+    await type("继续"); const button=$<HTMLButtonElement>("#send")!;
     await act(async()=>{button.click();button.click();});await flush();
     expect(runCalls).toHaveLength(1);
     expect(page.chatStore.pendingEnqueue).toHaveBeenCalledTimes(1);
@@ -558,13 +557,13 @@ describe("ChatPage package B: recovery, takeover and the pending queue", () => {
       await new Promise<void>(resolve=>setTimeout(resolve,0));
       return reply;
     });
-    await act(async()=>buttonByText(t("workspaceNotices.resumeTask"))!.click());await flush();
+    await type("继续"); await click("#send"); await flush();
     expect(runCalls).toHaveLength(1);
     expect(runCalls[0]).toMatchObject({sessionId:"session-a",resumeFromRunId:"run-old"});
   });
-  test("using the recovery button does not consume the current draft", async () => {
+  test("the original desktop recovery button still works and does not consume the current draft", async () => {
     sessions = {"session-a": session("session-a", "work")};
-    interrupted["session-a"]=recovery("work");
+    interrupted["session-a"]={kind:"desktop",desktopMode:"work",runId:"run-old",rounds:3,todoCount:1,updatedAt:1};
     await mount("work");
     await type("my separate draft");
     await act(async()=>buttonByText(t("workspaceNotices.resumeTask"))!.click()); await flush();

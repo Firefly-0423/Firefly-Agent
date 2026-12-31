@@ -1224,8 +1224,8 @@ export function ChatPage() {
       feedback.notice({ tone: "info", message: t("chatPage.taskAlreadyRunning") });
       return true;
     }
-    // A visible button is bound to its original task, not to whichever checkpoint turns up later.
-    if (explicit && candidate?.runId !== explicitId) {
+    // Only the existing desktop action passes an ID. Ordinary tasks continue through explicit user text.
+    if (explicit && (candidate?.kind !== "desktop" || candidate.runId !== explicitId)) {
       feedback.notice({ tone: "info", message: t("chatPage.resumeNeedsConfirmation") });
       return true;
     }
