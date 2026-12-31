@@ -46,6 +46,7 @@ async function executeShellJob(input: Record<string, unknown>, context?: ToolCon
   const current = await waitForShellJob(identity, duration, context?.signal);
   if (!current) return missingJob(operation, identity,context);
   if(current.processSettled)captureShellJobObservation(context,identity,"settled");
+  else if(current.status==="running")captureShellJobObservation(context,identity,"running");
   if (duration > 0) logger.info(LogTag.BuiltinTools, `[shell_job] status ${identity} (waited≤${duration}ms) → ${current.status}`);
   return JSON.stringify({
     action: operation, jobId: identity, pid: current.pid, waitedMs: duration,

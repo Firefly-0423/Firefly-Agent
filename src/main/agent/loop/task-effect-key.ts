@@ -1,4 +1,5 @@
 import type { ToolContext } from "../../tooling/registry/tool-context";
+import type {DirectBackgroundJobCreation} from "../tools/builtin-tools/shell-job-origin";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import type { AgentState } from "./types";
 import { toolCallFingerprint } from "./types";
@@ -7,11 +8,13 @@ import { workCodeBackgroundEffect,workCodeBackgroundEffectId } from "./run-recov
 
 export const taskEffectKey=(tool:string,args:Record<string,unknown>):string=>digestInvocation(toolCallFingerprint(tool,args));
 type ShellIdentity={command:string;cwd:string;shell:"cmd"|"bash"};
-type JobObservation={id:string;kind:"missing"|"settled"};
+type JobObservation={id:string;kind:"missing"|"settled"|"running"};
 export type TaskEffectCapture={runId:string;callId:string;prior:ReadonlySet<string>;effectKey?:string;backgroundJobId?:string;observation?:JobObservation};
 export type TaskEffectProof=Readonly<Omit<TaskEffectCapture,"prior">>;
 const invocationCapture=new WeakMap<ToolContext,TaskEffectCapture>();
 const resultProofs=new WeakMap<object,TaskEffectProof>();
+// A live-process observation needs the exact original Main job, never just a persisted/reused job ID.
+const liveJobOwners=new Map<string,{session:string;workspace:string;binding:string;snapshot:()=>ReturnType<DirectBackgroundJobCreation["control"]["snapshot"]>}>();
 
 /** Installed on the actual dispatch context after current Main admission, never on a model argument object. */
 export function beginTaskEffectCapture(context:ToolContext,prior:ReadonlySet<string>):TaskEffectCapture {
@@ -27,11 +30,25 @@ export function captureShellTaskIdentity(context:ToolContext|undefined,facts:She
   if(capture.effectKey&&capture.effectKey!==key)throw new ToolExecutionError("E_SHELL_CWD_CHANGED","命令准备期间实际工作目录已变化。","permission_denied",false,"not_applied",false);
   capture.effectKey=key;
 }
-export function captureShellTaskLaunch(context:ToolContext|undefined,jobId:string):void {
-  const capture=context&&invocationCapture.get(context);if(capture?.effectKey)capture.backgroundJobId=jobId;
+export function captureShellTaskLaunch(context:ToolContext|undefined,jobId:string,owner?:DirectBackgroundJobCreation|null):void {
+  const capture=context&&invocationCapture.get(context);if(!capture?.effectKey||!context)return;
+  capture.backgroundJobId=jobId;
+  if(owner&&owner.sessionId===context.conversationId&&owner.runId===context.runId&&owner.scope.toolCallId===context.toolCallId
+    &&owner.workspaceAuthority===context.workspaceAuthority&&owner.scope.workspaceId===context.execution?.scope.workspaceId&&owner.workspaceAuthority.binding.bindingId){
+    liveJobOwners.set(jobId,{session:owner.sessionId,workspace:owner.scope.workspaceId,binding:owner.workspaceAuthority.binding.bindingId,snapshot:()=>owner.control.snapshot()});
+    if(liveJobOwners.size>2048)liveJobOwners.delete(liveJobOwners.keys().next().value!);
+  }
 }
 export function captureShellJobObservation(context:ToolContext|undefined,id:string,kind:JobObservation["kind"]):void {
-  const capture=context&&invocationCapture.get(context);if(capture)capture.observation={id,kind};
+  const capture=context&&invocationCapture.get(context);if(!capture||!context)return;
+  if(kind==="missing"){capture.observation={id,kind};return;}
+  const owner=liveJobOwners.get(id),authority=context.workspaceAuthority;
+  const owned=!!owner&&owner.session===context.conversationId&&owner.workspace===context.execution?.scope.workspaceId
+    &&owner.binding===authority?.binding.bindingId&&authority?.directoryCurrent()===true;
+  const snapshot=owned?owner!.snapshot():null;
+  const current=kind==="running"?snapshot?.phase==="running"&&snapshot.status==="running"&&!snapshot.processSettled:snapshot?.phase==="settled"&&snapshot.processSettled;
+  // An actual live job that cannot prove its original owner is still not evidence of this launch.
+  capture.observation={id,kind:current?kind:"missing"};
 }
 /** Bind facts from the real dispatcher, not from tool output or a candidate observation's fields. */
 export function bindTaskEffectProof(result:object,capture:TaskEffectCapture):void {
@@ -52,7 +69,7 @@ export function applyTaskEffectObservation(state:AgentState,proof:TaskEffectProo
   if(observation.kind==="missing"){
     if(!state.uncertainEffects.some(effect=>effect.id===id))state.uncertainEffects.push(workCodeBackgroundEffect(observation.id));
   }else{
-    state.pendingShellJobIds=state.pendingShellJobIds.filter(job=>job!==observation.id);
+    if(observation.kind==="settled")state.pendingShellJobIds=state.pendingShellJobIds.filter(job=>job!==observation.id);
     state.uncertainEffects=state.uncertainEffects.filter(effect=>effect.id!==id);
   }
 }

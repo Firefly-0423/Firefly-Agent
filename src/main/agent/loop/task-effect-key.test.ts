@@ -35,9 +35,13 @@ describe("Host-only task continuation effect proof",()=>{
     captureShellJobObservation(ctx,"job-owned","missing");
     applyTaskEffectObservation(state,read);
     expect(state.uncertainEffects).toContainEqual(expect.objectContaining({id:"task-background:job-owned",toolName:"run_shell"}));
+    captureShellJobObservation(ctx,"job-owned","running");
+    applyTaskEffectObservation(state,read);
+    expect(state.pendingShellJobIds).toEqual(["job-owned"]);
+    expect(state.uncertainEffects).toHaveLength(1); // No actual host owner: running cannot clear it.
     captureShellJobObservation(ctx,"job-owned","settled");
     applyTaskEffectObservation(state,read);
-    expect(state.pendingShellJobIds).toEqual([]);
-    expect(state.uncertainEffects).toEqual([]);
+    expect(state.pendingShellJobIds).toEqual(["job-owned"]);
+    expect(state.uncertainEffects).toHaveLength(1);
   });
 });

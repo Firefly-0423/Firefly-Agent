@@ -8,7 +8,7 @@ vi.mock("../../sandbox/sandbox-exec", () => ({ wrapWithSandbox: mocks.wrap }));
 vi.mock("../../../platform/permission/permission", () => ({ getCurrentLevel: mocks.level }));
 vi.mock("../plan-mode", () => ({ isPlanReadOnly: mocks.readOnly }));
 vi.mock("../shell-runtime", () => ({ resolveShellExecutable: mocks.resolve, buildDirectShellInvocation: mocks.direct }));
-vi.mock("./shell-job-manager", () => ({ killTree: mocks.kill, startShellJob: mocks.background }));
+vi.mock("./shell-job-manager", () => ({ killTree: mocks.kill, startShellJob: mocks.background, captureHostBackgroundJob:()=>null }));
 vi.mock("../../../base/logging/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn() }, LogTag: { BuiltinTools: "tools" } }));
 
 import { resolveTimeoutPolicy, runShellTool } from "./run-shell-tool";
