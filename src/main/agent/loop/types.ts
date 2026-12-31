@@ -85,6 +85,9 @@ export type AgentLoopEvent =
   | { roundId: string; type: "round_end" }
   | { roundId: string; type: "round_start" };
 export type AgentLoopToolLifecycleEvent = {
+  /** Main-owned exact completion/launch facts; only after the durable pair. */
+  completedEffectKey?: string;
+  backgroundJobId?: string;
   confirmedEffectId?: string;
   externalTargetFingerprint?: string;
   status: "planned" | "started" | "committed" | "unknown" | "not_executed";
@@ -185,6 +188,8 @@ export type AgentLoopInput = {
   vendorConfig: import("../../model/providers/types").VendorConfig;
   tools: ToolDefinition[];
   initialState?: AgentState;
+  /** Ordinary Main Work/Code only; supplied by the trusted adapter. */
+  trackTaskContinuation?: boolean;
   initialCache?: AgentLoopCacheState;
   initialInternalContext?: { content: string; kind: "run_start" | "recovery" };
   runId?: string;

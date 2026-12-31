@@ -292,3 +292,27 @@ describe("child process environment", () => {
     expect(Object.hasOwn(env, "FIREFLY_TEST_CREDENTIAL")).toBe(false);
   });
 });
+
+describe("Current task Shell effect identity",()=>{
+  it("uses the real default directory and refuses an already completed command before spawn, even with a changed timeout",async()=>{
+    const {realpathSync}=await import("node:fs");
+    const {beginTaskEffectCapture,taskEffectKey}=await import("../../loop/task-effect-key");
+    const context=ctx({runId:"task",toolCallId:"again"});
+    const key=taskEffectKey("run_shell",{command:"echo fixture",cwd:realpathSync.native(process.cwd()),shell:"cmd"});
+    beginTaskEffectCapture(context,new Set([key]));
+    await expect(runShellTool.execute({command:"echo fixture",timeout_ms:12345},context)).rejects.toMatchObject({code:"E_TASK_EFFECT_ALREADY_COMPLETED",toolExecuted:false});
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.background).not.toHaveBeenCalled();
+  });
+  it("captures only the actual created background job at its host launch boundary",async()=>{
+    const {beginTaskEffectCapture,taskEffectKey}=await import("../../loop/task-effect-key");
+    const {realpathSync}=await import("node:fs");
+    const context=ctx({runId:"task",toolCallId:"new"});
+    const proof=beginTaskEffectCapture(context,new Set());
+    const actual=realpathSync.native(process.cwd());
+    const result=await run({command:"echo fixture",run_in_background:true,jobId:"forged"},context);
+    expect(result.jobId).toBe("job-fixture");
+    expect(proof).toMatchObject({effectKey:taskEffectKey("run_shell",{command:"echo fixture",cwd:actual,shell:"cmd"}),backgroundJobId:"job-fixture"});
+    expect(mocks.background).toHaveBeenCalledTimes(1);
+  });
+});

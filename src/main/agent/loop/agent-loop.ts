@@ -28,6 +28,7 @@ import { callLLM, summarizeHistory } from "./agent-loop-llm";
 import { currentTaskModelBudget } from "../../model/context/task-model-budget";
 import { ChatTimeStreamPrefixFilter } from "../../model/text/chat-time-stream-filter";
 import { canBatchLocalResearch, runToolRound, type ToolRoundOutcome } from "./tool-round";
+import {workCodeBackgroundEffectId} from "./run-recovery";
 import { TranscriptWriteError } from "./transcript-sink";
 import { publicRunFailure, isRunFailureCode, type RunFailure, type RunFailureSource } from "../../../shared/run-failure";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
@@ -308,10 +309,14 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
       continue;
     }
     freezeCodeFacts(host);
-    const reply = run.streamController.commitProgressBuffer() + suffix;
+    const pendingUnknown=host.trackTaskContinuation&&run.state.pendingShellJobIds?.some(id=>run.state.uncertainEffects.some(e=>e.id===workCodeBackgroundEffectId(id)));
+    const reply = run.streamController.commitProgressBuffer() + suffix + (pendingUnknown?"\n\n后台任务的实际状态仍未确认，不能视为已完成。请核实原任务结果。":"");
     host.onEvent?.({ type: "round_end", roundId: round });
     host.onEvent?.({ type: "final_answer", content: reply });
-    return finishRun(run, reply, false, undefined);
+    const settled = await finishRun(run, reply, false, undefined);
+    if(pendingUnknown&&!settled.terminateReason&&!host.signal?.aborted)return {...settled,terminated:true,terminateReason:"error",
+      terminal:{status:"runtime_error",reason:"E_BACKGROUND_JOB_UNCONFIRMED",errorSource:"tool",externalEffectsMayContinue:true}};
+    return settled;
   }
   const reply = run.streamController.getBuffered() || buildTimeoutReply(run.state);
   run.input.onEvent?.({ type: "final_answer", content: reply });
@@ -342,6 +347,7 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     Object.assign(limits, fitLocalContextReserves(limits.contextWindowTokens, limits.reservedOutputTokens, limits.safetyMarginTokens));
   }
   const restored: AgentState = input.initialState ? deepClone(input.initialState) : { todoItems: [], uncertainEffects: [] };
+  if (input.trackTaskContinuation) { restored.completedEffectKeys ??= []; restored.pendingShellJobIds ??= []; }
   const artifactWindow = input.toolOutputStore?.readArtifact && canReadArtifacts(input.toolContext) ? new ArtifactTurnWindow() : undefined;
   const local = isLocalModelEndpoint(input.vendorConfig) || input.vendorConfig.explicitTransport === "ollama-native";
   const frontier = !input.disableExternalDisclosure && !input.allowedBuiltinToolIds && !input.toolContext?.strictWorkspacePolicy &&
@@ -392,6 +398,7 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     checkpoint() { checkpoint(this); }, askDispatchContext: interactive,
     toolDispatchContext: { ...interactive, isExternalAdmitted:d=>disclosure.available(d.id)===d, checkPermission: input.checkPermission, toolContext: input.toolContext,
       executionLedger: input.executionLedger, agentExecutor: input.agentExecutor, deferOutputPersistence: true,
+      trackTaskContinuation: input.trackTaskContinuation,
       delegationCapabilities: input.delegationRouting?.capabilities }, toolCallStartedAt: new Map(),
   };
 }

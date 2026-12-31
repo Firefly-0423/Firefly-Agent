@@ -228,3 +228,18 @@ describe("registered background tools", () => {
     await assertDead([Number(state.pid)]);
   }, 20_000);
 });
+
+it("missing task status is a failed read with unknown effect; stopping remains an existing write action",async()=>{
+  const {shellJobTool}=await import("./shell-job-tool");
+  const {resolveEffectKind}=await import("../../../tooling/registry/tool-registry");
+  const {beginTaskEffectCapture}=await import("../../loop/task-effect-key");
+  const context={userQuery:"inspect",runId:"fixture",toolCallId:"status"};
+  const proof=beginTaskEffectCapture(context,new Set());
+  const result=JSON.parse(await shellJobTool.execute({action:"status",job_id:"job-missing-fixture"},context));
+  expect(result).toMatchObject({success:false,errorCode:"JOB_NOT_FOUND",effectState:"unknown",retryable:false});
+  expect(result.error).not.toContain("请用 run_shell 重新启动");
+  expect(proof.observation).toEqual({id:"job-missing-fixture",kind:"missing"});
+  expect(resolveEffectKind(shellJobTool,{job_id:"job-missing-fixture"})).toBe("read");
+  expect(resolveEffectKind(shellJobTool,{action:"status",job_id:"job-missing-fixture"})).toBe("read");
+  expect(resolveEffectKind(shellJobTool,{action:"stop",job_id:"job-missing-fixture"})).toBe("external_side_effect");
+});
