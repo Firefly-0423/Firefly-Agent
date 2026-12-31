@@ -43,10 +43,35 @@ function fingerprint(payload: unknown): string {
   return hash.update(JSON.stringify(payload)).digest("hex");
 }
 
+/** The provider's current canonical projection is selected by its own Main memory owner.
+ * Old arbitrary notebook text (including IDs/activeForm) is not an authorized source.
+ * Carry only bounded, structured progress from a currently visible verified notebook pair.
+ * The model sees the actual currently authorized history separately and may rebuild labels. */
+function authorizedRecoveryTodos(messages:readonly ChatMessage[], evidence:import("../../loop/work-code-recovery-types").WorkCodeRecoveryEvidence):import("../../loop/types").TodoItem[] {
+  const calls=new Set(evidence.toolResults.filter(row=>row.toolName==="update_todo"&&row.outcome==="success").map(row=>row.toolCallId));
+  for(let i=messages.length-1;i>=0;i--){
+    const result=messages[i];
+    if(result.role!=="tool"||!result.toolCallId||!calls.has(result.toolCallId)||typeof result.content!=="string")continue;
+    const id=result.toolCallId;
+    if(messages.filter(m=>m.role==="tool"&&m.toolCallId===id).length!==1
+      ||messages.flatMap(m=>m.toolCalls??[]).filter(call=>call.id===id&&call.name==="update_todo").length!==1)continue;
+    try{
+      const pair=JSON.parse(result.content);
+      if(pair.outcome!=="success"||typeof pair.output!=="string")return [];
+      const items=JSON.parse(pair.output)?.items;
+      if(!Array.isArray(items)||items.length>100)return [];
+      const valid=new Set(["pending","in_progress","completed","cancelled"]);
+      if(items.some(item=>!item||!valid.has(item.status)))return [];
+      return items.map((item,index)=>({id:"recovery-step-"+(index+1),content:"历史任务进度 "+(index+1)+"（按当前授权对话重新整理）",status:item.status}));
+    }catch{return []}
+  }
+  return [];
+}
+
 function continuationOwnerCurrent(config:FireflyRunOptions):boolean {
   const owner=config.workCodeContinuation;
   return !!owner&&isWorkCodeMode(config.conversationMode)&&config.executionMode==="work"&&!config.privateSide&&!config.workspaceAutoPermit
-    &&!config.codeWritePilot&&!config.controlledResponses&&!config.channelToolsOnly&&!config.usagePluginId&&!config.desktopOperatorRequest
+    &&!!config.memoryRun&&!config.codeWritePilot&&!config.controlledResponses&&!config.channelToolsOnly&&!config.usagePluginId&&!config.desktopOperatorRequest
     &&!!config.transcriptSink&&!!config.workspaceAuthority&&config.workspaceAuthority.binding.bindingId===owner.workspaceBindingId
     &&config.workspaceAuthority.binding.workspaceRoot===config.resolvedWorkspaceRoot&&config.workspaceAuthority.directoryCurrent()&&owner.current();
 }
@@ -205,7 +230,7 @@ export async function prepareAgentLoopRun(
     if(!recover)throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
     const {runId,conversationId:ownerConversation,status,rounds,cache,toolCalls,recoveryReason,resumedFromRunId,state}=stored;
     ordinaryRestoration=recover({runId,conversationId:ownerConversation,status,rounds,cache,toolCalls,recoveryReason,resumedFromRunId,
-      state:{todoItems:state.todoItems,uncertainEffects:state.uncertainEffects,
+      state:{todoItems:authorizedRecoveryTodos(config.messages,evidence),uncertainEffects:state.uncertainEffects,
         completedEffectKeys:state.completedEffectKeys,priorCompletedEffectKeys:state.priorCompletedEffectKeys,pendingShellJobIds:state.pendingShellJobIds}},evidence);
   } else if (config.resumeFromRunId) {
     const stored = store.get(config.resumeFromRunId!);

@@ -90,14 +90,14 @@ describe("Run preparation persistence boundary", () => {
 
 it("restores only canonical current history and passes a whitelist, never the old provider transcript", async()=>{
  const old={conversationId:"thread-copper",runId:"previous",status:"interrupted",rounds:2,cache:{cacheEpoch:3,epochReason:"run_start"},
-   recoveryReason:"timeout",toolCalls:[],state:{todoItems:[],uncertainEffects:[],inboundTaint:{tainted:true,signals:["SECRET"]}},
+   recoveryReason:"timeout",toolCalls:[],state:{todoItems:[{id:"OLD_SECRET_ID",activeForm:"OLD_SECRET_ACTIVE",content:"OLD_SECRET_CONTENT",status:"pending"}],uncertainEffects:[],inboundTaint:{tainted:true,signals:["SECRET"]}},
    messages:[{role:"user",content:"STALE_PRIVATE_HISTORY"}]};
  collaborators.lookup.mockReturnValue(old);
  collaborators.latest.mockReturnValue(old);
  collaborators.recoverWork.mockReturnValue({state:{todoItems:[],uncertainEffects:[]},cache:{cacheEpoch:4,epochReason:"recovery"},recoveryContext:"safe state"});
  const binding={workspaceRoot:"C:\\synthetic",bindingId:"live",boundAt:1,displayName:"synthetic"};
  const prepared=await prepareAgentLoopRun({...options(),executionMode:"work",resumeFromRunId:"previous",resolvedWorkspaceRoot:binding.workspaceRoot,
-   transcriptSink:{} as never,workspaceAuthority:{binding,directoryCurrent:()=>true,observedDirectoryKey:()=>true},
+   transcriptSink:{} as never,memoryRun:{} as never,workspaceAuthority:{binding,directoryCurrent:()=>true,observedDirectoryKey:()=>true},
    workCodeContinuation:{workspaceBindingId:"live",canonicalIncarnation:"fixture-incarnation",sourceRunId:"previous",current:()=>true,readEvidence:async()=>({toolResults:[],uncertainEffects:[]})}
  } as never,new AbortController().signal);
  expect(prepared.runMessages[0]).toEqual(options().messages[0]);
@@ -106,6 +106,8 @@ it("restores only canonical current history and passes a whitelist, never the ol
  const [checkpoint,evidence]=collaborators.recoverWork.mock.calls[0];
  expect(checkpoint).not.toHaveProperty("messages");
  expect(checkpoint.state).not.toHaveProperty("inboundTaint");
+ expect(checkpoint.state.todoItems).toEqual([]);
+ expect(JSON.stringify(checkpoint)).not.toContain("OLD_SECRET");
  expect(evidence).toEqual({toolResults:[],uncertainEffects:[]});
  expect(collaborators.create).toHaveBeenCalledWith(expect.objectContaining({resumedFromRunId:"previous",request:expect.objectContaining({workCodeRecoveryEligible:true,workspaceBindingId:"live"})}));
 });
@@ -116,4 +118,23 @@ it("rejects non-desktop restoration without the current owner before plan or mod
  expect(collaborators.plan).not.toHaveBeenCalled();
  expect(collaborators.recover).not.toHaveBeenCalled();
  expect(collaborators.create).not.toHaveBeenCalled();
+});
+
+it("preserves only statuses from a canonical visible and matched notebook, never old labels, IDs, or activeForm",async()=>{
+ const old={conversationId:"thread-copper",runId:"previous",status:"interrupted",rounds:2,cache:{cacheEpoch:3,epochReason:"run_start"},
+   toolCalls:[],state:{todoItems:[{id:"PRIVATE_FILE_PATH",content:"PRIVATE_ATTACHMENT_TEXT",activeForm:"PRIVATE_ACTIVE",status:"in_progress"}],uncertainEffects:[]}};
+ collaborators.lookup.mockReturnValue(old);collaborators.latest.mockReturnValue(old);
+ collaborators.recoverWork.mockImplementation(checkpoint=>({state:{todoItems:checkpoint.state.todoItems,uncertainEffects:[]},cache:{cacheEpoch:4,epochReason:"recovery"},recoveryContext:"verified progress"}));
+ const binding={workspaceRoot:"C:\\synthetic",bindingId:"live",boundAt:1,displayName:"synthetic"};
+ const evidence={toolResults:[{conversationId:"thread-copper",runId:"previous",assistantEntryId:"actual-assistant",toolCallId:"todo-pair",toolName:"update_todo",outcome:"success"}],uncertainEffects:[]};
+ const base={...options(),executionMode:"work",resumeFromRunId:"previous",resolvedWorkspaceRoot:binding.workspaceRoot,
+   transcriptSink:{} as never,memoryRun:{} as never,workspaceAuthority:{binding,directoryCurrent:()=>true,observedDirectoryKey:()=>true},
+   workCodeContinuation:{workspaceBindingId:"live",canonicalIncarnation:"fixture-incarnation",sourceRunId:"previous",current:()=>true,readEvidence:async()=>evidence}};
+ const call={role:"assistant",toolCalls:[{id:"todo-pair",name:"update_todo",arguments:'{"todos":[]}' }]};
+ const result={role:"tool",toolCallId:"todo-pair",content:JSON.stringify({outcome:"success",output:JSON.stringify({items:old.state.todoItems})})};
+ const current=await prepareAgentLoopRun({...base,messages:[call,result,...options().messages]} as never,new AbortController().signal);
+ expect(current.initialState?.todoItems).toMatchObject([{id:"recovery-step-1",status:"in_progress"}]);
+ expect(JSON.stringify(current.initialState)).not.toContain("PRIVATE_");
+ const withdrawn=await prepareAgentLoopRun(base as never,new AbortController().signal);
+ expect(withdrawn.initialState?.todoItems).toEqual([]);
 });

@@ -188,7 +188,8 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       }
     },
     onToolsPlanned: (events) => { journal.recordTools(activeJournalRun, events.map((event) => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), status: event.status }))); },
-    onToolLifecycle: (event) => { const owned=event as typeof event & {completedEffectKey?:string;backgroundJobId?:string}; journal.recordTool(activeJournalRun, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), ...(event.toolName==="confirm_uncertain_effect" && event.status==="committed" && event.confirmedEffectId ? {confirmedEffectId:event.confirmedEffectId}:{}), ...(event.status==="committed"&&owned.completedEffectKey?{completedEffectKey:owned.completedEffectKey}:{}), ...(event.status==="committed"&&owned.backgroundJobId?{backgroundJobId:owned.backgroundJobId}:{}), status: event.status }); },
+    onToolLifecycle: (event) => { const effectKey="completedEffectKey" in event&&typeof event.completedEffectKey==="string"&&/^sha256:[a-f0-9]{64}$/.test(event.completedEffectKey)?event.completedEffectKey:undefined;
+      const jobId="backgroundJobId" in event&&typeof event.backgroundJobId==="string"&&/^[a-zA-Z0-9._-]{1,160}$/.test(event.backgroundJobId)?event.backgroundJobId:undefined; journal.recordTool(activeJournalRun, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), ...(event.toolName==="confirm_uncertain_effect" && event.status==="committed" && event.confirmedEffectId ? {confirmedEffectId:event.confirmedEffectId}:{}), ...(event.status==="committed"&&effectKey?{completedEffectKey:effectKey}:{}), ...(event.status==="committed"&&jobId?{backgroundJobId:jobId}:{}), status: event.status }); },
     onCompactionLifecycle: (event) => journal.recordCompaction(activeJournalRun, event),
     ...(march7 ? { onToolFinished(event) {
       // Stop only after the tool receipt was settled; no further model turn may mask the first failure.
@@ -316,7 +317,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const desktop = runtime.foregroundDesktopState();
   const canResumeDesktop = !march7 && (desktop.observed || preparation.foregroundDesktopRecovery)
     && (desktop.stopped || desktop.recoverable || status === "failed");
-  const trustedOrdinary=preparation.ordinaryContinuation&&!canResumeDesktop&&!runtime.signal.aborted&&!signal.aborted&&!journal.get(activeJournalRun)?.userStopRequested;
+  const trustedOrdinary=preparation.ordinaryContinuation&&!canResumeDesktop&&!signal.aborted&&options.workCodeContinuation?.current()===true&&!journal.get(activeJournalRun)?.userStopRequested;
   const reason=trustedOrdinary ? workCodeRecoveryReason(options.conversationMode,terminal,completed.finalState.todoItems,false,
     !!completed.finalState.pendingShellJobIds?.length):undefined;
   const session = journal.markTerminal(activeJournalRun, canResumeDesktop||reason ? "interrupted" : status,reason);
