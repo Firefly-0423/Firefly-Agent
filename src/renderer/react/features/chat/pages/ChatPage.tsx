@@ -1358,7 +1358,7 @@ export function ChatPage() {
         return true;
       }
     }
-    const enqueued = await queueFlow.enqueue(sessionId, targetMode, entry);
+    const enqueued = await queueFlow.enqueue(sessionId, targetMode, plan?{...entry,planningOnly:true}:entry);
     if (!enqueued) { onEnqueueFailed?.(); return; }
     // 请求期间用户继续输入时不清掉新内容：仅当草稿仍是发送时的文本才清空；
     // 附件同样只清随消息发送的那些（空快照不清任何附件），期间新加的保留

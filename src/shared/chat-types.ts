@@ -110,7 +110,10 @@ export type RunInsertion = {
 };
 
 export type RunInsertionChanged = { runInsertionSessionId: string };
+/** Durable restriction, never an execution grant; issued only by Main for an explicit Code planning request. */
+export type PlanningDispatchIntent = { sessionId: string; bindingId: string; generation: string; permissionGeneration: string };
 export type ChatMessage = {
+    planIntent?: PlanningDispatchIntent;
     agentRounds?: AgentRoundRecord[];
     answersUserMessageId?: string;
     at: number;
@@ -212,6 +215,7 @@ export type PendingChatAttachment = {
     readScope?: WorkReadScope;
 };
 export type PendingChatMessage = {
+    planIntent?: PlanningDispatchIntent;
     adjustRunId?: string;
     attachments?: PendingChatAttachment[];
     enqueuedAt: number;
@@ -222,7 +226,12 @@ export type PendingChatMessage = {
     userSticker?: string;
     visibleContent: string;
 };
+/** Renderer asks only for planning; Main binds the durable restriction itself. */
+export type PendingChatEnqueueInput = Omit<PendingChatMessage, "enqueuedAt" | "planIntent"> & { planningOnly?: true };
 export type PendingDispatchState = {
+    planIntent?: PlanningDispatchIntent;
+    /** Main reserved this exact planning dispatch; not authority to repeat it. */
+    planningStarted?: true;
     /** User intent bound to this claimed queue message; not a recovery grant. */
     resumeFromRunId?: string;
     /** Durable delivery disposition selected by Main, never an authorization. */

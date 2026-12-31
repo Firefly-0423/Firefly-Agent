@@ -300,6 +300,7 @@ export class AgentRunController {
       }
       const conflict = parseSessionRunActiveError(explanation);
       const recoveryRefusals: Record<string, string> = {
+        PLAN_REQUEST_NEEDS_CONFIRMATION: "chatPage.planNeedsConfirmation",
         AGENT_RUN_RECOVERY_BUSY: "chatPage.taskAlreadyRunning",
         AGENT_RUN_RECOVERY_NOT_CURRENT: "chatPage.resumeNeedsConfirmation",
         AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH: "chatPage.resumeWorkspaceChanged",

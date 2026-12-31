@@ -1,7 +1,7 @@
 import type { WorkCodeTurnEdit } from "../../../../../shared/work-code-turn-edit";
 import type { InterruptedRunSummary } from "../../../../../shared/run-recovery";
 import type { SidebarLayoutApi } from "../../../../../shared/sidebar-layout";
-import type { ChatMessage, ChatSession, ChatSessionMeta, ConversationMode, PendingChatMessage, RunInsertionChanged, WorkspaceAuthorityMode, WorkspaceCreateRefs, WorkspaceSelectionIntent, WorkspacePickerResult, WorkspaceSetResult } from "../../../../../shared/chat-types";
+import type { ChatMessage, ChatSession, ChatSessionMeta, ConversationMode, PendingChatMessage, PendingChatEnqueueInput, RunInsertionChanged, WorkspaceAuthorityMode, WorkspaceCreateRefs, WorkspaceSelectionIntent, WorkspacePickerResult, WorkspaceSetResult } from "../../../../../shared/chat-types";
 import type { PopQuizCard, PopQuizResolveResponse, PopQuizSettledPayload, PopQuizSubmission } from "../../../../../shared/pop-quiz";
 import type { ApprovalRequest as PermissionApprovalRequest, ApprovalSettledPayload as PermissionApprovalSettled } from "../../../../../shared/permission-approval";
 
@@ -37,7 +37,7 @@ export type ChatStoreApi = {
   pendingClaim: (id: string) => Promise<PendingClaimResult>;
   pendingRemove: (id: string, messageId: string) => Promise<{ ok: boolean; error?: string }>;
   pendingList: (id: string) => Promise<PendingChatMessage[] | null>;
-  pendingEnqueue: (id: string, entry: Omit<PendingChatMessage, "enqueuedAt">) => Promise<
+  pendingEnqueue: (id: string, entry: PendingChatEnqueueInput) => Promise<
     { ok: true; queue: PendingChatMessage[] } | { ok: false; error?: string; canceled?: boolean }
   >;
   delete: (id: string) => Promise<boolean>;

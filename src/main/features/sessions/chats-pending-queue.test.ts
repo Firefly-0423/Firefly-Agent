@@ -629,3 +629,26 @@ it("a cold unclassified claim or renderer-provided legacy source is not a fresh 
  reopened.enqueuePendingMessage(id,entry("legacy",{resumeFromRunId:"old-run"}));reopened.claimPendingMessage(id);
  expect(reopened.beginPendingRecoveryIntent(id,"legacy","old-run")).toBeUndefined();
 });
+
+describe("durable planning-only queue intent", () => {
+  it("keeps a planning constraint through disk reload, claim, history updates and receipt clearance",async()=>{
+    let {store,id}=await setup([],false);
+    const intent={sessionId:id,bindingId:"fixture-binding",generation:"fixture-discussion",permissionGeneration:"fixture-permission"};
+    const payload=entry("plan-user",{planIntent:intent});
+    expect(store.enqueuePendingMessage(id,payload)).toMatchObject({ok:true,enqueued:true});
+    expect(store.enqueuePendingMessage(id,entry("plan-user"))).toMatchObject({ok:false,error:"duplicate-id"});
+    vi.resetModules();store=await import("./chats-store");store.initialize();
+    expect(store.getPendingMessages(id)?.[0]?.planIntent).toEqual(intent);
+    expect(store.markPendingAdjust(id,"plan-user","ordinary-run")).toMatchObject({ok:false,error:"planning-only"});
+    const claimed=store.claimPendingMessage(id);
+    expect(claimed).toMatchObject({ok:true,claimed:true,userMessage:{planIntent:intent},session:{pendingDispatch:{planIntent:intent}}});
+    vi.resetModules();store=await import("./chats-store");store.initialize();
+    expect(store.getSession(id)?.pendingDispatch?.planIntent).toEqual(intent);
+    expect(store.beginPendingRecoveryIntent(id,"plan-user","old")).toBeUndefined();
+    const original=store.getSession(id)!.messages[0];
+    store.upsertMessage(id,{...original,planIntent:undefined});
+    expect(store.getSession(id)?.messages[0]?.planIntent).toEqual(intent);
+    expect(store.completePendingDispatch(id,"plan-user")).toMatchObject({ok:true,cleared:true});
+    expect(store.getSession(id)?.messages[0]?.planIntent).toEqual(intent);
+  });
+});

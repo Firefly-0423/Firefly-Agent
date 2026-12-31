@@ -355,12 +355,12 @@ export function appendMessage(id: string, message: ChatMessage): ChatSession | n
 }
 
 /**
- * runInsertion is Main-owned: a write of an existing message keeps the stored marker and
+ * Run insertion and the planning restriction are Main-owned: a write keeps the stored markers and
  * ignores any supplied one, so a stale or forged object can neither erase nor fake it.
  */
 function keepRunInsertion(stored: ChatMessage | undefined, incoming: ChatMessage): ChatMessage {
-  const { runInsertion: _ignored, ...rest } = incoming;
-  return stored?.runInsertion ? { ...rest, runInsertion: stored.runInsertion } : rest;
+  const { runInsertion: _ignored, planIntent:_plan, ...rest } = incoming;
+  return { ...rest,...(stored?.runInsertion?{runInsertion:stored.runInsertion}:{}),...(stored?.planIntent?{planIntent:stored.planIntent}:{}) };
 }
 
 export function upsertMessage(id: string, message: ChatMessage): ChatSession | null {
@@ -599,7 +599,7 @@ function dropFreshPendingUser(sessionId:string,messageId?:string):void {
 export function beginPendingRecoveryIntent(sessionId:string,messageId:string,candidateRunId:string):string|undefined {
   const intent=freshPendingUsers.get(sessionId)?.get(messageId),session=read(sessionId);
   const pending=session?.pendingDispatch;
-  if(!session||!intent?.claimed||pending?.messageId!==messageId||pending.resumeFromRunId||pending.recoveryDisposition)return;
+  if(!session||!intent?.claimed||pending?.messageId!==messageId||pending.resumeFromRunId||pending.recoveryDisposition||pending.planIntent)return;
   const messages=session.messages.filter(row=>row.id===messageId);
   if(messages.length!==1||messages[0].role!=="user"||messages[0].content!==intent.text||messages[0].modelContext)return;
   // A successful immutable deciding write precedes the model request. Never reconstruct freshness from disk.
@@ -638,7 +638,7 @@ export type EditPendingResult =
   | { queue?: PendingChatMessage[]; error: "session-not-found" | "not-found" | "already-claimed" | "already-adjusting" | "empty-content" | "write-failed"; ok: false };
 export type MarkPendingAdjustResult =
   | { queue: PendingChatMessage[]; ok: true }
-  | { queue?: PendingChatMessage[]; error: "session-not-found" | "not-found" | "already-claimed" | "already-adjusting" | "has-attachments" | "write-failed"; ok: false };
+  | { queue?: PendingChatMessage[]; error: "session-not-found" | "not-found" | "already-claimed" | "already-adjusting" | "has-attachments" | "planning-only" | "write-failed"; ok: false };
 export type CommitPendingAdjustResult =
   | { remainingQueue: PendingChatMessage[]; userMessage: ChatMessage; ok: true }
   | { error: "session-not-found" | "not-found" | "run-mismatch" | "write-failed"; ok: false };
@@ -693,6 +693,7 @@ function pendingInput(id: string, input: PendingChatMessageInput): PendingChatMe
     ...(typeof input.userSticker === "string" && input.userSticker.trim() ? { userSticker: input.userSticker.trim() } : {}),
     ...(typeof input.resumeFromRunId === "string" && input.resumeFromRunId.trim() ? { resumeFromRunId: input.resumeFromRunId.trim() } : {}),
     ...(input.requireDocumentRead === true ? { requireDocumentRead: true } : {}),
+    ...(input.planIntent ? { planIntent:input.planIntent } : {}),
     enqueuedAt: Date.now(),
   };
 }
@@ -701,6 +702,7 @@ function samePending(left: PendingChatMessage, right: PendingChatMessage): boole
   if (left.rawContent !== right.rawContent || left.visibleContent !== right.visibleContent) return false;
   if ((left.userSticker ?? "") !== (right.userSticker ?? "")) return false;
   if ((left.resumeFromRunId ?? "") !== (right.resumeFromRunId ?? "")) return false;
+  if(JSON.stringify(left.planIntent)!==JSON.stringify(right.planIntent))return false;
   if ((left.requireDocumentRead ?? false) !== (right.requireDocumentRead ?? false)) return false;
   const leftFiles = left.attachments ?? [];
   const rightFiles = right.attachments ?? [];
@@ -730,7 +732,7 @@ export function enqueuePendingMessage(sessionId: string, entry: PendingChatMessa
   const appended = [...pending, prepared];
   conversation.pendingMessages = appended;
   if (!persistPending(conversation, "[chats-store] 待发消息落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
-  if((conversation.mode==="work"||conversation.mode==="code")&&!prepared.resumeFromRunId){
+  if((conversation.mode==="work"||conversation.mode==="code")&&!prepared.resumeFromRunId&&!prepared.planIntent){
     let intents=freshPendingUsers.get(sessionId);if(!intents){intents=new Map();freshPendingUsers.set(sessionId,intents);}
     intents.set(prepared.id,{text:prepared.rawContent,claimed:false});
   }
@@ -771,6 +773,7 @@ export function removePendingMessage(sessionId: string, messageId: string, optio
 function historyMessage(pending: PendingChatMessage, timestamp: number, includeReadScope: boolean): ChatMessage {
   return {
     id: pending.id, role: "user", content: pending.rawContent, at: timestamp,
+    ...(pending.planIntent ? {planIntent:pending.planIntent} : {}),
     ...(pending.userSticker ? { sticker: pending.userSticker } : {}),
     ...(pending.attachments && pending.attachments.length > 0 ? {
       attachments: pending.attachments.map((file) => {
@@ -803,7 +806,8 @@ export function claimPendingMessage(sessionId: string): ClaimPendingResult {
   conversation.messages = [...conversation.messages, promoted];
   conversation.pendingMessages = rest;
   conversation.pendingDispatch = { messageId: first.id, claimedAt: timestamp,
-    ...(first.resumeFromRunId ? { resumeFromRunId: first.resumeFromRunId } : {}) };
+    ...(first.resumeFromRunId ? { resumeFromRunId: first.resumeFromRunId } : {}),
+    ...(first.planIntent ? {planIntent:first.planIntent}: {}) };
   conversation.updatedAt = timestamp;
   retitle(conversation);
   if (!persistPending(conversation, "[chats-store] 待发消息认领落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
@@ -818,6 +822,14 @@ export function claimPendingMessage(sessionId: string): ClaimPendingResult {
     ...(first.resumeFromRunId ? { resumeFromRunId: first.resumeFromRunId } : {}),
     remainingQueue: copyQueue(rest), session: conversation,
   };
+}
+
+/** A consumed or uncertain planning claim must not be repeated as a new run. */
+export function reservePlanningDispatch(sessionId:string,messageId:string):boolean {
+ const session=read(sessionId), pending=session?.pendingDispatch;
+ if(!session||!pending?.planIntent||pending.messageId!==messageId||pending.planningStarted||pending.recoveryDisposition||pending.resumeFromRunId)return false;
+ pending.planningStarted=true;
+ return persistPending(session,"[chats-store] planning dispatch reservation failed",sessionId);
 }
 
 export function completePendingDispatch(sessionId: string, messageId: string): CompleteDispatchResult {
@@ -886,6 +898,7 @@ export function markPendingAdjust(sessionId: string, messageId: string, runId: s
   const offset = pending.findIndex((row) => row.id === messageId);
   if (offset === -1) return { ok: false, error: "not-found", queue: copyQueue(pending) };
   const matched = pending[offset];
+  if (matched.planIntent) return {ok:false,error:"planning-only",queue:copyQueue(pending)};
   if (matched.adjustRunId === runId) return { ok: true, queue: copyQueue(pending) };
   if (matched.adjustRunId) return { ok: false, error: "already-adjusting", queue: copyQueue(pending) };
   if (matched.attachments && matched.attachments.length > 0) return { ok: false, error: "has-attachments", queue: copyQueue(pending) };
@@ -912,7 +925,7 @@ export function commitPendingAdjust(sessionId: string, messageId: string, runId:
   const offset = pending.findIndex((row) => row.id === messageId);
   if (offset === -1) return { ok: false, error: "not-found" };
   const matched = pending[offset];
-  if (matched.adjustRunId !== runId) return { ok: false, error: "run-mismatch" };
+  if (matched.planIntent||matched.adjustRunId !== runId) return { ok: false, error: "run-mismatch" };
   const timestamp = Date.now();
   const sequence = conversation.messages.filter((row) => row.runInsertion?.runId === runId).length + 1;
   const promoted: ChatMessage = {
@@ -1041,6 +1054,7 @@ function isLateRunCheckpoint(record: RunPresentationRecord | undefined, message:
 /** A replacement may delete finished replies, but cannot undo an active write or restore a stale checkpoint. */
 function protectRunMessages(session: ChatSession, incoming: ChatMessage[]): ChatMessage[] {
   const incomingById = new Map(incoming.map(row => [row.id, row]));
+  const planningById=new Map(session.messages.filter(row=>row.planIntent).map(row=>[row.id,row.planIntent]));
   const records = session.runPresentations;
   for (const [id, record] of Object.entries(records ?? {})) {
     if (!isProtectedRun(record) && !incomingById.has(id)) delete records![id];
@@ -1054,7 +1068,11 @@ function protectRunMessages(session: ChatSession, incoming: ChatMessage[]): Chat
   const seen = new Set<string>();
   const merged = incoming.flatMap(row => {
     const stored = protectedById.get(row.id);
-    if (!stored) return [row];
+    if (!stored) {
+      const {planIntent:_plan,...rest}=row;
+      const intent=planningById.get(row.id);
+      return [intent?{...rest,planIntent:intent}:rest];
+    }
     if (seen.has(row.id)) return [];
     seen.add(row.id);
     return [stored];

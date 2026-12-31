@@ -1,4 +1,7 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readPermissionGeneration } from "../../base/status/observed-permission-generation";
+import type { ConversationWorkspaceBinding, PlanningDispatchIntent } from "../../../shared/chat-types";
 import path from "node:path";
 import { protectedFilePolicy } from "./protected-file-targets";
 import type { WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
@@ -11,6 +14,7 @@ type PlanReview = Readonly<{ planPath: string }>;
 type PlanPreview = Readonly<{ review: PlanReview; content: string }>;
 interface PlanSessionState {
   userPlanning?: boolean;
+  userPlanGeneration?: { generation:string; permissionGeneration:string };
   enteredAt: number;
   authority?: WorkspaceRunAuthority|null;
   planPath: string;
@@ -53,7 +57,23 @@ export function isUserPlanning(id: string): boolean {
 }
 export function markUserPlanning(id: string): void {
   const session = conversations.get(id);
-  if (session?.state === "PLAN_DISCUSSING") session.userPlanning = true;
+  if (session?.state !== "PLAN_DISCUSSING") return;
+  session.userPlanning = true;
+  const permission = readPermissionGeneration();
+  session.userPlanGeneration = permission ? { generation:randomUUID(), permissionGeneration:permission.id } : undefined;
+}
+/** The persisted fields describe only the exact currently admitted discussion. Cold startup has no generation. */
+export function capturePlanningDispatchIntent(conversationId:string,binding:ConversationWorkspaceBinding|undefined,authority?:WorkspaceRunAuthority|null):PlanningDispatchIntent|undefined {
+  const state=conversations.get(conversationId), current=state?.userPlanGeneration;
+  if(state?.state!=="PLAN_DISCUSSING"||!state.userPlanning||!current||!binding?.bindingId
+    ||current.permissionGeneration!==readPermissionGeneration()?.id)return;
+  try { assertPlanForRun(conversationId,authority); }
+  catch {return;}
+  return {sessionId:conversationId,bindingId:binding.bindingId,...current};
+}
+export function samePlanningDispatchIntent(a:PlanningDispatchIntent|undefined,b:PlanningDispatchIntent|undefined):boolean {
+  return !!a&&!!b&&a.sessionId===b.sessionId&&a.bindingId===b.bindingId&&a.generation===b.generation
+    &&a.permissionGeneration===b.permissionGeneration;
 }
 export function isInPlanDiscussion(conversationId: string): boolean {
   const phase = getPlanState(conversationId);
@@ -84,6 +104,7 @@ export function enterPlanDiscussing(conversationId: string, workspaceRoot?: stri
   }
   session.state = "PLAN_DISCUSSING";
   session.userPlanning = false;
+  session.userPlanGeneration=undefined;
   session.authority=authority;
   session.planWrittenThisRun = false;
   session.planPath = workspaceRoot ? buildWorkspacePlanPath(workspaceRoot) : fallbackPlanPath(conversationId);

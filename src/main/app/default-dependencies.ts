@@ -280,6 +280,8 @@ function handlePlanSetMode(event:IpcMainInvokeEvent,payload: PlanSetModePayload)
       : { ok: false, reason: entered.reason, state: current };
   }
 
+  // Stop a live discussion first; a queued planning-only intent can never become ordinary execution.
+  if(current==="PLAN_DISCUSSING"&&hasActiveConversationRun(conversationId))return {ok:false,reason:"PLAN_SESSION_BUSY",state:current};
   if(authority!==undefined&&current!=="NORMAL"){
     try{assertPlanForRun(conversationId,authority);}catch{
       // Explicit user off after a new authorized selection is recovery, not

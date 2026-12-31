@@ -602,3 +602,12 @@ it("only projects old private reasoning out of real history IPC without rewritin
   expect(JSON.stringify(appended)).not.toContain("PRIVATE_OLD_");
   expect(store.getSession(session.id)!.messages[0].reasoningBlocks?.[0].content).toBe("PRIVATE_OLD_BLOCK");
 });
+
+it("does not turn a stale or unverified planning enqueue request into ordinary text",async()=>{
+  const store=await register();
+  const session=invoke(IPC.CHATS_CREATE,{mode:"code"});
+  expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:session.id,entry:{...pending("plan-1"),planningOnly:true}}))
+    .toMatchObject({ok:false,error:"PLAN_REQUEST_NEEDS_CONFIRMATION"});
+  expect(store.getPendingMessages(session.id)).toEqual([]);
+  expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:session.id,entry:pending("ordinary")})).toMatchObject({ok:true,enqueued:true});
+});
