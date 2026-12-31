@@ -320,7 +320,9 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const trustedOrdinary=preparation.ordinaryContinuation&&!canResumeDesktop&&!signal.aborted&&options.workCodeContinuation?.current()===true&&!journal.get(activeJournalRun)?.userStopRequested;
   const reason=trustedOrdinary ? workCodeRecoveryReason(options.conversationMode,terminal,completed.finalState.todoItems,false,
     !!completed.finalState.pendingShellJobIds?.length):undefined;
-  const session = journal.markTerminal(activeJournalRun, canResumeDesktop||reason ? "interrupted" : status,reason);
+  const session = reason
+    ? journal.markTerminal(activeJournalRun, "interrupted", reason)
+    : journal.markTerminal(activeJournalRun, canResumeDesktop ? "interrupted" : status);
   try {
     const review = options.privateSide ? undefined : getRunReviewTracker(app.getPath("userData"));
     const reviewStatus: ReviewRunStatus = status;
