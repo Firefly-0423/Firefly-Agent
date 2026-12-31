@@ -8,6 +8,8 @@ import type { ToolOutputRef } from "./tool-output/tool-output-store";
 import { logger, LogTag } from "../../base/logging/logger";
 import { resumeTaskModelBudgetSnapshot, type TaskModelBudgetSnapshot } from "../../model/context/task-model-budget";
 
+import type { RunRecoveryReason } from "../../../shared/run-recovery";
+
 export type AgentRunStatus = "failed" | "cancelled" | "completed" | "interrupted" | "running";
 export type PersistedToolCallStatus = "not_executed" | "unknown" | "committed" | "started" | "planned";
 export type AgentRunRequestSnapshot = {
@@ -15,6 +17,9 @@ export type AgentRunRequestSnapshot = {
    * changing the user-facing TaskSession or duplicating an action after interruption. */
   activeChildSectionId?:string;
   ownerChildRunId?:string;
+  /** Main-owned identity only. Never imports an old permission or lease. */
+  workCodeRecoveryEligible?: true;
+  workspaceBindingId?: string;
   workspaceRoot?: string; enabledToolIds?: string[]; toolSchemaFingerprint: string; promptFingerprint: string;
   mode?: string; reasoning?: string; contextWindowTokens: number; model: string; provider: string;
   /** Private desktop observations and approvals are not resumable. */
@@ -38,6 +43,8 @@ export type AgentRunSession = {
   foregroundDesktopObserved?: true;
   /** Original bounded text, retained through a restart before the next fresh screenshot. */
   foregroundDesktopGoal?: string;
+  /** Optional terminal classification. Old snapshots do not gain ordinary recovery eligibility. */
+  recoveryReason?: RunRecoveryReason;
   resumedFromRunId?: string; completedAt?: number; updatedAt: number; createdAt: number;
   request: AgentRunRequestSnapshot; cache: AgentLoopCacheState; rounds: number; toolCalls: PersistedToolCall[];
   toolOutputs: ToolOutputRef[]; state: AgentState; messages: ChatMessage[]; status: AgentRunStatus;

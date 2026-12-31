@@ -30,6 +30,11 @@ export type ToolObservation = {
 };
 export type UncertainEffect = import("../../../shared/task-session").TaskUncertainEffect;
 export type AgentState = {
+  /** Host-derived exact completed operation hashes, never raw arguments. */
+  completedEffectKeys?: string[];
+  priorCompletedEffectKeys?: string[];
+  /** IDs of this task's launches whose terminal state has not been verified. */
+  pendingShellJobIds?: string[];
   toolFailureStreaks?: Record<string, number>;
   softRejectStreaks?: Record<string, number>;
   inboundTaint?: { tainted: boolean; severity: "none" | "low" | "high"; signals: string[] };
