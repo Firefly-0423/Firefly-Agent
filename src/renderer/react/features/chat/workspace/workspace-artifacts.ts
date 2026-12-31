@@ -16,6 +16,21 @@ export function collectWorkspaceOutputs(sessionId: string, messages: readonly Ch
       tools, tasks, files: tools.flatMap(tool => (tool.changes ?? []).map(change => ({ toolId: tool.id, change }))) }];
   });
 }
+/** Pick the visible task first: an earlier task with files must not fill an empty current one. */
+export function latestTaskChanges(
+  sessionId: string | null | undefined,
+  messages: readonly ChatMessageItem[],
+  outputs: readonly WorkspaceRunOutput[],
+  visibleRun?: { assistantId: string; runId?: string },
+): WorkspaceRunOutput | null {
+  if (!sessionId) return null;
+  const turn = visibleRun
+    ? messages.findLast(message => message.role === "assistant" && message.id === visibleRun.assistantId && message.runId === visibleRun.runId)
+    : messages.findLast(message => message.role !== "system");
+  if (turn?.role !== "assistant" || !turn.runId) return null;
+  return outputs.findLast(output => output.sessionId === sessionId && output.runId === turn.runId && output.files.length > 0) ?? null;
+}
+
 export function workspaceFileRevision(sessionId: string, messages: readonly ChatMessageItem[]): string {
   return JSON.stringify([sessionId, ...collectWorkspaceOutputs(sessionId, messages).flatMap(output =>
     [...output.files.map(file => [output.runId, file.toolId, file.change]),
