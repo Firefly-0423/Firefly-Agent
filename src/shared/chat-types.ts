@@ -225,6 +225,8 @@ export type PendingChatMessage = {
 export type PendingDispatchState = {
     /** User intent bound to this claimed queue message; not a recovery grant. */
     resumeFromRunId?: string;
+    /** Durable delivery disposition selected by Main, never an authorization. */
+    recoveryDisposition?: { candidateRunId: string; decision: "deciding" | "same_task" | "new_task" | "unclear" };
     claimedAt: number;
     messageId: string;
 };
