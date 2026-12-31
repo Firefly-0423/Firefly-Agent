@@ -737,6 +737,12 @@ export function enqueuePendingMessage(sessionId: string, entry: PendingChatMessa
   return { ok: true, queue: appended, enqueued: true };
 }
 
+/** A claimed message still owns dispatch even after it has left the visible queue. */
+export function isSessionQueueIdle(sessionId:string):boolean {
+  const session=read(sessionId);
+  return !!session && !session.pendingDispatch && !session.pendingMessages?.length;
+}
+
 export function getPendingMessages(sessionId: string): PendingChatMessage[] | null {
   const conversation = read(sessionId);
   return conversation ? copyQueue(conversation.pendingMessages ?? []) : null;

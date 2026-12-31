@@ -126,8 +126,8 @@ export function resolveTranscriptContextSource(
   return "transcript";
 }
 
-export function hasActiveConversationRun(): boolean {
-  return runsByConversation.size > 0;
+export function hasActiveConversationRun(sessionId?: string): boolean {
+  return sessionId === undefined ? runsByConversation.size > 0 : runsByConversation.has(sessionId);
 }
 
 export function isActiveConversationRun(sessionId: string, runId: string): boolean {

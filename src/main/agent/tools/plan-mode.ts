@@ -10,6 +10,7 @@ export type PlanStateName = "NORMAL" | "PLAN_DISCUSSING" | "PLAN_REVIEW" | "EXEC
 type PlanReview = Readonly<{ planPath: string }>;
 type PlanPreview = Readonly<{ review: PlanReview; content: string }>;
 interface PlanSessionState {
+  userPlanning?: boolean;
   enteredAt: number;
   authority?: WorkspaceRunAuthority|null;
   planPath: string;
@@ -46,6 +47,14 @@ function fallbackPlanPath(conversationId: string): string {
 }
 export function getPlanPath(conversationId: string): string { return conversations.get(conversationId)?.planPath || fallbackPlanPath(conversationId); }
 export function getPlanState(conversationId: string): PlanStateName { return conversations.get(conversationId)?.state ?? "NORMAL"; }
+export function isUserPlanning(id: string): boolean {
+  const session = conversations.get(id);
+  return session?.state === "PLAN_DISCUSSING" && session.userPlanning === true;
+}
+export function markUserPlanning(id: string): void {
+  const session = conversations.get(id);
+  if (session?.state === "PLAN_DISCUSSING") session.userPlanning = true;
+}
 export function isInPlanDiscussion(conversationId: string): boolean {
   const phase = getPlanState(conversationId);
   return phase === "PLAN_DISCUSSING" || phase === "PLAN_REVIEW";
@@ -74,6 +83,7 @@ export function enterPlanDiscussing(conversationId: string, workspaceRoot?: stri
     case "EXECUTING": return { ok: false, reason: "计划执行中，不可进入计划模式" };
   }
   session.state = "PLAN_DISCUSSING";
+  session.userPlanning = false;
   session.authority=authority;
   session.planWrittenThisRun = false;
   session.planPath = workspaceRoot ? buildWorkspacePlanPath(workspaceRoot) : fallbackPlanPath(conversationId);

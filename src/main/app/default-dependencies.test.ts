@@ -319,7 +319,7 @@ vi.mock("../platform/lsp/manager", () => ({ LspManager: class {} }));
 vi.mock("../agent/sandbox/sandbox-exec", () => ({ initSandbox: vi.fn() }));
 vi.mock("../agent/tools/plan-mode", () => ({
   assertPlanForRun:vi.fn(),
-  enterPlanDiscussing: vi.fn(),
+  markUserPlanning: vi.fn(),enterPlanDiscussing: vi.fn(),
   exitPlanMode: vi.fn(),
   getPlanState: vi.fn(() => "NORMAL"),
   initPlanPaths: vi.fn(),
@@ -357,7 +357,7 @@ vi.mock("../platform/git/code-git-ipc", () => ({ registerCodeGitIpc: vi.fn(() =>
 vi.mock("../features/sessions/sidebar-layout-store", () => ({ createSidebarLayoutStore: vi.fn(() => ({})) }));
 vi.mock("../features/sessions/sidebar-layout-ipc", () => ({ registerSidebarLayoutIpc: vi.fn() }));
 vi.mock("../features/sessions/chats-ipc", () => ({ registerChatsIpc: vi.fn(), broadcastChatsChanged: vi.fn() }));
-vi.mock("../features/sessions/chats-store", () => ({ initialize: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), captureWorkspaceBindingForAccess: vi.fn(), getWorkspaceBinding: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()), onSessionModelSelectionChanged: vi.fn(() => vi.fn()) }));
+vi.mock("../features/sessions/chats-store", () => ({ initialize: vi.fn(), getSession: vi.fn(), getSessionForWorkspaceAccess: vi.fn(), captureWorkspaceBindingForRun: vi.fn(), captureWorkspaceBindingForAccess: vi.fn(), getWorkspaceBinding: vi.fn(), getSessionModelSelectionRevision: vi.fn(() => 0), isSessionQueueIdle: vi.fn(()=>true),getSessionKind: vi.fn(() => null), lookupSessionTitles: vi.fn(() => new Map<string, string>()), listSessions: vi.fn(() => []), onWorkspaceBindingChanged: vi.fn(() => vi.fn()), onSessionModelSelectionChanged: vi.fn(() => vi.fn()) }));
 vi.mock("../features/sessions/workspace-files-ipc", () => ({ registerWorkspaceFilesIpc: vi.fn(() => m.workspaceFiles) }));
 vi.mock("../features/sessions/open-in-app", () => ({ registerOpenInAppIpc: vi.fn() }));
 vi.mock("../features/sessions/chat-ui-ipc", () => ({ registerChatUiIpc: vi.fn(), getActiveChatSessionId: vi.fn() }));
@@ -1083,6 +1083,17 @@ describe("actual registered PLAN_SET_MODE IPC",()=>{
       const wrong=await invoke(event,{conversationId:session.id,target:"on",workspaceRoot:outside});
       const wrongPath=actualPlan.getPlanState(session.id)==="NORMAL"?null:path.resolve(actualPlan.getPlanPath(session.id));
       actualPlan.exitPlanMode(session.id);
+      const bridge=await import("../features/chat/agui-bridge");
+      vi.mocked(bridge.hasActiveConversationRun).mockImplementation(id=>id===session.id);
+      expect(await invoke(event,{conversationId:session.id,target:"on"})).toMatchObject({ok:false,reason:"PLAN_SESSION_BUSY"});
+      vi.mocked(bridge.hasActiveConversationRun).mockReturnValue(false);
+      vi.mocked(store.isSessionQueueIdle).mockImplementation(actualStore.isSessionQueueIdle);
+      actualStore.enqueuePendingMessage(session.id,{id:"queue-test",rawContent:"wait",visibleContent:"wait",attachments:[]});
+      expect(await invoke(event,{conversationId:session.id,target:"on"})).toMatchObject({ok:false,reason:"PLAN_SESSION_BUSY"});
+      expect(actualStore.claimPendingMessage(session.id)).toMatchObject({ok:true,claimed:true});
+      expect(await invoke(event,{conversationId:session.id,target:"on"})).toMatchObject({ok:false,reason:"PLAN_SESSION_BUSY"});
+      actualStore.completePendingDispatch(session.id,"queue-test");
+      expect(actualPlan.getPlanState(session.id)).toBe("NORMAL");
       const legal=await invoke(event,{conversationId:session.id,target:"on",workspaceRoot:canonical});
       expect(legal.ok).toBe(true);expect(path.relative(canonical,path.resolve(actualPlan.getPlanPath(session.id))).startsWith("..")).toBe(false);
       expect({foreign:foreign.ok,wrong:wrong.ok,wrongPath}).toEqual({foreign:false,wrong:false,wrongPath:null});

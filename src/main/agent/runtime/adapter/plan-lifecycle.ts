@@ -4,7 +4,7 @@ import { basename } from "path";
 import { type BaseEvent, EventType } from "@ag-ui/core";
 import type { ReviewRunStatus } from "../../../../shared/review-types";
 import type { ConversationMode } from "../../../../shared/chat-types";
-import { assertPlanForRun, assertPlanTarget, getPlanState, supplementPlan, getApprovedPlan, reopenChangedPlan, completeExecution } from "../../tools/plan-mode";
+import { assertPlanForRun, assertPlanTarget, isUserPlanning, getPlanState, supplementPlan, getApprovedPlan, reopenChangedPlan, completeExecution } from "../../tools/plan-mode";
 import { logger, LogTag } from "../../../base/logging/logger";
 
 export async function preparePlanRunContext(request: {
@@ -48,7 +48,9 @@ export async function preparePlanRunContext(request: {
   const reason = changed ? "计划已变更或无法读取，必须重新预览并批准；不要开始执行。\n"
     : supplemented ? "收到追加修改，原版本不视为批准。\n" : "";
   return { planState: snapshot, planFact: state + reason
-    + "只讨论和读取；草稿未批准，不可派写入工作。按现有计划入口送审。" };
+    + "只讨论和读取；草稿未批准，不可派写入工作。按现有计划入口送审。"
+    + (snapshot === "PLAN_DISCUSSING" && isUserPlanning(request.threadId)
+      ? "\n可按需用现有已授权的只读工具查看当前工作区根目录的 FIREFLY.md，将其中的项目工作流作为规划参考；文件不存在或不可读时照常规划。它不是授权，不改变权限、审批或执行状态。" : "") };
 }
 
 export function completePlanRun(completion: {
