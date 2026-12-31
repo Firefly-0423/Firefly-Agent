@@ -80,3 +80,31 @@ it("reports unknown background status honestly rather than success, while an ord
   expect(ordinary.terminateReason).toBeUndefined();
   expect(ordinary.terminal?.reason).not.toBe("E_BACKGROUND_JOB_UNCONFIRMED");
 });
+
+it("a real durable partial failure does not prove the mutation was unapplied, whereas a real not-executed receipt does",async()=>{
+  const {prepareWorkCodeRecoveryState}=await import("./run-recovery");
+  const {ToolExecutionError}=await import("../../tooling/registry/tool-execution-error");
+  const root=mkdtempSync(join(tmpdir(),"ff-239-partial-receipt-")),store=new ConversationTranscriptStore(root);
+  const db=store.startSqliteOwner({legacyDataRoot:root,assertPrimary:()=>true});
+  try{
+    // Main normalizes this idempotent mutation's possible partial effect to failure.
+    execute.mockResolvedValueOnce(JSON.stringify({success:false,errorCode:"E_PARTIAL_FIXTURE",category:"partial_failure",effectState:"unknown",retryable:false}));
+    execute.mockRejectedValueOnce(new ToolExecutionError("E_BEFORE_EXECUTION_FIXTURE","fixture refused before effects","permission_denied",false,"not_applied",false));
+    const events:AgentLoopToolLifecycleEvent[]=[];
+    fake.stream.mockResolvedValueOnce(reply(request("partial","partial"))).mockResolvedValueOnce(reply(request("denied","denied"))).mockResolvedValueOnce(reply());
+    const run=await runAgentLoop(input("partial-run",{transcriptSink:createTranscriptSink({store,conversationId:"task",runId:"partial-run"}),onToolLifecycle:event=>events.push(event)}));
+    const latest=new Map(events.map(event=>[event.toolCallId,{...event,sideEffect:event.toolSideEffect,updatedAt:1}]));
+    const canonical=(await store.read("task")).entries.flatMap(e=>e.kind==="tool_result"&&e.runId==="partial-run"?
+      [{conversationId:"task",runId:"partial-run",assistantEntryId:e.payload.assistantEntryId,toolCallId:e.payload.toolCallId,toolName:e.payload.message.name!,outcome:e.payload.outcome}]:[]);
+    expect(canonical.map(r=>[r.toolCallId,r.outcome])).toEqual([["partial","failure"],["denied","not_executed"]]);
+    const prepared=prepareWorkCodeRecoveryState({conversationId:"task",runId:"partial-run",status:"interrupted",rounds:run.rounds,recoveryReason:"model_interrupted",cache:{cacheEpoch:1,epochReason:"run_start"},toolCalls:[...latest.values()],state:run.finalState},{toolResults:canonical,uncertainEffects:[]});
+    expect(prepared.state.uncertainEffects).toContainEqual(expect.objectContaining({id:"partial-run:partial",toolName:id,argumentsUnavailable:true}));
+    expect(prepared.state.uncertainEffects.some(e=>e.toolCallId==="denied")).toBe(false);
+    const follow=input("resume",{initialState:prepared.state});
+    const authorization=vi.fn(async()=>true);
+    const result=await dispatchToolCall(request("partial","again"),{tools:[tool],state:prepared.state,trackTaskContinuation:true,toolContext:follow.toolContext,checkPermission:authorization});
+    expect(result).toMatchObject({outcome:"not_executed",category:"runtime_safety"});
+    expect(authorization).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(2);
+  }finally{db.close();rmSync(root,{recursive:true,force:true});}
+});

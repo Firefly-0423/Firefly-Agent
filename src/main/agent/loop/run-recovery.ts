@@ -52,7 +52,7 @@ export const prepareWorkCodeRecoveryState: PrepareWorkCodeRecoveryState = (check
     if(confirmed)completed.add(proof.effectKey!);
     const verifiedLaunch=committed&&hostJobId(proof.backgroundJobId)&&proof.backgroundJobId===lifecycle.backgroundJobId;
     if(verifiedLaunch)launched.add(proof.backgroundJobId!);
-    if(confirmed&&(!lifecycle.backgroundJobId||verifiedLaunch)||proof?.outcome==="not_executed"||proof?.outcome==="failure"&&lifecycle.status==="committed")continue;
+    if(confirmed&&(!lifecycle.backgroundJobId||verifiedLaunch)||proof?.outcome==="not_executed")continue;
     const id=`${checkpoint.runId}:${lifecycle.toolCallId}`;
     if(!uncertain.has(id)){
       const digest=lifecycle.externalTargetFingerprint;
