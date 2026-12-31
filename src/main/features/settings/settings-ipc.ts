@@ -31,6 +31,7 @@ import {
   saveModelSettings,
   type ModelSettings,
 } from "../../model/config/model-settings";
+import { modelChoiceRows } from "../../model/config/model-catalog";
 import { getAgentRoutingView, updateAgentRouting } from "../../model/config/agent-model-routing";
 import { assertModelSettingsReadable } from "../../model/config/model-settings";
 import { resolveInputModalities } from "../../model/providers/multimodal";
@@ -74,19 +75,20 @@ function fontDisplayName(filePath: string): string {
 
 /** 为 UI 生成档案视图：补充图片输入能力判定与依据，档案本身不被改写。 */
 function profileViews(settings: ModelSettings) {
-  return listSavedModelProfiles(settings).map((profile) => {
+  return modelChoiceRows(listSavedModelProfiles(settings)).map(({profile,bindingId}) => {
     const judged = resolveInputModalities({
       model: profile.model,
       provider: profile.provider,
       declaredSource: profile.inputModalitiesSource,
       declared: profile.inputModalities,
     });
-    return { ...maskCredentials(profile, MODEL_CREDENTIAL_FIELDS), hasApiKey: hasReusableModelKey(profile.apiKey), multimodal: judged.image, multimodalSource: judged.source };
+    return { ...maskCredentials(profile, MODEL_CREDENTIAL_FIELDS), bindingId, hasApiKey: hasReusableModelKey(profile.apiKey), multimodal: judged.image, multimodalSource: judged.source };
   });
 }
 
 function publicModelSettings(settings: ModelSettings) {
-  return { ...maskCredentials(settings, MODEL_CREDENTIAL_FIELDS), modelProfiles: settings.modelProfiles?.map(profile => ({
+  return { ...maskCredentials(settings, MODEL_CREDENTIAL_FIELDS), modelProfiles: settings.modelProfiles && modelChoiceRows(settings.modelProfiles).map(({profile,bindingId}) => ({
+    bindingId,
     ...maskCredentials(profile, MODEL_CREDENTIAL_FIELDS), hasApiKey: hasReusableModelKey(profile.apiKey),
   })) };
 }

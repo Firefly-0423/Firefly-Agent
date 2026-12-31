@@ -68,7 +68,7 @@ function createReviewConfirmation(driver: Driver) {
   }
 
   function choices() {
-    try { return driver.kind === "local" ? getLocalReviewModels(driver.deps.getLocalModelProfiles?.() ?? []) : []; }
+    try { return driver.kind === "local" ? getLocalReviewModels(driver.deps.getLocalModelProfiles?.() ?? [], driver.deps.preferredLocalModelId?.()) : []; }
     catch { return []; }
   }
 

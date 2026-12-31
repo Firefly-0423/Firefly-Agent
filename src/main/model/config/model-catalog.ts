@@ -2,6 +2,17 @@ import type { ProviderProfile } from "./model-settings";
 
 export interface SavedModelProfile extends ProviderProfile { id: string; provider: string; }
 
+/** A concrete model is shown once; the connection ID remains separate for editing or following its default. */
+export function modelChoiceRows(profiles: readonly SavedModelProfile[]) {
+  const owners = new Map(profiles.filter(p => !p.connectionId).map(p => [p.id, p]));
+  const primaryIds = new Map<string, string>();
+  for (const p of profiles) {
+    if (p.connectionId && owners.get(p.connectionId)?.model === p.model) primaryIds.set(p.connectionId, p.id);
+  }
+  return profiles.filter(p => !p.connectionId || primaryIds.get(p.connectionId) !== p.id)
+    .map(profile => ({ profile, bindingId: primaryIds.get(profile.id) ?? profile.id }));
+}
+
 const trimmed = (text: string): string => text.trim();
 
 /** 同一凭据指 密钥 / 模型名 / 接口地址 三者在去除首尾空白后完全一致。 */
@@ -32,5 +43,6 @@ export function updateModelProfile(profiles: SavedModelProfile[], profile: Saved
 /** 解析默认档案：优先按 id 查找，查不到则取列表第一项。 */
 export function resolveDefaultModelProfile(profiles: SavedModelProfile[], defaultModelProfileId: string | undefined): SavedModelProfile | undefined {
   const wanted = profiles.find((item) => item.id === defaultModelProfileId);
-  return wanted ?? profiles[0];
+  // A retired fixed binding must not silently route a request to a different model.
+  return wanted ?? (defaultModelProfileId?.startsWith("variant-") ? undefined : profiles[0]);
 }

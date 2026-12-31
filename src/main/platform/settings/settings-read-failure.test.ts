@@ -85,6 +85,9 @@ it("preserves a saved model profile when loading", async () => {
   vi.resetModules();
   const reloaded = await import("../../model/config/model-settings");
   reloaded.assertModelSettingsReadable();
-  expect(reloaded.loadModelSettings().modelProfiles).toHaveLength(1);
+  const profiles = reloaded.loadModelSettings().modelProfiles!;
+  const savedConnections = profiles.filter(p => !p.connectionId);
+  expect(savedConnections).toHaveLength(1);
+  expect(profiles.filter(p => p.connectionId)).toMatchObject([{connectionId:savedConnections[0].id, model:"test-model"}]);
   expect(fs.readFileSync(file, "utf8")).toBe(contents);
 });

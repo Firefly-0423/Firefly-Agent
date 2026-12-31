@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { modelChoiceRows } from "./model-catalog";
 import type { ModelSettings } from "./model-settings";
 
 const io = vi.hoisted(() => ({ stat: vi.fn(), read: vi.fn(), write: vi.fn(), mkdir: vi.fn(), rename: vi.fn(), unlink: vi.fn() }));
@@ -16,6 +17,7 @@ vi.mock("../../base/logging/logger", () => ({ logger: { warn: vi.fn(), info: vi.
 let m: typeof import("./model-settings");
 const profile = { id: "p1", provider: "Custom", baseUrl: "https://model.example/v1", model: "fixture", apiKey: "fake-key", explicitTransport: "openai" as const };
 const source = { kind: "production" as const, applicationName: "Firefly", appData: "E:/synthetic", userData: "E:/synthetic/Firefly", sessionData: "E:/synthetic/Firefly", logs: "E:/synthetic/logs" };
+const choices = (s: ModelSettings) => modelChoiceRows(s.modelProfiles ?? []).map(({ profile }) => profile);
 function disk(input: unknown) { io.stat.mockReturnValue({ size: 100 }); io.read.mockReturnValue(JSON.stringify(input)); }
 function saved() { return decodeCredentials(JSON.parse(String(io.write.mock.calls.at(-1)?.[1])), MODEL_CREDENTIAL_FIELDS) as ModelSettings; }
 beforeEach(async () => {
@@ -53,7 +55,7 @@ describe("model settings normalization", () => {
     const result = m.normalizeModelSettings({ provider: " ", mode: "bad", stickerEnabled: "true", stickerSize: "huge",
       rerankerMode: "other", embeddingModel: "other", perProvider: "bad", modelProfiles: [null, {}, { id: 1, provider: "Custom" }, profile] } as unknown as Partial<ModelSettings>);
     expect(result).toMatchObject({ provider: "MiniMax（稀宇科技）", mode: "auto", stickerEnabled: false, stickerSize: "standard", rerankerMode: "standard", embeddingModel: "bgem3", defaultModelProfileId: "p1" });
-    expect(result.modelProfiles).toHaveLength(1);
+    expect(choices(result)).toHaveLength(1);
   });
   it.each([[0, 30], [30, 30], [30.6, 31], [1801, 1800], [NaN, 300], [Infinity, 300], ["90", 300]])(
     "normalizes chat timeout %s to %s", (raw, expected) => expect(m.normalizeModelSettings({ chatRequestTimeoutSec: raw } as Partial<ModelSettings>).chatRequestTimeoutSec).toBe(expected),
@@ -70,7 +72,7 @@ describe("model settings normalization", () => {
   });
   it("resolves explicit/default/fallback profiles and returns settings for a missing ID", () => {
     const settings = m.normalizeModelSettings({ modelProfiles: [profile, { ...profile, id: "p2", model: "other", contextWindowTokens: 8192 }], defaultModelProfileId: "p2" });
-    expect(m.listSavedModelProfiles(settings).map(p => p.id)).toEqual(["p1", "p2"]);
+    expect(choices(settings).map(p => p.id)).toEqual(["p1", "p2"]);
     expect(m.getDefaultModelProfile(settings)?.id).toBe("p2");
     expect(m.resolveModelSettingsProfile(settings)).toMatchObject({ model: "other", contextWindowTokens: 8192 });
     expect(m.resolveModelSettingsProfile(settings, "p1")).toMatchObject({ model: "fixture", contextWindowTokens: 1_000_000 });
@@ -250,7 +252,7 @@ describe("settings persistence and model profiles", () => {
     expect(io.write).toHaveBeenCalledTimes(writes);
     const { id: _id, ...withoutId } = profile;
     const second = m.saveModelProfile({ ...withoutId, model: "second" });
-    expect(second.settings.modelProfiles?.at(-1)?.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(choices(second.settings).at(-1)?.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(second.settings.defaultModelProfileId).toBe("p1");
   });
   it("retains native Responses opt-in only for an eligible profile and allows disabling it", () => {
@@ -278,9 +280,9 @@ describe("settings persistence and model profiles", () => {
   it("updates existing IDs and accepts a previously deleted ID as a new profile", () => {
     m.saveModelProfile(profile);
     const updated = m.saveModelProfile({ ...profile, model: "replacement" });
-    expect(updated.added).toBe(true); expect(updated.settings.modelProfiles).toHaveLength(1);
+    expect(updated.added).toBe(true); expect(choices(updated.settings)).toHaveLength(1);
     expect(updated.settings.modelProfiles?.[0].model).toBe("replacement");
-    expect(m.saveModelProfile({ ...profile, id: "deleted", model: "new" }).settings.modelProfiles?.map(p => p.id)).toEqual(["p1", "deleted"]);
+    expect(choices(m.saveModelProfile({ ...profile, id: "deleted", model: "new" }).settings).map(p => p.id)).toEqual(["p1", "deleted"]);
   });
   it("changes the default and rejects a missing profile with the exact error", () => {
     m.saveModelProfile(profile); m.saveModelProfile({ ...profile, id: "p2", model: "second" });
@@ -379,7 +381,7 @@ it("does not carry the priced default into an unpriced profile", () => {
 it("同一连接切换型号，摘要独立选用另一型号，写盘只有一个档案", async () => {
   const connection = { ...profile, model: "flash", availableModels: ["flash", "pro", "pro"] };
   const settings = m.saveModelSettings({ modelProfiles: [connection], defaultModelProfileId: "p1" });
-  expect(settings.modelProfiles?.map(p => p.model)).toEqual(["flash", "pro"]);
+  expect(choices(settings).map(p => p.model)).toEqual(["flash", "pro"]);
   const pro = settings.modelProfiles![1];
   expect(m.resolveModelSettingsProfile(settings, pro.id)).toMatchObject({ model: "pro", apiKey: profile.apiKey, baseUrl: profile.baseUrl });
   expect(settings.defaultModelProfileId).toBe("p1");
@@ -387,14 +389,14 @@ it("同一连接切换型号，摘要独立选用另一型号，写盘只有一�
   expect(bound.modelProfiles?.[1]).toMatchObject({ id: pro.id, apiKey: "rotated", model: "pro" });
   expect(bound.modelProfiles?.[0].summarizerProfileId).toBe(pro.id);
   expect(saved().modelProfiles).toHaveLength(1);
-  expect(m.normalizeModelSettings(saved()).modelProfiles?.map(p => p.id)).toEqual(["p1", pro.id]);
+  expect(choices(m.normalizeModelSettings(saved())).map(p => p.id)).toEqual(["p1", pro.id]);
   expect(m.saveModelSettings({ modelProfiles: [pro] }).modelProfiles).toEqual([]);
 });
 
 it("旧 DeepSeek 连接直接提供 Flash 和 Pro，失效型号不回落到默认模型", async () => {
   const savedFlash = { ...profile, provider: "DeepSeek（深度求索）", baseUrl: "https://api.deepseek.com", model: "deepseek-flash" };
   const catalog = m.normalizeModelSettings({ modelProfiles: [savedFlash], defaultModelProfileId: profile.id });
-  expect(catalog.modelProfiles?.map(p => p.model)).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
+  expect(choices(catalog).map(p => p.model)).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
   const id = catalog.modelProfiles![1].id;
   expect(m.resolveModelSettingsProfile(catalog, id).model).toBe("deepseek-v4-pro");
   expect(() => m.resolveModelSettingsProfile({ ...catalog, modelProfiles: [] }, id)).toThrow("MODEL_PROFILE_NOT_FOUND");
@@ -412,7 +414,7 @@ it.each([
   expect(m.resolveModelSettingsProfile(settings, choice.id)).toMatchObject({ provider, baseUrl, model: other, apiKey: profile.apiKey });
   expect(m.resolveModelSettingsProfile(settings).model).toBe(model);
   const relay = m.normalizeModelSettings({ modelProfiles: [{ ...original, baseUrl: "https://relay.invalid" }] });
-  expect(relay.modelProfiles?.map(item => item.model)).toEqual([model]);
+  expect(choices(relay).map(item => item.model)).toEqual([model]);
 });
 
 it.each([
@@ -423,7 +425,7 @@ it.each([
 ] as const)("中转和本地等连接 %s 的型号使用同一端点与协议", (provider, baseUrl, explicitTransport) => {
   const original = { ...profile, provider, baseUrl, explicitTransport, availableModels: ["fixture", "second"] };
   const settings = m.normalizeModelSettings({ modelProfiles: [original] });
-  expect(settings.modelProfiles?.map(item => item.model)).toEqual(["fixture", "second"]);
+  expect(choices(settings).map(item => item.model)).toEqual(["fixture", "second"]);
   expect(m.resolveModelSettingsProfile(settings, settings.modelProfiles![1].id)).toMatchObject({
     provider, baseUrl, explicitTransport, apiKey: profile.apiKey, model: "second",
   });
@@ -466,7 +468,7 @@ it("本地连接为额外型号单独保存窗口，不复用主型号容量或�
     availableModels:["flash","pro","tiny"], contextWindowTokens:8192,
     modelWindows:{pro:16384, tiny:-1, removed:4096, flash:2048} };
   const result = m.saveModelSettings({ modelProfiles:[connection] });
-  expect(result.modelProfiles?.map(item => [item.model,item.contextWindowTokens])).toEqual([
+  expect(choices(result).map(item => [item.model,item.contextWindowTokens])).toEqual([
     ["flash",8192],["pro",16384],["tiny",undefined],
   ]);
   expect(saved().modelProfiles[0].modelWindows).toEqual({pro:16384});
@@ -487,7 +489,7 @@ it("附加型号调整思考强度后重读仍生效，主型号不变，取消�
   expect(m.normalizeModelSettings(saved()).modelProfiles![1].reasoning).toEqual({ mode: "on", effort: "high" });
   m.saveModelProfile({ ...base, availableModels: ["flash"] });
   expect(saved().modelProfiles![0].modelReasoning).toBeUndefined();
-  expect(m.normalizeModelSettings(saved()).modelProfiles!.map(p => p.model)).toEqual(["flash"]);
+  expect(choices(m.normalizeModelSettings(saved())).map(p => p.model)).toEqual(["flash"]);
 });
 
 it("同连接主型号互换后保留各自偏好，子代理拿到同一份解析结果，移除后拒绝旧路由", async () => {
@@ -497,23 +499,73 @@ it("同连接主型号互换后保留各自偏好，子代理拿到同一份解�
   const id = first.modelProfiles![1].id;
   m.saveVariantReasoning(id, { mode: "on", effort: "max" });
   const promoted = m.saveModelProfile({ ...base, model: "pro" }).settings;
-  expect(promoted.modelProfiles!.map(p => [p.model,p.reasoning])).toEqual([["pro",{mode:"on",effort:"max"}],["flash",{mode:"off"}]]);
+  expect(choices(promoted).map(p => [p.model,p.reasoning])).toEqual([["pro",{mode:"on",effort:"max"}],["flash",{mode:"off"}]]);
   const restored = m.saveModelProfile(base).settings;
   const routes = { ...restored, specialistModelProfiles: { research: id } };
   expect(resolveSpecialistModelProfile(routes,"research","any")).toMatchObject({id,model:"pro",reasoning:{mode:"on",effort:"max"}});
   const removed = m.saveModelProfile({...base, availableModels:["flash"]}).settings;
   expect(() => resolveSpecialistModelProfile({...routes,modelProfiles:removed.modelProfiles},"research","any")).toThrow("AGENT_MODEL_PROFILE_NOT_FOUND");
   expect(() => m.resolveModelSettingsProfile(removed,id)).toThrow("MODEL_PROFILE_NOT_FOUND");
+  const removedDefault = {...removed, defaultModelProfileId:id};
+  expect(m.getDefaultModelProfile(removedDefault)).toBeUndefined();
+  expect(() => m.resolveModelSettingsProfile(removedDefault)).toThrow("MODEL_PROFILE_NOT_FOUND");
 });
 
-it("同一连接从保存的 Pro 偏好生成实际请求，附加型号不会回用 Flash 的关闭设置", async () => {
+
+it("each visible model has one fixed choice while an unpinned legacy connection follows its default", async () => {
+  const { getAgentRoutingView, resolveAgentModelProfile } = await import("./agent-model-routing");
+  const base = { ...profile, model: "flash", availableModels: ["flash","pro"] };
+  const initial = m.saveModelSettings({ modelProfiles:[base], defaultModelProfileId:base.id });
+  const ids = (s: ModelSettings) => Object.fromEntries(modelChoiceRows(s.modelProfiles!).map(({profile:p,bindingId}) => [p.model,bindingId]));
+  const before = ids(initial);
+  expect(before.flash).not.toBe(base.id);
+  const granted = m.ensureSavedModelDestinationGeneration(before.pro);
+  const rootGrant = m.ensureSavedModelDestinationGeneration(base.id);
+  m.saveModelSettings({agentModelProfiles:{legacy:base.id,pinned:before.flash}});
+  m.saveModelProfile({...base,model:"pro"});
+  const after = m.normalizeModelSettings(saved());
+  expect(ids(after)).toEqual(before);
+  expect(getAgentRoutingView(after).profiles.map(p=>p.id)).toEqual([before.pro,before.flash]);
+  expect(resolveAgentModelProfile(after,"legacy").model).toBe("pro");
+  expect(resolveAgentModelProfile(after,"pinned").model).toBe("flash");
+  expect(m.getSavedModelDestinationGeneration(before.pro)).toBe(granted);
+  expect(m.getSavedModelDestinationGeneration(base.id)).not.toBe(rootGrant);
+});
+
+it.each(["chat", "companion", "summary"] as const)("keeps an explicitly selected model on its own connection when promoted: %s", async consumer => {
+  const { resolveSpecialistModelProfile } = await import("./agent-model-routing");
+  const { resolveSecondaryModel } = await import("./secondary-model-routing");
+  const flash = { ...profile, model: "flash", availableModels: ["flash", "pro"], reasoning: { mode: "off" as const } };
+  const other = { ...flash, id: "other", apiKey: "different-fake-key" };
+  const setup = m.saveModelSettings({ modelProfiles: [other, flash], defaultModelProfileId: flash.id });
+  const bound = setup.modelProfiles!.find(p => p.connectionId === flash.id && p.model === "pro")!.id;
+  m.saveVariantReasoning(bound, { mode: "on", effort: "high" });
+  m.saveModelSettings({ specialistModelProfiles: { research: bound } });
+  m.saveModelProfile({ ...flash, model: "pro", summarizerProfileId: bound });
+  const persisted = saved();
+  expect(persisted.modelProfiles?.map(p => p.id)).toEqual([other.id, flash.id]);
+  const promoted = m.normalizeModelSettings(persisted);
+  const selected = consumer === "chat" ? m.resolveModelSettingsProfile(promoted, bound)
+    : consumer === "companion" ? resolveSpecialistModelProfile(promoted, "research", "reasoning")
+    : resolveSecondaryModel(promoted);
+  expect(selected).toMatchObject({ model: "pro", apiKey: flash.apiKey, reasoning: { mode: "on", effort: "high" } });
+  m.saveVariantReasoning(bound, { mode: "on", effort: "low" });
+  expect(m.resolveModelSettingsProfile(m.normalizeModelSettings(saved()), bound).reasoning).toEqual({ mode: "on", effort: "low" });
+  const demoted = m.saveModelProfile(flash).settings;
+  expect(m.resolveModelSettingsProfile(demoted, bound)).toMatchObject({model:"pro",reasoning:{mode:"on",effort:"low"}});
+  expect(m.resolveModelSettingsProfile(demoted).model).toBe("flash");
+  expect(m.resolveModelSettingsProfile(demoted, flash.id).model).toBe("flash");
+  expect(resolveSpecialistModelProfile(demoted, "unbound", "reasoning").model).toBe("flash");
+});
+
+it.each([false,true])("同一连接的 Pro 摘要请求使用已保存的思考强度（Pro 成为默认：%s）", async promoted => {
   const { createSecondaryModelTasks } = await import("../providers/secondary-model-tasks");
   const connection = { ...profile, provider:"DeepSeek（深度求索）", model:"deepseek-flash", reasoning:{mode:"off" as const},
     availableModels:["deepseek-flash","deepseek-v4-pro"] };
   const settings = m.saveModelSettings({modelProfiles:[connection],defaultModelProfileId:profile.id});
   const pro = settings.modelProfiles![1];
   m.saveVariantReasoning(pro.id,{mode:"on",effort:"max"});
-  m.saveModelProfile({...connection,summarizerProfileId:pro.id});
+  m.saveModelProfile({...connection,model:promoted ? pro.model : connection.model,summarizerProfileId:pro.id});
   const catalog = m.normalizeModelSettings(saved());
   const request = vi.fn(async (url: string | Request, init?: RequestInit) => {
     const req = url instanceof Request ? url : new Request(url,init);

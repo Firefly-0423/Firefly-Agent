@@ -19,7 +19,7 @@ import { logger, LogTag } from "../../base/logging/logger";
 import { getCapabilityOrOpenAI } from "../providers/capabilities";
 import { resolveInputModalities } from "../providers/multimodal";
 import { normalizeDeclaredInputModalities, type InputModality, type InputModalitySource } from "../../../shared/input-modalities";
-import { addModelProfile, resolveDefaultModelProfile, updateModelProfile, type SavedModelProfile } from "./model-catalog";
+import { addModelProfile, modelChoiceRows, resolveDefaultModelProfile, updateModelProfile, type SavedModelProfile } from "./model-catalog";
 import { normalizeAgentModelProfiles } from "./agent-model-routing";
 import { decodeCredentials, migrateCredentials, writeCredentials, MODEL_CREDENTIAL_FIELDS } from "../../platform/settings/credential-storage";
 
@@ -276,12 +276,22 @@ function secondaryBindings(profile?: ProviderProfile): Pick<ModelSettings, "summ
 function expandConnections(connections: SavedModelProfile[]): SavedModelProfile[] {
   const ids = new Set(connections.map(item => item.id));
   const choices: SavedModelProfile[] = [];
+  const primaryBindings: SavedModelProfile[] = [];
+  const counts = new Map<string, number>();
+  for (const connection of connections) counts.set(connection.id, (counts.get(connection.id) ?? 0) + 1);
   for (const connection of connections) {
-    for (const model of connection.availableModels ?? []) {
-      if (model === connection.model || !connection.model) continue;
+    if (!connection.model || counts.get(connection.id) !== 1) continue;
+    for (const model of new Set([...(connection.availableModels ?? []), connection.model])) {
       const id = "variant-" + createHash("sha256").update(JSON.stringify([connection.id, model])).digest("hex").slice(0, 32);
       if (ids.has(id)) continue;
       ids.add(id);
+      if (model === connection.model) {
+        // Keep the historical variant ID live while this model is the connection default.
+        const { availableModels: _models, modelWindows: _windows, modelReasoning: _efforts, ...fields } = connection;
+        primaryBindings.push({ ...fields, id, connectionId: connection.id,
+          summarizerProfileId: fields.summarizerProfileId === id ? undefined : fields.summarizerProfileId });
+        continue;
+      }
       // 型号能力、计价和推理设置不能从另一个型号复制。
       const { provider, baseUrl, apiKey, explicitTransport, displayName, summarizerProfileId } = connection;
       choices.push({ id, connectionId: connection.id, provider, model, baseUrl, apiKey, explicitTransport, displayName,
@@ -292,7 +302,7 @@ function expandConnections(connections: SavedModelProfile[]): SavedModelProfile[
         summarizerProfileId: summarizerProfileId === id ? undefined : summarizerProfileId });
     }
   }
-  return connections.concat(choices);
+  return connections.concat(choices, primaryBindings);
 }
 
 function modelCatalog(input: Partial<ProviderProfile>, provider: string): Pick<ProviderProfile, "availableModels" | "modelWindows" | "modelReasoning"> {
@@ -433,7 +443,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
   const profile = id
     ? profiles.find((item) => item.id === id)
     : resolveDefaultModelProfile(profiles, settings.defaultModelProfileId);
-  if (!profile && id?.startsWith("variant-")) throw new Error("MODEL_PROFILE_NOT_FOUND");
+  if (!profile && (id ?? settings.defaultModelProfileId)?.startsWith("variant-")) throw new Error("MODEL_PROFILE_NOT_FOUND");
   if (!profile) return settings;
   // 图片能力只看档案本身，不回落到顶层镜像（镜像只代表当前厂商那一份）
   const multimodal = resolveInputModalities({
@@ -474,6 +484,12 @@ export function saveVariantReasoning(id: string, preference: ReasoningPreference
   const profiles = listSavedModelProfiles(loadModelSettings());
   const variant = profiles.find(item => item.id === id);
   if (!variant?.connectionId) throw new Error("MODEL_PROFILE_NOT_FOUND");
+  const owner = profiles.find(item => item.id === variant.connectionId && !item.connectionId);
+  if (!owner) throw new Error("MODEL_PROFILE_NOT_FOUND");
+  if (owner.model === variant.model) {
+    saveModelProfile({ ...owner, reasoning: preference });
+    return;
+  }
   const updated = profiles.map(item => item.id === variant.connectionId
     ? { ...item, modelReasoning: { ...item.modelReasoning, [variant.model]: preference } }
     : item);
@@ -654,7 +670,7 @@ function loadModelSettings0(sourcePath?: string): ModelSettings {
     }
     logger.warn(LogTag.Runtime, "startup model settings", {
       filePresent: true,
-      profileCount: normalized.modelProfiles?.length ?? 0,
+      profileCount: modelChoiceRows(normalized.modelProfiles ?? []).length,
     });
     return normalized;
   } catch {
