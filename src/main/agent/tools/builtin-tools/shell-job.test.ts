@@ -228,3 +228,55 @@ describe("registered background tools", () => {
     await assertDead([Number(state.pid)]);
   }, 20_000);
 });
+
+it("missing task status is a failed read with unknown effect; stopping remains an existing write action",async()=>{
+  const {shellJobTool}=await import("./shell-job-tool");
+  const {resolveEffectKind}=await import("../../../tooling/registry/tool-registry");
+  const {beginTaskEffectCapture}=await import("../../loop/task-effect-key");
+  const context={userQuery:"inspect",runId:"fixture",toolCallId:"status"};
+  const proof=beginTaskEffectCapture(context,new Set());
+  const result=JSON.parse(await shellJobTool.execute({action:"status",job_id:"job-missing-fixture"},context));
+  expect(result).toMatchObject({success:false,errorCode:"JOB_NOT_FOUND",effectState:"unknown",retryable:false});
+  expect(result.error).not.toContain("请用 run_shell 重新启动");
+  expect(proof.observation).toEqual({id:"job-missing-fixture",kind:"missing"});
+  expect(resolveEffectKind(shellJobTool,{job_id:"job-missing-fixture"})).toBe("read");
+  expect(resolveEffectKind(shellJobTool,{action:"status",job_id:"job-missing-fixture"})).toBe("read");
+  expect(resolveEffectKind(shellJobTool,{action:"stop",job_id:"job-missing-fixture"})).toBe("external_side_effect");
+});
+
+it("clears an unconfirmed marker only for the real original host job's live status, never another owner's identical job id",async()=>{
+  const {captureHostBackgroundJob}=await import("./shell-job-manager");
+  const {shellJobTool}=await import("./shell-job-tool");
+  const {beginTaskEffectCapture,captureShellTaskIdentity,captureShellTaskLaunch,applyTaskEffectObservation}=await import("../../loop/task-effect-key");
+  const {workCodeBackgroundEffect}=await import("../../loop/run-recovery");
+  const coordinator=getWorkspaceExecutionCoordinator(root);
+  const scope={workspaceId:coordinator.workspaceId,parentRunId:"owned-before",childRunId:"owned-before",groupId:"owned-before",agentId:"main",toolCallId:"start"};
+  const job=launch(sleeping,{executionScope:scope});
+  const control=captureHostBackgroundJob(job,scope);
+  expect(control).not.toBeNull();
+  const authority={binding:{workspaceRoot:root,displayName:"fixture",boundAt:1,bindingId:"fixture-binding"},directoryCurrent:()=>true,observedDirectoryKey:()=>true};
+  const startContext={userQuery:"fixture",conversationId:"fixture",runId:"owned-before",toolCallId:"start",mode:"work" as const,caller:"firefly" as const,workspaceAuthority:authority,execution:{coordinator,scope}};
+  beginTaskEffectCapture(startContext,new Set());
+  captureShellTaskIdentity(startContext,{command:"fixture",cwd:root,shell:"cmd"});
+  captureShellTaskLaunch(startContext,job.jobId,{sessionId:"fixture",runId:"owned-before",mode:"work",scope,control:control!,workspaceAuthority:authority});
+  const state={todoItems:[],uncertainEffects:[workCodeBackgroundEffect(job.jobId)],pendingShellJobIds:[job.jobId]};
+  const newScope={...scope,parentRunId:"owned-after",childRunId:"owned-after",groupId:"owned-after",toolCallId:"status"};
+  const current={...startContext,runId:"owned-after",toolCallId:"status",execution:{coordinator,scope:newScope}};
+  try{
+    const wrong={...current,conversationId:"different-owner"};
+    const wrongProof=beginTaskEffectCapture(wrong,new Set());
+    expect(JSON.parse(await shellJobTool.execute({action:"status",job_id:job.jobId},wrong)).status).toBe("running");
+    applyTaskEffectObservation(state,wrongProof);
+    expect(state.uncertainEffects).toHaveLength(1);
+    const proof=beginTaskEffectCapture(current,new Set());
+    expect(JSON.parse(await shellJobTool.execute({action:"status",job_id:job.jobId},current)).status).toBe("running");
+    applyTaskEffectObservation(state,proof);
+    expect(state.uncertainEffects).toEqual([]);
+    expect(state.pendingShellJobIds).toEqual([job.jobId]);
+    stopShellJob(job.jobId);
+    await job.completion;
+    expect(JSON.parse(await shellJobTool.execute({action:"status",job_id:job.jobId},current)).processSettled).toBe(true);
+    applyTaskEffectObservation(state,proof);
+    expect(state.pendingShellJobIds).toEqual([]);
+  }finally{stopShellJob(job.jobId);await job.completion;}
+},20000);

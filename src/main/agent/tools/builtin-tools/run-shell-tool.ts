@@ -1,4 +1,7 @@
 import { spawn } from "child_process";
+import { realpathSync,statSync } from "node:fs";
+import { resolve } from "node:path";
+import { captureShellTaskIdentity,captureShellTaskLaunch,hasTaskEffectCapture } from "../task-effect-capture";
 import { buildToolExecutionEnv } from "../../../base/security/child-process-env";
 import { resolveContainedPath } from "../path-containment";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
@@ -13,7 +16,7 @@ import { decodeShellOutputBytes } from "../../../base/utils/shell-output-decodin
 import { logger, LogTag } from "../../../base/logging/logger";
 import { buildDirectShellInvocation, resolveShellExecutable, type ResolvedShellExecutable, type ShellKind } from "../shell-runtime";
 import { killTree, startShellJob, type ShellSpawnSpec } from "./shell-job-manager";
-import { observeDirectBackgroundJobCreated } from "./shell-job-origin";
+import {deriveDirectBackgroundJobCreation, observeDirectBackgroundJobCreated } from "./shell-job-origin";
 import { runWorkspaceAutoShell } from "../../sandbox/workspace-auto-shell";
 
 const LOG_PREFIX = "[BuiltinTools]";
@@ -305,6 +308,11 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
     }
     cwd = containedCwd;
   }
+  const trackActualShell=hasTaskEffectCapture(context);
+  const actualDirectory=():string=>{
+    try{const actual=realpathSync.native(resolve(cwd??process.cwd()));if(!statSync(actual).isDirectory())throw Error("not-directory");return actual;}
+    catch{throw new ToolExecutionError("E_SHELL_CWD_UNAVAILABLE","命令的工作目录不存在或不可用。","invalid_arguments",false,"not_applied",false);}
+  };
   const assertAllowed = (): void => {
     if (context?.execution) {
       if (!context.execution.permit) throw new Error("Shell process requires an active leaf permit");
@@ -315,6 +323,7 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
       || resolveContainedPath(trustedRoot, trustedRoot) !== sandboxWorkspaceRoot)) {
       throw new ToolExecutionError("E_SHELL_CWD_OUTSIDE_WORKSPACE", "命令准备期间工作目录的真实路径已变化。", "permission_denied");
     }
+    if(trackActualShell)captureShellTaskIdentity(context,{command,cwd:actualDirectory(),shell});
   };
   const effect: ShellEffect = classifyShellEffect(command);
   logger.info(LogTag.BuiltinTools, `[run_shell] entry: command="${command}" cwd=${cwd || "(undefined)"} effect=${effect} level=${level}`);
@@ -332,6 +341,7 @@ async function executeRunShell(args: Record<string, unknown>, context?: ToolCont
     const started = startShellJob({ spec, command, shell, totalMs: deadline.totalMs,
       executionScope: context?.execution?.scope, signal: context?.execution ? context.signal : undefined });
     retainShellCompletion(context, started.completion);
+    if(trackActualShell)captureShellTaskLaunch(context,started.jobId,deriveDirectBackgroundJobCreation(args,context,started));
     observeDirectBackgroundJobCreated(args, context, started);
     logger.info(LogTag.BuiltinTools, `[run_shell] background ${started.jobId} started: command="${command}" totalMs=${deadline.totalMs}`);
     return JSON.stringify({ success: true, command, cwd, shell, ranInBackground: true, jobId: started.jobId,

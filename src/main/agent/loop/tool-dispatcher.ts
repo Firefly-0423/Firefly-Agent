@@ -27,6 +27,9 @@ import { isPlanReadOnly } from "../tools/plan-mode";
 import { classifyToolExecutionMode } from "./tool-call-scheduler";
 import { isShellJobControlAuthorized } from "../tools/builtin-tools/shell-job-manager";
 import { shellJobTool } from "../tools/builtin-tools/shell-job-tool";
+import { runShellTool } from "../tools/builtin-tools/run-shell-tool";
+import { beginTaskEffectCapture, bindTaskEffectProof, carryTaskEffectProof, taskEffectKey, type TaskEffectCapture } from "./task-effect-key";
+import { workCodeBackgroundEffectId } from "./run-recovery";
 import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
@@ -57,6 +60,7 @@ export type ToolDispatchContext = {
   agentExecutor?: import("./types").AgentLoopInput["agentExecutor"];
   executionLedger?: ExecutionLedger;
   deferOutputPersistence?: boolean;
+  trackTaskContinuation?: boolean;
   toolOutputStore?: ToolOutputStore;
   artifactWindow?: ArtifactTurnWindow;
   truncation?: TruncationConfig;
@@ -171,10 +175,29 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   }
   const definition = ctx.tools.find((entry) => entry.id === call.name);
   const identity = toolCallFingerprint(call.name, parsed);
+  const taskContext=ctx.toolContext;
+  const taskTracking=ctx.trackTaskContinuation===true&&taskContext?.caller==="firefly"&&!!taskContext.runId&&!!taskContext.conversationId&&
+    (taskContext.mode==="work"||taskContext.mode==="code")&&!taskContext.strictWorkspacePolicy&&!taskContext.codeWritePilot&&!!ctx.checkPermission;
+  const prior=taskTracking?ctx.state.priorCompletedEffectKeys:undefined;
+  const jobId=typeof parsed.job_id==="string"?parsed.job_id.trim():"";
+  const actualJobControl=definition?.execute===shellJobTool.execute&&call.name==="shell_job"&&ctx.state.pendingShellJobIds?.includes(jobId)&&
+    (parsed.action===undefined||parsed.action==="status"||parsed.action==="stop");
+  const pendingJob=taskTracking&&ctx.state.uncertainEffects.some(e=>ctx.state.pendingShellJobIds?.some(id=>e.id===workCodeBackgroundEffectId(id)));
+  const blocked=(message:string):ToolDispatchResult=>({outcome:"not_executed",category:"runtime_safety",tool:call.name,message,retryDecision:"no_retry"});
+  if(taskTracking&&definition&&resolveSideEffect(definition,parsed)!=="read_only"){
+    if(call.name!=="run_shell"&&call.name!=="computer_use_desktop"&&prior?.includes(taskEffectKey(definition.id,parsed)))
+      return blocked("该项操作已在同一任务的前次执行中完成；继续尚未完成的步骤。");
+    if(pendingJob&&!actualJobControl)return blocked("原后台任务结果待确认；先查询实际状态，不要自动重新开始或执行后续写入。");
+    if(prior&&call.name==="run_shell"&&ctx.state.uncertainEffects.some(e=>e.toolName==="run_shell"))
+      return blocked("原 Shell 的实际结果不明；请先通过结构化只读工具核对，不能自动重新执行命令。");
+  }
+  const actualJobStatus=definition?.execute===shellJobTool.execute&&call.name==="shell_job"&&(parsed.action===undefined||parsed.action==="status");
+  const guardState=taskTracking&&(actualJobControl||actualJobStatus)?{...ctx.state,
+    uncertainEffects:ctx.state.uncertainEffects.filter(e=>e.id!==workCodeBackgroundEffectId(jobId)&&!(actualJobStatus&&e.toolName==="shell_job"))}:ctx.state;
   // snapshotId changes even for an otherwise identical physical write.
   const uncertain = call.name === "computer_use_desktop"
     ? !isNonWritingDesktopCall(call.name, parsed) && ctx.state.uncertainEffects.find(entry => entry.toolName === call.name)
-    : findBlockingUncertainEffect(ctx.state, identity, call.name, Boolean(definition && isExternalDefinition(definition) && resolveSideEffect(definition,parsed)!=="read_only"));
+    : findBlockingUncertainEffect(guardState, identity, call.name, Boolean(definition && isExternalDefinition(definition) && resolveSideEffect(definition,parsed)!=="read_only"));
   if (uncertain) return { outcome: "not_executed", category: "runtime_safety", tool: call.name,
     message: call.name === "computer_use_desktop"
       ? `桌面操作结果未确认（${uncertain.id}），可先 observe 核对；继续写入前必须通过 confirm_uncertain_effect 获得明确同意。`
@@ -328,6 +351,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const retrieval=localOwner?observeRetrieval(localOwner,definition.id,ctx.toolContext?.signal,ordinaryPermission):undefined;
   const logicalInvocationId=`${ctx.toolContext?.runId ?? "unknown"}:${call.id}`;
   let retrievalCurrent=retrieval?.current;
+  let capturedTaskEffect:TaskEffectCapture|undefined;
   const invoke = async (permit?: LeafPermit): Promise<ToolExecutionOutcome> => {
     if (ctx.toolContext?.signal?.aborted) return { status: "failed", output: "aborted_before_dispatch", category: "runtime_safety", effectState: "not_applied" };
     const beforeExecution = protectedTargetDenial();
@@ -349,6 +373,16 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
         }
         : undefined,
     }) : undefined;
+    // Capture only the actual admitted Main invocation; results cannot mint identities.
+    const nativeShell=definition.id==="run_shell"&&definition.execute===runShellTool.execute;
+    const nativeJob=definition.id==="shell_job"&&definition.execute===shellJobTool.execute;
+    const actualDefinition=isExternalDefinition(definition)?externalDefinitionPresent(definition)&&ctx.isExternalAdmitted?.(definition)!==false:registered?.execute===definition.execute;
+    if(taskTracking&&context&&(actualDefinition||nativeShell||nativeJob)&&definition.id!=="computer_use_desktop"&&
+      (nativeShell||nativeJob||resolveSideEffect(definition,parsed)!=="read_only")){
+      capturedTaskEffect=beginTaskEffectCapture(context,new Set(prior??[]));
+      if(!nativeShell&&actualDefinition&&resolveSideEffect(definition,parsed)!=="read_only"&&definition.id!=="run_shell")
+        capturedTaskEffect.effectKey=taskEffectKey(definition.id,parsed);
+    }
     ctx.onExecutionStarted?.();
     ctx.onEvent?.({ type: "tool_start", toolCallId: call.id, toolName: call.name, args: parsed, displayName: definition.name });
     return executeToolDefinition(definition, parsed, context);
@@ -407,6 +441,10 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     message: projected.preview, output: executed.output, truncated: projected.truncated, preview: projected.preview, rawResult: executed,
     ...(outcome==="success"&&retrievalCurrent?{retrievalCurrent}:{}),
   };
+  if(capturedTaskEffect&&!executed.deduplicated&&executed.toolExecuted!==false&&(executed as ToolCallResult & {recoveryReplay?:boolean}).recoveryReplay!==true){
+    const proof=outcome==="success"&&executed.terminal!==false&&executed.effectState!=="unknown" ? capturedTaskEffect : {...capturedTaskEffect,effectKey:undefined,backgroundJobId:undefined};
+    bindTaskEffectProof(observed,proof);
+  }
   // History metadata from the actual producer, never a cached replay or
   // a replacement tool definition. The strict result gate already ran above.
   if(outcome==="success"&&definition.id==="read_file"&&registered&&registered.execute===execute&&registered.risk==="fs-read"&&registered.effectKind==="read"&&
@@ -446,7 +484,7 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
   const ref = !result.retrievalCurrent && artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
   const persisted={ ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };
-  carryHistoricalReadProof(result,persisted);return persisted;
+  carryHistoricalReadProof(result,persisted);carryTaskEffectProof(result,persisted);return persisted;
 }
 async function executeAgentLoopBuiltin(call: ToolCall, ctx: ToolDispatchContext, beginAction: BeginBuiltinAction): Promise<ToolDispatchResult> {
   if (call.name === "update_todo") return executeUpdateTodo(call, ctx.state, ctx.onEvent, beginAction);

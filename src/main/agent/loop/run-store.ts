@@ -8,6 +8,9 @@ import type { ToolOutputRef } from "./tool-output/tool-output-store";
 import { logger, LogTag } from "../../base/logging/logger";
 import { resumeTaskModelBudgetSnapshot, type TaskModelBudgetSnapshot } from "../../model/context/task-model-budget";
 
+import { isWorkCodeMode } from "./run-continuity";
+import type { RunRecoveryReason } from "../../../shared/run-recovery";
+
 export type AgentRunStatus = "failed" | "cancelled" | "completed" | "interrupted" | "running";
 export type PersistedToolCallStatus = "not_executed" | "unknown" | "committed" | "started" | "planned";
 export type AgentRunRequestSnapshot = {
@@ -15,6 +18,13 @@ export type AgentRunRequestSnapshot = {
    * changing the user-facing TaskSession or duplicating an action after interruption. */
   activeChildSectionId?:string;
   ownerChildRunId?:string;
+  /** Main-owned identity only. Never imports an old permission or lease. */
+  workCodeRecoveryEligible?: true;
+  workspaceBindingId?: string;
+  canonicalIncarnation?:string;
+  canonicalUserEntryId?:string;
+  canonicalUserTurnId?:string;
+  canonicalUserRevision?:number;
   workspaceRoot?: string; enabledToolIds?: string[]; toolSchemaFingerprint: string; promptFingerprint: string;
   mode?: string; reasoning?: string; contextWindowTokens: number; model: string; provider: string;
   /** Private desktop observations and approvals are not resumable. */
@@ -23,6 +33,9 @@ export type AgentRunRequestSnapshot = {
 export type PersistedToolCall = {
   /** Set only by the host after an explicit confirmation of this exact prior effect. */
   confirmedEffectId?: string;
+  /** Exact Main-owned effect identity, recorded only following its durable paired tool result. */
+  completedEffectKey?: string;
+  backgroundJobId?: string;
   /** Host-produced only; never store a second copy of sensitive model arguments. */
   externalTargetFingerprint?: string;
   updatedAt: number; status: PersistedToolCallStatus; sideEffect: SideEffectKind; toolName: string; toolCallId: string;
@@ -38,6 +51,10 @@ export type AgentRunSession = {
   foregroundDesktopObserved?: true;
   /** Original bounded text, retained through a restart before the next fresh screenshot. */
   foregroundDesktopGoal?: string;
+  /** Optional terminal classification. Old snapshots do not gain ordinary recovery eligibility. */
+  recoveryReason?: RunRecoveryReason;
+  /** Persisted before aborting a live run; crash recovery must not revive a user stop. */
+  userStopRequested?: true;
   resumedFromRunId?: string; completedAt?: number; updatedAt: number; createdAt: number;
   request: AgentRunRequestSnapshot; cache: AgentLoopCacheState; rounds: number; toolCalls: PersistedToolCall[];
   toolOutputs: ToolOutputRef[]; state: AgentState; messages: ChatMessage[]; status: AgentRunStatus;
@@ -95,6 +112,14 @@ function isSession(value: unknown): value is AgentRunSession {
     && (entry.insertions === undefined || (Array.isArray(entry.insertions) && entry.insertions.every(isInsertionReceipt)))
     && typeof entry.createdAt === "number" && typeof entry.updatedAt === "number";
 }
+function ordinaryRecoveryAdmission(session: AgentRunSession): boolean {
+  return session.request.workCodeRecoveryEligible === true && isWorkCodeMode(session.request.mode)
+    && !!session.request.workspaceBindingId && !!session.request.canonicalIncarnation && !!session.request.canonicalUserEntryId && !!session.request.canonicalUserTurnId
+    && Number.isSafeInteger(session.request.canonicalUserRevision)&&!!session.request.canonicalUserRevision && !!session.request.workspaceRoot && !session.request.ownerChildRunId
+    && !session.request.isolatedDesktopOperator && !session.foregroundDesktopObserved && !session.foregroundDesktopGoal
+    && !session.userStopRequested && !ephemeralConversations.has(session.conversationId);
+}
+const workCodeReasons = new Set<RunRecoveryReason>(["unfinished","timeout","max_rounds","model_interrupted","unconfirmed_effect","process_interrupted"]);
 function indexEntry(session: AgentRunSession): IndexRow {
   return { conversationId: session.conversationId, runId: session.runId, status: session.status, updatedAt: session.updatedAt };
 }
@@ -178,6 +203,22 @@ export class AgentRunStore {
     } else if (desktopMode) return null;
     return run;
   }
+  /** Only the newest created attempt can be resumed, not an older interrupted ancestor. */
+  getLatestWorkCodeRecovery(conversationId: string, mode: string): AgentRunSession | null {
+    if (!isWorkCodeMode(mode)) return null;
+    const latest = Array.from(this.rows.values()).reverse().find(row => row.conversationId === conversationId);
+    if (!latest || latest.status !== "interrupted") return null;
+    const found = this.get(latest.runId);
+    return found && found.status === "interrupted" && found.request.mode === mode && ordinaryRecoveryAdmission(found)
+      && found.recoveryReason !== undefined && workCodeReasons.has(found.recoveryReason) ? found : null;
+  }
+  requestUserStop(runId: string): void {
+    const run = this.get(runId);
+    if (!run || (run.status !== "running" && run.status !== "interrupted") || run.request.workCodeRecoveryEligible !== true) return;
+    run.userStopRequested = true;
+    delete run.recoveryReason;
+    this.persist(run, "now");
+  }
   checkpoint(runId: string, patch: AgentRunCheckpoint): AgentRunSession {
     const current = this.mustLoad(runId);
     if (patch.foregroundDesktopObserved === true) {
@@ -219,9 +260,11 @@ export class AgentRunStore {
     this.journal(current, `compaction_${input.status}`, { messageCountBefore: input.messageCountBefore,
       ...(input.messageCountAfter !== undefined ? { messageCountAfter: input.messageCountAfter } : {}) });
   }
-  markTerminal(runId: string, status: Exclude<AgentRunStatus, "running">): AgentRunSession {
+  markTerminal(runId: string, status: Exclude<AgentRunStatus, "running">, recoveryReason?:RunRecoveryReason): AgentRunSession {
     const current = this.mustLoad(runId);
     current.status = status;
+    if (status === "interrupted" && recoveryReason && workCodeReasons.has(recoveryReason) && ordinaryRecoveryAdmission(current)) current.recoveryReason = recoveryReason;
+    else delete current.recoveryReason;
     current.completedAt = this.clock();
     current.updatedAt = current.completedAt;
     this.persist(current, "now");
@@ -259,6 +302,8 @@ export class AgentRunStore {
       if (!current) continue;
       if (current.status === "running") {
         current.status = "interrupted";
+        if (ordinaryRecoveryAdmission(current)) current.recoveryReason = "process_interrupted";
+        else delete current.recoveryReason;
         current.updatedAt = this.clock();
         this.persist(current, "now");
         this.journal(current, "run_interrupted");

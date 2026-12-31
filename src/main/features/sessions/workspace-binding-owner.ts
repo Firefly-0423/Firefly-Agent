@@ -7,7 +7,9 @@ import type { CanonicalTurnProof } from "../../conversation/transcript/conversat
 
 type Mode = Extract<ConversationMode, "work" | "code">;
 type Cell = Readonly<{ mode: Mode; binding?: Readonly<ConversationWorkspaceBinding>; directory?: WorkspaceDirectoryProof;
-  sessionWitness?: string; turn?:{latest?:CanonicalTurnProof;attempt?:object} }>;
+  /** Verified previous binding from a consumed normal-quit snapshot; never projected to Renderer. */
+  previousRecoveryBinding?: string;
+  sessionWitness?: string; turn?:{latest?:CanonicalTurnProof;attempt?:object;continuation?:object} }>;
 export type WorkspaceTurnAttempt=Readonly<{previous?:CanonicalTurnProof;current:()=>boolean;publish:(proof:CanonicalTurnProof)=>boolean}>;
 /** Internal host proof taken at the admitted folder selection; never a renderer field. */
 export type WorkspaceDirectoryProof = Readonly<{ root: string; key: string }>;
@@ -23,6 +25,9 @@ export interface WorkspaceScope {
   readonly current: () => boolean;
   readonly directory?: WorkspaceDirectoryProof;
   readonly directoryCurrent: () => boolean;
+  readonly matchesRecoveryBinding: (id:string,root:string)=>boolean;
+  readonly recoveryBusy:()=>boolean;
+  readonly claimRecovery:()=>Readonly<{current:()=>boolean;release:()=>void}>|undefined;
   /** Internal run gate: consumes the existing root stat observation, never signs it. */
   readonly observedDirectoryKey: (key:string|undefined) => boolean;
   readonly latestTurn:()=>CanonicalTurnProof|undefined;
@@ -87,6 +92,17 @@ export function createWorkspaceBindingOwner(restart?:WorkspaceRestartPort) {
   const scope = (id: string): WorkspaceScope | undefined => {
     const cell = slots.get(id);
     return live && cell ? Object.freeze({mode:cell.mode,binding:cell.binding,directory:cell.directory,current:()=>live && slots.get(id) === cell,directoryCurrent:()=>directoryCurrent(id,cell),observedDirectoryKey:(key:string|undefined)=>observedDirectoryKey(id,cell,key),
+      matchesRecoveryBinding:(bindingId:string,root:string)=>directoryCurrent(id,cell) && cell.binding?.workspaceRoot===root
+        && (cell.binding.bindingId===bindingId || cell.previousRecoveryBinding===bindingId),
+      recoveryBusy:()=>!!cell.turn?.continuation&&directoryCurrent(id,cell),
+      claimRecovery:()=>{
+        if(!cell.turn||!directoryCurrent(id,cell)||cell.turn.continuation)return undefined;
+        const turn=cell.turn,token=Object.freeze({});
+        turn.continuation=token;
+        return Object.freeze({current:()=>turn.continuation===token&&directoryCurrent(id,cell),release:()=>{
+          if(turn.continuation===token)turn.continuation=undefined;
+        }});
+      },
       latestTurn:()=>directoryCurrent(id,cell)?cell.turn?.latest:undefined,
       beginTurn:()=>{
         if(!cell.turn||!directoryCurrent(id,cell))return undefined;
@@ -126,9 +142,11 @@ export function createWorkspaceBindingOwner(restart?:WorkspaceRestartPort) {
       for(const [id,cell] of slots)if(cell.binding?.workspaceRoot===root && directoryCurrent(id,cell))return true;
       return false;
     },
-    begin(id:string){
+    begin(id:string,revoke=false){
       const old = live ? slots.get(id) : undefined;
       if (!old) return undefined;
+      if(!revoke&&old.turn?.continuation&&directoryCurrent(id,old))return undefined;
+      if(slots.get(id)!==old)return undefined;
       // Retire all previous captures before attempting either projection write.
       const pending=Object.freeze({mode:old.mode}); slots.set(id,pending);
       const current=()=>live && slots.get(id)===pending;
@@ -167,7 +185,7 @@ export function createWorkspaceBindingOwner(restart?:WorkspaceRestartPort) {
             const directory=Object.freeze({root:r.root,key:r.key});
             if(!sameSession(r.id,r.mode,r.witness)||!matchesWorkspaceDirectory(directory))continue;
             const binding=Object.freeze({workspaceRoot:r.root,displayName:r.label,boundAt:r.at,bindingId:randomUUID()});
-            candidates.set(r.id,Object.freeze({mode:r.mode,binding,directory,sessionWitness:r.witness,turn:{}}));
+            candidates.set(r.id,Object.freeze({mode:r.mode,binding,directory,previousRecoveryBinding:r.previousBinding,sessionWitness:r.witness,turn:{}}));
           }
           if(!live)throw Error("WORKSPACE_OWNER_FROZEN");
           for(const [id,cell] of candidates)slots.set(id,cell);

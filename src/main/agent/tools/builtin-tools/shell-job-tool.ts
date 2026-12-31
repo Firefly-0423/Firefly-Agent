@@ -2,6 +2,7 @@ import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 import { clampWaitMs, stopShellJob, waitForShellJob } from "./shell-job-manager";
 import { LogTag, logger } from "../../../base/logging/logger";
+import { captureShellJobObservation } from "../task-effect-capture";
 
 const STATUS_HINTS: Record<string, string> = {
   "running": "任务仍在执行。对比两次查询的 totalBytes 增量可判断活跃度：有增量=正常在跑；连续多次零增量且非预期静默任务=疑似卡死，可考虑 action=stop。",
@@ -11,11 +12,12 @@ const STATUS_HINTS: Record<string, string> = {
   "failed": "任务异常终止（输出超 64MB 上限或 spawn 失败），见 reason 字段。",
 };
 
-function missingJob(action: string, identity: string): string {
+function missingJob(action: string, identity: string, context?:ToolContext): string {
+  captureShellJobObservation(context,identity,"missing");
   logger.warn(LogTag.BuiltinTools, `[shell_job] ${action} unknown job: ${identity}`);
   return JSON.stringify({
-    action, jobId: identity, errorCode: "JOB_NOT_FOUND",
-    error: `未找到任务 ${identity}。任务可能来自其他应用会话（后台任务注册表不跨重启存活），请用 run_shell 重新启动命令。`,
+    success:false, action, jobId: identity, errorCode: "JOB_NOT_FOUND",category:"not_found",effectState:"unknown",retryable:false,
+    error: `未找到任务 ${identity}。找不到任务不代表它未执行；请核对真实效果，不要自动重新启动命令。`,
     exitCode: -1, stdout: "", stderr: `[JOB_NOT_FOUND] 未找到任务 ${identity}`,
   });
 }
@@ -24,13 +26,14 @@ async function executeShellJob(input: Record<string, unknown>, context?: ToolCon
   const operation = input.action === "stop" ? "stop" : "status";
   const identity = String(input.job_id ?? "").trim();
   if (!identity) return JSON.stringify({
-    action: operation, errorCode: "MISSING_JOB_ID", error: "job_id 不能为空。请传 run_shell 后台模式返回的 jobId。",
+    success:false, action: operation, errorCode: "MISSING_JOB_ID", category:"invalid_arguments", error: "job_id 不能为空。请传 run_shell 后台模式返回的 jobId。",
     receivedParams: received, exitCode: -1, stdout: "",
     stderr: "[错误] job_id 不能为空（实际收到参数：" + received + "）",
   });
   if (operation === "stop") {
     const current = stopShellJob(identity);
-    if (!current) return missingJob(operation, identity);
+    if (!current) return missingJob(operation, identity,context);
+    if(current.processSettled)captureShellJobObservation(context,identity,"settled");
     logger.info(LogTag.BuiltinTools, `[shell_job] stop ${identity} → ${current.status}`);
     return JSON.stringify({
       action: operation, jobId: identity, pid: current.pid, stopped: current.status === "stopped",
@@ -41,7 +44,9 @@ async function executeShellJob(input: Record<string, unknown>, context?: ToolCon
   }
   const duration = clampWaitMs(input.wait_ms);
   const current = await waitForShellJob(identity, duration, context?.signal);
-  if (!current) return missingJob(operation, identity);
+  if (!current) return missingJob(operation, identity,context);
+  if(current.processSettled)captureShellJobObservation(context,identity,"settled");
+  else if(current.status==="running")captureShellJobObservation(context,identity,"running");
   if (duration > 0) logger.info(LogTag.BuiltinTools, `[shell_job] status ${identity} (waited≤${duration}ms) → ${current.status}`);
   return JSON.stringify({
     action: operation, jobId: identity, pid: current.pid, waitedMs: duration,
@@ -62,6 +67,7 @@ export const shellJobTool: ToolDefinition = {
     "work"
   ],
   "effectKind": "unknown",
+  "effectResolver": args=>args.action==="stop"?"external_side_effect":"read",
   "ledgerPolicy": "bypass",
   "needsContext": true,
   "inputSchema": {

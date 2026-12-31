@@ -455,6 +455,7 @@ export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapsho
 }
 
 export function deleteSession(id: string): boolean {
+  dropFreshPendingUser(id);
   if(processWorkspace && !processWorkspace.isLive())return false;
   if(processWorkspace){
     processWorkspace.forget(id);notifyWorkspaceBindingChanged(id);
@@ -518,6 +519,7 @@ export function setWorkspaceBinding(sessionId: string, binding: ConversationWork
     const scope=processWorkspace.scope(sessionId);
     const identity=scope && workspaceSessionIdentity(sessionId,scope.mode);
     if(!scope || !identity || !scope.current())return null;
+    if(scope.recoveryBusy())throw Error("AGENT_RUN_RECOVERY_BUSY");
     const changeOwner=processWorkspace.begin(sessionId);if(!changeOwner)return null;
     notifyWorkspaceBindingChanged(sessionId);
     if(!changeOwner.current() || !identity.current() || !matchesWorkspaceDirectory(directory))return null;
@@ -566,7 +568,7 @@ export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>
   if(!processWorkspace)return undefined;
   if(admitted&&!admitted())return null; // Reject a foreign isolated caller before any directory probe.
   const scope=processWorkspace.scope(sessionId);
-  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
+  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,matchesRecoveryBinding:scope.matchesRecoveryBinding,claimRecovery:scope.claimRecovery,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
 }
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
   if(!processWorkspace)return read(sessionId)?.workspaceBinding;
@@ -574,7 +576,7 @@ export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBin
 }
 export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
   if(processWorkspace){
-    if(!processWorkspace.begin(sessionId))return null;
+    if(!processWorkspace.begin(sessionId,true))return null;
     notifyWorkspaceBindingChanged(sessionId);
     if(!processWorkspace.isLive())return null;
     return change(sessionId,session=>{session.workspaceBinding=undefined;session.updatedAt=Date.now();});
@@ -585,6 +587,37 @@ export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
   });
   if (updated) notifyWorkspaceBindingChanged(sessionId);
   return updated;
+}
+
+/** Only a new queue entry admitted in this process can initiate a semantic continuation decision. */
+const freshPendingUsers=new Map<string,Map<string,{text:string;claimed:boolean}>>();
+function dropFreshPendingUser(sessionId:string,messageId?:string):void {
+  if(messageId===undefined){freshPendingUsers.delete(sessionId);return;}
+  const session=freshPendingUsers.get(sessionId);session?.delete(messageId);
+  if(!session?.size)freshPendingUsers.delete(sessionId);
+}
+export function beginPendingRecoveryIntent(sessionId:string,messageId:string,candidateRunId:string):string|undefined {
+  const intent=freshPendingUsers.get(sessionId)?.get(messageId),session=read(sessionId);
+  const pending=session?.pendingDispatch;
+  if(!session||!intent?.claimed||pending?.messageId!==messageId||pending.resumeFromRunId||pending.recoveryDisposition)return;
+  const messages=session.messages.filter(row=>row.id===messageId);
+  if(messages.length!==1||messages[0].role!=="user"||messages[0].content!==intent.text||messages[0].modelContext)return;
+  // A successful immutable deciding write precedes the model request. Never reconstruct freshness from disk.
+  pending.recoveryDisposition={candidateRunId,decision:"deciding"};
+  if(!persistPending(session,"[chats-store] continuation decision reservation failed",sessionId))return;
+  dropFreshPendingUser(sessionId,messageId);
+  return intent.text;
+}
+export function pendingRecoveryIntentCurrent(sessionId:string,messageId:string,candidateRunId:string):boolean {
+  const pending=read(sessionId)?.pendingDispatch;
+  return pending?.messageId===messageId&&pending.recoveryDisposition?.candidateRunId===candidateRunId&&pending.recoveryDisposition.decision==="deciding"&&!pending.resumeFromRunId;
+}
+export function finishPendingRecoveryIntent(sessionId:string,messageId:string,candidateRunId:string,decision:"same_task"|"new_task"|"unclear"):boolean {
+  const session=read(sessionId),pending=session?.pendingDispatch;
+  if(!session||!pending||pending.messageId!==messageId||pending.recoveryDisposition?.candidateRunId!==candidateRunId||pending.recoveryDisposition.decision!=="deciding"||pending.resumeFromRunId)return false;
+  pending.recoveryDisposition={candidateRunId,decision};
+  if(decision==="same_task")pending.resumeFromRunId=candidateRunId;
+  return persistPending(session,"[chats-store] continuation decision persistence failed",sessionId);
 }
 
 export type PendingChatMessageInput = Omit<PendingChatMessage, "enqueuedAt">;
@@ -697,6 +730,10 @@ export function enqueuePendingMessage(sessionId: string, entry: PendingChatMessa
   const appended = [...pending, prepared];
   conversation.pendingMessages = appended;
   if (!persistPending(conversation, "[chats-store] 待发消息落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
+  if((conversation.mode==="work"||conversation.mode==="code")&&!prepared.resumeFromRunId){
+    let intents=freshPendingUsers.get(sessionId);if(!intents){intents=new Map();freshPendingUsers.set(sessionId,intents);}
+    intents.set(prepared.id,{text:prepared.rawContent,claimed:false});
+  }
   return { ok: true, queue: appended, enqueued: true };
 }
 
@@ -720,6 +757,7 @@ export function removePendingMessage(sessionId: string, messageId: string, optio
   if (match.adjustRunId && !options.withdrawMark) return { ok: false, error: "already-adjusting", queue: copyQueue(pending) };
   conversation.pendingMessages = pending.filter((row) => row.id !== messageId);
   if (!persistPending(conversation, "[chats-store] 待发消息删除落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
+  dropFreshPendingUser(sessionId,messageId);
   return { ok: true, removed: true };
 }
 
@@ -758,10 +796,16 @@ export function claimPendingMessage(sessionId: string): ClaimPendingResult {
   const rest = pending.slice(1);
   conversation.messages = [...conversation.messages, promoted];
   conversation.pendingMessages = rest;
-  conversation.pendingDispatch = { messageId: first.id, claimedAt: timestamp };
+  conversation.pendingDispatch = { messageId: first.id, claimedAt: timestamp,
+    ...(first.resumeFromRunId ? { resumeFromRunId: first.resumeFromRunId } : {}) };
   conversation.updatedAt = timestamp;
   retitle(conversation);
   if (!persistPending(conversation, "[chats-store] 待发消息认领落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
+  const intent=freshPendingUsers.get(sessionId)?.get(first.id);
+  if(intent){
+    if(!intent.claimed&&!first.resumeFromRunId&&intent.text===first.rawContent)intent.claimed=true;
+    else dropFreshPendingUser(sessionId,first.id);
+  }
   indexPending(conversation, "[chats-store] 待发消息认领后索引写入失败（会话列表计数可能滞后）:", sessionId);
   return {
     ok: true, claimed: true, userMessage: promoted, visibleContent: first.visibleContent,
@@ -774,6 +818,7 @@ export function completePendingDispatch(sessionId: string, messageId: string): C
   const conversation = read(sessionId);
   if (!conversation) return { ok: false, error: "session-not-found" };
   if (conversation.pendingDispatch?.messageId !== messageId) return { ok: true, cleared: false };
+  dropFreshPendingUser(sessionId,messageId);
   delete conversation.pendingDispatch;
   if (!persistPending(conversation, "[chats-store] 待发派发确认落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
   return { ok: true, cleared: true };
@@ -805,6 +850,8 @@ export function editPendingMessage(
   if (!persistPending(conversation, "[chats-store] 待发消息编辑落盘失败:", sessionId)) {
     return { ok: false, error: "write-failed", queue: original };
   }
+  const fresh=freshPendingUsers.get(sessionId)?.get(messageId);
+  if(fresh&&!fresh.claimed)fresh.text=replacement.rawContent;
   return { ok: true, queue: copyQueue(pending) };
 }
 
@@ -871,6 +918,7 @@ export function commitPendingAdjust(sessionId: string, messageId: string, runId:
   conversation.pendingMessages = pending.filter((row) => row.id !== messageId);
   conversation.updatedAt = timestamp;
   if (!persistPending(conversation, "[chats-store] 待发消息调整提交落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
+  dropFreshPendingUser(sessionId,messageId);
   indexPending(conversation, "[chats-store] 待发消息调整提交后索引写入失败（会话列表计数可能滞后）:", sessionId);
   return { ok: true, userMessage: promoted, remainingQueue: copyQueue(conversation.pendingMessages) };
 }

@@ -56,13 +56,14 @@ export function completePlanRun(completion: {
   signal: AbortSignal;
   planState?: ReturnType<typeof getPlanState>;
   runStatus: ReviewRunStatus;
+  canResumeOrdinaryTask?:boolean;
   authority?:import("../../../tooling/registry/tool-context").WorkspaceRunAuthority|null;
   runId: string;
   threadId: string;
   mode?: ConversationMode;
 }): void {
   if (completion.mode !== "code") return;
-  if (completion.planState !== "EXECUTING") return;
+  if (completion.planState !== "EXECUTING" || completion.canResumeOrdinaryTask) return;
   try{assertPlanForRun(completion.threadId,completion.authority);}catch{return;}
   const archivedPath = completeExecution(completion.threadId);
   if (!archivedPath) return;

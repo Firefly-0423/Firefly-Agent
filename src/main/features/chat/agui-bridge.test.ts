@@ -1666,3 +1666,17 @@ describe("ordinary desktop public-query authority", () => {
     await f.idle();
   });
 });
+
+it("does not dispatch a claimed continuation as an ordinary new user turn after renderer restart",async()=>{
+ const current=session("conversation","work",[user("continue-claimed","continue")]);
+ current.pendingDispatch={messageId:"continue-claimed",claimedAt:2,resumeFromRunId:"interrupted-before-refresh"};
+ const f=await bridge({taskRevisionMode:"work"});
+ await expect(f.run("conversation",{userTurnId:"continue-claimed",assistantTurnId:"continue-answer"})).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+ expect(wire.run).not.toHaveBeenCalled();
+});
+it("fails closed for an unclaimed or stale ordinary continuation instead of copying the old run",async()=>{
+ session("conversation","work",[user("continue-unclaimed","continue")]);
+ const f=await bridge({taskRevisionMode:"work"});
+ await expect(f.run("conversation",{userTurnId:"continue-unclaimed",assistantTurnId:"continue-answer",resumeFromRunId:"unproven-old-run"})).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+ expect(wire.run).not.toHaveBeenCalled();
+});

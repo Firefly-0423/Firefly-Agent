@@ -2,11 +2,7 @@ import React from "react";
 import { useTranslation } from "../../../i18n";
 import type { PluginV2BorrowingEntry } from "../../../../../shared/plugin-management";
 
-export interface InterruptedRunNotice {
-  todoCount: number;
-  runId: string;
-  rounds: number;
-}
+import type { InterruptedRunSummary } from "../../../../../shared/run-recovery";
 export interface SessionTakeoverNotice { phase: "offered" | "waiting" | "stuck" }
 
 export function FileDropOverlay({ visible: shown }: { visible: boolean }) {
@@ -21,13 +17,13 @@ type RecoveryProps = {
   onResume: (runId: string) => void;
   isRunning: boolean;
   sessionTakeover?: SessionTakeoverNotice;
-  interruptedRun: InterruptedRunNotice | null;
+  interruptedRun: InterruptedRunSummary | null;
 };
 
 export function RunRecoveryNotices({ interruptedRun: stopped, sessionTakeover: takeover, isRunning: running, onResume: resume, onTakeover: restart }: RecoveryProps) {
   const { t: translate } = useTranslation();
   return <>
-    {!running && !takeover && stopped && <div className="ff-harness-recovery">
+    {!running && !takeover && stopped?.kind === "desktop" && <div className="ff-harness-recovery">
       <span>{translate("workspaceNotices.interruptedRun", { rounds: stopped.rounds })}</span>
       <button type="button" onClick={() => resume(stopped.runId)}>{translate("workspaceNotices.resumeTask")}</button>
     </div>}

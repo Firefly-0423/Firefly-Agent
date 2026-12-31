@@ -401,7 +401,7 @@ it("changes only dynamic Effort guidance, never the selected model, tools, or nu
   expect(sessions()).toEqual([]);
 });
 
-it("appends the live normal plan state on recovery instead of treating an older plan as approved", async () => {
+it("refuses an old JSON plan as continuation authority without treating it as approved", async () => {
   const store = getAgentRunStore(fixture.appData);
   const name = "p21-conversation-" + sequence;
   const prior = "former-plan-" + sequence;
@@ -411,13 +411,14 @@ it("appends the live normal plan state on recovery instead of treating an older 
     request: { workspaceRoot: workspace, contextWindowTokens: MODEL.contextWindowTokens, provider: MODEL.provider, model: MODEL.model,
       promptFingerprint: "a".repeat(64), toolSchemaFingerprint: "b".repeat(64) } });
   store.markTerminal(prior, "interrupted");
-  fixture.replies.push(() => answer());
-  const result = await run("code", { resumeFromRunId: prior });
-  expect(result.terminal?.status).toBe("success");
-  const facts = store.get("p21-run-" + sequence)?.messages.filter(m => m.internal?.kind === "plan_state");
-  expect(facts?.[0]).toEqual(savedFact);
-  expect(facts?.at(-1)?.content).toMatch(/^\[PLAN_STATE\]\nNORMAL/u);
-  expect(facts).toHaveLength(2);
+  const old = store.get(prior);
+  fixture.replies.push(() => answer()); // A rejected recovery must not consume this response.
+  await expect(run("code", { resumeFromRunId: prior })).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+  expect(fixture.requests).toHaveLength(0);
+  expect(fixture.replies).toHaveLength(1);
+  expect(store.get("p21-run-" + sequence)).toBeNull();
+  expect(store.get(prior)).toEqual(old);
+  expect((await import("../tools/plan-mode")).getPlanState(name)).toBe("NORMAL");
 });
 
 it("takes an explicit P1-3 tier from the chosen saved profile through the desktop Main options", async () => {

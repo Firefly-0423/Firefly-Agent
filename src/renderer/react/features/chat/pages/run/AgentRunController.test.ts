@@ -6,7 +6,7 @@ import type { TodoStateBySession } from "../session-runtime-state";
 import { AgentRunController, type AgentRunHost, type AgentRunInput, type AgentRunRegistries } from "./AgentRunController";
 import { t } from "../../../../i18n";
 
-type Acknowledgement = { success: boolean; runId: string; error?: string; mainOwnsTerminal?: boolean };
+type Acknowledgement = { success: boolean; runId: string; error?: string; mainOwnsTerminal?: boolean; resumedFromRunId?: string };
 const nextTurn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const successfulAck = (runId = "run-1"): Acknowledgement => ({ success: true, runId });
 const terminalResult = (status: FireflyTerminalStatus) => ({ status, externalEffectsMayContinue: status !== "success" });
@@ -27,16 +27,18 @@ function observer() {
     patchMessage: vi.fn<AgentRunHost["patchMessage"]>(), clearInteraction: vi.fn(), setInteraction: vi.fn(), dismissAskIfMatched: vi.fn(),
     setModeBusy: vi.fn(), clearTakeover: vi.fn(), requestTakeover: vi.fn<AgentRunHost["requestTakeover"]>(), onRunFinished: vi.fn(),
     updateContextUsage: vi.fn(), setCompressingContext: vi.fn(),
+    failPlan: vi.fn(), bindPlanAttempt: vi.fn(), bindPlanRun: vi.fn(),
     updateTodos: vi.fn((_id: string, apply: (state: TodoStateBySession) => TodoStateBySession) => { todos = apply(todos); }),
   } satisfies AgentRunHost;
 }
 type Observer = ReturnType<typeof observer>;
 type Memory = ReturnType<typeof memory>;
-function runScenario(options: { ack?: Acknowledgement; acknowledge?: () => Promise<Acknowledgement>; input?: Partial<AgentRunInput>; host?: Observer; disk?: Memory; refs?: AgentRunRegistries; unavailable?: boolean } = {}) {
+function runScenario(options: { ack?: Acknowledgement; acknowledge?: () => Promise<Acknowledgement>; input?: Partial<AgentRunInput>; host?: Observer; disk?: Memory; refs?: AgentRunRegistries; unavailable?: boolean; interrupted?: AguiApi["getInterruptedRun"] } = {}) {
   const callbacks = new Set<(event: AguiEvent) => void>();
   const bridge = {
     run: vi.fn<AguiApi["run"]>(async () => options.acknowledge ? options.acknowledge() : options.ack ?? successfulAck()), cancel: vi.fn(async () => {}), reportRunPersisted: vi.fn(),
     onEvent: vi.fn((callback: (event: AguiEvent) => void) => { callbacks.add(callback); return () => { callbacks.delete(callback); }; }),
+    ...(options.interrupted ? {getInterruptedRun:options.interrupted}:{}),
   } satisfies AguiApi;
   const disk = options.disk ?? memory(); const host = options.host ?? observer(); const refs = options.refs ?? registries();
   const request = inputFor(options.input); const restart = vi.fn(async (_input: AgentRunInput) => {});
@@ -117,6 +119,60 @@ describe("Main Code outcome presentation",()=>{
     expect(s.saved().filter(row=>row.runSnapshot?.status==="terminal")).toHaveLength(0);
   });
 });
+describe("Explicit recovery and plan presentation", () => {
+  test.each(["match","old_run","other_mode","missing","cancel"] as const)("only exact Main recovery evidence retains the existing Code plan: %s", async variant => {
+    const interrupted=vi.fn<NonNullable<AguiApi["getInterruptedRun"]>>(async()=>variant==="missing"?null:{
+      kind:"work_code",mode:variant==="other_mode"?"work":"code",runId:variant==="old_run"?"old":"run-1",reason:"timeout",updatedAt:1,rounds:1,todoCount:1,
+    });
+    const s=runScenario({input:{targetMode:"code"},interrupted});
+    await s.ready();await s.finish(variant==="cancel"?"cancelled":"timeout");
+    if(variant==="match")expect(s.host.failPlan).not.toHaveBeenCalled();
+    else expect(s.host.failPlan).toHaveBeenCalledWith("session-1","run-1",variant==="cancel"?"cancelled":"failed");
+    if(variant==="cancel")expect(interrupted).not.toHaveBeenCalled();
+    else expect(interrupted).toHaveBeenCalledWith("session-1");
+  });
+  test("an ordinary accepted same-task ack is the only source for plan reattachment",async()=>{
+    const s=runScenario({input:{targetMode:"code"},ack:{...successfulAck(),resumedFromRunId:"old"}});
+    await s.ready();
+    expect(s.bridge.run.mock.calls[0][0].resumeFromRunId).toBeUndefined();
+    expect(s.host.bindPlanRun).toHaveBeenCalledWith("session-1","run-1","old");
+    await s.finish();
+  });
+  test("an ordinary pre-ack recovery refusal avoids takeover and preserves the original plan",async()=>{
+    const s=runScenario({input:{targetMode:"code",claimedPendingMessageId:"user-1"},
+      ack:{success:false,runId:"",error:"AGENT_RUN_RECOVERY_BUSY"}});
+    await s.completed;
+    expect(s.host.bindPlanRun).not.toHaveBeenCalled();expect(s.host.failPlan).not.toHaveBeenCalled();
+    expect(s.host.requestTakeover).not.toHaveBeenCalled();expect(s.disk.pendingCompleteDispatch).toHaveBeenCalledWith("session-1","user-1");
+  });
+  test("an uncertain ordinary ack with a persisted Main same-task disposition cannot re-enter normal dispatch",async()=>{
+    const pendingDispatch={messageId:"user-1",claimedAt:1,recoveryDisposition:{candidateRunId:"old",decision:"same_task" as const}};
+    const disk=Object.assign(memory(),{get:vi.fn(async()=>({id:"session-1",messages:[],pendingDispatch} as unknown as ChatSession))});
+    const s=runScenario({disk,input:{targetMode:"work",claimedPendingMessageId:"user-1"},
+      acknowledge:async()=>{throw Error("transport lost");}});
+    await s.completed;
+    expect(s.disk.pendingCompleteDispatch).not.toHaveBeenCalled();expect(s.host.requestTakeover).not.toHaveBeenCalled();
+    expect(s.lastSaved()?.runSnapshot?.status).toBe("interrupted");
+  });
+  test("a refused resume never changes the plan's presentation authority",async()=>{
+    const s=runScenario({input:{targetMode:"code",resumeFromRunId:"old",claimedPendingMessageId:"user-1"},
+      ack:{success:false,runId:"",error:"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH"}});
+    await s.completed;
+    expect(s.host.bindPlanAttempt).not.toHaveBeenCalled();expect(s.host.bindPlanRun).not.toHaveBeenCalled();
+    expect(s.host.failPlan).not.toHaveBeenCalled();expect(s.host.requestTakeover).not.toHaveBeenCalled();
+    expect(s.disk.pendingCompleteDispatch).toHaveBeenCalledWith("session-1","user-1");
+    expect(s.restart).not.toHaveBeenCalled();
+  });
+  test("an unconfirmed resume acknowledgement retains its claim, not a fake terminal or fresh run",async()=>{
+    const s=runScenario({input:{targetMode:"work",resumeFromRunId:"old",claimedPendingMessageId:"user-1"},
+      acknowledge:async()=>{throw Error("transport lost");}});
+    await s.completed;
+    expect(s.disk.pendingCompleteDispatch).not.toHaveBeenCalled();
+    expect(s.host.requestTakeover).not.toHaveBeenCalled();expect(s.restart).not.toHaveBeenCalled();
+    expect(s.lastSaved()?.runSnapshot?.status).toBe("interrupted");
+  });
+});
+
 describe("Dispatch acknowledgement and checkpoint ownership", () => {
   test.each(["work", "code"] as const)("a rejected %s edit never creates a checkpoint or offers to take over another run", async (targetMode) => {
     const disk = Object.assign(memory(), { get: vi.fn(async () => null) });

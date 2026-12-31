@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { IPC } from "../../../shared/ipc-channels";
+import type { ChatSession } from "../../../shared/chat-types";
 import { ContextError } from "../../model/context/context-contracts";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
 import { AgentExecutionError } from "../../agent/runtime/run-execution-status";
@@ -20,7 +21,11 @@ vi.mock("electron", () => ({
 // Only the external model stream is fake; ChatLoop, FireflyAgent and AG-UI bridge are real.
 vi.mock("../../model/providers/sdk-stream/runtime", () => ({ streamChatWithSdk: boundary.stream }));
 vi.mock("../sessions/chats-store", () => ({
-  getSession: (id: string) => ({ id, mode: "chat" }), getPendingMessages: () => [],
+  // A fresh real ChatSession always has a messages array, even before the first turn is stored.
+  getSession: (id: string): ChatSession => ({
+    id, mode: "chat", messages: [], schemaVersion: 1, identityId: null,
+    title: "Synthetic Chat", createdAt: 1, updatedAt: 1,
+  }), getPendingMessages: () => [],
   markPendingAdjust: vi.fn(), resetPendingAdjustByRun: vi.fn(),
 }));
 

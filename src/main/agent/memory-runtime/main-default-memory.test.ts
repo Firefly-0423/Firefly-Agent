@@ -3344,7 +3344,7 @@ it.each(["fits", "older-selected", "explicit-summary", "hard-limit"] as const)("
   } finally { await run.close(); admission.release(); }
 });
 
-it("includes one current same-tier Effort and Plan fact after JSON recovery on the real SMH Code request", async () => {
+it("keeps one current same-tier Effort and Plan fact on the real SMH Code request and rejects JSON-only recovery", async () => {
   const f = await fixture("code", { nativeProvider: "responses" });
   isolatedAgentApp.userData = f.root;
   const { prepareAgentLoopRun } = await import("../runtime/adapter/run-preparation");
@@ -3376,7 +3376,11 @@ it("includes one current same-tier Effort and Plan fact after JSON recovery on t
     const original = first.runStore.get("calendar-fresh");
     expect(original?.messages.filter(m => m.internal?.kind === "plan_state" || m.internal?.kind === "effort_policy")).toHaveLength(2);
     expect(original?.messages.some(isTrustedInternalTranscriptMessage)).toBe(false);
-    await run("calendar-resumed", "calendar-fresh");
+    await expect(run("calendar-rejected", "calendar-fresh")).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    expect(f.sent).toHaveLength(1);
+    expect(first.runStore.get("calendar-rejected")).toBeNull();
+    expect(first.runStore.get("calendar-fresh")).toEqual(original);
+    await run("calendar-follow-up"); // A normal fresh request still has one live Effort/Plan fact.
     expect(f.sent).toHaveLength(2);
     const body = f.sent.map(wire => JSON.parse(wire));
     expect(body[0].instructions).toContain("Stable calendar fixture identity.");

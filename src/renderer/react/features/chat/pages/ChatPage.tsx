@@ -1,3 +1,4 @@
+import type { InterruptedRunSummary } from "../../../../../shared/run-recovery";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { DownOutlined, GlobalOutlined, FolderOpenOutlined, ProfileOutlined, UnorderedListOutlined } from "@ant-design/icons";
@@ -99,7 +100,7 @@ import { updateModeBusy } from "./mode-busy";
 import { useLastTurnActions } from "./use-last-turn-actions";
 import { inheritedTaskWorkspace, withoutKey, type TaskWorkspace, type ProjectTaskIntent } from "./new-task-state";
 import { restoreSessionTodos } from "./session-snapshot";
-import { createQueueEntry } from "./queue-entry";
+import { createQueueEntry, isLegacyDesktopContinue, desktopRecoveryForMode } from "./queue-entry";
 import { sessionActions } from "./session-actions";
 import { openFilePreview, type FilePreview } from "./file-tabs";
 import { cancelSelectedRun } from "./cancel-run";
@@ -114,7 +115,7 @@ import { useComposerScope } from "./use-composer-scope";
 import { refreshSessionList } from "./refresh-session-list";
 import { startAgentRun } from "./start-agent-run";
 import {
-  planApproved, planClaimedByMessage, planCompleted, planDispatchFailed, planProposed, planRunEnded, planRunStarted,
+  planApproved, planClaimedByMessage, planCompleted, planDispatchFailed, planProposed, planResumeAdmitted, planRunEnded, planRunStarted,
   type PlanReviewBySession,
 } from "./plan-review-state";
 import { usePendingQueue } from "./use-pending-queue";
@@ -259,7 +260,8 @@ export function ChatPage() {
   // 计划模式（Plan Mode 二期）：会话级计划面板内容与阶段（review → executing → completed）。
   const [planReviewBySession, setPlanReviewBySession] = useState<PlanReviewBySession>({});
   const [planDrawerOpen, setPlanDrawerOpen] = useState(false);
-  const [interruptedRun, setInterruptedRun] = useState<{ runId: string; rounds: number; todoCount: number; desktopMode?: string; sessionId: string } | null>(null);
+  const [interruptedRun, setInterruptedRun] = useState<(InterruptedRunSummary & { sessionId: string }) | null>(null);
+  const checkingRecovery = useRef(new Set<string>());
   // 会话守卫冲突（SESSION_RUN_ACTIVE）：主进程拒绝了并发 run，
   // 等用户决定是否终止旧 run 并接管重开本轮。仅 UX 层；正确性由主进程守卫保证。
   type Takeover = {
@@ -600,8 +602,8 @@ export function ChatPage() {
     }
     let active = true;
     void api.getInterruptedRun(sessionId).then((run) => {
-      const eligible = run && (run.desktopMode ? run.desktopMode === mode : mode !== "chat");
-      if (active) setInterruptedRun(eligible ? { runId: run.runId, rounds: run.rounds, todoCount: run.todoCount, desktopMode: run.desktopMode, sessionId } : null);
+      const eligible = desktopRecoveryForMode(run, mode);
+      if (active) setInterruptedRun(eligible ? { ...eligible, sessionId } : null);
     }).catch(() => { if (active) setInterruptedRun(null); });
     return () => { active = false; };
   }, [activeSessionId, mode, runRegistryVersion]);
@@ -982,12 +984,14 @@ export function ChatPage() {
         setInteraction: setInteractionForSession,
         clearInteraction: clearInteractionForSession,
         bindPlanAttempt: (sessionId, assistantId) => setPlanReviewBySession(planClaimedByMessage(sessionId, assistantId)),
-        bindPlanRun: (sessionId, runId) => {
+        bindPlanRun: (sessionId, runId, resumedFromRunId) => {
           if (input.targetMode !== "chat") {
             browserRunId = runId;
             setBrowserActivityBySession(current => current[sessionId] ? withoutKey(current, sessionId) : current);
           }
-          setPlanReviewBySession(planRunStarted(sessionId, input.assistantId, runId));
+          setPlanReviewBySession(resumedFromRunId
+            ? planResumeAdmitted(sessionId, resumedFromRunId, input.assistantId, runId)
+            : planRunStarted(sessionId, input.assistantId, runId));
         },
         failPlan: (sessionId, runId, phase) => setPlanReviewBySession(planRunEnded(sessionId, input.assistantId, runId, phase)),
         completePlan: (sessionId, planPath, runId) => setPlanReviewBySession(planCompleted(sessionId, planPath, runId)),
@@ -1204,18 +1208,83 @@ export function ChatPage() {
   const handleDeleteSession = (id: string) => sessionMutations.remove(mode, id);
   const handleTogglePinSession = (id: string, pinned: boolean) => sessionMutations.pin(mode, id, pinned);
 
+  function displayedDesktopRecovery(): InterruptedRunSummary | null {
+    return interruptedRun?.sessionId === activeSessionId ? desktopRecoveryForMode(interruptedRun, mode) : null;
+  }
+
+  /** Existing desktop control only. Ordinary Work/Code text has no renderer recovery classifier. */
+  async function tryLegacyDesktopRecovery(content: string, explicitId?: string): Promise<boolean> {
+    const sessionId = activeSessionId, targetMode = mode, candidate = displayedDesktopRecovery();
+    const explicit = explicitId !== undefined;
+    if (!explicit && (!candidate || !isLegacyDesktopContinue(content) || attachments.length !== 0)) return false;
+    if (!sessionId) return explicit;
+    const busy = () => isSessionBusy(sessionId) || checkingRecovery.current.has(sessionId);
+    if (busy()) {
+      feedback.notice({ tone: "info", message: t("chatPage.taskAlreadyRunning") });
+      return true;
+    }
+    // Only the existing desktop action passes an ID. Ordinary tasks continue through explicit user text.
+    if (explicit && (candidate?.kind !== "desktop" || candidate.runId !== explicitId)) {
+      feedback.notice({ tone: "info", message: t("chatPage.resumeNeedsConfirmation") });
+      return true;
+    }
+    // Normal store broadcasts re-read the same session and advance selectionGeneration.
+    // Only an actual navigation/workspace choice retires a live explicit resume.
+    const selection = workspaceSelectionRequest.current;
+    const samePage = () => activeModeRef.current === targetMode
+      && activeSessionIdsRef.current[targetMode] === sessionId
+      && workspaceSelectionRequest.current === selection;
+    const unavailable = () => feedback.notice({ tone: "info", message: t("chatPage.resumeNeedsConfirmation") });
+    checkingRecovery.current.add(sessionId);
+    try {
+      let fresh: InterruptedRunSummary | null;
+      try {
+        const query = aguiApi()?.getInterruptedRun;
+        if (!query) { unavailable(); return true; }
+        fresh = desktopRecoveryForMode(await query(sessionId), targetMode);
+      } catch {
+        if (samePage()) unavailable();
+        return true; // A missing response is not evidence of a fresh, unrelated task.
+      }
+      if (!samePage()) return true;
+      if (isSessionBusy(sessionId)) {
+        feedback.notice({ tone: "info", message: t("chatPage.taskAlreadyRunning") });
+        return true;
+      }
+      const expected = explicitId ?? candidate?.runId;
+      if (!fresh || (expected !== undefined && fresh.runId !== expected)) {
+        setInterruptedRun(fresh ? { ...fresh, sessionId } : null);
+        if (expected !== undefined) { unavailable(); return true; }
+        return false;
+      }
+      if (pendingWorkspaceRef.current[targetMode]) { unavailable(); return true; }
+      const parsed = parseComposerMessage(targetMode, content);
+      const entry = createQueueEntry(parsed, [], crypto.randomUUID(), false, fresh.runId);
+      sharedChatTtsController.stop();
+      if (!await queueFlow.enqueue(sessionId, targetMode, { ...entry, desktopRecoveryCurrent: samePage })) return true;
+      if (!explicit) setDrafts(current => current[scopeKey] === content ? { ...current, [scopeKey]: "" } : current);
+      // Do not consume a claimed recovery from a different visible page. The stored resume intent is retained.
+      if (samePage()) await queueFlow.consume(targetMode, sessionId);
+      return true;
+    } finally {
+      checkingRecovery.current.delete(sessionId);
+    }
+  }
+
   async function sendMessage(content: string, resumeFromRunId?: string, onEnqueueFailed?: () => void) {
+    if (resumeFromRunId !== undefined || displayedDesktopRecovery() && isLegacyDesktopContinue(content) && attachments.length === 0) {
+      const selection = workspaceSelectionRequest.current;
+      if (await tryLegacyDesktopRecovery(content, resumeFromRunId) || selection !== workspaceSelectionRequest.current
+        || activeModeRef.current !== mode || activeSessionIdsRef.current[mode] !== activeSessionId) return;
+    }
     const parsedMessage = parseComposerMessage(mode, content);
     const message = parsedMessage.rawContent;
     if (!message) return;
     sharedChatTtsController.stop();
 
     const targetMode = mode;
-    const desktopContinuation = interruptedRun && interruptedRun.sessionId === activeSessionId && interruptedRun.desktopMode === targetMode
-      && attachments.length === 0 && /^(继续|继续上次任务|continue|resume last task)$/i.test(content.trim())
-      ? interruptedRun.runId : undefined;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
-      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true, resumeFromRunId ?? desktopContinuation);
+      (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true);
     const pendingWorkspace=pendingWorkspaceRef.current[targetMode];
     const generation=sessionSelectionGeneration.current;
     const authority=targetMode==="chat"||!pendingWorkspace?undefined:await readWorkspaceAuthorityMode(chatStore());
@@ -1293,6 +1362,11 @@ export function ChatPage() {
   /** 运行中把当前草稿排进持久队列（composer 加号按钮）：入队成功才清草稿与附件。 */
   async function queueCurrentDraft(value: string) {
     if (!activeSessionId || !value.trim()) return;
+    if (displayedDesktopRecovery() && isLegacyDesktopContinue(value) && attachments.length === 0) {
+      const selection = workspaceSelectionRequest.current;
+      if (await tryLegacyDesktopRecovery(value) || selection !== workspaceSelectionRequest.current
+        || activeModeRef.current !== mode || activeSessionIdsRef.current[mode] !== activeSessionId) return;
+    }
     const sessionId = activeSessionId;
     const parsedMessage = parseComposerMessage(mode, value);
     if (!parsedMessage.rawContent) return;
@@ -1770,7 +1844,7 @@ export function ChatPage() {
         <div className="ff-workspace-body">
         <div className="ff-workspace-content">
         <RunRecoveryNotices
-          interruptedRun={interruptedRun?.sessionId === activeSessionId ? interruptedRun : null}
+          interruptedRun={displayedDesktopRecovery()}
           sessionTakeover={activeSessionId ? takeoverNotices[activeSessionId] : undefined}
           isRunning={isCurrentScopeRunning}
           onResume={(runId) => void sendMessage(t("chatPage.resumeLastTaskMessage"), runId)}

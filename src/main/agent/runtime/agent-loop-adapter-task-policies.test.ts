@@ -232,3 +232,50 @@ it.each([false, true])("starts the queued Code run with only a currently approve
     plan.exitPlanMode(conversation);
   }
 });
+
+it.each([
+ ["model_interrupted","model_interrupted"],["timeout","timeout"],["max_rounds","max_rounds"],["stopped",undefined]
+] as const)("actual ordinary adapter preserves terminal checkpoint and Code plan for %s (without mistaking its quiesce for user stop)",async (kind,expected)=>{
+ const {ConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+ const {createTranscriptSink}=await import("../loop/transcript-sink");
+ const plan=await import("../tools/plan-mode"),{approveFixturePlan}=await import("../tools/plan-mode.test-support");
+ const runId="continuation-"+kind, cfg=options(runId,"code"),conversationId=cfg.conversationId!,root=paths.userData;
+ const store=new ConversationTranscriptStore(root),owner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:root});
+ const controller=new AbortController(),binding={workspaceRoot:root,bindingId:"trusted-owner",boundAt:1,displayName:"fixture"};
+ const authority={binding,directoryCurrent:()=>true,observedDirectoryKey:()=>true};
+ const planText="- Review synthetic fixture";
+ try{
+   expect(plan.enterPlanDiscussing(conversationId,root,authority).ok).toBe(true);
+   const file=plan.getPlanPath(conversationId);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,planText);
+   plan.markPlanWritten(conversationId);expect(plan.moveToReview(conversationId)).toBe(true);
+   expect(approveFixturePlan(conversationId,planText)).toBe(true);
+   await store.append(conversationId,{id:"user",runId,turnId:"user",revision:1,kind:"user",payload:{text:"synthetic"}});
+   const sink=createTranscriptSink({store,conversationId,runId,assistantTurnId:"answer"});
+   const owned={...cfg,executionMode:"work" as const,workspaceAuthority:authority,transcriptSink:sink,
+     memoryRun:{bindSink:(s:unknown)=>s} as never,workCodeContinuation:{workspaceBindingId:binding.bindingId,
+       canonicalIncarnation:store.workspaceSessionIncarnation(conversationId,false)!,canonicalUserEntryId:"user",canonicalUserTurnId:"user",canonicalUserRevision:1,current:()=>!controller.signal.aborted},
+     ...(kind==="timeout"?{runTimeoutMs:20}:{}),...(kind==="max_rounds"?{maxToolRounds:1}:{})};
+   if(kind==="model_interrupted")invokeLanguageModel.mockRejectedValue(Object.assign(Error("E_MODEL_CONNECTION_LOST"),{code:"E_MODEL_CONNECTION_LOST"}));
+   else if(kind==="timeout")invokeLanguageModel.mockImplementation(async(_vendor,_layers,_messages,_tools,_config,signal:AbortSignal)=>new Promise((resolve,reject)=>{
+     if(signal.aborted){reject(signal.reason);return;}
+     const timer=setTimeout(()=>resolve(reply),1000);signal.addEventListener("abort",()=>{clearTimeout(timer);reject(signal.reason);},{once:true});
+   }));
+   else if(kind==="stopped")invokeLanguageModel.mockImplementation(async(_vendor,_layers,_messages,_tools,_config,signal:AbortSignal)=>{controller.abort();throw signal.reason;});
+   else{
+     const call={id:"todo-once",name:"update_todo",arguments:JSON.stringify({todos:[{id:"pending",content:"Inspect fixture",status:"pending"}]})};
+     invokeLanguageModel.mockResolvedValue({text:"",toolCalls:[call],finishReason:"tool_calls",assistantMessage:{role:"assistant",toolCalls:[call]},raw:{}});
+   }
+   await runAgentLoopWithAdapter(owned,controller.signal,vi.fn());
+   const journal=getAgentRunStore(root),saved=journal.get(runId)!;
+   if(expected){
+     expect(saved).toMatchObject({status:"interrupted",recoveryReason:expected});
+     expect(journal.getLatestWorkCodeRecovery(conversationId,"code")?.runId).toBe(runId);
+     expect(plan.getPlanState(conversationId)).toBe("EXECUTING");
+   }else{
+     expect(saved.status).toBe("cancelled");
+     expect(saved.recoveryReason).toBeUndefined();
+     expect(journal.getLatestWorkCodeRecovery(conversationId,"code")).toBeNull();
+     expect(plan.getPlanState(conversationId)).toBe("NORMAL");
+   }
+ }finally{controller.abort();plan.exitPlanMode(conversationId);owner.close();}
+});

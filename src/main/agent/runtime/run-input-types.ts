@@ -49,4 +49,5 @@ export type BuildOptionsFn = ((input: AguiRunInput, mainContext?: MainBuildOptio
   boundRunWorkspace?: Pick<ConversationWorkspaceBinding, "workspaceRoot" | "boundAt">;
 }>) & {
   prepareTranscript?: (input: AguiRunInput) => Promise<void>;
+  isRecoveryModelCurrent?: (profileId:string|undefined,settings:FireflyRunOptions["settings"])=>boolean;
 };

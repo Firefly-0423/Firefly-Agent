@@ -1,6 +1,7 @@
 import {stageCodeResult,confirmCodeResult} from "./observed-code-runtime";
 import {afterDurableRepairPair,isRepairEditTool,noteOtherRepairMutation,reserveRepairEdit} from "../tools/project-repair-observer";
-import type {DurableToolResultReceipt} from "../../conversation/transcript/conversation-transcript-store";
+import {isDurableToolResultReceipt,type DurableToolResultReceipt} from "../../conversation/transcript/conversation-transcript-store";
+import {applyTaskEffectObservation,taskEffectProof,type TaskEffectProof} from "./task-effect-key";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
 import {readHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
@@ -257,7 +258,7 @@ function preserveUncertainEffectIfNeeded(run: AgentLoopRun, call: ToolCall, tool
 }
 async function commitToolResultMessage(run: AgentLoopRun, input: {
   call: ToolCall; message: ChatMessage; outcome: ToolCallOutcome; fullRef?: string; fileRead?: FileReadEvidence;
-  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;historicalRead?:HistoricalReadProof; denied?:ToolDispatchResult;
+  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;historicalRead?:HistoricalReadProof; denied?:ToolDispatchResult;taskProof?:TaskEffectProof;
 }): Promise<DurableToolResultReceipt|void> {
   const advertised = run.disclosureRefs?.has(input.call) ? CALL : run.routedToolDeclarations?.get(input.call)?.name;
   const message = advertised ? { ...input.message, name: advertised } : input.message;
@@ -275,6 +276,13 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
       const current=bindRetrievalDenial(run,message,input.denied);
       if(current && run.input.transcriptSink)
         bindScopedRetrievalReceipt(run.input.transcriptSink,message,current,parent);
+    }
+    const task=input.taskProof;
+    if(run.input.trackTaskContinuation&&task&&isDurableToolResultReceipt(durable)&&durable.runId===task.runId&&durable.callId===task.callId){
+      if(input.outcome==="success"&&task.effectKey){
+        const completed=run.state.completedEffectKeys??=[];if(!completed.includes(task.effectKey))completed.push(task.effectKey);
+      }
+      applyTaskEffectObservation(run.state,task);
     }
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);
@@ -551,14 +559,17 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   }
   const fileRead = readFileEvidence(call, commitResult);
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
-  const durable=await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
+  const taskProof=host.trackTaskContinuation?taskEffectProof(result):undefined;
+  const durable=await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome, taskProof,
     ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent,historicalRead:readHistoricalReadProof(commitResult),denied:retrievalDenialOrigin(result)?result:undefined });
   if(run.input.transcriptSink&&(call.name==="run_verification"||isRepairEditTool(call.name))){
     const settled=commitResult.outcome==="success"&&paired.toolCallId===call.id&&
       commitResult.rawResult?.toolExecuted!==false&&!commitResult.rawResult?.deduplicated;
     afterDurableRepairPair(run.toolDispatchContext.toolContext,call.id,call.name,settled,run.input.transcriptSink,durable);
   }
+  const proved=taskProof&&isDurableToolResultReceipt(durable)&&durable.runId===taskProof.runId&&durable.callId===taskProof.callId&&commitResult.outcome==="success"?taskProof:undefined;
   host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect, ...externalReceipt(run, call),
+    ...(proved?.effectKey?{completedEffectKey:proved.effectKey}:{}),...(proved?.backgroundJobId?{backgroundJobId:proved.backgroundJobId}:{}),
     status: commitResult.outcome === "unknown" ? "unknown" : commitResult.outcome === "not_executed" ? "not_executed" : "committed" });
   const began = run.toolCallStartedAt.get(call.id);
   run.toolCallStartedAt.delete(call.id);

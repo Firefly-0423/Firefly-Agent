@@ -915,3 +915,49 @@ describe("R2-B reselect cutover existing session after process-owner restart",()
     expect(h.owner.scope(chat)).toBeUndefined();expect(h.store.captureWorkspaceBindingForAccess(chat)).toBeNull();
   });
 });
+
+it("recognizes only the authenticated immediately previous binding after a verified normal restart; rebind retires it",async()=>{
+ const {createWorkspaceBindingOwner,directoryKey}=await import("./workspace-binding-owner");
+ const canonical=fs.realpathSync(edge.folder),key=directoryKey(canonical)!;
+ let lifecycle!:Parameters<import("./workspace-binding-owner").WorkspaceRestartPort["register"]>[0];
+ const owner=createWorkspaceBindingOwner({
+   register(value){lifecycle=value;},
+   consumeVerified:()=>[{id:"session-a",mode:"work",witness:"session-witness",root:canonical,key,label:"fixture",at:10,previousBinding:"binding-old"}],
+   admitSession:()=>"session-witness",currentSession:()=>"session-witness",seal(){}
+ });
+ lifecycle.restoreAtStartup();
+ const restored=owner.scope("session-a")!;
+ expect(restored.binding!.bindingId).not.toBe("binding-old");
+ expect(restored.matchesRecoveryBinding("binding-old",canonical)).toBe(true);
+ expect(restored.matchesRecoveryBinding("wrong",canonical)).toBe(false);
+ expect(restored.matchesRecoveryBinding("binding-old",edge.base)).toBe(false);
+ const change=owner.begin("session-a")!,next=change.newBinding({workspaceRoot:canonical,displayName:"fixture",boundAt:12});
+ expect(change.publish(next,{root:canonical,key})).toBe(true);
+ expect(restored.matchesRecoveryBinding("binding-old",canonical)).toBe(false);
+ expect(owner.scope("session-a")!.matchesRecoveryBinding("binding-old",canonical)).toBe(false);
+ expect(owner.scope("session-a")!.matchesRecoveryBinding(next.bindingId!,canonical)).toBe(true);
+ owner.dispose();
+});
+
+it("one host-owned continuation excludes ordinary rebind from another captured window until release, but never prevents explicit revoke",async()=>{
+ const h=await setup(),id=h.create();await h.bind(id);
+ const first=h.store.captureWorkspaceBindingForAccess(id,()=>true)!;
+ const second=h.store.captureWorkspaceBindingForAccess(id,()=>true)!;
+ const claim=first.claimRecovery()!;
+ expect(claim.current()).toBe(true);
+ expect(second.claimRecovery()).toBeUndefined();
+ const {directoryKey}=await import("./workspace-binding-owner");
+ const root=fs.realpathSync(edge.folder),key=directoryKey(root)!;
+ const binding={workspaceRoot:root,displayName:"new-selection",boundAt:Date.now()};
+ expect(()=>h.store.setWorkspaceBinding(id,binding,{root,key})).toThrow("AGENT_RUN_RECOVERY_BUSY");
+ expect(first.directoryCurrent()).toBe(true);
+ claim.release();
+ expect(h.store.setWorkspaceBinding(id,binding,{root,key})?.workspaceBinding).toBeTruthy();
+ expect(claim.current()).toBe(false);
+ const current=h.store.captureWorkspaceBindingForAccess(id,()=>true)!,stopped=current.claimRecovery()!;
+ expect(stopped.current()).toBe(true);
+ expect(h.store.clearWorkspaceBinding(id)).toBeTruthy();
+ expect(stopped.current()).toBe(false);
+ stopped.release();
+ expect(h.store.setWorkspaceBinding(id,binding,{root,key})?.workspaceBinding).toBeTruthy();
+});
