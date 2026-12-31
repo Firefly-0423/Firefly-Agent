@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
 import { realpathSync,statSync } from "node:fs";
 import { resolve } from "node:path";
-import { captureShellTaskIdentity,captureShellTaskLaunch,hasTaskEffectCapture } from "../../loop/task-effect-key";
+import { captureShellTaskIdentity,captureShellTaskLaunch,hasTaskEffectCapture } from "../task-effect-capture";
 import { buildToolExecutionEnv } from "../../../base/security/child-process-env";
 import { resolveContainedPath } from "../path-containment";
 import type { ToolDefinition } from "../../../tooling/registry/tool-registry";

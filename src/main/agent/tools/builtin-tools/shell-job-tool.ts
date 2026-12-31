@@ -2,7 +2,7 @@ import type { ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../../tooling/registry/tool-context";
 import { clampWaitMs, stopShellJob, waitForShellJob } from "./shell-job-manager";
 import { LogTag, logger } from "../../../base/logging/logger";
-import { captureShellJobObservation } from "../../loop/task-effect-key";
+import { captureShellJobObservation } from "../task-effect-capture";
 
 const STATUS_HINTS: Record<string, string> = {
   "running": "任务仍在执行。对比两次查询的 totalBytes 增量可判断活跃度：有增量=正常在跑；连续多次零增量且非预期静默任务=疑似卡死，可考虑 action=stop。",
