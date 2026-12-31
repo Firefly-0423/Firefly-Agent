@@ -103,7 +103,8 @@ describe("Firefly character assets", () => {
       "src/renderer/settings/shared/section-router.ts",
       "src/renderer/settings/scheduler/panel.ts",
       "src/renderer/settings/memory/panel.ts",
-      "src/renderer/settings/music/panel.ts",
+      "src/renderer/settings/email/panel.ts",
+      "src/renderer/settings/desktop-asr-settings.ts",
       "src/renderer/toast/toast.ts",
     ];
     for (const file of activeFiles) {

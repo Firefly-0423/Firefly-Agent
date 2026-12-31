@@ -155,7 +155,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "onModelDownloadProgress",
     "startModelDownload",
   ],
-  music: ["control", "getStatus"],
   openInApp: ["listApps", "open"],
   plugins: [
     "getV2Borrowing",
@@ -203,6 +202,7 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "endScreenshotHotkeyCapture",
     "fetchModels",
     "getAgentRouting",
+    "getAsrLanguageStatus",
     "getConfig",
     "getDesktopGrant",
     "getGeneral",
@@ -216,8 +216,11 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "getTtsCacheStats",
     "getTtsSettings",
     "importUiFont",
+    "installAsrLanguage",
+    "listAsrLanguages",
     "listMcpServers",
     "listModelProfiles",
+    "mail",
     "minimize",
     "onChannelsInstallProgress",
     "onChannelsStatusChanged",
@@ -293,9 +296,9 @@ describe("preload exposure surface", () => {
     await import("../preload/index");
   });
 
-  it("exposes the exact 32 window namespaces once each via contextBridge.exposeInMainWorld", () => {
+  it("exposes the exact 31 window namespaces once each via contextBridge.exposeInMainWorld", () => {
     const expectedNamespaces = Object.keys(EXPECTED_NAMESPACE_KEYS).sort();
-    expect(expectedNamespaces).toHaveLength(32);
+    expect(expectedNamespaces).toHaveLength(31);
     expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expectedNamespaces);
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
   });
@@ -384,7 +387,7 @@ describe("preload exposure surface", () => {
   );
 
   it("excludes retired namespaces and forbidden bypass/constructor properties", () => {
-    const retiredGlobals = ["moments", "call", "openCall", "LEGACY_WINDOW_API_NAMES"];
+    const retiredGlobals = ["music", "moments", "call", "openCall", "LEGACY_WINDOW_API_NAMES"];
     for (const forbidden of retiredGlobals) {
       expect(harness.exposed.has(forbidden), `unexpected global ${forbidden}`).toBe(false);
     }
