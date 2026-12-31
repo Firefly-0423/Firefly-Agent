@@ -53,6 +53,17 @@ function setup(execute: PendingQueueFlowHost["startRun"] = async () => {}) {
   };
 }
 
+test("a persisted unconfirmed resume claim is never redispatched as an ordinary message", async () => {
+  const h=setup();
+  const resume={messageId:"head",claimedAt:1,resumeFromRunId:"old-run"};
+  h.disk.get.mockResolvedValue(session({mode:"work",messages:[turn()],pendingDispatch:resume}));
+  await h.flow.consume("work","owner");
+  expect(h.ports.startRun).not.toHaveBeenCalled();
+  expect(h.disk.pendingClaim).not.toHaveBeenCalled();
+  expect(h.disk.pendingCompleteDispatch).toHaveBeenCalledWith("owner","head");
+  expect(h.ports.reportError).toHaveBeenCalled();
+});
+
 describe("Pending mutations follow authoritative store replies", () => {
   test("an older queue read cannot put a committed insertion back in the dock", async () => {
     const h = setup();
@@ -184,19 +195,63 @@ describe("Enqueue visibility and retry identities", () => {
   });
   test("a new claim appends user then assistant and forwards resume and claim anchors", async () => {
     const h = setup(); h.disk.get.mockResolvedValue(session());
+    h.disk.pendingEnqueue.mockResolvedValueOnce({ok:true,queue:[{...queued("head"),resumeFromRunId:"run-old"}]});
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"run-old",recoveryCurrent:()=>true});
     h.disk.pendingClaim.mockResolvedValueOnce(claimed({ remainingQueue: [queued("tail")], resumeFromRunId: "run-old" }));
-    await h.consume();
+    await h.flow.consume("work","owner");
     expect(h.disk.pendingClaim).toHaveBeenCalledWith("owner");
     expect(h.projectionIds()).toEqual(["tail"]);
     expect(h.ports.appendMessages).toHaveBeenCalledTimes(1);
     expect(h.ports.appendMessages.mock.calls[0][1].map((message: { role: string }) => message.role)).toEqual(["user", "assistant"]);
     expect(h.ports.startRun).toHaveBeenCalledTimes(1);
     expect(h.ports.startRun.mock.calls[0][0]).toMatchObject({ sessionId: "owner", userMessageId: "head", claimedPendingMessageId: "head", resumeFromRunId: "run-old" });
-    expect(h.ports.refreshSessions).toHaveBeenCalledWith("chat");
+    expect(h.ports.refreshSessions).toHaveBeenCalledWith("work");
   });
 });
 
 describe("Recovery dispatch is tied to the claimed user message", () => {
+  test("a live exact claim can arrive before the enqueue acknowledgement through a store broadcast",async()=>{
+    const h=setup();h.disk.get.mockResolvedValue(session({mode:"work"}));
+    h.disk.pendingClaim.mockResolvedValueOnce(claimed({resumeFromRunId:"old"}));
+    h.disk.pendingEnqueue.mockImplementationOnce(async()=>{
+      await h.flow.consume("work","owner");
+      return {ok:true,queue:[]};
+    });
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",recoveryCurrent:()=>true});
+    expect(h.ports.startRun.mock.calls).toEqual([[expect.objectContaining({userMessageId:"head",resumeFromRunId:"old"})]]);
+  });
+  test("editing the persisted resume text cannot silently consume the original live intent",async()=>{
+    const h=setup();h.disk.get.mockResolvedValue(session({mode:"work"}));
+    h.disk.pendingEnqueue.mockResolvedValueOnce({ok:true,queue:[{...queued("head"),resumeFromRunId:"old"}]});
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",recoveryCurrent:()=>true});
+    h.disk.pendingClaim.mockResolvedValueOnce(claimed({resumeFromRunId:"old",userMessage:{...turn(),content:"edited text"}}));
+    await h.flow.consume("work","owner");
+    expect(h.ports.startRun).not.toHaveBeenCalled();
+    expect(h.disk.pendingCompleteDispatch).toHaveBeenCalledWith("owner","head");
+  });
+  test("a cold unclaimed resume requires a new click and doesn't block an ordinary queued task",async()=>{
+    const h=setup();
+    h.disk.get.mockResolvedValue(session({mode:"work"}));
+    h.disk.pendingClaim.mockResolvedValueOnce(claimed({resumeFromRunId:"old"}))
+      .mockResolvedValueOnce(claimed({userMessage:turn("ordinary"),session:session({mode:"work"})}));
+    await h.flow.consume("work","owner");
+    expect(h.disk.pendingCompleteDispatch).toHaveBeenCalledWith("owner","head");
+    expect(h.ports.reportError).toHaveBeenCalled();
+    expect(h.ports.startRun.mock.calls).toEqual([[expect.objectContaining({userMessageId:"ordinary"})]]);
+    expect(h.ports.startRun.mock.calls[0][0].resumeFromRunId).toBeUndefined();
+  });
+  test("an enqueued resume whose live selection has changed must be explicitly chosen again", async()=>{
+    const h=setup();let current=true;
+    h.disk.get.mockResolvedValue(session({mode:"work"}));
+    h.disk.pendingEnqueue.mockResolvedValueOnce({ok:true,queue:[{...queued("head"),resumeFromRunId:"old"}]});
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",recoveryCurrent:()=>current});
+    current=false;
+    h.disk.pendingClaim.mockResolvedValueOnce(claimed({resumeFromRunId:"old"}));
+    await h.flow.consume("work","owner");
+    expect(h.ports.startRun).not.toHaveBeenCalled();
+    expect(h.disk.pendingCompleteDispatch).toHaveBeenCalledWith("owner","head");
+    expect(h.ports.reportError).toHaveBeenCalled();
+  });
   test("an already-rendered user receives only an assistant placeholder on recovery", async () => {
     const h = setup(); h.disk.get.mockResolvedValue(retained()); h.rendered.add("owner/head");
     await h.consume();

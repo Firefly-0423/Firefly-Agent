@@ -7,7 +7,7 @@ import { evaluateClaimRecovery } from "./session-runtime-state";
 import { t } from "../../../i18n";
 
 type QueueEntry = {
-  resumeFromRunId?: string; userSticker?: string; requireDocumentRead?: boolean; attachments?: ComposerAttachment[];
+  resumeFromRunId?: string; recoveryCurrent?: () => boolean; userSticker?: string; requireDocumentRead?: boolean; attachments?: ComposerAttachment[];
   visibleContent: string; rawContent: string; id: string;
 };
 export type PendingQueueFlowHost = {
@@ -38,6 +38,8 @@ function copyQueue(entries: PendingChatMessage[]): PendingChatMessage[] {
 
 export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): PendingQueueFlow {
   const retries = new Map<string, string>();
+  // A persisted resume id is display/intent, not live UI presence. This local proof expires with the window.
+  const liveResumeClaims = new Map<string, { messageId: string; mode: ConversationMode; runId: string; rawContent: string; current: () => boolean }>();
   const blocked = new Set<string>();
   const processing = new Set<string>();
   const nextPass = new Map<string, ConversationMode>();
@@ -65,8 +67,19 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
       if (notifyError) ports.reportError(t("chatPage.errorAttachmentIncomplete"));
       return false;
     }
-    const retryKey = mode + "::" + entry.rawContent;
+    const retryKey = entry.resumeFromRunId
+      ? JSON.stringify(["resume", sessionId, mode, entry.resumeFromRunId, entry.rawContent])
+      : mode + "::" + entry.rawContent;
     const stableId = retries.get(retryKey) ?? entry.id;
+    // A Main store-change broadcast may claim the exact durable entry before the enqueue response
+    // arrives. Record the local explicit intent before sending; the claim itself proves the queue write.
+    const liveResume = entry.resumeFromRunId && entry.recoveryCurrent?.()
+      ? { messageId: stableId, mode, runId: entry.resumeFromRunId, rawContent: entry.rawContent, current: entry.recoveryCurrent }
+      : undefined;
+    if (liveResume) liveResumeClaims.set(sessionId, liveResume);
+    const discardLiveResume = () => {
+      if (liveResume && liveResumeClaims.get(sessionId) === liveResume) liveResumeClaims.delete(sessionId);
+    };
     const files = (entry.attachments ?? []).map((file) => {
       if (file.kind !== "image") return { kind: "document" as const, name: file.name, filePath: file.filePath! };
       return {
@@ -85,16 +98,20 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
         ...(entry.resumeFromRunId ? { resumeFromRunId: entry.resumeFromRunId } : {}),
       });
     } catch (failure) {
+      discardLiveResume();
       rememberFailedEnqueue(retryKey, stableId);
       if (notifyError) ports.reportError(t("chatPage.errorEnqueueFailed", { error: failure instanceof Error ? failure.message : String(failure) }));
       return false;
     }
     if (!reply.ok) {
+      discardLiveResume();
       rememberFailedEnqueue(retryKey, stableId);
       if (notifyError && !("canceled" in reply && reply.canceled)) ports.reportError(t("chatPage.errorEnqueueFailed", { error: reply.error }));
       return false;
     }
     retries.delete(retryKey);
+    if (liveResume && (!liveResume.current() ||
+      !reply.queue.some(item => item.id === stableId && item.resumeFromRunId === liveResume.runId))) discardLiveResume();
     if (processing.has(sessionId)) nextPass.set(sessionId, mode);
     if (ports.isSessionBusy(sessionId)) ports.replaceProjection(sessionId, copyQueue(reply.queue));
     return true;
@@ -139,6 +156,20 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
     }
     if (!claimed.ok || !claimed.claimed) { await syncProjection(sessionId); return; }
     ports.replaceProjection(sessionId, copyQueue(claimed.remainingQueue));
+    if (claimed.resumeFromRunId) {
+      const live = liveResumeClaims.get(sessionId);
+      const sameMessage = live?.messageId === claimed.userMessage.id;
+      if (sameMessage) liveResumeClaims.delete(sessionId);
+      if (!live || !sameMessage || live.mode !== mode || live.runId !== claimed.resumeFromRunId || live.rawContent !== claimed.userMessage.content || !live.current()) {
+        // A restored queue may contain yesterday's explicit intent. It is not a new click today.
+        const cleared = await storage.pendingCompleteDispatch(sessionId, claimed.userMessage.id).catch(() => null);
+        ports.reportError(t("chatPage.resumeNeedsConfirmation"));
+        ports.refreshSessions(mode);
+        await syncProjection(sessionId);
+        if (cleared?.ok) await consumeCurrent(mode, sessionId);
+        return;
+      }
+    }
     await startClaimedRun(mode, sessionId, claimed);
   }
 
@@ -158,6 +189,16 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
       const cleared = await storage.pendingCompleteDispatch(sessionId, dispatch.messageId);
       if (!cleared.ok) return;
       await consumeCurrent(mode, sessionId);
+      return;
+    }
+    // The persisted claim may already have admitted the previous resume. Never reinterpret it
+    // as an ordinary send, and never redispatch an unconfirmed recovery automatically.
+    if ("resumeFromRunId" in dispatch && typeof dispatch.resumeFromRunId === "string" && dispatch.resumeFromRunId) {
+      // If persistence fails, leave the exact claim in place. A later check still sees the same
+      // resume intent, never a fresh send.
+      await storage.pendingCompleteDispatch(sessionId, dispatch.messageId).catch(() => null);
+      ports.reportError(t("chatPage.resumeNeedsConfirmation"));
+      await syncProjection(sessionId);
       return;
     }
     const question = session.messages.find((entry) => entry.id === dispatch.messageId && entry.role === "user");
