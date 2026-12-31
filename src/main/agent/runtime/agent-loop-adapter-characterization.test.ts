@@ -357,8 +357,7 @@ it.each(["paired","unpaired"] as const)("fresh run blocks %s uncertain gateway a
  expect(collaborators.store.create.mock.calls.at(-1)?.[0].state.uncertainEffects[0].id).toBe("old:one");
 });
 
-it("explicit resume closes a paired old direct plugin call with an unknown host lifecycle even when checkpoint has no pending effect", async () => {
-  const {dispatchToolCall} = await import("../loop/tool-dispatcher");
+it("rejects a legacy JSON-only explicit resume of a paired unknown direct plugin call without changing the old receipt", async () => {
   const source = "paused", conversationId = "legacy-fixture", name = "legacy_plugin__send", raw = {body:"private-fixture"};
   const call = {id:"old-call",name,arguments:JSON.stringify(raw)};
   const stored = {schemaVersion:1,conversationId,runId:source,status:"interrupted",rounds:1,
@@ -368,15 +367,10 @@ it("explicit resume closes a paired old direct plugin call with an unknown host 
   const old = structuredClone(stored);
   collaborators.store.get.mockReturnValue(stored);
   const handler = vi.fn(async()=>"offline"), def = {id:name,enabled:true,name,description:"fixture",effectKind:"external_side_effect" as const,inputSchema:{type:"object" as const,properties:{}},execute:handler};
-  collaborators.run.mockImplementation(async (inv:AgentLoopInput) => {
-    const state = inv.initialState!;
-    const attempted = await dispatchToolCall({...call,id:"retry"},{tools:[def],state});
-    expect(attempted.outcome).toBe("not_executed");expect(handler).not.toHaveBeenCalled();
-    expect(state.uncertainEffects[0].fingerprint).toMatch(/^sha256:[a-f0-9]{64}$/);
-    return result();
-  });
-  await runAgentLoopWithAdapter({...options("new-resume"),conversationId,resumeFromRunId:source} as never,new AbortController().signal,vi.fn());
-  expect(collaborators.run).toHaveBeenCalledOnce();
-  expect(collaborators.store.create.mock.calls.at(-1)?.[0].state.uncertainEffects).toEqual([expect.objectContaining({id:"paused:old-call"})]);
+  await expect(runAgentLoopWithAdapter({...options("new-resume"),conversationId,resumeFromRunId:source,tools:[def]} as never,new AbortController().signal,vi.fn()))
+    .rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+  expect(collaborators.run).not.toHaveBeenCalled();
+  expect(handler).not.toHaveBeenCalled();
+  expect(collaborators.store.create).not.toHaveBeenCalled();
   expect(stored).toEqual(old);
 });

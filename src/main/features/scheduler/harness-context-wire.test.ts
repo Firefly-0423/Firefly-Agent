@@ -498,13 +498,12 @@ it("H2 stable prompt changes advance the real persisted epoch, not an ordinary f
       expect(getAgentRunStore(reopenedRoot).get("h2-interrupted")?.status).toBe("interrupted");
       wire.length=0; rawBodies.length=0;
       const built=await buildAgentRunOptions({sessionId,executionMode:"work",mode:"work",messages:[{role:"user",content:"Resume original task"}]},deps);
-      await run({...built.options,conversationMode:"work",runId:"h2-epoch-recovered",resumeFromRunId:"h2-interrupted",allowDelegation:false});
-      const recovered=getAgentRunStore(reopenedRoot).get("h2-epoch-recovered")!;
-      expect(recovered.resumedFromRunId).toBe("h2-interrupted");
-      expect(recovered.cache).toEqual({cacheEpoch:3,epochReason:"recovery"});
-      expect(recovered.request.promptFingerprint).toBe(observed[2].fingerprint);
-      expect(wire).toHaveLength(1);
-      expect(dynamicOf(wire[0])).toContain("[RECOVERY_CONTEXT]");
+      const reopened=getAgentRunStore(reopenedRoot),old=reopened.get("h2-interrupted");
+      await expect(run({...built.options,conversationMode:"work",runId:"h2-epoch-recovered",resumeFromRunId:"h2-interrupted",allowDelegation:false}))
+        .rejects.toMatchObject({code:"AGENT_RUN_RECOVERY_NOT_CURRENT"});
+      expect(reopened.get("h2-epoch-recovered")).toBeNull();
+      expect(reopened.get("h2-interrupted")).toEqual(old);
+      expect(wire).toHaveLength(0);expect(rawBodies).toHaveLength(0);
     } finally { edge.profile=originalProfile; }
   } finally { workspace.owner.dispose(); }
 },15000);
