@@ -20,8 +20,9 @@ import * as fs from "fs";
 import { app, IpcMainInvokeEvent, WebContents } from "electron";
 import { getAgentRunStore } from "../../agent/loop/run-store";
 import {isWorkCodeMode} from "../../agent/loop/run-continuity";
-import type {InterruptedRunSummary} from "../../../shared/run-recovery";
-import {recoveryEvidenceFromCanonicalRows} from "./work-code-continuation";
+import {isExplicitContinuationText,type InterruptedRunSummary} from "../../../shared/run-recovery";
+import {materializeTranscript} from "../../agent/loop/conversation-transcript-context";
+import {activeRecoveryUser,recoveryEvidenceFromCanonicalRows} from "./work-code-continuation";
 import { IPC } from "../../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import { Subscription } from "rxjs";
@@ -490,6 +491,7 @@ export function registerAgUiIpc(
     const requestedCheckpoint=typeof request.resumeFromRunId==="string"?continuationStore().get(request.resumeFromRunId):null;
     const desktopResume=!!(requestedCheckpoint?.foregroundDesktopObserved||typeof requestedCheckpoint?.foregroundDesktopGoal==="string");
     const ordinaryResume=!!request.resumeFromRunId&&!desktopResume;
+    let explicitContinuationText:string|undefined;
     const originalTarget=activeChatTargetRegistry.getActive(),originalWindow=resolveChatWindow(),originalFrame=invocation.senderFrame;
     const recoveryEpoch=activeChatTargetRegistry.captureActiveSignal(),permissionGeneration=readPermissionGeneration();
     const nativeOwnerCurrent=()=>!!originScope&&originScope.directoryCurrent()&&!!originalWindow&&!originalWindow.isDestroyed()&&resolveChatWindow()===originalWindow
@@ -512,6 +514,8 @@ export function registerAgUiIpc(
           ||!isWorkCodeMode(conversationMode)||(request.mode!==undefined&&request.mode!==conversationMode)||!nativeOwnerCurrent())throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
         if(runsByConversation.has(conversationId))throw Error("AGENT_RUN_RECOVERY_BUSY");
         resumeCurrent();
+        explicitContinuationText=chatsStore.consumePendingContinuationIntent(conversationId,request.userTurnId,request.resumeFromRunId!);
+        if(!isExplicitContinuationText(explicitContinuationText))throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
       }
     }catch(error){activeLifecycle?.onConversationEnded();throw error;}
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
@@ -545,6 +549,7 @@ export function registerAgUiIpc(
     const originalEditProof=taskEdit?originScope?.latestTurn():undefined;
     let turnAttempt:WorkspaceTurnAttempt|undefined;
     let canonicalUserEntryId:string|undefined,canonicalAssistantEntryId:string|undefined;
+    let canonicalUserRevision:number|undefined;
     const assertEditTarget = () => {
       const target = activeChatTargetRegistry.getActive();
       const window = resolveChatWindow();
@@ -745,6 +750,9 @@ export function registerAgUiIpc(
           } : {}),
         });
         canonicalUserEntryId=canonicalUser?.id;
+        if(canonicalUser?.kind==="user")canonicalUserRevision=canonicalUser.revision;
+        if(ordinaryResume&&(canonicalUser?.kind!=="user"||canonicalUser.turnId!==request.userTurnId||canonicalUser.payload.text!==explicitContinuationText
+          ||!isExplicitContinuationText(canonicalUser.payload.text)))throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
         let committedEdit:CommittedWorkspacePreferenceEdit|undefined;
         if (editProjection) {
           assertCurrentEdit();
@@ -895,20 +903,23 @@ export function registerAgUiIpc(
     const ordinaryOwner=isWorkCodeMode(conversationMode)&&!side&&!pilotToken&&!runOptions.codeWritePilot&&!desktopResume&&desktopGoal===undefined
       &&!request.channel&&!request.promptSource&&!request.promptChannel&&!request.takeoverFromRunId&&!taskEdit&&!request.transcriptRewind
       &&request.workspaceBindingSessionId===undefined&&!runOptions.controlledResponses&&!runOptions.workspaceAutoPermit&&!runOptions.usagePluginId
-      &&!runOptions.channelToolsOnly&&!!request.userTurnId&&!!request.assistantTurnId&&!!runOptions.transcriptSink&&!!memoryAuthorization&&continuationCurrent();
+      &&!runOptions.channelToolsOnly&&!!request.userTurnId&&!!request.assistantTurnId&&!!canonicalUserEntryId&&!!canonicalUserRevision&&!!runOptions.transcriptSink&&!!memoryAuthorization&&continuationCurrent();
     if(ordinaryResume&&!ordinaryOwner){abandonPreparedRun();throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT")}
     if(ordinaryOwner&&originScope?.binding.bindingId&&sqliteIncarnation){
       continuationAdmitted=true;
-      runOptions.workCodeContinuation=Object.freeze({workspaceBindingId:originScope.binding.bindingId,canonicalIncarnation:sqliteIncarnation,current:continuationCurrent,
+      runOptions.workCodeContinuation=Object.freeze({workspaceBindingId:originScope.binding.bindingId,canonicalIncarnation:sqliteIncarnation,
+        canonicalUserEntryId:canonicalUserEntryId!,canonicalUserTurnId:request.userTurnId!,canonicalUserRevision:canonicalUserRevision!,current:continuationCurrent,
         ...(ordinaryResume?{sourceRunId:request.resumeFromRunId,readEvidence:async()=>{
           if(!continuationCurrent())throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
           const checkpoint=resumeCurrent();
           const snapshot=await transcriptStore.read(conversationId);
           if(!continuationCurrent()||resumeCurrent().runId!==checkpoint.runId)throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
-          if(!snapshot.entries.some(entry=>entry.kind==="user"&&entry.runId===checkpoint.runId)
-            ||!snapshot.entries.some(entry=>entry.kind==="user"&&entry.runId===executionId&&entry.turnId===request.userTurnId))
+          const active=materializeTranscript(snapshot.entries,{get:runId=>continuationStore().evidence(runId)},{conversationId,missingRunEvidence:"unknown"});
+          const userSources=active.messageSources?.filter(entry=>entry.kind==="user")??[];
+          if(!activeRecoveryUser(checkpoint,userSources)
+            ||!userSources.some(entry=>entry.id===canonicalUserEntryId&&entry.turnId===request.userTurnId&&entry.revision===canonicalUserRevision))
             throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
-          return recoveryEvidenceFromCanonicalRows(checkpoint,snapshot.entries,runOptions.canonicalRecovery?.effects??[]);
+          return recoveryEvidenceFromCanonicalRows(checkpoint,snapshot.entries,active.uncertainEffects);
         }}:{})});
     }
     const target = activeChatTargetRegistry.getActive();

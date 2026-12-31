@@ -1,3 +1,4 @@
+import {isExplicitContinuationText} from "../../../shared/run-recovery";
 import type { OrdinaryRunSettlement, RunPresentationIdentity, RunPresentationRecord, RunStatusItem } from "../../../shared/run-status";
 import * as path from "path";
 import * as fs from "fs";
@@ -455,6 +456,7 @@ export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapsho
 }
 
 export function deleteSession(id: string): boolean {
+  pendingResumeIntents.delete(id);
   if(processWorkspace && !processWorkspace.isLive())return false;
   if(processWorkspace){
     processWorkspace.forget(id);notifyWorkspaceBindingChanged(id);
@@ -588,6 +590,19 @@ export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
   return updated;
 }
 
+/** Process-local delivery intent; a cold queue or old persisted dispatch cannot mint a new click. */
+const pendingResumeIntents=new Map<string,{messageId:string;runId:string;text:string;claimed:boolean}>();
+export function consumePendingContinuationIntent(sessionId:string,messageId:string,runId:string):string|undefined {
+  const intent=pendingResumeIntents.get(sessionId),session=read(sessionId);
+  if(!intent||!intent.claimed||intent.messageId!==messageId||intent.runId!==runId||session?.pendingDispatch?.messageId!==messageId
+    ||session.pendingDispatch.resumeFromRunId!==runId)return undefined;
+  const messages=session.messages.filter(row=>row.id===messageId);
+  if(messages.length!==1||messages[0].role!=="user"||messages[0].content!==intent.text||messages[0].attachments?.length||messages[0].sticker
+    ||!isExplicitContinuationText(intent.text))return undefined;
+  pendingResumeIntents.delete(sessionId);
+  return intent.text;
+}
+
 export type PendingChatMessageInput = Omit<PendingChatMessage, "enqueuedAt">;
 export type EnqueuePendingResult =
   | { enqueued: boolean; queue: PendingChatMessage[]; ok: true }
@@ -698,6 +713,9 @@ export function enqueuePendingMessage(sessionId: string, entry: PendingChatMessa
   const appended = [...pending, prepared];
   conversation.pendingMessages = appended;
   if (!persistPending(conversation, "[chats-store] 待发消息落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
+  if(prepared.resumeFromRunId&&isExplicitContinuationText(prepared.rawContent)&&prepared.rawContent===prepared.visibleContent
+    &&!prepared.attachments?.length&&!prepared.userSticker)
+    pendingResumeIntents.set(sessionId,{messageId:prepared.id,runId:prepared.resumeFromRunId,text:prepared.rawContent,claimed:false});
   return { ok: true, queue: appended, enqueued: true };
 }
 
@@ -721,6 +739,7 @@ export function removePendingMessage(sessionId: string, messageId: string, optio
   if (match.adjustRunId && !options.withdrawMark) return { ok: false, error: "already-adjusting", queue: copyQueue(pending) };
   conversation.pendingMessages = pending.filter((row) => row.id !== messageId);
   if (!persistPending(conversation, "[chats-store] 待发消息删除落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
+  if(pendingResumeIntents.get(sessionId)?.messageId===messageId)pendingResumeIntents.delete(sessionId);
   return { ok: true, removed: true };
 }
 
@@ -764,6 +783,11 @@ export function claimPendingMessage(sessionId: string): ClaimPendingResult {
   conversation.updatedAt = timestamp;
   retitle(conversation);
   if (!persistPending(conversation, "[chats-store] 待发消息认领落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
+  const intent=pendingResumeIntents.get(sessionId);
+  if(intent?.messageId===first.id){
+    if(!intent.claimed&&intent.runId===first.resumeFromRunId&&intent.text===first.rawContent&&!first.attachments?.length&&!first.userSticker)intent.claimed=true;
+    else pendingResumeIntents.delete(sessionId);
+  }
   indexPending(conversation, "[chats-store] 待发消息认领后索引写入失败（会话列表计数可能滞后）:", sessionId);
   return {
     ok: true, claimed: true, userMessage: promoted, visibleContent: first.visibleContent,
@@ -776,6 +800,7 @@ export function completePendingDispatch(sessionId: string, messageId: string): C
   const conversation = read(sessionId);
   if (!conversation) return { ok: false, error: "session-not-found" };
   if (conversation.pendingDispatch?.messageId !== messageId) return { ok: true, cleared: false };
+  if(pendingResumeIntents.get(sessionId)?.messageId===messageId)pendingResumeIntents.delete(sessionId);
   delete conversation.pendingDispatch;
   if (!persistPending(conversation, "[chats-store] 待发派发确认落盘失败:", sessionId)) return { ok: false, error: "write-failed" };
   return { ok: true, cleared: true };

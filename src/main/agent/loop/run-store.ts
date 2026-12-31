@@ -22,6 +22,9 @@ export type AgentRunRequestSnapshot = {
   workCodeRecoveryEligible?: true;
   workspaceBindingId?: string;
   canonicalIncarnation?:string;
+  canonicalUserEntryId?:string;
+  canonicalUserTurnId?:string;
+  canonicalUserRevision?:number;
   workspaceRoot?: string; enabledToolIds?: string[]; toolSchemaFingerprint: string; promptFingerprint: string;
   mode?: string; reasoning?: string; contextWindowTokens: number; model: string; provider: string;
   /** Private desktop observations and approvals are not resumable. */
@@ -111,7 +114,8 @@ function isSession(value: unknown): value is AgentRunSession {
 }
 function ordinaryRecoveryAdmission(session: AgentRunSession): boolean {
   return session.request.workCodeRecoveryEligible === true && isWorkCodeMode(session.request.mode)
-    && !!session.request.workspaceBindingId && !!session.request.canonicalIncarnation && !!session.request.workspaceRoot && !session.request.ownerChildRunId
+    && !!session.request.workspaceBindingId && !!session.request.canonicalIncarnation && !!session.request.canonicalUserEntryId && !!session.request.canonicalUserTurnId
+    && Number.isSafeInteger(session.request.canonicalUserRevision)&&!!session.request.canonicalUserRevision && !!session.request.workspaceRoot && !session.request.ownerChildRunId
     && !session.request.isolatedDesktopOperator && !session.foregroundDesktopObserved && !session.foregroundDesktopGoal
     && !session.userStopRequested && !ephemeralConversations.has(session.conversationId);
 }

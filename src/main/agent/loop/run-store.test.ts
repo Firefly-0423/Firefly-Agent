@@ -374,7 +374,7 @@ it("offers ordinary recovery only for the newest explicitly eligible same-mode r
   const f = storage(), baseline = f.store.get("audit-bronze")!;
   // Process restart of an old snapshot must not invent a new recoverable task.
   expect(new AgentRunStore(f.root).getLatestWorkCodeRecovery("dialog-bronze", "work")).toBeNull();
-  const request = {...baseline.request, workCodeRecoveryEligible:true as const, workspaceBindingId:"bound", canonicalIncarnation:"incarnation", workspaceRoot:"C:\\synthetic"};
+  const request = {...baseline.request, workCodeRecoveryEligible:true as const, workspaceBindingId:"bound", canonicalIncarnation:"incarnation",canonicalUserEntryId:"source-entry",canonicalUserTurnId:"source-turn",canonicalUserRevision:1, workspaceRoot:"C:\\synthetic"};
   f.store.create({...baseline, request, runId:"work-eligible"});
   f.store.markTerminal("work-eligible", "interrupted", "timeout");
   expect(f.store.getLatestWorkCodeRecovery("dialog-bronze","work")).toMatchObject({runId:"work-eligible",recoveryReason:"timeout"});
@@ -386,7 +386,7 @@ it("offers ordinary recovery only for the newest explicitly eligible same-mode r
 
 it("process interruption uses persisted modern admission; a persisted stop never offers ordinary resume", () => {
   const f=storage(), baseline=f.store.get("audit-bronze")!;
-  const request={...baseline.request, workCodeRecoveryEligible:true as const, workspaceBindingId:"bound", canonicalIncarnation:"incarnation", workspaceRoot:"C:\\synthetic"};
+  const request={...baseline.request, workCodeRecoveryEligible:true as const, workspaceBindingId:"bound", canonicalIncarnation:"incarnation",canonicalUserEntryId:"source-entry",canonicalUserTurnId:"source-turn",canonicalUserRevision:1, workspaceRoot:"C:\\synthetic"};
   f.store.create({...baseline,request,runId:"work-crashed"});
   const reopened=new AgentRunStore(f.root);
   expect(reopened.getLatestWorkCodeRecovery("dialog-bronze","work")).toMatchObject({runId:"work-crashed",recoveryReason:"process_interrupted"});
@@ -396,7 +396,7 @@ it("process interruption uses persisted modern admission; a persisted stop never
 });
 it("retires a current interrupted source when an explicit continuation is stopped before its new journal exists",()=>{
  const f=storage(),baseline=f.store.get("audit-bronze")!;
- const request={...baseline.request,workCodeRecoveryEligible:true as const,workspaceBindingId:"bound",canonicalIncarnation:"incarnation",workspaceRoot:"C:\\synthetic"};
+ const request={...baseline.request,workCodeRecoveryEligible:true as const,workspaceBindingId:"bound",canonicalIncarnation:"incarnation",canonicalUserEntryId:"source-entry",canonicalUserTurnId:"source-turn",canonicalUserRevision:1,workspaceRoot:"C:\\synthetic"};
  f.store.create({...baseline,request,runId:"work-source"});
  f.store.markTerminal("work-source","interrupted","timeout");
  f.store.requestUserStop("work-source");

@@ -4,7 +4,8 @@ import path from "node:path";
 import {ConversationTranscriptStore} from "../../conversation/transcript/conversation-transcript-store";
 import {AgentRunStore} from "../../agent/loop/run-store";
 import {expect,it} from "vitest";
-import {recoveryEvidenceFromCanonicalRows} from "./work-code-continuation";
+import {activeRecoveryUser,recoveryEvidenceFromCanonicalRows} from "./work-code-continuation";
+import {materializeTranscript} from "../../agent/loop/conversation-transcript-context";
 import type {AgentRunSession} from "../../agent/loop/run-store";
 import type {TranscriptEntry} from "../../conversation/transcript/conversation-transcript-types";
 
@@ -32,11 +33,11 @@ it("matches SQLite-owned pairs after closing and reopening the synthetic transcr
   const runStore=new AgentRunStore(root);
   runStore.create({conversationId:"session-a",runId:"run-a",messages:[{role:"user",content:"synthetic"}],
     request:{mode:"work",provider:"fixture",model:"fixture",contextWindowTokens:1024,promptFingerprint:"p",toolSchemaFingerprint:"t",
-    workCodeRecoveryEligible:true,workspaceBindingId:"bound",canonicalIncarnation:"fixture-incarnation",workspaceRoot:root}});
+    workCodeRecoveryEligible:true,workspaceBindingId:"bound",canonicalIncarnation:"fixture-incarnation",canonicalUserEntryId:"user-a",canonicalUserTurnId:"user",canonicalUserRevision:1,workspaceRoot:root}});
   let store=new ConversationTranscriptStore(root);
   owner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:root});
   const call={id:"call-a",name:"write_file",arguments:'{"path":"synthetic","content":"old"}'};
-  await store.append("session-a",{id:"user-a",kind:"user",runId:"run-a",turnId:"user",revision:1,payload:{text:"synthetic"}});
+  await store.append("session-a",{id:"user-a",kind:"user",turnId:"user",revision:1,payload:{text:"synthetic"}});
   await store.append("session-a",{id:"assistant-a",kind:"assistant",runId:"run-a",turnId:"answer",payload:{role:"assistant",toolCalls:[call]}});
   const key="sha256:"+"f".repeat(64);
   await store.append("session-a",{id:"result-a",kind:"tool_result",runId:"run-a",payload:{assistantEntryId:"assistant-a",toolCallId:call.id,
@@ -47,7 +48,12 @@ it("matches SQLite-owned pairs after closing and reopening the synthetic transcr
   store=new ConversationTranscriptStore(root);owner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:root});
   const checkpoint=new AgentRunStore(root).getLatestWorkCodeRecovery("session-a","work")!;
   expect(store.workspaceSessionIncarnation("session-a",false)).toBeTruthy();
-  const evidence=recoveryEvidenceFromCanonicalRows(checkpoint,(await store.read("session-a")).entries,[]);
+  const snapshot=await store.read("session-a");
+  const projected=materializeTranscript(snapshot.entries,{get:()=>null});
+  expect(activeRecoveryUser(checkpoint,projected.messageSources??[])).toBe(true);
+  expect(activeRecoveryUser({...checkpoint,request:{...checkpoint.request,canonicalUserEntryId:"another-session-user"}},projected.messageSources??[])).toBe(false);
+  expect(activeRecoveryUser(checkpoint,projected.messageSources?.filter(e=>e.kind!=="user")??[])).toBe(false);
+  const evidence=recoveryEvidenceFromCanonicalRows(checkpoint,snapshot.entries,[]);
   expect(evidence.toolResults).toMatchObject([{runId:"run-a",assistantEntryId:"assistant-a",toolCallId:"call-a",toolName:"write_file",outcome:"success",effectKey:key}]);
  }finally{owner?.close();fs.rmSync(root,{recursive:true,force:true});}
 });

@@ -596,3 +596,31 @@ describe("claim recovery combinations (ChatPage B10)", () => {
         expect.soft(fs.readdirSync(sessionsDir()).sort()).toStrictEqual([`${aId}.json`, `${bId}.json`]);
     });
 });
+
+it.each(["继续","继续此任务","Continue this task"])("fresh direct/button continuation %s creates one exact process-local intent",async text=>{
+ const {store,id}=await setup([],false),other=store.createSession({mode:"work"}).id;
+ expect(store.enqueuePendingMessage(id,entry("new-user",{rawContent:text,visibleContent:text,resumeFromRunId:"current-run"}))).toMatchObject({ok:true,enqueued:true});
+ expect(store.consumePendingContinuationIntent(id,"new-user","current-run")).toBeUndefined();
+ expect(store.claimPendingMessage(id)).toMatchObject({ok:true,claimed:true,resumeFromRunId:"current-run"});
+ expect(store.consumePendingContinuationIntent(other,"new-user","current-run")).toBeUndefined();
+ expect(store.consumePendingContinuationIntent(id,"new-user","stale-run")).toBeUndefined();
+ expect(store.consumePendingContinuationIntent(id,"new-user","current-run")).toBe(text);
+ expect(store.consumePendingContinuationIntent(id,"new-user","current-run")).toBeUndefined();
+});
+it("a cold persisted continuation, ordinary continue without candidate, and arbitrary user text cannot mint a fresh continuation intent",async()=>{
+ const {store,id}=await setup([],false);
+ store.enqueuePendingMessage(id,entry("cold",{rawContent:"继续",visibleContent:"继续",resumeFromRunId:"old-run"}));
+ expect(store.claimPendingMessage(id)).toMatchObject({ok:true,claimed:true});
+ vi.resetModules();
+ const reopened=await import("./chats-store");reopened.initialize();
+ expect(reopened.getSession(id)?.pendingDispatch?.resumeFromRunId).toBe("old-run");
+ expect(reopened.consumePendingContinuationIntent(id,"cold","old-run")).toBeUndefined();
+ expect(reopened.completePendingDispatch(id,"cold")).toMatchObject({ok:true,cleared:true});
+ reopened.enqueuePendingMessage(id,entry("plain",{rawContent:"继续",visibleContent:"继续"}));
+ expect(reopened.claimPendingMessage(id)).toMatchObject({ok:true,claimed:true});
+ expect(reopened.consumePendingContinuationIntent(id,"plain","unrelated")).toBeUndefined();
+ reopened.completePendingDispatch(id,"plain");
+ reopened.enqueuePendingMessage(id,entry("unrelated",{rawContent:"Show weather",visibleContent:"Show weather",resumeFromRunId:"old-run"}));
+ reopened.claimPendingMessage(id);
+ expect(reopened.consumePendingContinuationIntent(id,"unrelated","old-run")).toBeUndefined();
+});

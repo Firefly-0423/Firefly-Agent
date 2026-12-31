@@ -253,7 +253,7 @@ it.each([
    const sink=createTranscriptSink({store,conversationId,runId,assistantTurnId:"answer"});
    const owned={...cfg,executionMode:"work" as const,workspaceAuthority:authority,transcriptSink:sink,
      memoryRun:{bindSink:(s:unknown)=>s} as never,workCodeContinuation:{workspaceBindingId:binding.bindingId,
-       canonicalIncarnation:store.workspaceSessionIncarnation(conversationId,false)!,current:()=>!controller.signal.aborted},
+       canonicalIncarnation:store.workspaceSessionIncarnation(conversationId,false)!,canonicalUserEntryId:"user",canonicalUserTurnId:"user",canonicalUserRevision:1,current:()=>!controller.signal.aborted},
      ...(kind==="timeout"?{runTimeoutMs:20}:{}),...(kind==="max_rounds"?{maxToolRounds:1}:{})};
    if(kind==="model_interrupted")invokeLanguageModel.mockRejectedValue(Object.assign(Error("E_MODEL_CONNECTION_LOST"),{code:"E_MODEL_CONNECTION_LOST"}));
    else if(kind==="timeout")invokeLanguageModel.mockImplementation(async(_vendor,_layers,_messages,_tools,_config,signal:AbortSignal)=>new Promise((resolve,reject)=>{

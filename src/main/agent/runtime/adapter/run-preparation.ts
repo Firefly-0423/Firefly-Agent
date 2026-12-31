@@ -93,7 +93,8 @@ function snapshotAgentLoopRequest(
     })).sort((a, b) => a.id.localeCompare(b.id))),
     enabledToolIds: available.map(definition => definition.id).sort(),
     ...(config.resolvedWorkspaceRoot ? { workspaceRoot: config.resolvedWorkspaceRoot } : {}),
-    ...(continuationOwnerCurrent(config)?{workCodeRecoveryEligible:true,workspaceBindingId:config.workCodeContinuation!.workspaceBindingId,canonicalIncarnation:config.workCodeContinuation!.canonicalIncarnation}:{}),
+    ...(continuationOwnerCurrent(config)?{workCodeRecoveryEligible:true,workspaceBindingId:config.workCodeContinuation!.workspaceBindingId,canonicalIncarnation:config.workCodeContinuation!.canonicalIncarnation,
+      canonicalUserEntryId:config.workCodeContinuation!.canonicalUserEntryId,canonicalUserTurnId:config.workCodeContinuation!.canonicalUserTurnId,canonicalUserRevision:config.workCodeContinuation!.canonicalUserRevision}:{}),
   };
 }
 

@@ -3,6 +3,15 @@ import type { WorkCodeRecoveryToolResult, WorkCodeRecoveryEvidence } from "../..
 import type { UncertainEffect } from "../../agent/loop/types";
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
 
+/** Exact live canonical user anchor. Ordinary user events intentionally have no runId. */
+export function activeRecoveryUser(
+ checkpoint:Pick<AgentRunSession,"request">, activeSources:readonly TranscriptEntry[],
+):boolean {
+ const {canonicalUserEntryId,canonicalUserTurnId,canonicalUserRevision}=checkpoint.request;
+ return !!canonicalUserEntryId&&!!canonicalUserTurnId&&!!canonicalUserRevision&&activeSources.some(entry=>entry.kind==="user"
+   &&entry.id===canonicalUserEntryId&&entry.turnId===canonicalUserTurnId&&entry.revision===canonicalUserRevision);
+}
+
 /** Only the current, authenticated transcript owner may supply these rows. No result JSON parsing. */
 export function recoveryEvidenceFromCanonicalRows(
   checkpoint: AgentRunSession, entries: readonly TranscriptEntry[], uncertainEffects: readonly UncertainEffect[],

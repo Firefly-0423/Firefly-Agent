@@ -80,6 +80,9 @@ export type FireflyRunOptions = {
   workCodeContinuation?: Readonly<{
     workspaceBindingId:string;
     canonicalIncarnation:string;
+    canonicalUserEntryId:string;
+    canonicalUserTurnId:string;
+    canonicalUserRevision:number;
     current:()=>boolean;
     sourceRunId?:string;
     readEvidence?:()=>Promise<import("../loop/work-code-recovery-types").WorkCodeRecoveryEvidence>;

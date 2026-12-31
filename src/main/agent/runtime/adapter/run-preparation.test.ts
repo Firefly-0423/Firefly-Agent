@@ -98,7 +98,7 @@ it("restores only canonical current history and passes a whitelist, never the ol
  const binding={workspaceRoot:"C:\\synthetic",bindingId:"live",boundAt:1,displayName:"synthetic"};
  const prepared=await prepareAgentLoopRun({...options(),executionMode:"work",resumeFromRunId:"previous",resolvedWorkspaceRoot:binding.workspaceRoot,
    transcriptSink:{} as never,memoryRun:{} as never,workspaceAuthority:{binding,directoryCurrent:()=>true,observedDirectoryKey:()=>true},
-   workCodeContinuation:{workspaceBindingId:"live",canonicalIncarnation:"fixture-incarnation",sourceRunId:"previous",current:()=>true,readEvidence:async()=>({toolResults:[],uncertainEffects:[]})}
+   workCodeContinuation:{workspaceBindingId:"live",canonicalIncarnation:"fixture-incarnation",canonicalUserEntryId:"user-entry",canonicalUserTurnId:"user",canonicalUserRevision:1,sourceRunId:"previous",current:()=>true,readEvidence:async()=>({toolResults:[],uncertainEffects:[]})}
  } as never,new AbortController().signal);
  expect(prepared.runMessages[0]).toEqual(options().messages[0]);
  expect(JSON.stringify(prepared.runMessages)).not.toContain("STALE_PRIVATE_HISTORY");
@@ -129,7 +129,7 @@ it("preserves only statuses from a canonical visible and matched notebook, never
  const evidence={toolResults:[{conversationId:"thread-copper",runId:"previous",assistantEntryId:"actual-assistant",toolCallId:"todo-pair",toolName:"update_todo",outcome:"success"}],uncertainEffects:[]};
  const base={...options(),executionMode:"work",resumeFromRunId:"previous",resolvedWorkspaceRoot:binding.workspaceRoot,
    transcriptSink:{} as never,memoryRun:{} as never,workspaceAuthority:{binding,directoryCurrent:()=>true,observedDirectoryKey:()=>true},
-   workCodeContinuation:{workspaceBindingId:"live",canonicalIncarnation:"fixture-incarnation",sourceRunId:"previous",current:()=>true,readEvidence:async()=>evidence}};
+   workCodeContinuation:{workspaceBindingId:"live",canonicalIncarnation:"fixture-incarnation",canonicalUserEntryId:"user-entry",canonicalUserTurnId:"user",canonicalUserRevision:1,sourceRunId:"previous",current:()=>true,readEvidence:async()=>evidence}};
  const call={role:"assistant",toolCalls:[{id:"todo-pair",name:"update_todo",arguments:'{"todos":[]}' }]};
  const result={role:"tool",toolCallId:"todo-pair",content:JSON.stringify({outcome:"success",output:JSON.stringify({items:old.state.todoItems})})};
  const current=await prepareAgentLoopRun({...base,messages:[call,result,...options().messages]} as never,new AbortController().signal);
