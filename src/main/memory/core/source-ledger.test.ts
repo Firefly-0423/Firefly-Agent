@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {gunzipSync} from "node:zlib";
 import {randomBytes} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import {afterEach,it,expect} from "vitest";
@@ -20,7 +21,51 @@ it("changes trust and role only under a new bound revision and blocks old eviden
 it("retains a tombstone and requires a new generation when the same ID is recreated",()=>{const f=fixture(),old=publish(f);publish(f,{...observation,state:"deleted",contentRevision:2});expect(()=>f.command("validate",{sourceRef:old})).toThrow(exactly("MEMORY_SOURCE_DELETED"));expect(()=>publish(f,{...observation,contentRevision:3})).toThrow(exactly("MEMORY_SOURCE_GENERATION_REUSED"));const pending=f.command("pending",{identity});const fresh=f.command("finish",{sourceId:pending.sourceId,operationId:pending.operationId,observation:{...observation,generation:"generation-b"}});expect(fresh.sourceId).toBe(old.sourceId);expect(fresh.binding.generation).not.toBe(old.binding.generation);expect(()=>f.command("validate",{sourceRef:old})).toThrow(exactly("MEMORY_SOURCE_STALE"));});
 it("rejects fake binding, scope, operation and legacy managed-source overwrite",()=>{const f=fixture(),ref=publish(f);expect(()=>f.command("validate",{sourceRef:{...ref,binding:{...ref.binding,messageId:"other"}}})).toThrow(exactly("MEMORY_SOURCE_STALE"));expect(()=>f.command("validate",{sourceRef:ref},"scope-b")).toThrow(exactly("MEMORY_SOURCE_INVALID"));expect(()=>f.command("validate",{sourceRef:{sourceId:ref.sourceId,revision:ref.revision}})).toThrow(exactly("MEMORY_SOURCE_BINDING_REQUIRED"));expect(()=>f.repo.execute({kind:"registerSource",scopeKey:"scope-a",commandId:"bypass",body:{sourceRef:ref,kind:"user"}})).toThrow(exactly("MEMORY_SOURCE_MANAGED"));const pending=f.command("reserve",{identity,expectedRef:ref});expect(()=>f.command("finish",{sourceId:ref.sourceId,operationId:"fake",observation})).toThrow(exactly("MEMORY_SOURCE_OPERATION_CONFLICT"));expect(pending.operationId).not.toBe("fake");});
 it("blocks an already claimed job while pending and after content replacement",()=>{const f=fixture(),ref=publish(f);f.repo.jobCommand({kind:"enqueue",scopeKey:"scope-a",commandId:"enqueue",body:{jobId:"job",sourceRef:ref}});const lease=f.repo.jobCommand({kind:"claim",scopeKey:"scope-a",commandId:"claim",body:{jobId:"job",leaseMs:60000}}) as any;const pending=f.command("reserve",{identity,expectedRef:ref});const body={jobId:"job",leaseToken:lease.leaseToken,proposals:[{candidateId:"candidate",evidenceId:"evidence",text:"中文 English 🌱",fact:{subjectKey:"topic",assertion:"old",assertionKind:"user-statement",time:{validFrom:null,validTo:null,referenceTime:null}}}]};expect(()=>f.repo.jobCommand({kind:"commit",scopeKey:"scope-a",commandId:"commit-old",body})).toThrow(exactly("MEMORY_SOURCE_PENDING"));f.command("finish",{sourceId:ref.sourceId,operationId:pending.operationId,observation:{...observation,contentRevision:2,fingerprint:"b".repeat(64)}});expect(()=>f.repo.jobCommand({kind:"commit",scopeKey:"scope-a",commandId:"commit-stale",body})).toThrow(exactly("MEMORY_SOURCE_STALE"));expect(f.repo.readRows("evidence","scope-a")).toEqual([]);});
-it("migrates a v3 database, rolls a failed migration back, and refuses future schemas",()=>{const f=fixture();f.repo.close();let db=new DatabaseSync(f.databasePath);db.exec("DROP TABLE dream_state; DROP TABLE dream_use_dependency; DROP TABLE dream_unindexed_use; DROP INDEX dream_policy_page; DROP TABLE history_origins; DROP TABLE shadow_records; DROP TABLE history_records; DROP TABLE recall_records; DROP TABLE context_records; DROP TABLE fact_supports; DROP TABLE fact_reviews; DROP TABLE policy_records; DROP TABLE source_generations; DROP TABLE source_heads; PRAGMA user_version=3");db.close();let reopened=openMemoryRepository({databasePath:f.databasePath,key:f.key});reopened.close();db=new DatabaseSync(f.databasePath);expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(MEMORY_SCHEMA_VERSION);db.exec("PRAGMA user_version=3");db.close();expect(()=>openMemoryRepository({databasePath:f.databasePath,key:f.key})).toThrow("table source_heads already exists");db=new DatabaseSync(f.databasePath);expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(3);db.exec("PRAGMA user_version=999");db.close();expect(()=>openMemoryRepository({databasePath:f.databasePath,key:f.key})).toThrow(exactly("MEMORY_SCHEMA_UNSUPPORTED"));});
+function v3Checkpoint() {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),"source-ledger-v3-"));
+ roots.push(root);
+ const databasePath=path.join(root,"memory.sqlite"), key=Buffer.alloc(32,3);
+ const asset=(file:string)=>new URL("./fixtures/v3-checkpoint/"+file,import.meta.url);
+ fs.writeFileSync(databasePath,gunzipSync(fs.readFileSync(asset("memory.sqlite.gz"))));
+ fs.copyFileSync(asset("memory.sqlite.auth"),databasePath+".auth");
+ function inspect<T>(operation:(db:DatabaseSync)=>T,readOnly=true) {
+  const db=new DatabaseSync(databasePath,{readOnly});
+  try{return operation(db)}finally{db.close()}
+ }
+ const ciphertext=()=>inspect(db=>db.prepare("SELECT payload FROM sources WHERE id='legacy-source'").get()?.payload);
+ const version=()=>inspect(db=>db.prepare("PRAGMA user_version").get()?.user_version);
+ const open=()=>openMemoryRepository({databasePath,key});
+ return {open,inspect,ciphertext,version};
+}
+it("migrates a committed v3 source ledger and preserves its encrypted record across reopen",()=>{
+ const f=v3Checkpoint(),original=f.ciphertext();
+ expect(original).toBeInstanceOf(Uint8Array);
+ expect(f.version()).toBe(3);
+ expect(f.inspect(db=>db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('source_heads','fact_revision_bodies')").all())).toEqual([]);
+ for(let attempt=0;attempt<2;attempt++){
+  const repo=f.open();
+  try{expect(repo.readRows("sources","scope-a")).toMatchObject([{id:"legacy-source",payload:{text:"v3 synthetic canary"}}])}
+  finally{repo.close()}
+  expect(f.version()).toBe(MEMORY_SCHEMA_VERSION);
+  expect(f.ciphertext()).toEqual(original);
+ }
+});
+it("rolls the v3 source-ledger migration back when its second table collides",()=>{
+ const f=v3Checkpoint(),original=f.ciphertext();
+ f.inspect(db=>db.exec("CREATE TABLE source_generations(canary TEXT); INSERT INTO source_generations VALUES('keep')"),false);
+ expect(()=>f.open().close()).toThrow("table source_generations already exists");
+ expect(f.version()).toBe(3);
+ expect(f.inspect(db=>db.prepare("SELECT name FROM sqlite_schema WHERE name='source_heads'").get())).toBeUndefined();
+ expect(f.inspect(db=>db.prepare("SELECT canary FROM source_generations").get()?.canary)).toBe("keep");
+ expect(f.ciphertext()).toEqual(original);
+});
+it("refuses a future schema without changing its version or ledger",()=>{
+ const f=v3Checkpoint(),original=f.ciphertext();
+ f.inspect(db=>db.exec("PRAGMA user_version=999"),false);
+ expect(()=>f.open().close()).toThrow(exactly("MEMORY_SCHEMA_UNSUPPORTED"));
+ expect(f.version()).toBe(999);
+ expect(f.ciphertext()).toEqual(original);
+});
 it("keeps locator/content fingerprints encrypted and wrong-key opening leaves files unchanged",()=>{const f=fixture();publish(f);f.repo.close();const snapshot=()=>fs.readdirSync(f.root).sort().map(name=>({name,bytes:fs.readFileSync(path.join(f.root,name)),mtime:fs.statSync(path.join(f.root,name)).mtimeMs}));const before=snapshot();const bytes=Buffer.concat(before.map(x=>x.bytes));for(const canary of [identity.providerId,identity.sessionId,identity.messageId,observation.fingerprint])expect(bytes.includes(Buffer.from(canary))).toBe(false);expect(()=>openMemoryRepository({databasePath:f.databasePath,key:randomBytes(32)})).toThrow(exactly("MEMORY_AUTH_FAILED"));expect(snapshot()).toEqual(before);});
 it("never reuses a retired generation after another incarnation, including restart",()=>{const f=fixture();publish(f);publish(f,{...observation,generation:"generation-b"});f.repo.close();const repo=openMemoryRepository({databasePath:f.databasePath,key:f.key});repositories.push(repo);const pending=repo.sourceCommand({kind:"reserve",scopeKey:"scope-a",commandId:"reserve-reused",body:{identity,expectedRef:null}}) as any;expect(()=>repo.sourceCommand({kind:"finish",scopeKey:"scope-a",commandId:"finish-reused",body:{sourceId:pending.sourceId,operationId:pending.operationId,observation}})).toThrow(exactly("MEMORY_SOURCE_GENERATION_REUSED"));});
 it("rolls source head, row, generation and command receipt back together on commit failure",()=>{const f=fixture(),ref=publish(f);f.repo.close();let fail=false;const repo=openMemoryRepository({databasePath:f.databasePath,key:f.key,fault:stage=>{if(fail&&stage==="before-receipt")throw new Error("SYNTHETIC_COMMIT_FAILED")}});repositories.push(repo);const pending=repo.sourceCommand({kind:"reserve",scopeKey:"scope-a",commandId:"fault-reserve",body:{identity,expectedRef:ref}}) as any;const command={kind:"finish",scopeKey:"scope-a",commandId:"fault-finish",body:{sourceId:pending.sourceId,operationId:pending.operationId,observation:{...observation,generation:"generation-b"}}};fail=true;expect(()=>repo.sourceCommand(command)).toThrow(exactly("SYNTHETIC_COMMIT_FAILED"));expect(repo.sourceCommand({kind:"pending",scopeKey:"scope-a",body:{identity}})).toEqual(pending);const db=new DatabaseSync(f.databasePath,{readOnly:true});try{expect(db.prepare("SELECT count(*) n FROM source_generations").get()?.n).toBe(1);expect(db.prepare("SELECT count(*) n FROM command_receipts WHERE command_id='fault-finish'").get()?.n).toBe(0)}finally{db.close()}fail=false;const fresh=repo.sourceCommand(command);expect(repo.sourceCommand(command)).toEqual(fresh);expect(repo.sourceCommand({kind:"validate",scopeKey:"scope-a",body:{sourceRef:fresh}})).toMatchObject({generation:"generation-b"});});
