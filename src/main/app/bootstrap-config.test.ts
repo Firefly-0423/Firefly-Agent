@@ -8,11 +8,9 @@ const h = vi.hoisted(() => ({
   model: {} as Record<string, unknown>,
   profile: {} as Record<string, unknown>,
   general: {} as Record<string, unknown>,
-  weather: {} as Record<string, unknown>,
   search: {} as Record<string, unknown>,
   minimax: vi.fn<(enabled: () => boolean, key: () => string) => void>(),
   timezone: undefined as (() => string | undefined) | undefined,
-  travel: {} as Record<string, unknown>,
   email: {} as Record<string, unknown>,
   choiceCard: undefined as ((card: unknown) => void) | undefined,
   choiceDismiss: undefined as ((settlement: unknown) => void) | undefined,
@@ -29,27 +27,12 @@ vi.mock("../base/storage/settings-store", () => ({
 }));
 
 vi.mock("../agent/tools/built-in-tools", () => ({
-  setWeatherConfig: (
-    city: () => string,
-    source: () => string,
-    key: () => string,
-    card: (value: unknown, context?: { runId?: string }) => void,
-    enabled: () => boolean,
-  ) => {
-    h.weather = { city, source, key, card, enabled };
-  },
   setUserTimezoneConfig: (getter: () => string | undefined) => {
     h.timezone = getter;
   },
   configureMiniMaxCodingPlan: h.minimax,
   setPublicQueryConfig: (modeSettings: () => GeneralSettings) => {
     h.search = { modeSettings };
-  },
-}));
-
-vi.mock("../agent/tools/travel-tools", () => ({
-  setTravelConfig: (key: () => string, enabled: () => boolean) => {
-    h.travel = { key, enabled };
   },
 }));
 
@@ -132,10 +115,8 @@ beforeEach(() => {
   h.profile = { defaultCity: "Shanghai", timezone: "America/New_York" };
   h.general = general() as unknown as Record<string, unknown>;
   h.sent.length = 0;
-  h.weather = {};
   h.search = {};
   h.timezone = undefined;
-  h.travel = {};
   h.email = {};
   h.choiceCard = undefined;
   h.choiceDismiss = undefined;
@@ -167,14 +148,15 @@ describe("bootstrapConfigGetters", () => {
     expect(h.asr).toEqual(expect.any(Function));
   });
 
-  it("reads the unified setting lazily without configuring retired weather or route providers", () => {
+  it("reads the unified setting lazily without consulting legacy provider credentials", () => {
+    for (const key of ["amapKey", "weatherSource", "weatherEnabled", "travelEnabled"]) {
+      Object.defineProperty(h.general, key, { get: () => { throw new Error("retired setting read: " + key); } });
+    }
     install();
     const read = h.search.modeSettings as () => GeneralSettings;
-    expect(h.weather).toEqual({});
-    expect(h.travel).toEqual({});
-    h.general = general({ publicWebQueryEnabled: true }) as unknown as Record<string, unknown>;
+    h.general.publicWebQueryEnabled = true;
     expect(read().publicWebQueryEnabled).toBe(true);
-    h.general = general({ publicWebQueryEnabled: false }) as unknown as Record<string, unknown>;
+    h.general.publicWebQueryEnabled = false;
     expect(read().publicWebQueryEnabled).toBe(false);
   });
 

@@ -14,7 +14,6 @@ const mocks = vi.hoisted(() => ({
   registerSearchTextTool: vi.fn(),
   registerApplyPatchTool: vi.fn(),
   registerAstGrepTools: vi.fn(),
-  registerTravelTools: vi.fn(),
   registerCodeGitTools: vi.fn(),
   registerLspTool: vi.fn(),
   toolRegistry: {
@@ -54,7 +53,6 @@ vi.mock("./apply-patch-tools", () => ({
 }));
 vi.mock("./ast-grep-tools", () => ({ registerAstGrepTools: mocks.registerAstGrepTools }));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: mocks.toolRegistry }));
-vi.mock("./travel-tools", () => ({ registerTravelTools: mocks.registerTravelTools }));
 vi.mock("./git-tools", () => ({ registerCodeGitTools: mocks.registerCodeGitTools }));
 vi.mock("./lsp-tool", () => ({ registerLspTool: mocks.registerLspTool }));
 vi.mock("./legacy-memory-tools", () => ({}));
@@ -111,9 +109,10 @@ describe("registerAllTools", () => {
     });
     expect(mocks.registerDocumentTools).toHaveBeenCalledTimes(1);
     expect(mocks.registerLifeTools).toHaveBeenCalledTimes(1);
-    expect(mocks.registerTravelTools).not.toHaveBeenCalled();
     expect(mocks.registerEmailTools).not.toHaveBeenCalled();
-    expect(mocks.toolRegistry.setEnabled).not.toHaveBeenCalledWith("weather", expect.anything());
+    for (const retired of ["weather", "plan_trip"]) {
+      expect(mocks.toolRegistry.setEnabled).not.toHaveBeenCalledWith(retired, expect.anything());
+    }
   });
 
   it("passes the personal memory mode through and defaults to legacy", () => {
