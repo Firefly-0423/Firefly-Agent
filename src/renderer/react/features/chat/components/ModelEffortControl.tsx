@@ -126,7 +126,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [providerKey, setProviderKey] = useState("");
   const [resolvedProfileId, setResolvedProfileId] = useState<string | null>(null);
-  const [view, setView] = useState<ReasoningDropdownView>();
+  const [reasoningView, setView] = useState<ReasoningDropdownView>();
   const [open, setOpen] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
@@ -187,8 +187,12 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     };
   }, [sessionId, activeProfileId]);
 
-  const active = activeProfileId ? profiles.find(item => matchesModelChoice(item, activeProfileId))
-    : profiles.find(item => matchesModelChoice(item, defaultProfileId)) ?? profiles[0];
+  const requestedId = activeProfileId ?? defaultProfileId;
+  const fixedChoice = requestedId?.startsWith("variant-");
+  const active = profiles.find(item => matchesModelChoice(item, requestedId))
+    ?? (activeProfileId || fixedChoice ? undefined : profiles[0]);
+  // A removed explicit model cannot display or save another model's effort, including a late IPC response.
+  const view = fixedChoice && !active ? undefined : reasoningView;
   const sharedName = active?.displayName && profiles.some(item =>
     item.id !== active.id && item.displayName === active.displayName && item.model !== active.model);
   const modelName = (sharedName ? active?.model : active?.displayName) || active?.model || t("modelSelector.chooseModel");
@@ -222,7 +226,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   async function commitPreference(item: typeof items[number] | undefined) {
     setPreview(null);
     const api = reasoningApi();
-    if (!item || item.disabled || !api || !providerKey) return;
+    if (!item || item.disabled || !api || !providerKey || (fixedChoice && !active)) return;
     const currentSelection = selection.current;
     try {
       await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference: item.preference });

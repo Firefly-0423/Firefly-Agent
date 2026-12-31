@@ -1,4 +1,4 @@
-import { matchesModelChoice } from "../../../../../shared/model-choice";
+import { matchesModelChoice, modelBindingId } from "../../../../../shared/model-choice";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Cpu } from "lucide-react";
 import { formatContextWindowTokens } from "../../../../../shared/context-window";
@@ -110,7 +110,7 @@ function ProfileCard({ profile, isDefault, selectDefault, remove, t }: {
       <div className="model-card__desc">{profile.model}</div>
     </div>
     <div className="model-card__actions">
-      <button disabled={isDefault} type="button" onClick={() => selectDefault(profile.id)}
+      <button disabled={isDefault} type="button" onClick={() => selectDefault(modelBindingId(profile))}
         title={isDefault ? t("modelPanel.currentDefault") : t("modelPanel.setDefault")}
         className={"model-card__pill" + (isDefault ? " is-on" : "")}>
         {isDefault ? t("modelPanel.badgeDefault") : t("modelPanel.setDefault")}

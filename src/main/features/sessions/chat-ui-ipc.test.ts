@@ -5,18 +5,18 @@ const state = vi.hoisted(() => {
         { id: "reasoning-primary", provider: "ChatGPT（OpenAI）", model: "profile-reasoning-model", baseUrl: "https://api.openai.com/v1", apiKey: "primary-test-key", explicitTransport: "openai" as const, reasoning: { mode: "on" as const, effort: "high" as const } },
         { id: "reasoning-custom", provider: "自定义", model: "custom-reasoner", baseUrl: "https://reasoning.invalid/v1", apiKey: "custom-test-key", explicitTransport: "openai" as const, reasoningLevels: { efforts: ["low" as const, "high" as const], allowOff: true } },
     ];
-    return { handlers: new Map<string, any>(), sessions: new Map<string, any>(), saveVariant: vi.fn(), saveProfile: vi.fn(), saveSettings: vi.fn(), sender: { id: 317, mainFrame: {}, isDestroyed: () => false, on: vi.fn(), once: vi.fn(), removeListener: vi.fn() }, settings: { provider: "MiniMax（稀宇科技）", model: "global-mirror-model", baseUrl: "https://api.minimaxi.com/anthropic", apiKey: "mirror-test-key", perProvider: {}, thinkingOverride: -1, modelProfiles: profiles } };
+    return { handlers: new Map<string, any>(), sessions: new Map<string, any>(), saveVariant: vi.fn(), saveProfile: vi.fn(), saveSettings: vi.fn(), sender: { id: 317, mainFrame: {}, isDestroyed: () => false, on: vi.fn(), once: vi.fn(), removeListener: vi.fn() }, settings: { defaultModelProfileId: undefined as string | undefined, provider: "MiniMax（稀宇科技）", model: "global-mirror-model", baseUrl: "https://api.minimaxi.com/anthropic", apiKey: "mirror-test-key", perProvider: {}, thinkingOverride: -1, modelProfiles: profiles } };
 });
 vi.mock("electron", () => ({ BrowserWindow: { fromWebContents: vi.fn(), getAllWindows: () => [] }, screen: { getCursorScreenPoint: () => ({ x: 1, y: 1 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 900 } }) }, ipcMain: { handle: (channel: string, handler: any) => state.handlers.set(channel, handler), on: vi.fn() } }));
 vi.mock("../../model/config/model-settings", () => ({
     loadModelSettings: () => state.settings, listSavedModelProfiles: (settings: any) => settings.modelProfiles,
-    getDefaultModelProfile: (settings: any) => settings.modelProfiles[0],
+    getDefaultModelProfile: (settings: any) => settings.modelProfiles.find((profile: any) => profile.id === settings.defaultModelProfileId) ?? (settings.defaultModelProfileId?.startsWith("variant-") ? undefined : settings.modelProfiles[0]),
     resolveModelSettingsProfile: (settings: any, id: string) => ({ ...settings, ...settings.modelProfiles.find((profile: any) => profile.id === id) }),
     saveVariantReasoning: state.saveVariant, saveModelProfile: state.saveProfile, saveModelSettings: state.saveSettings,
 }));
 vi.mock("./chats-store", () => ({ getSession: (id: string) => state.sessions.get(id) }));
 vi.mock("../../platform/windows/window-state", () => ({ reactChatWindow: { webContents: state.sender, isDestroyed: () => false }, reactChatSession: {} }));
-beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); state.handlers.clear(); state.sessions.clear(); state.settings.model = "global-mirror-model"; });
+beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); state.handlers.clear(); state.sessions.clear(); state.settings.model = "global-mirror-model"; state.settings.defaultModelProfileId = undefined; });
 async function register(onActiveTargetChanged?: (event: any, sessionId: string | null) => void) { const { registerChatUiIpc } = await import("./chat-ui-ipc"); registerChatUiIpc({ windowManager: null, live2dWindowLifecycle: { getDiagnostics: () => ({}) }, onActiveTargetChanged }); }
 describe("reasoning profile selection", () => {
     it("reads the bound model's provider, transport, preference and override", async () => {
@@ -140,4 +140,39 @@ it("a private side session from the host cannot become primary target or drive p
         expect(state.saveSettings).not.toHaveBeenCalled();
         expect(lease.current()).toBe(true);
     } finally { owner.dispose(); targets.dispose(); }
+});
+
+it.each([false, true])("does not read or mutate the global mirror when the fixed default was removed (session=%s)", async bound => {
+    state.settings.defaultModelProfileId = "variant-removed";
+    if (bound) state.sessions.set("follows-default", { id: "follows-default" });
+    const target = bound ? { sessionId: "follows-default" } : {};
+    await register();
+    const read = state.handlers.get(IPC.CHAT_GET_REASONING_STATE);
+    const write = state.handlers.get(IPC.CHAT_SET_REASONING);
+    expect.soft(() => read({}, target)).toThrow("MODEL_PROFILE_NOT_FOUND");
+    write({}, { ...target, providerKey: state.settings.provider, preference: { mode: "on", effort: "high" } });
+    expect(state.saveProfile).not.toHaveBeenCalled();
+    expect(state.saveVariant).not.toHaveBeenCalled();
+    expect(state.saveSettings).not.toHaveBeenCalled();
+
+    const pending = state.settings.modelProfiles[0];
+    expect(read({}, { ...target, modelProfileId: pending.id })).toMatchObject({ model: pending.model, modelProfileId: pending.id });
+    write({}, { ...target, modelProfileId: pending.id, providerKey: pending.provider, preference: { mode: "on", effort: "high" } });
+    expect(state.saveProfile).toHaveBeenCalledTimes(1);
+    expect(state.saveSettings).not.toHaveBeenCalled();
+});
+
+it("keeps legacy default fallback and mirror behavior when no fixed default exists", async () => {
+    const profiles = state.settings.modelProfiles;
+    state.settings.defaultModelProfileId = "old-connection-id";
+    await register();
+    const read = state.handlers.get(IPC.CHAT_GET_REASONING_STATE);
+    const write = state.handlers.get(IPC.CHAT_SET_REASONING);
+    expect(read({}, {})).toMatchObject({ modelProfileId: profiles[0].id });
+    state.settings.modelProfiles = [];
+    try {
+        expect(read({}, {})).toMatchObject({ model: state.settings.model, modelProfileId: null });
+        write({}, { providerKey: state.settings.provider, preference: { mode: "on", effort: "high" } });
+        expect(state.saveSettings).toHaveBeenCalledExactlyOnceWith({ reasoning: { mode: "on", effort: "high" } });
+    } finally { state.settings.modelProfiles = profiles; }
 });

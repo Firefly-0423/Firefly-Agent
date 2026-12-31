@@ -63,7 +63,7 @@ function readReasoningState(payload?: { sessionId?: unknown; modelProfileId?: un
   const session = sessionId && !isPrivateSideSession(sessionId) ? getSession(sessionId) : undefined;
   const wantedId = session?.modelProfileId ?? nonEmptyString(payload?.modelProfileId);
   const profile = wantedId ? listSavedModelProfiles(base).find(p => p.id === wantedId) : getDefaultModelProfile(base);
-  if (wantedId && !profile) throw new Error("MODEL_PROFILE_NOT_FOUND");
+  if (!profile && (wantedId || base.defaultModelProfileId?.startsWith("variant-"))) throw new Error("MODEL_PROFILE_NOT_FOUND");
   const settings = profile ? resolveModelSettingsProfile(base, profile.id) : base;
   const capability = getCapabilityOrOpenAI(settings.provider);
   return {
@@ -108,7 +108,7 @@ function writeReasoningPreference(raw: unknown): void {
     else saveModelProfile({ ...target, reasoning: preference });
     return;
   }
-  if (id) return;
+  if (id || current.defaultModelProfileId?.startsWith("variant-")) return;
   if (current.provider === providerKey) saveModelSettings({ reasoning: preference });
 }
 

@@ -178,7 +178,10 @@ function retireChangedProfileLeases(settings: ModelSettings): void {
 }
 
 function refreshModelConnections(settings: ModelSettings): void {
-  modelConnections.refresh(listSavedModelProfiles(settings), getDefaultModelProfile(settings)?.id);
+  const effectiveDefault = getDefaultModelProfile(settings)?.id;
+  // Preserve a removed fixed choice: the indicator must not borrow another model's connection state.
+  modelConnections.refresh(listSavedModelProfiles(settings),
+    effectiveDefault ?? (settings.defaultModelProfileId?.startsWith("variant-") ? settings.defaultModelProfileId : undefined));
 }
 export function getModelConnectionSnapshot(): ModelConnectionSnapshot {
   refreshModelConnections(loadModelSettings());

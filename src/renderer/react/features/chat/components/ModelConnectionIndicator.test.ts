@@ -122,3 +122,18 @@ it("stays gray for empty, missing bridge, rejected read or unknown state", async
   await render();
   expect(lamp().dataset.state).toBe("unverified");
 });
+
+it("a missing pinned default or explicit model stays unverified rather than borrowing another model's test", async () => {
+  snapshot = { defaultProfileId: "variant-pro", profiles: [
+    { profileId: "connection", bindingId: "variant-flash", revision: 1, state: "connected", configured: true },
+    { profileId: "variant-pro", revision: 2, state: "failed", configured: true },
+  ] };
+  await render();
+  expect(lamp().dataset.state).toBe("failed");
+  act(() => changed!({ ...snapshot, profiles: [snapshot.profiles[0]] }));
+  expect(lamp().dataset.state).toBe("unverified");
+  await render("variant-flash");
+  expect(lamp().dataset.state).toBe("connected");
+  await render("variant-pro");
+  expect(lamp().dataset.state).toBe("unverified");
+});

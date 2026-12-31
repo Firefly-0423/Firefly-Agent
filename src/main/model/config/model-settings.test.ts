@@ -580,3 +580,20 @@ it.each([false,true])("同一连接的 Pro 摘要请求使用已保存的思考�
     expect(request).toHaveBeenCalledTimes(1);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("connection snapshots retain a removed fixed default without implying another model is active", () => {
+  const base = { ...profile, model: "flash", availableModels: ["flash", "pro"] };
+  const initial = m.saveModelSettings({ modelProfiles: [base], defaultModelProfileId: base.id });
+  const pro = initial.modelProfiles!.find(item => item.connectionId === base.id && item.model === "pro")!;
+  m.setDefaultModelProfile(pro.id);
+  expect(m.getModelConnectionSnapshot().defaultProfileId).toBe(pro.id);
+  m.saveModelProfile({ ...base, availableModels: ["flash"] });
+  expect(m.loadModelSettings().defaultModelProfileId).toBe(pro.id);
+  expect(m.getDefaultModelProfile()).toBeUndefined();
+  expect(m.getModelConnectionSnapshot()).toMatchObject({
+    defaultProfileId: pro.id,
+    profiles: [{ profileId: base.id }],
+  });
+  m.setDefaultModelProfile(base.id);
+  expect(m.getModelConnectionSnapshot().defaultProfileId).toBe(base.id);
+});
