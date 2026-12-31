@@ -467,7 +467,7 @@ export function registerAgUiIpc(
       // lease. Publishing a resumable terminal sooner makes an immediate renderer lookup
       // incorrectly look like a non-resumable failure while this very run is still settling.
       const kind=(stamped as {type?:unknown}|null)?.type;
-      if(continuationAdmitted&&(kind==="RUN_ERROR"||kind==="RUN_FINISHED")&&runsByConversation.get(conversationId)?.runId===executionId
+      if(continuationAdmitted&&typeof conversationId==="string"&&(kind==="RUN_ERROR"||kind==="RUN_FINISHED")&&runsByConversation.get(conversationId)?.runId===executionId
         &&continuationStore().getLatestWorkCodeRecovery(conversationId,conversationMode)?.runId===executionId){
         deferredRecoveryTerminalNotification=forward;
         return;
