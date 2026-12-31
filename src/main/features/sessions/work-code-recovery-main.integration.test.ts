@@ -1,0 +1,214 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import { randomBytes, randomUUID } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import type { WebContents } from "electron";
+import type { ModelSettings } from "../../model/config/model-settings";
+import { IPC } from "../../../shared/ipc-channels";
+import type { ApprovalRequest } from "../../../shared/permission-approval";
+
+const edge = vi.hoisted(() => ({
+  profile: "", home: "", contents: undefined as any, window: undefined as any,
+  handlers: new Map<string, (event: any, payload?: any) => any>(), dialog: vi.fn(),
+}));
+vi.mock("electron", () => ({
+  app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: (key: string) => {
+    if (key === "userData") return edge.profile;
+    if (key === "home") return edge.home;
+    if (["desktop", "documents", "downloads"].includes(key)) return path.join(edge.home, key);
+    throw Error("synthetic profile paths only");
+  }},
+  BrowserWindow: { getAllWindows: () => edge.window ? [edge.window] : [], fromWebContents: (sender: unknown) => sender === edge.contents ? edge.window : null },
+  dialog: { showOpenDialog: edge.dialog }, shell: { openPath: vi.fn() },
+  ipcMain: { handle: (key: string, fn: (event: any, payload?: any) => any) => edge.handlers.set(key, fn),
+    on: vi.fn(), removeHandler: vi.fn(), removeListener: vi.fn() },
+}));
+
+it("Main-owned Code interruption and explicit same-session continuation preserves real receipts, current approval, and plan", async () => {
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),"ff-239-main-continuation-"));
+  const home=path.join(base,"home"),profileRoot=path.join(base,"profile"),production=path.join(base,"unopened-production"),project=path.join(base,"workspace");
+  for(const dir of [home,profileRoot,production,project])fs.mkdirSync(dir);
+  for(const name of ["desktop","documents","downloads"])fs.mkdirSync(path.join(home,name));
+  edge.home=home;vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
+  const config={provider:"Offline continuation OpenAI compatible",model:"offline-fixture",baseUrl:"http://127.0.0.1:19777/v1",apiKey:"synthetic-only",explicitTransport:"openai" as const};
+  const settings={...config,contextWindowTokens:128000,modelProfiles:[{id:"offline-continuity",...config,contextWindowTokens:128000}],defaultModelProfileId:"offline-continuity",chatRequestTimeoutSec:15} as ModelSettings;
+  type Step={id:string;step:string}|{disconnect:true}|{reply:true}|{hold:true};
+  const sequence:Step[]=[];
+  const requests:any[]=[];
+  let expectedUser="", enteredHold=false;
+  vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
+    const request=new Request(input,init),url=new URL(request.url);
+    if(url.origin!=="http://127.0.0.1:19777")throw Error("Synthetic-only; external network is forbidden");
+    if(url.pathname==="/api/ps"||url.pathname==="/api/show")return new Response("",{status:404});
+    if(url.pathname!=="/v1/chat/completions"||request.method!=="POST")throw Error("Unexpected synthetic transport request");
+    const body=JSON.parse(await request.text());requests.push(body);
+    if(!body.messages?.some((m:any)=>m.role==="user"&&m.content===expectedUser))throw Error("Missing current canonical user message");
+    // Disconnect remains terminal even if the SDK internally attempts a bounded retry.
+    const step=sequence[0];
+    if(!step)throw Error("Unexpected synthetic model call");
+    if("disconnect" in step)throw Object.assign(new TypeError("Synthetic connection lost"),{cause:{code:"ECONNRESET"}});
+    sequence.shift();
+    if("hold" in step){
+      enteredHold=true;
+      return new Promise<Response>((_resolve,reject)=>{
+        if(request.signal.aborted)reject(request.signal.reason);
+        else request.signal.addEventListener("abort",()=>reject(request.signal.reason),{once:true});
+      });
+    }
+    const planned="id" in step?{id:step.id,type:"function",function:{name:step.step==="partial"?"continuity_fixture_uncertain":"continuity_fixture_mutation",arguments:JSON.stringify({step:step.step})}}:undefined;
+    const chunk=(delta:object,finish_reason:string|null)=>JSON.stringify({id:"continuation-"+requests.length,object:"chat.completion.chunk",created:1,model:"offline-fixture",choices:[{index:0,delta,finish_reason}],...(finish_reason?{usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}:{})});
+    return body.stream ? new Response("data: "+chunk(planned?{role:"assistant",tool_calls:[{...planned,index:0}]}:{role:"assistant",content:"Finished remaining synthetic work"},null)+"\n\ndata: "+chunk({},planned?"tool_calls":"stop")+"\n\ndata: [DONE]\n\n",{status:200,headers:{"content-type":"text/event-stream"}}):
+      new Response(JSON.stringify({id:"continuation",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:planned?{role:"assistant",tool_calls:[planned]}:{role:"assistant",content:"Finished remaining synthetic work"},finish_reason:planned?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}),{status:200,headers:{"content-type":"application/json"}});
+  });
+  let close: (() => Promise<void>) | undefined;
+  try {
+    const { initializeStorageContext } = await import("../../base/storage/storage-context");
+    const { resolveRuntimeProfile } = await import("../../base/identity/runtime-profile");
+    edge.profile = initializeStorageContext(resolveRuntimeProfile({
+      argv: ["--firefly-profile=test", "--firefly-isolation-root=" + profileRoot], env: {}, isPackaged: false, productionAppData: production,
+    })).dataRoot;
+    fs.mkdirSync(edge.profile, { recursive: true });
+    for (const name of ["session", "logs"]) fs.mkdirSync(path.join(edge.profile, name), { recursive: true });
+    const { getConversationTranscriptStore } = await import("../../conversation/transcript/conversation-transcript-store");
+    const transcript = getConversationTranscriptStore(edge.profile);
+    const transcriptOwner = transcript.startSqliteOwner({ assertPrimary: () => true, legacyDataRoot: edge.profile });
+    const { openMemoryRepository } = await import("../../memory/database/repository");
+    const repo = openMemoryRepository({ databasePath: path.join(base, "memory.sqlite"), key: randomBytes(32), clock: Date.now });
+    const events: any[] = [], approvals: ApprovalRequest[] = []; const terminalCandidates: unknown[] = []; let sessionId = "";
+    const contents = Object.assign(new EventEmitter(), { id: 37, mainFrame: {}, isDestroyed: () => false,
+      send: vi.fn((channel: string, payload: unknown) => { if (channel === IPC.PERMISSION_APPROVAL_REQUEST) approvals.push(payload as ApprovalRequest); if (channel === IPC.AGUI_EVENT) { events.push(payload); if(sessionId && ["RUN_ERROR","RUN_FINISHED"].includes((payload as {type:string}).type)) terminalCandidates.push(edge.handlers.get(IPC.AGENT_RUN_GET_INTERRUPTED)!(event,sessionId)); } }) });
+    edge.contents = contents; edge.window = { webContents: contents, isDestroyed: () => false };
+    const event = { sender: contents, senderFrame: contents.mainFrame };
+    const store = await import("./chats-store"), { registerChatsIpc } = await import("./chats-ipc");
+    const { createWorkspaceBindingOwner } = await import("./workspace-binding-owner");
+    const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
+    const { createMainDefaultMemory } = await import("../../agent/memory-runtime/main-default-memory");
+    const { getAgentRunStore } = await import("../../agent/loop/run-store");
+    const runStore = getAgentRunStore(edge.profile);
+    const memory = createMainDefaultMemory({
+      getChatWindow: () => edge.window, targets, getSession: store.getSession,
+      getSessionKind: store.getSessionKind, getSessionForWorkspaceAccess: store.getSessionForWorkspaceAccess,
+      captureWorkspaceBindingForRun: store.captureWorkspaceBindingForRun, getSessionModelSelectionRevision: store.getSessionModelSelectionRevision,
+      listSessionIds: () => store.listSessions().map(row => row.id), lookupSessionTitles: store.lookupSessionTitles,
+      store: transcript, runReader: { get: id => runStore.evidence(id), session: id => runStore.session(id) }, settings: () => settings,
+      openBackend: async () => ({ transport: { sourceCommand: async c => repo.sourceCommand(c), contextCommand: async c => repo.contextCommand(c),
+        policyCommand: async c => repo.policyCommand(c), recallCommand: async c => repo.recallCommand(c), historyCommand: async c => repo.historyCommand(c) },
+        endpointFactory: async () => { throw Error("requires real SQLite owner"); }, close: async () => {} }),
+    });
+    const owner = createWorkspaceBindingOwner();
+    registerChatsIpc(undefined, { memory, workspaceBindingOwner: owner, getChatContents: () => contents as unknown as WebContents, isPrimaryModelBusy: () => false });
+    const { setReactChatWindow } = await import("../../platform/windows/window-state"); setReactChatWindow(edge.window);
+    const { registerChatUiIpc } = await import("./chat-ui-ipc");
+    registerChatUiIpc({ windowManager: null, live2dWindowLifecycle: { getDiagnostics: () => ({}) }, onActiveTargetChanged: () => memory.refresh() });
+    const { toolRegistry } = await import("../../tooling/registry/tool-registry");
+        await import("../../agent/tools/fs-tools");
+    const {getCurrentLevel,setCurrentLevel,registerPermissionIpc}=await import("../../platform/permission/permission");
+    const {observePermissionRegistration}=await import("../../base/status/observed-permission-generation");
+    const {createIpcScope}=await import("../../base/ipc/ipc-scope");
+    const {ipcMain}=await import("electron");
+    setCurrentLevel("per-action");
+    const permissionScope=observePermissionRegistration(createIpcScope(ipcMain),getCurrentLevel);
+    registerPermissionIpc(permissionScope);
+    const executions:string[]=[];
+    const toolId="continuity_fixture_mutation", uncertaintyId="continuity_fixture_uncertain";
+    for(const id of [toolId,uncertaintyId])toolRegistry.register({id,name:"Synthetic mutation fixture",description:"Records a synthetic operation in memory; no external side effects.",
+      risk:"fs-write",enabled:true,effectKind:"mutation",inputSchema:{type:"object",properties:{step:{type:"string"}},required:["step"]},
+      execute:async args=>{executions.push(String(args.step)); return JSON.stringify(args.step==="partial"?
+        {success:false,errorCode:"E_PARTIAL_FIXTURE",category:"partial_failure",effectState:"unknown",retryable:false}:
+        {success:true,effectKey:"untrusted-output"});}});
+    const { createAgentRuntime } = await import("../../agent/runtime/agent-runtime"), hostSettings = await import("../../platform/settings/settings-facade");
+    const runtime = createAgentRuntime({ chatsStore: store, toolRegistry, loadGeneralSettings: hostSettings.loadGeneralSettings, loadModelSettings: () => settings,
+      loadUserProfile: () => ({}), socialAtomStore: { listActive: () => [] }, socialContextScheduler: { schedule: vi.fn() }, getEmbeddingProvider: () => undefined,
+      getStickerEmbeddingIndex: () => undefined, publishPluginHostEvent: async () => {}, buildPluginPromptContext: async () => "", defaultMemory: memory,
+    } as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
+    const agui = await import("../chat/agui-bridge");
+    const { onTurnSucceeded: _unrelatedPostTurn, ...foreground } = memory;
+    agui.registerAgUiIpc(runtime.buildOptions, () => {}, () => edge.window, undefined, undefined, undefined, foreground);
+    close = async () => { expect(agui.hasActiveConversationRun()).toBe(false); await memory.close(); permissionScope.dispose(); toolRegistry.unregister(toolId);toolRegistry.unregister(uncertaintyId); owner.dispose(); setReactChatWindow(null); transcriptOwner.close(); repo.close(); };
+    const invoke = (channel: string, value?: unknown) => edge.handlers.get(channel)!(event, value);
+    sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;
+    const id=sessionId;
+    expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode:"code",rendererTargetId:"239-main"})).toBe(true);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+    const pick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"code",sessionId:id});
+    expect(pick).toMatchObject({ok:true,selectionRef:expect.any(String)});
+    expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:pick.path,selectionRef:pick.selectionRef})).toMatchObject({ok:true});
+    const authority=store.captureWorkspaceBindingForRun(id,"code")!;
+    expect(authority.directoryCurrent()).toBe(true);
+    const plan=await import("../../agent/tools/plan-mode"),{approveFixturePlan}=await import("../../agent/tools/plan-mode.test-support");
+    expect(plan.enterPlanDiscussing(id,project,authority).ok).toBe(true);
+    const planFile=plan.getPlanPath(id);fs.mkdirSync(path.dirname(planFile),{recursive:true});fs.writeFileSync(planFile,"- Finish synthetic fixture");
+    plan.markPlanWritten(id);expect(plan.moveToReview(id)).toBe(true);expect(approveFixturePlan(id,"- Finish synthetic fixture")).toBe(true);
+    async function send(text:string, previous?:string){
+      expectedUser=text;
+      const user=randomUUID(),assistant=randomUUID(),at=Date.now();
+      if(previous){
+        expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:user,rawContent:text,visibleContent:text,resumeFromRunId:previous}})).toMatchObject({ok:true,enqueued:true});
+        expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true,resumeFromRunId:previous,userMessage:{id:user}});
+      }else expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:user,role:"user",content:text,at}})).toMatchObject({id});
+      expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:assistant,role:"model",content:"",answersUserMessageId:user,at:at+1}})).toMatchObject({id});
+      const ack=await invoke(IPC.AGUI_RUN,{sessionId:id,mode:"code",messages:[{role:"user",content:text}],userTurnId:user,assistantTurnId:assistant,...(previous?{resumeFromRunId:previous}:{})});
+      expect(ack).toMatchObject({success:true,mainOwnsTerminal:true,runId:expect.any(String)});
+      if(previous)expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:user})).toMatchObject({ok:true,cleared:true});
+      return {ack,user,assistant};
+    }
+    async function approve(runId:string,toolCallId:string,allowed:boolean){
+      await expect.poll(()=>approvals.find(a=>a.runId===runId&&a.toolCallId===toolCallId),{timeout:15000}).toBeDefined();
+      const card=approvals.find(a=>a.runId===runId&&a.toolCallId===toolCallId)!;
+      expect(await invoke(IPC.PERMISSION_APPROVAL_RESOLVE,{id:card.id,allowed})).toMatchObject({ok:true});
+    }
+    const idle=async()=>expect.poll(()=>agui.hasActiveConversationRun(),{timeout:20000}).toBe(false);
+    sequence.push({id:"completed-one",step:"A"},{id:"unknown-one",step:"partial"},{disconnect:true});
+    const originalRetry=store.retryRunTerminal;
+    let finishTerminal:(()=>void)|undefined;
+    const retry=vi.spyOn(store,"retryRunTerminal").mockImplementationOnce((...args)=>{finishTerminal=()=>originalRetry(...args);});
+    const first=await send("Apply synthetic A and inspect remaining work");
+    await approve(first.ack.runId,"completed-one",true);
+    await approve(first.ack.runId,"unknown-one",true);
+    await expect.poll(()=>finishTerminal,{timeout:15000}).toBeTypeOf("function");
+    try{
+      expect(agui.hasActiveConversationRun()).toBe(true);
+      expect(terminalCandidates).toHaveLength(0);
+    }finally{finishTerminal!();retry.mockRestore();}
+    await idle();
+    expect(executions).toEqual(["A","partial"]);
+    expect(runStore.get(first.ack.runId)).toMatchObject({status:"interrupted",recoveryReason:"model_interrupted"});
+    expect(plan.getPlanState(id)).toBe("EXECUTING");
+    const prior=await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id);
+    expect(prior).toMatchObject({kind:"work_code",mode:"code",reason:"model_interrupted",runId:first.ack.runId});
+    // A renderer can ask as soon as it sees the failure terminal, including before a delayed presentation save.
+    expect(await Promise.resolve(terminalCandidates[0])).toMatchObject({kind:"work_code",runId:first.ack.runId});
+    const original=(await transcript.read(id)).entries.filter(e=>e.runId===first.ack.runId&&e.kind==="tool_result");
+    expect(original.map(e=>e.kind==="tool_result"&&e.payload.outcome)).toEqual(["success","failure"]);
+    expect(runStore.get(first.ack.runId)?.toolCalls.find(c=>c.toolCallId==="completed-one")?.completedEffectKey).toMatch(/^sha256:/);
+    sequence.length=0;
+    sequence.push({id:"repeat-new-id",step:"A"},{id:"uncertain-new-id",step:"partial"},{id:"new-B",step:"B"},{reply:true});
+    const next=await send("继续",first.ack.runId);
+    await approve(next.ack.runId,"new-B",true);
+    await idle();
+    expect(executions).toEqual(["A","partial","B"]);
+    expect(approvals.filter(a=>a.runId===next.ack.runId).map(a=>a.toolCallId)).toEqual(["new-B"]);
+    expect(runStore.get(next.ack.runId)).toMatchObject({resumedFromRunId:first.ack.runId,status:"interrupted",recoveryReason:"unconfirmed_effect"});
+    expect((await transcript.read(id)).entries.filter(e=>e.runId===next.ack.runId&&e.kind==="tool_result").map(e=>e.kind==="tool_result"&&e.payload.outcome)).toEqual(["not_executed","not_executed","success"]);
+    expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toMatchObject({kind:"work_code",runId:next.ack.runId,reason:"unconfirmed_effect"});
+    expect(plan.getPlanState(id)).toBe("EXECUTING");
+    expect(runStore.get(next.ack.runId)?.state.uncertainEffects).toContainEqual(expect.objectContaining({toolName:uncertaintyId}));
+    sequence.push({hold:true});
+    const stopped=await send("Continue this task",next.ack.runId);
+    await expect.poll(()=>enteredHold,{timeout:15000}).toBe(true);
+    await invoke(IPC.AGUI_CANCEL,stopped.ack.runId);
+    await idle();
+    expect(runStore.get(stopped.ack.runId)).toMatchObject({status:"cancelled",userStopRequested:true});
+    expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toBeNull();
+    expect(executions).toEqual(["A","partial","B"]);
+    expect(plan.getPlanState(id)).toBe("NORMAL");
+    const priorKey=runStore.get(first.ack.runId)?.toolCalls.find(c=>c.toolCallId==="completed-one")?.completedEffectKey;
+    expect(JSON.stringify(requests)).not.toContain(priorKey!);
+    expect(sequence).toEqual([]);
+  }finally{
+    await close?.();vi.unstubAllGlobals();vi.unstubAllEnvs();
+    fs.rmSync(base,{recursive:true,force:true});
+  }
+},60000);

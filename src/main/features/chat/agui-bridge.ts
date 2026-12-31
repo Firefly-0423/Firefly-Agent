@@ -406,6 +406,7 @@ export function registerAgUiIpc(
     const codeFacts = ():CodeTurnStatus|undefined => codeTurn
       ? (realCodeEnd ? codeReport?.display() : undefined) ?? unavailableCodeStatus() : undefined;
     let recordDisplayProgress: ((event: unknown) => void) | undefined;
+    let deferredRecoveryTerminalNotification: (()=>void) | undefined;
     const emit = (packet: unknown): void => {
       let stamped = packet && typeof packet === "object"
         ? { ...(packet as Record<string, unknown>), runId: side ? executionId : (packet as { runId?: unknown }).runId ?? executionId }
@@ -448,20 +449,31 @@ export function registerAgUiIpc(
         }
         return;
       }
-      for (const recipient of runRecipients()) {
-        try {
-          if (isControlled && (packet as { type?: string })?.type === "TEXT_MESSAGE_START") {
-            recipient.send(IPC.AGUI_EVENT, {
-              type: "CUSTOM", name: "firefly.sResponse", value: { pending: true }, runId: executionId,
-            });
+      const forward = ():void => {
+        for (const recipient of runRecipients()) {
+          try {
+            if (isControlled && (packet as { type?: string })?.type === "TEXT_MESSAGE_START") {
+              recipient.send(IPC.AGUI_EVENT, {
+                type: "CUSTOM", name: "firefly.sResponse", value: { pending: true }, runId: executionId,
+              });
+            }
+            recipient.send(IPC.AGUI_EVENT, stamped);
+          } catch (failure) {
+            console.error("[AgUiBridge] send 失败:", (failure instanceof Error ? failure.message : String(failure)), "事件类型=", (packet as { type?: string })?.type);
           }
-          recipient.send(IPC.AGUI_EVENT, stamped);
-        } catch (failure) {
-          console.error("[AgUiBridge] send 失败:", (failure instanceof Error ? failure.message : String(failure)), "事件类型=", (packet as { type?: string })?.type);
         }
+      };
+      // Main freezes the already accepted terminal display, then releases the actual session
+      // lease. Publishing a resumable terminal sooner makes an immediate renderer lookup
+      // incorrectly look like a non-resumable failure while this very run is still settling.
+      const kind=(stamped as {type?:unknown}|null)?.type;
+      if(continuationAdmitted&&(kind==="RUN_ERROR"||kind==="RUN_FINISHED")&&runsByConversation.get(conversationId)?.runId===executionId
+        &&continuationStore().getLatestWorkCodeRecovery(conversationId,conversationMode)?.runId===executionId){
+        deferredRecoveryTerminalNotification=forward;
+        return;
       }
+      forward();
     };
-
     const conversationId = request.sessionId;
     if (!conversationId) {
       activeLifecycle?.onConversationEnded();
@@ -1156,6 +1168,9 @@ export function registerAgUiIpc(
       }
       relinquish?.();
       relinquish = null;
+      const notifyRecoveryTerminal=deferredRecoveryTerminalNotification;
+      deferredRecoveryTerminalNotification=undefined;
+      notifyRecoveryTerminal?.();
       activeLifecycle?.onConversationRunEnded?.(conversationId, executionId);
       activeLifecycle?.onConversationEnded();
     };
