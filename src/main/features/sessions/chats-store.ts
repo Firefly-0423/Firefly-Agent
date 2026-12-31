@@ -566,7 +566,7 @@ export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>
   if(!processWorkspace)return undefined;
   if(admitted&&!admitted())return null; // Reject a foreign isolated caller before any directory probe.
   const scope=processWorkspace.scope(sessionId);
-  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
+  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,matchesRecoveryBinding:scope.matchesRecoveryBinding,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
 }
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
   if(!processWorkspace)return read(sessionId)?.workspaceBinding;
@@ -758,7 +758,8 @@ export function claimPendingMessage(sessionId: string): ClaimPendingResult {
   const rest = pending.slice(1);
   conversation.messages = [...conversation.messages, promoted];
   conversation.pendingMessages = rest;
-  conversation.pendingDispatch = { messageId: first.id, claimedAt: timestamp };
+  conversation.pendingDispatch = { messageId: first.id, claimedAt: timestamp,
+    ...(first.resumeFromRunId ? { resumeFromRunId: first.resumeFromRunId } : {}) };
   conversation.updatedAt = timestamp;
   retitle(conversation);
   if (!persistPending(conversation, "[chats-store] 待发消息认领落盘失败:", sessionId)) return { ok: false, error: "write-failed" };

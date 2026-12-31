@@ -369,3 +369,28 @@ it("keeps a resumed desktop goal through a second interruption before the first 
   expect(restored?.foregroundDesktopGoal).toBe("do A, then B");
   expect(restored?.foregroundDesktopObserved).toBeUndefined();
 });
+
+it("offers ordinary recovery only for the newest explicitly eligible same-mode run", () => {
+  const f = storage(), baseline = f.store.get("audit-bronze")!;
+  // Process restart of an old snapshot must not invent a new recoverable task.
+  expect(new AgentRunStore(f.root).getLatestWorkCodeRecovery("dialog-bronze", "work")).toBeNull();
+  const request = {...baseline.request, workCodeRecoveryEligible:true as const, workspaceBindingId:"bound", workspaceRoot:"C:\\synthetic"};
+  f.store.create({...baseline, request, runId:"work-eligible"});
+  f.store.markTerminal("work-eligible", "interrupted", "timeout");
+  expect(f.store.getLatestWorkCodeRecovery("dialog-bronze","work")).toMatchObject({runId:"work-eligible",recoveryReason:"timeout"});
+  expect(f.store.getLatestWorkCodeRecovery("dialog-bronze","code")).toBeNull();
+  f.store.create({...baseline, request, runId:"work-newer"});
+  f.store.markTerminal("work-newer","cancelled");
+  expect(f.store.getLatestWorkCodeRecovery("dialog-bronze","work")).toBeNull();
+});
+
+it("process interruption uses persisted modern admission; a persisted stop never offers ordinary resume", () => {
+  const f=storage(), baseline=f.store.get("audit-bronze")!;
+  const request={...baseline.request, workCodeRecoveryEligible:true as const, workspaceBindingId:"bound", workspaceRoot:"C:\\synthetic"};
+  f.store.create({...baseline,request,runId:"work-crashed"});
+  const reopened=new AgentRunStore(f.root);
+  expect(reopened.getLatestWorkCodeRecovery("dialog-bronze","work")).toMatchObject({runId:"work-crashed",recoveryReason:"process_interrupted"});
+  reopened.create({...baseline,request,runId:"work-stopped"});
+  reopened.requestUserStop("work-stopped");
+  expect(new AgentRunStore(f.root).getLatestWorkCodeRecovery("dialog-bronze","work")).toBeNull();
+});

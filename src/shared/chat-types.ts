@@ -223,6 +223,8 @@ export type PendingChatMessage = {
     visibleContent: string;
 };
 export type PendingDispatchState = {
+    /** User intent bound to this claimed queue message; not a recovery grant. */
+    resumeFromRunId?: string;
     claimedAt: number;
     messageId: string;
 };
