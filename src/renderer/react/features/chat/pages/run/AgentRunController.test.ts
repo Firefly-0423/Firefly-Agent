@@ -6,7 +6,7 @@ import type { TodoStateBySession } from "../session-runtime-state";
 import { AgentRunController, type AgentRunHost, type AgentRunInput, type AgentRunRegistries } from "./AgentRunController";
 import { t } from "../../../../i18n";
 
-type Acknowledgement = { success: boolean; runId: string; error?: string; mainOwnsTerminal?: boolean };
+type Acknowledgement = { success: boolean; runId: string; error?: string; mainOwnsTerminal?: boolean; resumedFromRunId?: string };
 const nextTurn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const successfulAck = (runId = "run-1"): Acknowledgement => ({ success: true, runId });
 const terminalResult = (status: FireflyTerminalStatus) => ({ status, externalEffectsMayContinue: status !== "success" });
@@ -130,6 +130,29 @@ describe("Explicit recovery and plan presentation", () => {
     else expect(s.host.failPlan).toHaveBeenCalledWith("session-1","run-1",variant==="cancel"?"cancelled":"failed");
     if(variant==="cancel")expect(interrupted).not.toHaveBeenCalled();
     else expect(interrupted).toHaveBeenCalledWith("session-1");
+  });
+  test("an ordinary accepted same-task ack is the only source for plan reattachment",async()=>{
+    const s=runScenario({input:{targetMode:"code"},ack:{...successfulAck(),resumedFromRunId:"old"}});
+    await s.ready();
+    expect(s.bridge.run.mock.calls[0][0].resumeFromRunId).toBeUndefined();
+    expect(s.host.bindPlanRun).toHaveBeenCalledWith("session-1","run-1","old");
+    await s.finish();
+  });
+  test("an ordinary pre-ack recovery refusal avoids takeover and preserves the original plan",async()=>{
+    const s=runScenario({input:{targetMode:"code",claimedPendingMessageId:"user-1"},
+      ack:{success:false,runId:"",error:"AGENT_RUN_RECOVERY_BUSY"}});
+    await s.completed;
+    expect(s.host.bindPlanRun).not.toHaveBeenCalled();expect(s.host.failPlan).not.toHaveBeenCalled();
+    expect(s.host.requestTakeover).not.toHaveBeenCalled();expect(s.disk.pendingCompleteDispatch).toHaveBeenCalledWith("session-1","user-1");
+  });
+  test("an uncertain ordinary ack with a persisted Main same-task disposition cannot re-enter normal dispatch",async()=>{
+    const pendingDispatch={messageId:"user-1",claimedAt:1,recoveryDisposition:{candidateRunId:"old",decision:"same_task" as const}};
+    const disk=Object.assign(memory(),{get:vi.fn(async()=>({id:"session-1",messages:[],pendingDispatch} as unknown as ChatSession))});
+    const s=runScenario({disk,input:{targetMode:"work",claimedPendingMessageId:"user-1"},
+      acknowledge:async()=>{throw Error("transport lost");}});
+    await s.completed;
+    expect(s.disk.pendingCompleteDispatch).not.toHaveBeenCalled();expect(s.host.requestTakeover).not.toHaveBeenCalled();
+    expect(s.lastSaved()?.runSnapshot?.status).toBe("interrupted");
   });
   test("a refused resume never changes the plan's presentation authority",async()=>{
     const s=runScenario({input:{targetMode:"code",resumeFromRunId:"old",claimedPendingMessageId:"user-1"},

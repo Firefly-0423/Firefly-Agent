@@ -21,6 +21,7 @@ import { t } from "../../../../i18n";
 import type { AguiApi, AguiEvent, CandidateTextEventValue, ChatStoreApi } from "../chat-page-bridge";
 import { formatRunFailureNotice, isMatchingCanonicalFailure, normalizeWeatherData, parseSessionRunActiveError, stageForStep, toUiMessages } from "../chat-page-normalizers";
 import { RunEventGate } from "../run-event-gate";
+import { hasRecoveryDispatchMarker } from "../queue-entry";
 import { FrameCoalescer, isMotionReduced, PacedTextReveal } from "../message-reveal";
 import { buildTodoRecoveryContext, mergeAgentLoopTodosForSession, startSessionTodos, type TodoStateBySession } from "../session-runtime-state";
 
@@ -57,7 +58,7 @@ export type AgentRunHost = {
   setInteraction(sessionId: string, interaction: ComposerInteraction): void;
   patchMessage(sessionId: string, messageId: string, patch: Partial<ChatMessageItem>): void;
   failPlan?(sessionId: string, runId: string | undefined, phase: "failed" | "cancelled"): void;
-  bindPlanRun?(sessionId: string, runId: string): void;
+  bindPlanRun?(sessionId: string, runId: string, resumedFromRunId?: string): void;
   bindPlanAttempt?(sessionId: string, assistantId: string): void;
   completePlan?(sessionId: string, planPath: string, runId: string): void;
 };
@@ -199,8 +200,12 @@ export class AgentRunController {
           .map((file) => ({ name: file.name, filePath: file.filePath!, mime: file.mime })),
       });
       this.mainOwnsTerminal = acknowledgement.success && acknowledgement.mainOwnsTerminal === true;
+      // Only Main's successful admission says that a normal user message continued a known task.
+      const resumedFromRunId = acknowledgement.success && "resumedFromRunId" in acknowledgement
+        && typeof acknowledgement.resumedFromRunId === "string" && acknowledgement.resumedFromRunId
+        ? acknowledgement.resumedFromRunId : undefined;
       if(this.mainOwnsTerminal && acknowledgement.observedCodeTurn===true && this.request.targetMode==="code"
-        && acknowledgement.runId && !this.request.resumeFromRunId && !this.request.takeoverFromRunId && !workCodeTurnEdit && !this.request.transcriptRewind){
+        && acknowledgement.runId && !resumedFromRunId && !this.request.resumeFromRunId && !this.request.takeoverFromRunId && !workCodeTurnEdit && !this.request.transcriptRewind){
         this.observedCodeRun=acknowledgement.runId;this.codeStatus=unavailableCodeStatus();
       }
       if (!acknowledgement.success) throw new Error(acknowledgement.error ?? t("chatPage.errorModelRequestStartFailed"));
@@ -218,7 +223,8 @@ export class AgentRunController {
       };
       this.ports.registries.checkpointTriggers.current = { ...this.ports.registries.checkpointTriggers.current, [this.request.sessionId]: trigger };
       if (acknowledgement.runId) {
-        this.ports.host.bindPlanRun?.(this.request.sessionId, acknowledgement.runId);
+        if (resumedFromRunId) this.ports.host.bindPlanRun?.(this.request.sessionId, acknowledgement.runId, resumedFromRunId);
+        else this.ports.host.bindPlanRun?.(this.request.sessionId, acknowledgement.runId);
         for (const admitted of gate.bind(acknowledgement.runId)) this.handleEvent(admitted);
       }
       this.accepted = true;
@@ -279,11 +285,11 @@ export class AgentRunController {
         return;
       }
       this.finishStatus = this.finishStatus ?? "runtime_error";
-      if (!this.ended && (!this.request.resumeFromRunId || this.accepted)) this.failPlan("failed");
       this.completeRunActivity(true);
       const explanation = failure instanceof Error ? failure.message : String(failure);
       const stuckRun = /(?:^|: )SESSION_RUN_TAKEOVER_STUCK:([^\s:]+)$/.exec(explanation.trim())?.[1];
       if (stuckRun !== undefined && stuckRun === this.request.takeoverFromRunId) {
+        if (!this.ended && (!this.request.resumeFromRunId || this.accepted)) this.failPlan("failed");
         this.ports.host.onTakeoverStuck?.(this.request.sessionId, stuckRun);
         this.progressEntries = [...this.progressEntries, createRoundProcessMessage(
           "process-" + this.nextProcessNumber++, t("workspaceNotices.takeoverStuck"), this.tools.length, this.roundKey, this.nextSeq(),
@@ -305,8 +311,18 @@ export class AgentRunController {
       const failureCode = publicRunFailure(failure).code;
       const refusal = Object.hasOwn(recoveryRefusals, failureCode) ? recoveryRefusals[failureCode]
         : Object.hasOwn(recoveryRefusals, explanation) ? recoveryRefusals[explanation] : undefined;
-      if (this.request.resumeFromRunId && !this.accepted) {
-        // Main refused this attempt. The original checkpoint, not a takeover or ordinary run, is the retry target.
+      let persistedRecovery = false;
+      if (!this.accepted && !refusal && !this.request.resumeFromRunId && this.request.claimedPendingMessageId && typeof storage.get === "function") {
+        const snapshot = await storage.get(this.request.sessionId).catch(() => null);
+        persistedRecovery = snapshot?.id === this.request.sessionId
+          && snapshot.pendingDispatch?.messageId === this.request.claimedPendingMessageId
+          && hasRecoveryDispatchMarker(snapshot.pendingDispatch);
+      }
+      const recoveryDispatch = Boolean(refusal || this.request.resumeFromRunId || persistedRecovery);
+      if (!this.ended && (!recoveryDispatch || this.accepted)) this.failPlan("failed");
+      if (recoveryDispatch && !this.accepted) {
+        // A definitive recovery refusal can clear its own claim. Otherwise retain the host's
+        // uncertain routing marker; it must not become a fresh ordinary send or a takeover.
         const refused = Boolean(refusal || conflict);
         if (refused && this.request.claimedPendingMessageId)
           await storage.pendingCompleteDispatch(this.request.sessionId, this.request.claimedPendingMessageId).catch(() => null);

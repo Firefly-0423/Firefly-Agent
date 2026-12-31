@@ -4,14 +4,20 @@ import type { ComposerAttachment } from "../components/ChatComposer";
 
 type Parsed = { rawContent: string; visibleContent: string; userSticker?: string };
 
-/** Display metadata is never an authorization. The Main resume gate revalidates the chosen run. */
-export function recoveryForMode(run: InterruptedRunSummary | null | undefined, mode: ConversationMode): InterruptedRunSummary | null {
-  if (!run || typeof run.runId !== "string" || !run.runId) return null;
-  if (run.kind === "desktop") return run.desktopMode === mode ? run : null;
-  return run.kind === "work_code" && mode !== "chat" && run.mode === mode ? run : null;
+/** The pre-existing desktop recovery is the only renderer-selected resume route. */
+export function desktopRecoveryForMode(run: InterruptedRunSummary | null | undefined, mode: ConversationMode): Extract<InterruptedRunSummary, {kind:"desktop"}> | null {
+  return run?.kind === "desktop" && typeof run.runId === "string" && !!run.runId && run.desktopMode === mode ? run : null;
 }
-export function isExplicitContinue(value: string): boolean {
-  return /^(继续|继续上次任务|继续此任务|continue|resume last task|continue this task)$/i.test(value.trim());
+export function isLegacyDesktopContinue(value: string): boolean {
+  return /^(继续|继续上次任务|continue|resume last task)$/i.test(value.trim());
+}
+
+/** A host selection or old explicit desktop ID makes any unresolved claimed dispatch non-replayable. */
+export function hasRecoveryDispatchMarker(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const row = value as { resumeFromRunId?: unknown; recoveryDisposition?: unknown };
+  return (typeof row.resumeFromRunId === "string" && !!row.resumeFromRunId)
+    || (Object.hasOwn(row, "recoveryDisposition") && row.recoveryDisposition !== undefined);
 }
 
 /** Freeze the draft's attachment list before any asynchronous session or queue work. */

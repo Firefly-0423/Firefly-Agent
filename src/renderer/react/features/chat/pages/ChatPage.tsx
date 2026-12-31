@@ -100,7 +100,7 @@ import { updateModeBusy } from "./mode-busy";
 import { useLastTurnActions } from "./use-last-turn-actions";
 import { inheritedTaskWorkspace, withoutKey, type TaskWorkspace, type ProjectTaskIntent } from "./new-task-state";
 import { restoreSessionTodos } from "./session-snapshot";
-import { createQueueEntry, isExplicitContinue, recoveryForMode } from "./queue-entry";
+import { createQueueEntry, isLegacyDesktopContinue, desktopRecoveryForMode } from "./queue-entry";
 import { sessionActions } from "./session-actions";
 import { openFilePreview, type FilePreview } from "./file-tabs";
 import { cancelSelectedRun } from "./cancel-run";
@@ -602,7 +602,7 @@ export function ChatPage() {
     }
     let active = true;
     void api.getInterruptedRun(sessionId).then((run) => {
-      const eligible = recoveryForMode(run, mode);
+      const eligible = desktopRecoveryForMode(run, mode);
       if (active) setInterruptedRun(eligible ? { ...eligible, sessionId } : null);
     }).catch(() => { if (active) setInterruptedRun(null); });
     return () => { active = false; };
@@ -984,13 +984,13 @@ export function ChatPage() {
         setInteraction: setInteractionForSession,
         clearInteraction: clearInteractionForSession,
         bindPlanAttempt: (sessionId, assistantId) => setPlanReviewBySession(planClaimedByMessage(sessionId, assistantId)),
-        bindPlanRun: (sessionId, runId) => {
+        bindPlanRun: (sessionId, runId, resumedFromRunId) => {
           if (input.targetMode !== "chat") {
             browserRunId = runId;
             setBrowserActivityBySession(current => current[sessionId] ? withoutKey(current, sessionId) : current);
           }
-          setPlanReviewBySession(input.resumeFromRunId
-            ? planResumeAdmitted(sessionId, input.resumeFromRunId, input.assistantId, runId)
+          setPlanReviewBySession(resumedFromRunId
+            ? planResumeAdmitted(sessionId, resumedFromRunId, input.assistantId, runId)
             : planRunStarted(sessionId, input.assistantId, runId));
         },
         failPlan: (sessionId, runId, phase) => setPlanReviewBySession(planRunEnded(sessionId, input.assistantId, runId, phase)),
@@ -1208,16 +1208,15 @@ export function ChatPage() {
   const handleDeleteSession = (id: string) => sessionMutations.remove(mode, id);
   const handleTogglePinSession = (id: string, pinned: boolean) => sessionMutations.pin(mode, id, pinned);
 
-  function displayedRecovery(): InterruptedRunSummary | null {
-    return interruptedRun?.sessionId === activeSessionId ? recoveryForMode(interruptedRun, mode) : null;
+  function displayedDesktopRecovery(): InterruptedRunSummary | null {
+    return interruptedRun?.sessionId === activeSessionId ? desktopRecoveryForMode(interruptedRun, mode) : null;
   }
 
-  /** A resume is a separate explicit intent, never a fallback to creating or rebinding a session. */
-  async function tryRecovery(content: string, explicitId?: string): Promise<boolean> {
-    const sessionId = activeSessionId, targetMode = mode, candidate = displayedRecovery();
+  /** Existing desktop control only. Ordinary Work/Code text has no renderer recovery classifier. */
+  async function tryLegacyDesktopRecovery(content: string, explicitId?: string): Promise<boolean> {
+    const sessionId = activeSessionId, targetMode = mode, candidate = displayedDesktopRecovery();
     const explicit = explicitId !== undefined;
-    if (!explicit && (!isExplicitContinue(content) || attachments.length !== 0
-      || (targetMode === "chat" && candidate?.kind !== "desktop"))) return false;
+    if (!explicit && (!candidate || !isLegacyDesktopContinue(content) || attachments.length !== 0)) return false;
     if (!sessionId) return explicit;
     const busy = () => isSessionBusy(sessionId) || checkingRecovery.current.has(sessionId);
     if (busy()) {
@@ -1242,7 +1241,7 @@ export function ChatPage() {
       try {
         const query = aguiApi()?.getInterruptedRun;
         if (!query) { unavailable(); return true; }
-        fresh = recoveryForMode(await query(sessionId), targetMode);
+        fresh = desktopRecoveryForMode(await query(sessionId), targetMode);
       } catch {
         if (samePage()) unavailable();
         return true; // A missing response is not evidence of a fresh, unrelated task.
@@ -1262,7 +1261,7 @@ export function ChatPage() {
       const parsed = parseComposerMessage(targetMode, content);
       const entry = createQueueEntry(parsed, [], crypto.randomUUID(), false, fresh.runId);
       sharedChatTtsController.stop();
-      if (!await queueFlow.enqueue(sessionId, targetMode, { ...entry, recoveryCurrent: samePage })) return true;
+      if (!await queueFlow.enqueue(sessionId, targetMode, { ...entry, desktopRecoveryCurrent: samePage })) return true;
       if (!explicit) setDrafts(current => current[scopeKey] === content ? { ...current, [scopeKey]: "" } : current);
       // Do not consume a claimed recovery from a different visible page. The stored resume intent is retained.
       if (samePage()) await queueFlow.consume(targetMode, sessionId);
@@ -1273,10 +1272,9 @@ export function ChatPage() {
   }
 
   async function sendMessage(content: string, resumeFromRunId?: string, onEnqueueFailed?: () => void) {
-    if (resumeFromRunId !== undefined || isExplicitContinue(content) && attachments.length === 0
-      && (mode !== "chat" || displayedRecovery()?.kind === "desktop")) {
+    if (resumeFromRunId !== undefined || displayedDesktopRecovery() && isLegacyDesktopContinue(content) && attachments.length === 0) {
       const selection = workspaceSelectionRequest.current;
-      if (await tryRecovery(content, resumeFromRunId) || selection !== workspaceSelectionRequest.current
+      if (await tryLegacyDesktopRecovery(content, resumeFromRunId) || selection !== workspaceSelectionRequest.current
         || activeModeRef.current !== mode || activeSessionIdsRef.current[mode] !== activeSessionId) return;
     }
     const parsedMessage = parseComposerMessage(mode, content);
@@ -1364,10 +1362,9 @@ export function ChatPage() {
   /** 运行中把当前草稿排进持久队列（composer 加号按钮）：入队成功才清草稿与附件。 */
   async function queueCurrentDraft(value: string) {
     if (!activeSessionId || !value.trim()) return;
-    if (isExplicitContinue(value) && attachments.length === 0
-      && (mode !== "chat" || displayedRecovery()?.kind === "desktop")) {
+    if (displayedDesktopRecovery() && isLegacyDesktopContinue(value) && attachments.length === 0) {
       const selection = workspaceSelectionRequest.current;
-      if (await tryRecovery(value) || selection !== workspaceSelectionRequest.current
+      if (await tryLegacyDesktopRecovery(value) || selection !== workspaceSelectionRequest.current
         || activeModeRef.current !== mode || activeSessionIdsRef.current[mode] !== activeSessionId) return;
     }
     const sessionId = activeSessionId;
@@ -1847,7 +1844,7 @@ export function ChatPage() {
         <div className="ff-workspace-body">
         <div className="ff-workspace-content">
         <RunRecoveryNotices
-          interruptedRun={displayedRecovery()}
+          interruptedRun={displayedDesktopRecovery()}
           sessionTakeover={activeSessionId ? takeoverNotices[activeSessionId] : undefined}
           isRunning={isCurrentScopeRunning}
           onResume={(runId) => void sendMessage(t("chatPage.resumeLastTaskMessage"), runId)}

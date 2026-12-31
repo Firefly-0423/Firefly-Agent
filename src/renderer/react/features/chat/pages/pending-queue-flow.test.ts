@@ -53,6 +53,17 @@ function setup(execute: PendingQueueFlowHost["startRun"] = async () => {}) {
   };
 }
 
+test.each(["deciding","same_task","new_task","unclear"] as const)("an unconfirmed host-selected %s disposition never re-enters ordinary dispatch on reopen",async decision=>{
+  const h=setup();
+  const pendingDispatch={messageId:"head",claimedAt:1,recoveryDisposition:{candidateRunId:"old",decision}};
+  h.disk.get.mockResolvedValue(session({mode:"work",messages:[turn()],pendingDispatch}));
+  await h.flow.consume("work","owner");
+  expect(h.ports.startRun).not.toHaveBeenCalled();
+  expect(h.disk.pendingClaim).not.toHaveBeenCalled();
+  expect(h.disk.pendingCompleteDispatch).toHaveBeenCalledWith("owner","head");
+  expect(h.ports.reportError).toHaveBeenCalled();
+});
+
 test("a persisted unconfirmed resume claim is never redispatched as an ordinary message", async () => {
   const h=setup();
   const resume={messageId:"head",claimedAt:1,resumeFromRunId:"old-run"};
@@ -196,7 +207,7 @@ describe("Enqueue visibility and retry identities", () => {
   test("a new claim appends user then assistant and forwards resume and claim anchors", async () => {
     const h = setup(); h.disk.get.mockResolvedValue(session());
     h.disk.pendingEnqueue.mockResolvedValueOnce({ok:true,queue:[{...queued("head"),resumeFromRunId:"run-old"}]});
-    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"run-old",recoveryCurrent:()=>true});
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"run-old",desktopRecoveryCurrent:()=>true});
     h.disk.pendingClaim.mockResolvedValueOnce(claimed({ remainingQueue: [queued("tail")], resumeFromRunId: "run-old" }));
     await h.flow.consume("work","owner");
     expect(h.disk.pendingClaim).toHaveBeenCalledWith("owner");
@@ -217,13 +228,13 @@ describe("Recovery dispatch is tied to the claimed user message", () => {
       await h.flow.consume("work","owner");
       return {ok:true,queue:[]};
     });
-    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",recoveryCurrent:()=>true});
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",desktopRecoveryCurrent:()=>true});
     expect(h.ports.startRun.mock.calls).toEqual([[expect.objectContaining({userMessageId:"head",resumeFromRunId:"old"})]]);
   });
   test("editing the persisted resume text cannot silently consume the original live intent",async()=>{
     const h=setup();h.disk.get.mockResolvedValue(session({mode:"work"}));
     h.disk.pendingEnqueue.mockResolvedValueOnce({ok:true,queue:[{...queued("head"),resumeFromRunId:"old"}]});
-    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",recoveryCurrent:()=>true});
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",desktopRecoveryCurrent:()=>true});
     h.disk.pendingClaim.mockResolvedValueOnce(claimed({resumeFromRunId:"old",userMessage:{...turn(),content:"edited text"}}));
     await h.flow.consume("work","owner");
     expect(h.ports.startRun).not.toHaveBeenCalled();
@@ -244,7 +255,7 @@ describe("Recovery dispatch is tied to the claimed user message", () => {
     const h=setup();let current=true;
     h.disk.get.mockResolvedValue(session({mode:"work"}));
     h.disk.pendingEnqueue.mockResolvedValueOnce({ok:true,queue:[{...queued("head"),resumeFromRunId:"old"}]});
-    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",recoveryCurrent:()=>current});
+    await h.flow.enqueue("owner","work",{...queued("head"),resumeFromRunId:"old",desktopRecoveryCurrent:()=>current});
     current=false;
     h.disk.pendingClaim.mockResolvedValueOnce(claimed({resumeFromRunId:"old"}));
     await h.flow.consume("work","owner");

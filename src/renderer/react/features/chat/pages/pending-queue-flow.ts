@@ -4,10 +4,11 @@ import type { ComposerAttachment } from "../components/ChatComposer";
 import type { ChatStoreApi, PendingClaimResult, PendingMutationResult } from "./chat-page-bridge";
 import type { AgentRunInput } from "./run/AgentRunController";
 import { evaluateClaimRecovery } from "./session-runtime-state";
+import { hasRecoveryDispatchMarker } from "./queue-entry";
 import { t } from "../../../i18n";
 
 type QueueEntry = {
-  resumeFromRunId?: string; recoveryCurrent?: () => boolean; userSticker?: string; requireDocumentRead?: boolean; attachments?: ComposerAttachment[];
+  resumeFromRunId?: string; desktopRecoveryCurrent?: () => boolean; userSticker?: string; requireDocumentRead?: boolean; attachments?: ComposerAttachment[];
   visibleContent: string; rawContent: string; id: string;
 };
 export type PendingQueueFlowHost = {
@@ -38,8 +39,8 @@ function copyQueue(entries: PendingChatMessage[]): PendingChatMessage[] {
 
 export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): PendingQueueFlow {
   const retries = new Map<string, string>();
-  // A persisted resume id is display/intent, not live UI presence. This local proof expires with the window.
-  const liveResumeClaims = new Map<string, { messageId: string; mode: ConversationMode; runId: string; rawContent: string; current: () => boolean }>();
+  // Only the legacy desktop UI attaches an explicit recovery ID. Its local proof expires with this window.
+  const liveDesktopResumeClaims = new Map<string, { messageId: string; mode: ConversationMode; runId: string; rawContent: string; current: () => boolean }>();
   const blocked = new Set<string>();
   const processing = new Set<string>();
   const nextPass = new Map<string, ConversationMode>();
@@ -73,12 +74,12 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
     const stableId = retries.get(retryKey) ?? entry.id;
     // A Main store-change broadcast may claim the exact durable entry before the enqueue response
     // arrives. Record the local explicit intent before sending; the claim itself proves the queue write.
-    const liveResume = entry.resumeFromRunId && entry.recoveryCurrent?.()
-      ? { messageId: stableId, mode, runId: entry.resumeFromRunId, rawContent: entry.rawContent, current: entry.recoveryCurrent }
+    const liveResume = entry.resumeFromRunId && entry.desktopRecoveryCurrent?.()
+      ? { messageId: stableId, mode, runId: entry.resumeFromRunId, rawContent: entry.rawContent, current: entry.desktopRecoveryCurrent }
       : undefined;
-    if (liveResume) liveResumeClaims.set(sessionId, liveResume);
+    if (liveResume) liveDesktopResumeClaims.set(sessionId, liveResume);
     const discardLiveResume = () => {
-      if (liveResume && liveResumeClaims.get(sessionId) === liveResume) liveResumeClaims.delete(sessionId);
+      if (liveResume && liveDesktopResumeClaims.get(sessionId) === liveResume) liveDesktopResumeClaims.delete(sessionId);
     };
     const files = (entry.attachments ?? []).map((file) => {
       if (file.kind !== "image") return { kind: "document" as const, name: file.name, filePath: file.filePath! };
@@ -157,9 +158,9 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
     if (!claimed.ok || !claimed.claimed) { await syncProjection(sessionId); return; }
     ports.replaceProjection(sessionId, copyQueue(claimed.remainingQueue));
     if (claimed.resumeFromRunId) {
-      const live = liveResumeClaims.get(sessionId);
+      const live = liveDesktopResumeClaims.get(sessionId);
       const sameMessage = live?.messageId === claimed.userMessage.id;
-      if (sameMessage) liveResumeClaims.delete(sessionId);
+      if (sameMessage) liveDesktopResumeClaims.delete(sessionId);
       if (!live || !sameMessage || live.mode !== mode || live.runId !== claimed.resumeFromRunId || live.rawContent !== claimed.userMessage.content || !live.current()) {
         // A restored queue may contain yesterday's explicit intent. It is not a new click today.
         const cleared = await storage.pendingCompleteDispatch(sessionId, claimed.userMessage.id).catch(() => null);
@@ -191,9 +192,9 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
       await consumeCurrent(mode, sessionId);
       return;
     }
-    // The persisted claim may already have admitted the previous resume. Never reinterpret it
-    // as an ordinary send, and never redispatch an unconfirmed recovery automatically.
-    if ("resumeFromRunId" in dispatch && typeof dispatch.resumeFromRunId === "string" && dispatch.resumeFromRunId) {
+    // A host routing decision (including one still pending or unclear) or an explicit desktop
+    // checkpoint may already have been admitted. Do not repeat model routing as a fresh ordinary run.
+    if (hasRecoveryDispatchMarker(dispatch)) {
       // If persistence fails, leave the exact claim in place. A later check still sees the same
       // resume intent, never a fresh send.
       await storage.pendingCompleteDispatch(sessionId, dispatch.messageId).catch(() => null);
