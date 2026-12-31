@@ -88,6 +88,22 @@ describe("Main-owned Work/Code recovery projection", () => {
     expect(recovered.state.uncertainEffects.map(e=>e.id).sort()).toEqual(["ancestor:unconfirmed-todo","old:exec-a"]);
     expect(recovered.state.priorCompletedEffectKeys).toEqual([]);
   });
+  it("blocks a paired direct legacy plugin result whose actual host lifecycle is still unknown",async()=>{
+    const {dispatchToolCall}=await import("./tool-dispatcher");
+    const name="legacy_plugin__send",args={body:"private-fixture"};
+    const row={toolCallId:"old-call",toolName:name,sideEffect:"non_idempotent_side_effect" as const,status:"unknown" as const,updatedAt:5};
+    const old=checkpoint({toolCalls:[row],state:{todoItems:[],uncertainEffects:[]}});
+    const proof={conversationId:"task",runId:"old",assistantEntryId:"real-paired-fixture",toolCallId:row.toolCallId,toolName:name,outcome:"success" as const};
+    const unchanged=structuredClone(old);
+    const recovered=prepareWorkCodeRecoveryState(old,evidence({toolResults:[proof]}));
+    expect(recovered.state.uncertainEffects).toContainEqual(expect.objectContaining({id:"old:old-call",toolName:name,argumentsUnavailable:true,fingerprint:expect.stringMatching(/^sha256:[a-f0-9]{64}$/)}));
+    expect(recovered.state.priorCompletedEffectKeys).toEqual([]);
+    let calls=0;
+    const def={id:name,name,description:"offline fixture",enabled:true,effectKind:"external_side_effect" as const,inputSchema:{type:"object" as const,properties:{}},execute:async()=>{calls++;return "offline";}};
+    const attempted=await dispatchToolCall({id:"retry",name,arguments:JSON.stringify(args)},{tools:[def],state:recovered.state});
+    expect(attempted.outcome).toBe("not_executed");expect(calls).toBe(0);
+    expect(old).toEqual(unchanged);expect(JSON.stringify(recovered)).not.toContain(args.body);
+  });
   it("drops legacy repeat authorization and old diagnostic/output text", () => {
     const old={id:"old:unknown",toolCallId:"unknown",toolName:"run_shell",fingerprint:"old private args",
       message:"raw old output",repeatAuthorization:{source:"user" as const,grantedAt:1}};

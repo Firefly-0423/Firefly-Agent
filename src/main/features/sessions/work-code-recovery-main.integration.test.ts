@@ -41,6 +41,28 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
   let expectedUser="", enteredHold=false;
   vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
     const request=new Request(input,init),url=new URL(request.url);
+    // The actual native Responses adapter is exercised only through this intercepted synthetic transport.
+    if(url.origin==="https://api.openai.com"&&url.pathname==="/v1/responses"&&request.method==="POST"){
+      const body=JSON.parse(await request.text());requests.push(body);
+      const textOf=(m:any)=>typeof m.content==="string"?m.content:(m.content??[]).map((v:any)=>v.text??"").join("");
+      const classification=String(body.instructions??"").startsWith("Classify only the current user's direct message");
+      let content:string;
+      if(classification){
+        expect(body.tools??[]).toEqual([]);expect(body.input).toHaveLength(1);
+        const decoded=JSON.parse(textOf(body.input[0]));expect(decoded.userText).toBe(expectedUser);
+        expect(Object.keys(decoded.candidate).sort()).toEqual(["mode","reason","rounds","todoCount"]);
+        decisions.push(decoded);expect(intentDecision).toBe("same_task");
+        content=JSON.stringify({intent:intentDecision,evidence:expectedUser});
+      }else{
+        expect(body.input.some((m:any)=>m.role==="user"&&textOf(m)===expectedUser)).toBe(true);
+        const step=sequence[0];if(!step)throw Error("Unexpected synthetic Responses call");
+        if("disconnect" in step)throw Object.assign(new TypeError("Synthetic connection lost"),{cause:{code:"ECONNRESET"}});
+        if(!("reply" in step))throw Error("Expected a synthetic Responses text turn");
+        sequence.shift();content=typeof step.reply==="string"?step.reply:"Finished remaining synthetic work";
+      }
+      const result={id:"resp-fixture-"+requests.length,object:"response",status:"completed",model:"gpt-5.2",output:[{type:"message",id:"msg-fixture-"+requests.length,status:"completed",role:"assistant",content:[{type:"output_text",text:content,annotations:[]}]}],usage:{input_tokens:12,output_tokens:4,total_tokens:16}};
+      return body.stream?new Response([ {type:"response.output_text.delta",delta:content},{type:"response.completed",response:result} ].map(event=>"data: "+JSON.stringify(event)+"\n\n").join(""),{status:200,headers:{"content-type":"text/event-stream"}}):Response.json(result);
+    }
     if(url.origin!=="http://127.0.0.1:19777")throw Error("Synthetic-only; external network is forbidden");
     if(url.pathname==="/api/ps"||url.pathname==="/api/show")return new Response("",{status:404});
     if(url.pathname!=="/v1/chat/completions"||request.method!=="POST")throw Error("Unexpected synthetic transport request");
@@ -180,6 +202,14 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
       expect(await invoke(IPC.PERMISSION_APPROVAL_RESOLVE,{id:card.id,allowed})).toMatchObject({ok:true});
     }
     const idle=async()=>expect.poll(()=>agui.hasActiveConversationRun(),{timeout:20000}).toBe(false);
+    // The existing budget owner may charge subsequent actual model calls to the original task.
+    // Recovery must leave its prior transcript, tools, approval facts, state and checkpoint intact.
+    function expectPriorCheckpointUnchanged(previous:NonNullable<ReturnType<typeof runStore.get>>){
+      const current=runStore.get(previous.runId)!;
+      const {taskModelBudget:previousBudget,...old}=previous,{taskModelBudget:currentBudget,...now}=current;
+      expect(now).toEqual(old);
+      if(previousBudget&&currentBudget){expect(currentBudget.attempts).toBeGreaterThanOrEqual(previousBudget.attempts);expect(currentBudget.charged).toBeGreaterThanOrEqual(previousBudget.charged);}
+    }
     sequence.push({id:"completed-one",step:"A"},{id:"unknown-one",step:"partial"},{disconnect:true});
     const originalRetry=store.retryRunTerminal;
     let finishTerminal:(()=>void)|undefined;
@@ -204,6 +234,12 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     const original=(await transcript.read(id)).entries.filter(e=>e.runId===first.ack.runId&&e.kind==="tool_result");
     expect(original.map(e=>e.kind==="tool_result"&&e.payload.outcome)).toEqual(["success","failure"]);
     expect(runStore.get(first.ack.runId)?.toolCalls.find(c=>c.toolCallId==="completed-one")?.completedEffectKey).toMatch(/^sha256:/);
+    // The actual pre-recovery journal has no pending notebook effect. The canonical SQLite
+    // receipt and host lifecycle alone must keep the unresolved direct operation from replaying.
+    const oldCheckpoint=runStore.get(first.ack.runId)!;
+    expect(oldCheckpoint.state.uncertainEffects).toEqual([]);
+    expect(oldCheckpoint.toolCalls).toContainEqual(expect.objectContaining({toolCallId:"unknown-one",status:"committed"}));
+    expect(oldCheckpoint.toolCalls.find(c=>c.toolCallId==="unknown-one")?.completedEffectKey).toBeUndefined();
     sequence.length=0;
     // Normal conversation while a task is interrupted: no tool dispatch, no new task journal, no old-plan completion.
     // The semantic request deliberately returns unclear for a question, fails for another, and is not sent for very long input.
@@ -278,7 +314,11 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect((await transcript.read(id)).entries.filter(e=>e.runId===next.ack.runId&&e.kind==="tool_result").map(e=>e.kind==="tool_result"&&e.payload.outcome)).toEqual(["not_executed","not_executed","success"]);
     expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toMatchObject({kind:"work_code",runId:next.ack.runId,reason:"unconfirmed_effect"});
     expect(plan.getPlanState(id)).toBe("EXECUTING");
-    expect(runStore.get(next.ack.runId)?.state.uncertainEffects).toContainEqual(expect.objectContaining({toolName:uncertaintyId}));
+    expect(runStore.get(next.ack.runId)?.state.uncertainEffects).toContainEqual(expect.objectContaining({toolName:uncertaintyId,id:first.ack.runId+":unknown-one"}));
+    expectPriorCheckpointUnchanged(oldCheckpoint);
+    const resumedJournal=runStore.get(next.ack.runId)!;
+    expect(resumedJournal.cache).toEqual({cacheEpoch:oldCheckpoint.cache.cacheEpoch+1,epochReason:"recovery"});
+    expect(resumedJournal.request.promptFingerprint).toBe(oldCheckpoint.request.promptFingerprint);
     sequence.push({hold:true});
     const stopped=await send("Please pick up where we left off",next.ack.runId);
     await expect.poll(()=>enteredHold,{timeout:15000}).toBe(true);
@@ -317,6 +357,34 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(fs.readFileSync(newPlan,"utf8")).toBe("- Old approved synthetic task");
     expect(decisions).toHaveLength(6);
     expect(executions).toEqual(["A","partial","B"]);
+    // A valid continuation uses the current plan, never the approval in an old journal.
+    sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;id=sessionId;
+    expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode:"code",rendererTargetId:"239-main"})).toBe(true);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+    const changedPick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"code",sessionId:id});
+    expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:changedPick.path,selectionRef:changedPick.selectionRef})).toMatchObject({ok:true});
+    const changedAuthority=store.captureWorkspaceBindingForRun(id,"code")!;
+    expect(plan.enterPlanDiscussing(id,project,changedAuthority).ok).toBe(true);
+    const changedPlan=plan.getPlanPath(id);fs.mkdirSync(path.dirname(changedPlan),{recursive:true});fs.writeFileSync(changedPlan,"LEGACY_APPROVED_FIXTURE_DO_NOT_REUSE");
+    plan.markPlanWritten(id);expect(plan.moveToReview(id)).toBe(true);expect(approveFixturePlan(id,"LEGACY_APPROVED_FIXTURE_DO_NOT_REUSE")).toBe(true);
+    sequence.push({disconnect:true});
+    const changedOld=await send("Review an approved synthetic plan");await idle();
+    const changedJournal=runStore.get(changedOld.ack.runId)!;
+    expect(changedJournal).toMatchObject({status:"interrupted",recoveryReason:"model_interrupted"});
+    expect(changedJournal.messages.filter(m=>m.internal?.kind==="plan_state")).toEqual([expect.objectContaining({content:expect.stringContaining("LEGACY_APPROVED_FIXTURE_DO_NOT_REUSE")})]);
+    plan.exitPlanMode(id); // Explicitly retire the approval before the next authenticated user turn.
+    expect(plan.getPlanState(id)).toBe("NORMAL");
+    expect(plan.getApprovedPlan(id)).toBeUndefined();
+    sequence.length=0;sequence.push({reply:true});intentDecision="same_task";
+    const changedStart=requests.length;
+    const changedResume=await send("Please carry on with the same synthetic task",changedOld.ack.runId);await idle();
+    expect(runStore.get(changedResume.ack.runId)).toMatchObject({status:"completed",resumedFromRunId:changedOld.ack.runId});
+    const changedWire=requests.slice(changedStart).at(-1);
+    expect(JSON.stringify(changedWire)).not.toContain("LEGACY_APPROVED_FIXTURE_DO_NOT_REUSE");
+    expect(changedWire.messages.filter((m:any)=>m.role!=="system").some((m:any)=>String(m.content).includes("[PLAN_STATE]\nEXECUTING"))).toBe(false);
+    expect(plan.getPlanState(id)).toBe("NORMAL");expect(plan.getApprovedPlan(id)).toBeUndefined();
+    expectPriorCheckpointUnchanged(changedJournal);
+    expect(fs.readFileSync(changedPlan,"utf8")).toBe("LEGACY_APPROVED_FIXTURE_DO_NOT_REUSE");
     // Reproduce the real product acceptance: two committed internal todo results around an A write,
     // then a disconnect, a fresh natural-language resumption, one B write and final completed todo.
     sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;id=sessionId;
@@ -361,6 +429,42 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toBeNull();expect(plan.getPlanState(id)).toBe("NORMAL");
     if(nativeWrites){expect(fs.readFileSync(path.join(project,"todo-fixture-a.txt"),"utf8")).toBe("Verified synthetic a");expect(fs.readFileSync(path.join(project,"todo-fixture-b.txt"),"utf8")).toBe("Verified synthetic b");}
     else expect(executions.slice(-2)).toEqual(["todo-note-a","todo-note-b"]);
+
+    // Native Responses SMH: genuinely admitted recovery with current workspace and live Code plan,
+    // not old JSON transcripts. The provider wire has exactly one current Plan and Effort fact.
+    const nativeProfile={id:"offline-continuity",provider:"ChatGPT(OpenAI)",model:"gpt-5.2",baseUrl:"https://api.openai.com/v1",apiKey:"synthetic-only",explicitTransport:"responses" as const,contextWindowTokens:128000,harnessTier:"standard" as const};
+    Object.assign(settings,nativeProfile,{modelProfiles:[nativeProfile],defaultModelProfileId:nativeProfile.id});
+    sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;id=sessionId;
+    expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode:"code",rendererTargetId:"239-main"})).toBe(true);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+    const nativePick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"code",sessionId:id});
+    expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:nativePick.path,selectionRef:nativePick.selectionRef})).toMatchObject({ok:true});
+    const nativeAuthority=store.captureWorkspaceBindingForRun(id,"code")!;
+    expect(plan.enterPlanDiscussing(id,project,nativeAuthority).ok).toBe(true);
+    const nativeStart=requests.length;sequence.push({disconnect:true});
+    const nativeOld=await send("Discuss the calendar fixture together");await idle();
+    const nativeJournal=runStore.get(nativeOld.ack.runId)!;
+    expect(nativeJournal).toMatchObject({status:"interrupted",recoveryReason:"model_interrupted"});
+    expect(plan.getPlanState(id)).toBe("PLAN_DISCUSSING");
+    const firstNative=requests.slice(nativeStart).find(body=>Array.isArray(body.input));
+    expect(firstNative).toBeDefined();
+    sequence.length=0;sequence.push({reply:"Calendar fixture discussion"});intentDecision="same_task";
+    const nativeResumeStart=requests.length;
+    const nativeResumed=await send("Please continue discussing that same calendar fixture",nativeOld.ack.runId);await idle();
+    const resumedNativeBodies=requests.slice(nativeResumeStart);
+    expect(resumedNativeBodies).toHaveLength(2); // One model-only intent decision and one actual SMH request.
+    const resumedNative=resumedNativeBodies.at(-1);
+    expect(resumedNative.instructions).toBe(firstNative.instructions);
+    for(const body of [firstNative,resumedNative]){
+      const input=JSON.stringify(body.input);
+      expect(input.split("[EFFORT_POLICY]").length-1).toBe(1);
+      expect(input.split("[PLAN_STATE]").length-1).toBe(1);
+      expect(input).toContain("Standard");expect(input).toContain("PLAN_DISCUSSING");
+    }
+    expect(JSON.stringify(resumedNative.input)).toContain("[RECOVERY_CONTEXT]");
+    expect(runStore.get(nativeResumed.ack.runId)).toMatchObject({status:"completed",resumedFromRunId:nativeOld.ack.runId,
+      cache:{cacheEpoch:nativeJournal.cache.cacheEpoch+1,epochReason:"recovery"},request:{promptFingerprint:nativeJournal.request.promptFingerprint}});
+    expectPriorCheckpointUnchanged(nativeJournal);
   }finally{
     await close?.();vi.unstubAllGlobals();vi.unstubAllEnvs();
     fs.rmSync(base,{recursive:true,force:true});
