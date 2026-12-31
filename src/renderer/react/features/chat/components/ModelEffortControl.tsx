@@ -1,6 +1,6 @@
 import { matchesModelChoice, modelBindingId } from "../../../../../shared/model-choice";
 import { Popover } from "antd";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { Brain, Cpu, Info, Plus } from "lucide-react";
 import { EffortBar } from "./EffortBar";
 import { resolveProviderIcon, type ProviderIconSpec } from "./provider-icon";
@@ -111,11 +111,16 @@ function groupProfilesByProvider(profiles: readonly ModelProfile[]): Array<{ pro
   return Array.from(groups, ([provider, items]) => ({ provider, items }));
 }
 
+export interface ModelPickerHandle {
+  openForSession(expectedSessionId: string | undefined): void;
+}
+
 /**
  * One control for "which model, how hard it thinks": the trigger shows both, the panel has a slider over the
  * levels the current model supports, and the model name opens the list of saved model profiles.
  */
-export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelProfile }: {
+export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelProfile, pickerRef }: {
+  pickerRef?: Ref<ModelPickerHandle>;
   sessionId?: string;
   activeProfileId?: string;
   onSelectModelProfile?: (id: string) => void;
@@ -186,6 +191,28 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
       document.removeEventListener("visibilitychange", reloadVisible);
     };
   }, [sessionId, activeProfileId]);
+
+  const catalogEmpty = loadState === "ready" && profiles.length === 0;
+  const emptyButton = useRef<HTMLButtonElement>(null);
+  function changePickerOpen(next: boolean) {
+    setOpen(next);
+    if (next) { void loadProfiles(); void refreshReasoning(); }
+  }
+
+  // A retained command must observe the current, committed composer, even after navigation.
+  const requestOpen = useRef<ModelPickerHandle["openForSession"] | null>(null);
+  useLayoutEffect(() => {
+    requestOpen.current = expected => {
+      if (expected !== sessionId) return;
+      if (catalogEmpty) { emptyButton.current?.focus(); return; }
+      if (!open) changePickerOpen(true);
+    };
+    return () => { requestOpen.current = null; };
+  });
+  useImperativeHandle(pickerRef, () => ({
+    openForSession(expected) { requestOpen.current?.(expected); },
+  }), []);
+  useLayoutEffect(() => { setOpen(false); }, [sessionId, catalogEmpty]);
 
   const requestedId = activeProfileId ?? defaultProfileId;
   const fixedChoice = requestedId?.startsWith("variant-");
@@ -398,10 +425,11 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     </div>
   );
 
-  if (loadState === "ready" && profiles.length === 0) {
+  if (catalogEmpty) {
     return (
       <button
         type="button"
+        ref={emptyButton}
         className="ff-composer__agent-button ff-model-effort ff-model-effort--empty"
         title={t("modelSelector.addModelTitle")}
         onClick={openModelSettings}
@@ -421,10 +449,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
       // Unmount the panel once it has closed, so the effort bar's spark loop stops with it.
       destroyOnHidden
       overlayClassName="ff-model-popover"
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) { void loadProfiles(); void refreshReasoning(); }
-      }}
+      onOpenChange={changePickerOpen}
     >
       <button type="button" className={`ff-composer__agent-button ff-model-effort${open ? " is-open" : ""}`} title={t("modelSelector.switchTitle")}>
         {active && <ProviderBadge provider={active.provider} model={active.model} size={15} />}
