@@ -17,7 +17,8 @@ describe("ordinary Work/Code recovery eligibility classification", () => {
     expect(workCodeRecoveryReason(mode, continued("runtime_error","E_MODEL_CONNECTION_LOST","model"), completed)).toBe("model_interrupted");
     expect(workCodeRecoveryReason(mode, continued("runtime_error","E_MODEL_REQUEST_TIMEOUT","model"), pending)).toBe("model_interrupted");
     expect(workCodeRecoveryReason(mode, continued("success",undefined,undefined,true), completed)).toBe("unconfirmed_effect");
-    expect(workCodeRecoveryReason(mode, continued("runtime_error","E_BACKGROUND_JOB_UNCONFIRMED"), pending)).toBe("unconfirmed_effect");
+    expect(workCodeRecoveryReason(mode, continued("runtime_error","E_BACKGROUND_JOB_UNCONFIRMED","tool"), pending,false,true)).toBe("unconfirmed_effect");
+    expect(workCodeRecoveryReason(mode, continued("runtime_error","E_BACKGROUND_JOB_UNCONFIRMED","tool"),pending)).toBeUndefined();
     expect(workCodeRecoveryReason(mode, continued("success"), pending)).toBe("unfinished");
     expect(workCodeRecoveryReason(mode, continued("success"), completed)).toBeUndefined();
   });

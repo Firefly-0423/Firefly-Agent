@@ -915,3 +915,26 @@ describe("R2-B reselect cutover existing session after process-owner restart",()
     expect(h.owner.scope(chat)).toBeUndefined();expect(h.store.captureWorkspaceBindingForAccess(chat)).toBeNull();
   });
 });
+
+it("recognizes only the authenticated immediately previous binding after a verified normal restart; rebind retires it",async()=>{
+ const {createWorkspaceBindingOwner,directoryKey}=await import("./workspace-binding-owner");
+ const canonical=fs.realpathSync(edge.folder),key=directoryKey(canonical)!;
+ let lifecycle!:Parameters<import("./workspace-binding-owner").WorkspaceRestartPort["register"]>[0];
+ const owner=createWorkspaceBindingOwner({
+   register(value){lifecycle=value;},
+   consumeVerified:()=>[{id:"session-a",mode:"work",witness:"session-witness",root:canonical,key,label:"fixture",at:10,previousBinding:"binding-old"}],
+   admitSession:()=>"session-witness",currentSession:()=>"session-witness",seal(){}
+ });
+ lifecycle.restoreAtStartup();
+ const restored=owner.scope("session-a")!;
+ expect(restored.binding!.bindingId).not.toBe("binding-old");
+ expect(restored.matchesRecoveryBinding("binding-old",canonical)).toBe(true);
+ expect(restored.matchesRecoveryBinding("wrong",canonical)).toBe(false);
+ expect(restored.matchesRecoveryBinding("binding-old",edge.base)).toBe(false);
+ const change=owner.begin("session-a")!,next=change.newBinding({workspaceRoot:canonical,displayName:"fixture",boundAt:12});
+ expect(change.publish(next,{root:canonical,key})).toBe(true);
+ expect(restored.matchesRecoveryBinding("binding-old",canonical)).toBe(false);
+ expect(owner.scope("session-a")!.matchesRecoveryBinding("binding-old",canonical)).toBe(false);
+ expect(owner.scope("session-a")!.matchesRecoveryBinding(next.bindingId!,canonical)).toBe(true);
+ owner.dispose();
+});

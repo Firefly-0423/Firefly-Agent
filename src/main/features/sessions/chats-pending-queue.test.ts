@@ -169,6 +169,7 @@ describe("atomic claim and dispatch bookkeeping", () => {
         if (!claim.ok || !claim.claimed)
             throw new Error("claim failed");
         expect(claim.userMessage.attachments).toEqual([{ ...image, status: "pending" }, { ...document, status: "pending" }]);
+        expect(store.getSession(id)?.pendingDispatch?.resumeFromRunId).toBe("interrupted-run");
         expect(store.getSession(id)?.title).toEqual("Review the map");
     });
     it("leaves queue and history unchanged after a session write failure", async () => {

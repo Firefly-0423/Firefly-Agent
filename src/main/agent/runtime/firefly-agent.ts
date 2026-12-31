@@ -76,6 +76,14 @@ export type FireflyRunOptions = {
   requestUserClarification?: ( card: import("../../../shared/ask-clarification").AskClarificationCard, signal?: AbortSignal, ) => Promise<import("../../../shared/ask-clarification").AskUserAnswer>;
   /** Host only; never derived from renderer instructions or model messages. */
   canonicalRecovery?: { conversationId: string; effects: import("../loop/types").UncertainEffect[] };
+  /** Only the active authenticated desktop Work/Code bridge can attach this process-live owner. */
+  workCodeContinuation?: Readonly<{
+    workspaceBindingId:string;
+    canonicalIncarnation:string;
+    current:()=>boolean;
+    sourceRunId?:string;
+    readEvidence?:()=>Promise<import("../loop/work-code-recovery-types").WorkCodeRecoveryEvidence>;
+  }>;
   recoveryContext?: string;
   runtimeEnvironmentContext?: string;
   cleanMessages?: ChatMessage[];

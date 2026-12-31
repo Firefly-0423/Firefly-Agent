@@ -11,6 +11,9 @@ import { toolRegistry, type ToolDefinition } from "../../../tooling/registry/too
 import type { VendorConfig, ChatMessage } from "../../../model/providers/types";
 import { vendorConfigFromSettings } from "../../../model/providers/vendor-config";
 import { prepareAgentRunRecovery } from "../../loop/run-recovery";
+import * as recoveryImplementation from "../../loop/run-recovery";
+import type {PrepareWorkCodeRecoveryState, PreparedWorkCodeRecoveryState} from "../../loop/work-code-recovery-types";
+import {isWorkCodeMode} from "../../loop/run-continuity";
 import { getAgentRunStore, type AgentRunRequestSnapshot } from "../../loop/run-store";
 import { appendRunFact, materializeAgentLoopStartTranscript, buildAgentLoopPromptLayers } from "./prompt-builder";
 import { resolveHarnessTier } from "../../loop/turn-meter";
@@ -40,6 +43,14 @@ function fingerprint(payload: unknown): string {
   return hash.update(JSON.stringify(payload)).digest("hex");
 }
 
+function continuationOwnerCurrent(config:FireflyRunOptions):boolean {
+  const owner=config.workCodeContinuation;
+  return !!owner&&isWorkCodeMode(config.conversationMode)&&config.executionMode==="work"&&!config.privateSide&&!config.workspaceAutoPermit
+    &&!config.codeWritePilot&&!config.controlledResponses&&!config.channelToolsOnly&&!config.usagePluginId&&!config.desktopOperatorRequest
+    &&!!config.transcriptSink&&!!config.workspaceAuthority&&config.workspaceAuthority.binding.bindingId===owner.workspaceBindingId
+    &&config.workspaceAuthority.binding.workspaceRoot===config.resolvedWorkspaceRoot&&config.workspaceAuthority.directoryCurrent()&&owner.current();
+}
+
 function snapshotAgentLoopRequest(
   config: FireflyRunOptions,
   layers: PromptLayers,
@@ -57,6 +68,7 @@ function snapshotAgentLoopRequest(
     })).sort((a, b) => a.id.localeCompare(b.id))),
     enabledToolIds: available.map(definition => definition.id).sort(),
     ...(config.resolvedWorkspaceRoot ? { workspaceRoot: config.resolvedWorkspaceRoot } : {}),
+    ...(continuationOwnerCurrent(config)?{workCodeRecoveryEligible:true,workspaceBindingId:config.workCodeContinuation!.workspaceBindingId,canonicalIncarnation:config.workCodeContinuation!.canonicalIncarnation}:{}),
   };
 }
 
@@ -66,7 +78,8 @@ export interface PreparedAgentLoopRun {
   foregroundDesktopRecovery?: boolean;
   foregroundDesktopGoal?: string;
   desktopOperatorBlocked?: string;
-  recovered?: ReturnType<typeof prepareAgentRunRecovery>;
+  recovered?: ReturnType<typeof prepareAgentRunRecovery>|PreparedWorkCodeRecoveryState;
+  ordinaryContinuation?: true;
   runMessages: ChatMessage[];
   systemPrompt: string;
   agentLoopPromptLayers: PromptLayers;
@@ -92,6 +105,15 @@ export async function prepareAgentLoopRun(
     "[AgentLoopAdapter] options.runId is required. FireflyAgent.runWithEvents must populate it before invoking the adapter.",
   );
   const conversationId = config.conversationId ?? "default";
+  const store = getAgentRunStore(app.getPath("userData"));
+  const requested = config.resumeFromRunId?store.get(config.resumeFromRunId):null;
+  const desktopResume=!!(requested?.foregroundDesktopObserved||typeof requested?.foregroundDesktopGoal==="string");
+  const ordinaryResume=!!config.resumeFromRunId&&!desktopResume;
+  if(ordinaryResume){
+    signal.throwIfAborted();
+    if(!continuationOwnerCurrent(config)||config.workCodeContinuation?.sourceRunId!==config.resumeFromRunId||!config.workCodeContinuation?.readEvidence
+      ||store.getLatestWorkCodeRecovery(conversationId,config.conversationMode??"")?.runId!==config.resumeFromRunId)throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+  }
   if(config.conversationMode==="code")assertPlanForRun(conversationId,config.workspaceAuthority);
   const queuedApprovedPlan = settings.deferApprovedPlanUntilLease && config.conversationMode === "code"
     ? getApprovedPlan(conversationId) : undefined;
@@ -112,7 +134,6 @@ export async function prepareAgentLoopRun(
   // after build-options captured its tool list. Apply the same read-only filter.
   const available = plannedState === "PLAN_DISCUSSING" || plannedState === "PLAN_REVIEW"
     ? captured.filter(isToolAllowedInPlan) : [...captured];
-  const store = getAgentRunStore(app.getPath("userData"));
   if (config.desktopOperatorRequest !== undefined) {
     const objective = config.desktopOperatorRequest.trim();
     const desktop = available.find(tool => tool.id === desktopToolId && !tool.pluginMeta);
@@ -170,9 +191,23 @@ export async function prepareAgentLoopRun(
     };
   }
   let restoration: ReturnType<typeof prepareAgentRunRecovery> | undefined;
+  let ordinaryRestoration:PreparedWorkCodeRecoveryState|undefined;
   let foregroundDesktopRecovery = false;
   let foregroundDesktopGoal: string | undefined;
-  if (config.resumeFromRunId) {
+  if (ordinaryResume) {
+    const stored=store.getLatestWorkCodeRecovery(conversationId,config.conversationMode??"");
+    if(!stored||stored.runId!==config.resumeFromRunId||!continuationOwnerCurrent(config))throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    const evidence=await config.workCodeContinuation!.readEvidence!();
+    signal.throwIfAborted();
+    if(!continuationOwnerCurrent(config)||store.getLatestWorkCodeRecovery(conversationId,config.conversationMode??"")?.runId!==stored.runId)throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    // Lane2 owns effect recovery. Until its contract implementation is present, never fall back to provider history.
+    const recover=(recoveryImplementation as Partial<{prepareWorkCodeRecoveryState:PrepareWorkCodeRecoveryState}>).prepareWorkCodeRecoveryState;
+    if(!recover)throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
+    const {runId,conversationId:ownerConversation,status,rounds,cache,toolCalls,recoveryReason,resumedFromRunId,state}=stored;
+    ordinaryRestoration=recover({runId,conversationId:ownerConversation,status,rounds,cache,toolCalls,recoveryReason,resumedFromRunId,
+      state:{todoItems:state.todoItems,uncertainEffects:state.uncertainEffects,
+        completedEffectKeys:state.completedEffectKeys,priorCompletedEffectKeys:state.priorCompletedEffectKeys,pendingShellJobIds:state.pendingShellJobIds}},evidence);
+  } else if (config.resumeFromRunId) {
     const stored = store.get(config.resumeFromRunId!);
     if (!stored || stored.conversationId !== conversationId) throw new Error("AGENT_RUN_RECOVERY_NOT_FOUND");
     if (stored.foregroundDesktopObserved === true || typeof stored.foregroundDesktopGoal === "string") {
@@ -195,8 +230,9 @@ export async function prepareAgentLoopRun(
   }
   const inherited = config.canonicalRecovery;
   if (inherited && inherited.conversationId !== conversationId) throw Error("RECOVERY_CONVERSATION_MISMATCH");
-  const initialState = restoration?.state ?? (inherited?.effects.length ? { todoItems: [], uncertainEffects: [] } : undefined);
-  if (initialState && inherited) {
+  const recoveryState=ordinaryRestoration??restoration;
+  const initialState = recoveryState?.state ?? (inherited?.effects.length ? { todoItems: [], uncertainEffects: [] } : undefined);
+  if (initialState && inherited && !ordinaryResume) {
     const known = new Set(initialState.uncertainEffects.map(e => e.id));
     for (const effect of inherited.effects) if (!known.has(effect.id)) {
       initialState.uncertainEffects.push({ ...effect }); known.add(effect.id);
@@ -208,12 +244,12 @@ export async function prepareAgentLoopRun(
     : config.messages;
   const ordinaryTask = (config.conversationMode === "code" || config.conversationMode === "work") &&
     !config.channelToolsOnly && !config.usagePluginId && !config.workspaceAutoPermit;
-  const context = [config.recoveryContext, restoration?.recoveryContext, ordinaryTask ? undefined : planContextBlock].filter(Boolean).join("\n\n");
+  const context = [config.recoveryContext, recoveryState?.recoveryContext, ordinaryTask ? undefined : planContextBlock].filter(Boolean).join("\n\n");
   const assembled = buildAgentLoopPromptLayers(context ? { ...config, recoveryContext: context } : config);
   let transcript = materializeAgentLoopStartTranscript({
     messages: history, runId: executionId,
-    runtimeContext: assembled.runtimeContext, initialState: restoration?.state,
-    kind: restoration ? "recovery" : "run_start",
+    runtimeContext: assembled.runtimeContext, initialState: recoveryState?.state,
+    kind: recoveryState ? "recovery" : "run_start",
   });
   if (ordinaryTask && planFact) transcript = appendRunFact(transcript, executionId, "plan_state", planFact);
   else if (ordinaryTask && plannedState === "NORMAL" && history.some(message => message.internal?.kind === "plan_state"))
@@ -231,10 +267,11 @@ export async function prepareAgentLoopRun(
     ...(assembled.mode ? { mode: assembled.mode } : {}),
   };
   const system = stable.stablePrefix;
+  if(ordinaryResume&&!continuationOwnerCurrent(config))throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
   store.create({
     conversationId, runId: executionId, messages: transcript,
     request: snapshotAgentLoopRequest(config, stable, available),
-    ...(initialState ? { state: initialState } : {}), ...(restoration ? { cache: restoration.cache } : {}),
+    ...(initialState ? { state: initialState } : {}), ...(recoveryState ? { cache: recoveryState.cache } : {}),
     ...(config.resumeFromRunId ? { resumedFromRunId: config.resumeFromRunId, foregroundDesktopGoal } : {}),
   });
   return {
@@ -244,7 +281,8 @@ export async function prepareAgentLoopRun(
     ...(approvedPlan?{approvedPlan}:{}),
     promptLayers: assembled, agentLoopPromptLayers: stable, systemPrompt: system,
     runMessages: transcript,
-    ...(initialState ? { initialState } : {}), ...(restoration ? { recovered: restoration } : {}),
+    ...(initialState ? { initialState } : {}), ...(recoveryState ? { recovered: recoveryState } : {}),
+    ...(continuationOwnerCurrent(config)?{ordinaryContinuation:true as const}:{}),
     ...(foregroundDesktopRecovery ? { foregroundDesktopRecovery, foregroundDesktopGoal } : {}),
     runStore: store,
   };

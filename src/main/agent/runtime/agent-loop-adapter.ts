@@ -23,6 +23,7 @@ import type { ReviewRunStatus } from "../../../shared/review-types";
 import { sendAgentLoopEventAsAgui } from "./adapter/event-mapper";
 import { completePlanRun } from "./adapter/plan-lifecycle";
 import { admitQueuedPlanAtDispatch, prepareAgentLoopRun } from "./adapter/run-preparation";
+import {workCodeRecoveryReason} from "../loop/run-continuity";
 import { appendRunFact } from "./adapter/prompt-builder";
 import { getApprovedPlan } from "../tools/plan-mode";
 import { prepareToolRuntime } from "./adapter/tool-runtime";
@@ -139,6 +140,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       disclosureSessionKey: JSON.stringify([options.conversationId, options.conversationMode, options.resolvedWorkspaceRoot ?? '', options.permissionMode, plan ?? '', vendor.provider, vendor.baseUrl, vendor.model]),
     } : {}),
     conversationMode: options.conversationMode,
+    ...(preparation.ordinaryContinuation?{trackTaskContinuation:true as const}:{}),
     systemPrompt: prefix,
     promptLayers: requestLayers,
     ...(!march7 && !strict && !pilot && options.collectTurnPluginContext ? { collectTurnPluginContext: options.collectTurnPluginContext } : {}),
@@ -186,7 +188,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       }
     },
     onToolsPlanned: (events) => { journal.recordTools(activeJournalRun, events.map((event) => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), status: event.status }))); },
-    onToolLifecycle: (event) => { journal.recordTool(activeJournalRun, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), ...(event.toolName==="confirm_uncertain_effect" && event.status==="committed" && event.confirmedEffectId ? {confirmedEffectId:event.confirmedEffectId}:{}), status: event.status }); },
+    onToolLifecycle: (event) => { const owned=event as typeof event & {completedEffectKey?:string;backgroundJobId?:string}; journal.recordTool(activeJournalRun, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), ...(event.toolName==="confirm_uncertain_effect" && event.status==="committed" && event.confirmedEffectId ? {confirmedEffectId:event.confirmedEffectId}:{}), ...(event.status==="committed"&&owned.completedEffectKey?{completedEffectKey:owned.completedEffectKey}:{}), ...(event.status==="committed"&&owned.backgroundJobId?{backgroundJobId:owned.backgroundJobId}:{}), status: event.status }); },
     onCompactionLifecycle: (event) => journal.recordCompaction(activeJournalRun, event),
     ...(march7 ? { onToolFinished(event) {
       // Stop only after the tool receipt was settled; no further model turn may mask the first failure.
@@ -222,6 +224,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
         writer = await repositoryTaskWriteLeases.acquire(workspace, undefined, runtime.signal);
       }
       const runLoop = () => {
+        if(preparation.ordinaryContinuation&&options.resumeFromRunId&&!options.workCodeContinuation?.current())throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
         enteredLoop = true;
         return runAgentLoop(invocation);
       };
@@ -313,7 +316,10 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const desktop = runtime.foregroundDesktopState();
   const canResumeDesktop = !march7 && (desktop.observed || preparation.foregroundDesktopRecovery)
     && (desktop.stopped || desktop.recoverable || status === "failed");
-  const session = journal.markTerminal(activeJournalRun, canResumeDesktop ? "interrupted" : status);
+  const trustedOrdinary=preparation.ordinaryContinuation&&!canResumeDesktop&&!runtime.signal.aborted&&!signal.aborted&&!journal.get(activeJournalRun)?.userStopRequested;
+  const reason=trustedOrdinary ? workCodeRecoveryReason(options.conversationMode,terminal,completed.finalState.todoItems,false,
+    !!completed.finalState.pendingShellJobIds?.length):undefined;
+  const session = journal.markTerminal(activeJournalRun, canResumeDesktop||reason ? "interrupted" : status,reason);
   try {
     const review = options.privateSide ? undefined : getRunReviewTracker(app.getPath("userData"));
     const reviewStatus: ReviewRunStatus = status;
@@ -328,7 +334,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     || (invocation.approvedPlan && getApprovedPlan(thread) !== invocation.approvedPlan)
     || (preparation.queuedApprovedPlan && getApprovedPlan(thread) !== preparation.queuedApprovedPlan) ? undefined : plan;
   if (!march7)
-    completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, planState: completedPlan, authority:options.workspaceAuthority, signal, send: sendBaseEvent });
+    completePlanRun({ mode: options.conversationMode, threadId: thread, runId: run, runStatus: status, canResumeOrdinaryTask:!!reason&&session.recoveryReason===reason, planState: completedPlan, authority:options.workspaceAuthority, signal, send: sendBaseEvent });
   const toolResults: ToolCallResult[] = [];
   logger.info(LogTag.Runtime, `harness run complete, rounds=${completed.rounds} terminated=${completed.terminated} terminal=${terminal.status}`);
   const canPublishDesktopResult = () => !runtime.signal.aborted || (reportDesktopFailure && desktopTargetCurrent());

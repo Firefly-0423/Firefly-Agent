@@ -87,3 +87,10 @@ describe("Plan state at run boundaries", () => {
     expect(services.read).toHaveBeenCalledExactlyOnceWith("D:\\workspace\\approved.md", "utf8");
   });
 });
+
+it("retains an executing plan only when Main has classified the ordinary task as recoverable",()=>{
+ const send=vi.fn();
+ completePlanRun({mode:"code",threadId:"planning-thread",runId:"execution-violet",planState:"EXECUTING",
+  runStatus:"failed",signal:new AbortController().signal,canResumeOrdinaryTask:true,send});
+ expect(services.release).not.toHaveBeenCalled();expect(send).not.toHaveBeenCalled();
+});

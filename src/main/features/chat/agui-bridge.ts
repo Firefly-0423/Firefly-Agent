@@ -19,6 +19,9 @@ import type {CommittedWorkspacePreferenceEdit} from "../../agent/memory-runtime/
 import * as fs from "fs";
 import { app, IpcMainInvokeEvent, WebContents } from "electron";
 import { getAgentRunStore } from "../../agent/loop/run-store";
+import {isWorkCodeMode} from "../../agent/loop/run-continuity";
+import type {InterruptedRunSummary} from "../../../shared/run-recovery";
+import {recoveryEvidenceFromCanonicalRows} from "./work-code-continuation";
 import { IPC } from "../../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
 import { Subscription } from "rxjs";
@@ -342,16 +345,21 @@ export function registerAgUiIpc(
     });
   }
 
-  routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (_notice, id: unknown) => {
+  routes.handle(IPC.AGENT_RUN_GET_INTERRUPTED, (notice, id: unknown):InterruptedRunSummary|null => {
     if (typeof id !== "string" || !id || isPrivateSideSession(id)) return null;
-    const checkpoint = getAgentRunStore(app.getPath("userData")).getLatestInterrupted(id);
-    return checkpoint ? {
-      runId: checkpoint.runId,
-      rounds: checkpoint.rounds,
-      todoCount: checkpoint.state.todoItems.length,
-      updatedAt: checkpoint.updatedAt,
-      ...(checkpoint.foregroundDesktopObserved || typeof checkpoint.foregroundDesktopGoal === "string" ? { desktopMode: checkpoint.request.mode } : {}),
-    } : null;
+    const store=getAgentRunStore(app.getPath("userData"));
+    const mode=chatsStore.getSessionKind(id)?.mode;
+    const target=activeChatTargetRegistry.getActive(),window=resolveChatWindow();
+    if(isWorkCodeMode(mode)&&!runsByConversation.has(id)&&window&&!window.isDestroyed() && window.webContents===notice.sender
+      && !!notice.senderFrame && notice.senderFrame===notice.sender.mainFrame && target?.sessionId===id && target.mode===mode && target.webContentsId===notice.sender.id && readPermissionGeneration()){
+      const checkpoint=store.getLatestWorkCodeRecovery(id,mode),scope=chatsStore.captureWorkspaceBindingForAccess(id);
+      if(checkpoint?.recoveryReason&&checkpoint.request.workspaceBindingId&&checkpoint.request.workspaceRoot
+        &&checkpoint.request.canonicalIncarnation===getConversationTranscriptStore(app.getPath("userData")).workspaceSessionIncarnation(id,false)&&scope?.matchesRecoveryBinding(checkpoint.request.workspaceBindingId,checkpoint.request.workspaceRoot))
+        return {kind:"work_code",mode,reason:checkpoint.recoveryReason,runId:checkpoint.runId,rounds:checkpoint.rounds,todoCount:checkpoint.state.todoItems.length,updatedAt:checkpoint.updatedAt};
+    }
+    const checkpoint=store.getLatestInterrupted(id);
+    return checkpoint&&(checkpoint.foregroundDesktopObserved||typeof checkpoint.foregroundDesktopGoal==="string") ? {kind:"desktop",desktopMode:checkpoint.request.mode,
+      runId:checkpoint.runId,rounds:checkpoint.rounds,todoCount:checkpoint.state.todoItems.length,updatedAt:checkpoint.updatedAt}:null;
   });
 
   routes.handle(IPC.AGUI_RUN_STATUS, (invocation: IpcMainInvokeEvent, payload: unknown) => queryRunStatus(invocation, payload, {
@@ -475,7 +483,37 @@ export function registerAgUiIpc(
         &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode
         &&(request.workspaceBindingSessionId===undefined||request.workspaceBindingSessionId===conversationId);
     }):undefined;
-    if(originScope===null){activeLifecycle?.onConversationEnded();throw Error("WORKSPACE_AUTHORITY_REVOKED");}
+    if(originScope===null){activeLifecycle?.onConversationEnded();throw Error(request.resumeFromRunId?"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH":"WORKSPACE_AUTHORITY_REVOKED");}
+    const continuationStore=()=>getAgentRunStore(app.getPath("userData"));
+    // A claimed resume cannot become a plain turn after renderer restart or an ACK failure.
+    const pendingResume=storedSession.pendingDispatch?.messageId===request.userTurnId ? storedSession.pendingDispatch?.resumeFromRunId:undefined;
+    const requestedCheckpoint=typeof request.resumeFromRunId==="string"?continuationStore().get(request.resumeFromRunId):null;
+    const desktopResume=!!(requestedCheckpoint?.foregroundDesktopObserved||typeof requestedCheckpoint?.foregroundDesktopGoal==="string");
+    const ordinaryResume=!!request.resumeFromRunId&&!desktopResume;
+    const originalTarget=activeChatTargetRegistry.getActive(),originalWindow=resolveChatWindow(),originalFrame=invocation.senderFrame;
+    const recoveryEpoch=activeChatTargetRegistry.captureActiveSignal(),permissionGeneration=readPermissionGeneration();
+    const nativeOwnerCurrent=()=>!!originScope&&originScope.directoryCurrent()&&!!originalWindow&&!originalWindow.isDestroyed()&&resolveChatWindow()===originalWindow
+      &&originalWindow.webContents===origin&&!origin.isDestroyed()&&!!originalFrame&&origin.mainFrame===originalFrame
+      &&!!originalTarget&&originalTarget.sessionId===conversationId&&originalTarget.mode===conversationMode&&originalTarget.webContentsId===origin.id
+      &&!!recoveryEpoch&&!recoveryEpoch.aborted&&!!permissionGeneration&&readPermissionGeneration()===permissionGeneration
+      &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode;
+    const resumeCurrent=()=>{
+      const candidate=continuationStore().getLatestWorkCodeRecovery(conversationId,conversationMode);
+      if(!candidate||candidate.runId!==request.resumeFromRunId||!candidate.request.workspaceBindingId||!candidate.request.workspaceRoot
+        ||candidate.request.canonicalIncarnation!==transcriptStore.workspaceSessionIncarnation(conversationId,false))throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+      if(!originScope?.matchesRecoveryBinding(candidate.request.workspaceBindingId,candidate.request.workspaceRoot))throw Error("AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH");
+      return candidate;
+    };
+    try{
+      if(pendingResume&&pendingResume!==request.resumeFromRunId)throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+      if(ordinaryResume){
+        if(side||request.channel||request.promptSource||request.promptChannel||request.takeoverFromRunId||request.workCodeTurnEdit||request.transcriptRewind
+          ||request.workspaceBindingSessionId!==undefined||!request.userTurnId||!request.assistantTurnId||pendingResume!==request.resumeFromRunId
+          ||!isWorkCodeMode(conversationMode)||(request.mode!==undefined&&request.mode!==conversationMode)||!nativeOwnerCurrent())throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+        if(runsByConversation.has(conversationId))throw Error("AGENT_RUN_RECOVERY_BUSY");
+        resumeCurrent();
+      }
+    }catch(error){activeLifecycle?.onConversationEnded();throw error;}
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
     // Sample the original native Code selection before *any* asynchronous preparation. A new
     // binding at the same path must never supply proof for the already-started turn.
@@ -546,8 +584,18 @@ export function registerAgUiIpc(
 
     const abortSource = new AbortController();
     let settlementPort: TranscriptSink | undefined;
+    let continuationAdmitted=false;
     const cancelRun = () => {
-      if (!settlementPort || controlledSettlement(settlementPort).requestCancel()) abortSource.abort();
+      if (!settlementPort || controlledSettlement(settlementPort).requestCancel()) {
+        try{
+          if(continuationAdmitted){
+            const journal=continuationStore(),current=journal.get(executionId);
+            if(current)journal.requestUserStop(executionId);
+            else if(ordinaryResume && journal.getLatestWorkCodeRecovery(conversationId,conversationMode)?.runId===request.resumeFromRunId)
+              journal.requestUserStop(request.resumeFromRunId!);
+          }
+        }finally{abortSource.abort();}
+      }
     };
     let relinquish: (() => void) | null = null;
     let memoryAuthorization: ReturnType<MainDesktopMemory["authorizeRun"]>;
@@ -564,9 +612,9 @@ export function registerAgUiIpc(
         relinquish = () => releaseSessionGuardEntry(conversationId, executionId, notifySettled);
         break;
       }
-      if (taskEdit || request.takeoverFromRunId !== incumbent.runId) {
+      if (ordinaryResume || taskEdit || request.takeoverFromRunId !== incumbent.runId) {
         activeLifecycle?.onConversationEnded();
-        throw new Error(`SESSION_RUN_ACTIVE:${incumbent.runId}`);
+        throw new Error(ordinaryResume?"AGENT_RUN_RECOVERY_BUSY":`SESSION_RUN_ACTIVE:${incumbent.runId}`);
       }
       if (attempts >= 2) {
         activeLifecycle?.onConversationEnded();
@@ -609,6 +657,7 @@ export function registerAgUiIpc(
       const authorization = memoryAuthorization = side
         ? memory?.authorizeSideRun?.(side.lease) : memory?.authorizeRun(invocation, conversationId);
       if (side && !authorization) throw Error("SIDE_CHAT_UNAVAILABLE");
+      if(ordinaryResume&&!authorization)throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
       if (authorization) {
         if (!request.userTurnId || !request.assistantTurnId) {
           authorization.release();
@@ -719,7 +768,7 @@ export function registerAgUiIpc(
         throw failure;
       }
     }
-    request.useTranscriptContext = Boolean(request.userTurnId) && (Boolean(side) || Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
+    request.useTranscriptContext = Boolean(request.userTurnId) && (ordinaryResume || Boolean(side) || Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
     const executionMode: AgentExecutionMode = conversationMode === "chat" ? "chat" : "work";
     let preparation;
     let desktopGoal: string | undefined;
@@ -810,7 +859,7 @@ export function registerAgUiIpc(
     const { options: runOptions, latestUserText: userText } = preparation;
     // Private sides keep their temporary Chat storage identity, but the validated lease owns execution.
     if (!side) runOptions.executionMode = executionMode;
-    const recovery = [runOptions.recoveryContext, request.recoveryContext]
+    const recovery = [runOptions.recoveryContext, ordinaryResume?undefined:request.recoveryContext]
       .filter((fragment): fragment is string => Boolean(fragment?.trim())).join("\n\n");
     if (recovery) runOptions.recoveryContext = recovery;
     runOptions.resumeFromRunId = request.resumeFromRunId;
@@ -832,6 +881,28 @@ export function registerAgUiIpc(
     }) : undefined;
     if (runOptions.controlledResponses && runOptions.transcriptSink) settlementPort = runOptions.transcriptSink;
     runOptions.signal = abortSource.signal;
+    const sqliteIncarnation=nativeOwnerCurrent()&&memoryAuthorization?transcriptStore.workspaceSessionIncarnation(conversationId,false):undefined;
+    const continuationCurrent=()=>!!sqliteIncarnation&&transcriptStore.workspaceSessionIncarnation(conversationId,false)===sqliteIncarnation&&nativeOwnerCurrent()&&!abortSource.signal.aborted&&memoryAuthorization?.signal.aborted===false
+      &&runsByConversation.get(conversationId)?.runId===executionId&&turnAttempt?.current()===true;
+    const ordinaryOwner=isWorkCodeMode(conversationMode)&&!side&&!pilotToken&&!runOptions.codeWritePilot&&!desktopResume&&desktopGoal===undefined
+      &&!request.channel&&!request.promptSource&&!request.promptChannel&&!request.takeoverFromRunId&&!taskEdit&&!request.transcriptRewind
+      &&request.workspaceBindingSessionId===undefined&&!runOptions.controlledResponses&&!runOptions.workspaceAutoPermit&&!runOptions.usagePluginId
+      &&!runOptions.channelToolsOnly&&!!request.userTurnId&&!!request.assistantTurnId&&!!runOptions.transcriptSink&&!!memoryAuthorization&&continuationCurrent();
+    if(ordinaryResume&&!ordinaryOwner){abandonPreparedRun();throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT")}
+    if(ordinaryOwner&&originScope?.binding.bindingId&&sqliteIncarnation){
+      continuationAdmitted=true;
+      runOptions.workCodeContinuation=Object.freeze({workspaceBindingId:originScope.binding.bindingId,canonicalIncarnation:sqliteIncarnation,current:continuationCurrent,
+        ...(ordinaryResume?{sourceRunId:request.resumeFromRunId,readEvidence:async()=>{
+          if(!continuationCurrent())throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+          const checkpoint=resumeCurrent();
+          const snapshot=await transcriptStore.read(conversationId);
+          if(!continuationCurrent()||resumeCurrent().runId!==checkpoint.runId)throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+          if(!snapshot.entries.some(entry=>entry.kind==="user"&&entry.runId===checkpoint.runId)
+            ||!snapshot.entries.some(entry=>entry.kind==="user"&&entry.runId===executionId&&entry.turnId===request.userTurnId))
+            throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
+          return recoveryEvidenceFromCanonicalRows(checkpoint,snapshot.entries,runOptions.canonicalRecovery?.effects??[]);
+        }}:{})});
+    }
     const target = activeChatTargetRegistry.getActive();
     if (codeWritePilot && pilotToken) {
       const window = resolveChatWindow();

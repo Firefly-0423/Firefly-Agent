@@ -21,6 +21,7 @@ export type AgentRunRequestSnapshot = {
   /** Main-owned identity only. Never imports an old permission or lease. */
   workCodeRecoveryEligible?: true;
   workspaceBindingId?: string;
+  canonicalIncarnation?:string;
   workspaceRoot?: string; enabledToolIds?: string[]; toolSchemaFingerprint: string; promptFingerprint: string;
   mode?: string; reasoning?: string; contextWindowTokens: number; model: string; provider: string;
   /** Private desktop observations and approvals are not resumable. */
@@ -110,7 +111,7 @@ function isSession(value: unknown): value is AgentRunSession {
 }
 function ordinaryRecoveryAdmission(session: AgentRunSession): boolean {
   return session.request.workCodeRecoveryEligible === true && isWorkCodeMode(session.request.mode)
-    && !!session.request.workspaceBindingId && !!session.request.workspaceRoot && !session.request.ownerChildRunId
+    && !!session.request.workspaceBindingId && !!session.request.canonicalIncarnation && !!session.request.workspaceRoot && !session.request.ownerChildRunId
     && !session.request.isolatedDesktopOperator && !session.foregroundDesktopObserved && !session.foregroundDesktopGoal
     && !session.userStopRequested && !ephemeralConversations.has(session.conversationId);
 }
@@ -209,7 +210,7 @@ export class AgentRunStore {
   }
   requestUserStop(runId: string): void {
     const run = this.get(runId);
-    if (!run || run.status !== "running" || run.request.workCodeRecoveryEligible !== true) return;
+    if (!run || (run.status !== "running" && run.status !== "interrupted") || run.request.workCodeRecoveryEligible !== true) return;
     run.userStopRequested = true;
     delete run.recoveryReason;
     this.persist(run, "now");

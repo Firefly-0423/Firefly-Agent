@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 
 const collaborators = vi.hoisted(() => ({
-  plan: vi.fn(), layers: vi.fn(), transcript: vi.fn(), create: vi.fn(), lookup: vi.fn(), recover: vi.fn(), enabled: vi.fn(),
+  plan: vi.fn(), layers: vi.fn(), transcript: vi.fn(), create: vi.fn(), lookup: vi.fn(), recover: vi.fn(), recoverWork:vi.fn(), latest:vi.fn(), enabled: vi.fn(),
 }));
 vi.mock("electron", () => ({ app: { getPath: vi.fn(() => "D:\\isolated-profile") } }));
 vi.mock("./plan-lifecycle", () => ({ preparePlanRunContext: collaborators.plan }));
@@ -11,8 +11,8 @@ vi.mock("./prompt-builder", async actual => ({
   buildAgentLoopPromptLayers: collaborators.layers,
   materializeAgentLoopStartTranscript: collaborators.transcript,
 }));
-vi.mock("../../loop/run-store", () => ({ getAgentRunStore: () => ({ create: collaborators.create, get: collaborators.lookup }) }));
-vi.mock("../../loop/run-recovery", () => ({ prepareAgentRunRecovery: collaborators.recover }));
+vi.mock("../../loop/run-store", () => ({ getAgentRunStore: () => ({ create: collaborators.create, get: collaborators.lookup, getLatestWorkCodeRecovery:collaborators.latest }) }));
+vi.mock("../../loop/run-recovery", () => ({ prepareAgentRunRecovery: collaborators.recover, prepareWorkCodeRecoveryState:collaborators.recoverWork }));
 vi.mock("../../../tooling/registry/tool-registry", () => ({ toolRegistry: { getEnabledTools: collaborators.enabled } }));
 import { prepareAgentLoopRun } from "./run-preparation";
 import { isTrustedInternalTranscriptMessage } from "../../../model/prompt/internal-transcript";
@@ -86,4 +86,34 @@ describe("Run preparation persistence boundary", () => {
     expect(collaborators.plan).not.toHaveBeenCalled();
     expect(collaborators.create).not.toHaveBeenCalled();
   });
+});
+
+it("restores only canonical current history and passes a whitelist, never the old provider transcript", async()=>{
+ const old={conversationId:"thread-copper",runId:"previous",status:"interrupted",rounds:2,cache:{cacheEpoch:3,epochReason:"run_start"},
+   recoveryReason:"timeout",toolCalls:[],state:{todoItems:[],uncertainEffects:[],inboundTaint:{tainted:true,signals:["SECRET"]}},
+   messages:[{role:"user",content:"STALE_PRIVATE_HISTORY"}]};
+ collaborators.lookup.mockReturnValue(old);
+ collaborators.latest.mockReturnValue(old);
+ collaborators.recoverWork.mockReturnValue({state:{todoItems:[],uncertainEffects:[]},cache:{cacheEpoch:4,epochReason:"recovery"},recoveryContext:"safe state"});
+ const binding={workspaceRoot:"C:\\synthetic",bindingId:"live",boundAt:1,displayName:"synthetic"};
+ const prepared=await prepareAgentLoopRun({...options(),executionMode:"work",resumeFromRunId:"previous",resolvedWorkspaceRoot:binding.workspaceRoot,
+   transcriptSink:{} as never,workspaceAuthority:{binding,directoryCurrent:()=>true,observedDirectoryKey:()=>true},
+   workCodeContinuation:{workspaceBindingId:"live",canonicalIncarnation:"fixture-incarnation",sourceRunId:"previous",current:()=>true,readEvidence:async()=>({toolResults:[],uncertainEffects:[]})}
+ } as never,new AbortController().signal);
+ expect(prepared.runMessages[0]).toEqual(options().messages[0]);
+ expect(JSON.stringify(prepared.runMessages)).not.toContain("STALE_PRIVATE_HISTORY");
+ expect(collaborators.recover).not.toHaveBeenCalled();
+ const [checkpoint,evidence]=collaborators.recoverWork.mock.calls[0];
+ expect(checkpoint).not.toHaveProperty("messages");
+ expect(checkpoint.state).not.toHaveProperty("inboundTaint");
+ expect(evidence).toEqual({toolResults:[],uncertainEffects:[]});
+ expect(collaborators.create).toHaveBeenCalledWith(expect.objectContaining({resumedFromRunId:"previous",request:expect.objectContaining({workCodeRecoveryEligible:true,workspaceBindingId:"live"})}));
+});
+
+it("rejects non-desktop restoration without the current owner before plan or model state can be touched",async()=>{
+ collaborators.lookup.mockReturnValue({conversationId:"thread-copper",runId:"previous",status:"interrupted",messages:[]});
+ await expect(prepareAgentLoopRun({...options(),resumeFromRunId:"previous"} as never,new AbortController().signal)).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+ expect(collaborators.plan).not.toHaveBeenCalled();
+ expect(collaborators.recover).not.toHaveBeenCalled();
+ expect(collaborators.create).not.toHaveBeenCalled();
 });
