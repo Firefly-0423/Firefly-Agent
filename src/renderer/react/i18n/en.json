@@ -1490,6 +1490,13 @@
     "viewStatusShort": "Status"
   },
   "slash": {
+    "plan": "Discuss a Code plan",
+    "model": "Open the model picker",
+    "diff": "Show changes from this task",
+    "planUnavailable": "Planning is available in an idle Code workspace with no pending messages or plan under review. Your draft is kept.",
+    "planReady": "Plan mode is ready.",
+    "modelUsage": "Use /model without an argument when a model picker is available.",
+    "noChanges": "There is no change receipt to open for this task.",
     "clear": "Clear the input",
     "compact": "Compact the context by summarising earlier turns",
     "compactDone": "Context compacted",

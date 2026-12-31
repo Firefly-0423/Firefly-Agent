@@ -1,6 +1,6 @@
 // 输入框里打 "/" 弹出的指令菜单：内置指令（/compact 压缩上下文、/new 新建任务、/clear 清空输入）
 // 只在输入框里只有一个以 "/" 开头、还没有空格的词时出现；↑↓ 选择，Enter / Tab 确认，Esc 关闭。
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "../../../i18n";
 import "./SlashCommandMenu.css";
 
@@ -22,7 +22,11 @@ export function filterSlashItems(items: readonly SlashItem[], query: string): Sl
   return hits.sort((left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name)).slice(0, 30);
 }
 
-export function useSlashCommands({ value, conversationId, busy = false, onChange, onNewTask, onNotice }: {
+export function useSlashCommands({ value, conversationId, busy = false, onChange, onNewTask, onNotice, onPlan, onOpenModel, onOpenChanges, scope }: {
+  scope?: string;
+  onPlan?(topic?: string): Promise<boolean>;
+  onOpenModel?(): void;
+  onOpenChanges?(): boolean;
   value: string;
   /** A run is in flight: /compact is withheld, since compaction rewrites the transcript the run is still writing to. */
   busy?: boolean;
@@ -38,13 +42,45 @@ export function useSlashCommands({ value, conversationId, busy = false, onChange
   const commands = useMemo<SlashItem[]>(() => [
     ...(conversationId && !busy ? [{ name: "compact", description: t("slash.compact") }] : []),
     ...(onNewTask ? [{ name: "new", description: t("slash.new") }] : []),
+    ...(onPlan && !busy ? [{ name: "plan", description: t("slash.plan") }] : []),
+    ...(onOpenModel ? [{ name: "model", description: t("slash.model") }] : []),
+    ...(onOpenChanges ? [{ name: "diff", description: t("slash.diff") }] : []),
     { name: "clear", description: t("slash.clear") },
-  ], [conversationId, busy, onNewTask, t]);
+  ], [conversationId, busy, onNewTask, onPlan, onOpenModel, onOpenChanges, t]);
   const items = useMemo(() => (query === null ? [] : filterSlashItems(commands, query)), [query, commands]);
   const open = query !== null && items.length > 0 && dismissed !== value;
   useEffect(() => { setActive(0); }, [query]);
 
-  const run = (item: SlashItem) => {
+  const editor = useRef({ value, scope, conversationId });
+  if (editor.current.value !== value || editor.current.scope !== scope || editor.current.conversationId !== conversationId)
+    editor.current = { value, scope, conversationId };
+  const entering = useRef(false);
+  const run = (item: Pick<SlashItem,"name">, topic?: string) => {
+    if (item.name === "plan") {
+      if(entering.current) return;
+      if(!onPlan || busy){onNotice?.(t("slash.planUnavailable"),"error");return;}
+      entering.current=true;
+      const original = editor.current;
+      // Await Main and persistence; never overwrite a later draft or a different session.
+      void (async()=>{
+        try {
+          if(await onPlan(topic)){
+            if(editor.current===original)onChange("");
+            if(!topic)onNotice?.(t("slash.planReady"),"success");
+          }else onNotice?.(t("slash.planUnavailable"),"error");
+        }catch{onNotice?.(t("slash.planUnavailable"),"error");}
+        finally{entering.current=false;}
+      })();
+      return;
+    }
+    if(item.name==="model"){
+      if(topic||!onOpenModel){onNotice?.(t("slash.modelUsage"),"error");return;}
+      onOpenModel();onChange("");return;
+    }
+    if(item.name==="diff"){
+      if(topic||!onOpenChanges?.()){onNotice?.(t("slash.noChanges"),"error");return;}
+      onChange("");return;
+    }
     onChange("");
     if (item.name === "clear") return;
     if (item.name === "new") { onNewTask?.(); return; }
@@ -56,6 +92,14 @@ export function useSlashCommands({ value, conversationId, busy = false, onChange
     }
   };
 
+  /** Known commands never enter the ordinary send/queue path, including when unavailable. */
+  const submit = (input: string): boolean => {
+    const match = /^\/(plan|model|diff)(?:\s+([\s\S]*))?$/i.exec(input);
+    if (match) { run({name:match[1]!.toLowerCase()},match[2]?.trim()||undefined); return true; }
+    const existing=commands.find(command=>input.toLowerCase()===`/${command.name}`);
+    if(existing){run(existing);return true;}
+    return false;
+  };
   /** Handles the menu's keys; returns true when the key was used. */
   const onKeyDown = (event: KeyboardEvent<Element>): boolean => {
     if (!open) return false;
@@ -90,5 +134,5 @@ export function useSlashCommands({ value, conversationId, busy = false, onChange
     </div>
   ) : null;
 
-  return { open, menu, onKeyDown };
+  return { open, menu, onKeyDown, submit };
 }

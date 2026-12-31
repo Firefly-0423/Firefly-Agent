@@ -85,6 +85,7 @@ export type AguiApi = {
 
 export type ChoiceApi = { resolve: (id: string, value: unknown) => Promise<{ ok: boolean }> };
 export type SettingsApprovalApi = {
+  setPlanMode?: (payload: {conversationId:string;target:"on"}) => Promise<{ok:boolean;state?:string}>;
   onPopQuizSettled: (callback: (settlement: PopQuizSettledPayload) => void) => () => void;
   skipPopQuiz: (quizId: string) => Promise<{ ok: boolean; error?: string }>;
   resolvePopQuiz: (submission: PopQuizSubmission) => Promise<PopQuizResolveResponse>;

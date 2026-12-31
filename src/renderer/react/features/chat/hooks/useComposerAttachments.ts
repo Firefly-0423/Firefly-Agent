@@ -26,6 +26,8 @@ export type ComposerAttachmentsApi = {
   dragHandlers: ComposerDragHandlers;
   deleteScopeAttachments: (scope: string) => void;
   clearScopeAttachments: (sent: ComposerAttachment[]) => void;
+  transferScopeAttachments: (from:string,to:string) => void;
+  clearSentReferences: (scope:string,sent:readonly ComposerAttachment[])=>void;
   prepareImageAttachments: (sessionId: string, messageId: string, attachments: ComposerAttachment[]) => Promise<void>;
   removeAttachment: (index: number) => void;
   handleScreenshot: () => Promise<void>;
@@ -179,6 +181,13 @@ export function useComposerAttachments(input: {
       return { ...previous, [scopeKey]: (previous[scopeKey] ?? []).filter((entry) => !delivered.has(entry.filePath ?? entry.name)) };
     });
   }
+  function transferScopeAttachments(from:string,to:string) {
+    if(from===to)return;
+    updateScopes(previous=>!previous[from]?.length?previous:{...previous,[from]:[],[to]:[...previous[from],...(previous[to]??[])]});
+  }
+  function clearSentReferences(scope:string,sent:readonly ComposerAttachment[]){
+    updateScopes(previous=>!sent.length?previous:{...previous,[scope]:(previous[scope]??[]).filter(item=>!sent.includes(item))});
+  }
   function deleteScopeAttachments(scope: string) {
     updateScopes((previous) => {
       const remaining = { ...previous };
@@ -215,7 +224,7 @@ export function useComposerAttachments(input: {
   return {
     attachments: scopes[scopeKey] ?? [], attachmentBusy: busy, isDraggingFiles: dragging,
     chooseFiles, handlePastedImage, handleScreenshot, removeAttachment, prepareImageAttachments,
-    clearScopeAttachments, deleteScopeAttachments,
+    clearScopeAttachments, deleteScopeAttachments, transferScopeAttachments, clearSentReferences,
     dragHandlers: { onDragEnter: handleDragEnter, onDragOver: handleDragOver, onDragLeave: handleDragLeave, onDrop: handleDrop },
   };
 }

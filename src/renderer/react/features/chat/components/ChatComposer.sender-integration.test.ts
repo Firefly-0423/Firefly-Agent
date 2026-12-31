@@ -223,3 +223,28 @@ test("the first input cancels pending compaction once without sending the draft"
   await type(editor(),"other private draft");
   expect(compactConversation.mock.calls).toEqual([["a",{type:"cancel"}],["b",{type:"cancel"}]]);
 });
+
+test.each(["enter","button","menu"])("routes the planning command through one real action (%s)",async path=>{
+  const onPlan=vi.fn().mockResolvedValue(true);
+  await update({mode:"code",workspaceName:"project",conversationId:"s1",onPlan});
+  await type(editor(),path==="menu"?"/plan":"/plan check tests");
+  if(path==="enter")await enter();
+  else if(path==="button")await React.act(async()=>host.querySelector<HTMLButtonElement>("button:has(.anticon-arrow-up)")!.click());
+  else await React.act(async()=>host.querySelector<HTMLElement>('[role="option"]')!.dispatchEvent(new MouseEvent("mousedown",{bubbles:true})));
+  expect(onPlan.mock.calls).toEqual(path==="menu"?[[undefined]]:[["check tests"]]);
+  expect(actions.send).not.toHaveBeenCalled();expect(actions.queue).not.toHaveBeenCalled();
+});
+test.each([false,true])("never submits an unavailable /plan as ordinary text (busy=%s)",async busy=>{
+  await update({modelBusy:busy});await type(editor(),"/plan review");
+  await enter();expect(editor().value).toBe("/plan review");expect(actions.queue).not.toHaveBeenCalled();expect(actions.send).not.toHaveBeenCalled();
+  await type(editor(),"/unlisted review");await enter();expect((busy?actions.queue:actions.send)).toHaveBeenCalledWith("/unlisted review");
+});
+test("preserves a replacement draft and prevents double dispatch while entering plan",async()=>{
+  let finish!:(ok:boolean)=>void;
+  const onPlan=vi.fn(()=>new Promise<boolean>(res=>{finish=res}));
+  await update({mode:"code",workspaceName:"project",conversationId:"s1",onPlan});
+  await type(editor(),"/plan initial");await enter();await enter();
+  await type(editor(),"a new draft");
+  await React.act(async()=>finish(true));
+  expect(onPlan).toHaveBeenCalledOnce();expect(editor().value).toBe("a new draft");
+});

@@ -39,6 +39,8 @@ type ChatComposerProps = {
   onRemoveQueuedMessage?: (id: string) => void;
   onQueueMessage?: (value: string) => void;
   onCancel?: () => void;
+  onPlan?: (topic?: string) => Promise<boolean>;
+  onOpenChanges?: () => boolean;
   onSubmit: (value: string) => void;
   onChange: (value: string) => void;
   pendingQueue?: PendingQueueDockItem[];
@@ -309,7 +311,7 @@ export function ChatComposer(props: ChatComposerProps) {
     value, mode, docked, onNewTask, onNotice, conversationId, workspaceName, workspaceRoot, workspaceBindingKey,
     permissionWorkspaceLabel, projectTargetPending,
     attachments, requireDocumentRead = false, onRequireDocumentReadChange, attachmentBusy = false,
-    modelBusy = false, pendingQueue = [], onChange, onSubmit, onCancel, onQueueMessage,
+    modelBusy = false, pendingQueue = [], onChange, onSubmit, onPlan, onOpenChanges, onCancel, onQueueMessage,
     onRemoveQueuedMessage, onEditQueuedMessage, onAdjustQueuedMessage, onUnmarkQueuedMessage, onChooseWorkspace,
     onChooseFiles, onRemoveAttachment, onScreenshot, onPasteImage, onChooseSticker,
     activeModelProfileId, onSelectModelProfile, stepProgress,
@@ -387,7 +389,9 @@ export function ChatComposer(props: ChatComposerProps) {
 
   // Sender 的 onKeyDown 声明在 Element 层级；函数体只用基类属性，参数随组件声明放宽
   const slash = useSlashCommands({
-    value: visibleValue, conversationId, busy: modelBusy,
+    value: visibleValue, scope: mode, conversationId, busy: modelBusy,
+    onPlan: mode === "code" && !pendingQueue.length && !attachmentBusy && !projectTargetPending ? onPlan : undefined,
+    onOpenChanges: supportsWorkFiles ? onOpenChanges : undefined,
     onChange: (next) => onChange(withStickerMarkers(next)), onNewTask, onNotice,
   });
 
@@ -399,7 +403,7 @@ export function ChatComposer(props: ChatComposerProps) {
     const native = event.nativeEvent as globalThis.KeyboardEvent;
     if (compositionActiveRef.current || native.isComposing || native.keyCode === 229) return;
     event.preventDefault();
-    if (value.trim()) onQueueMessage?.(value);
+    if (!slash.submit(visibleValue) && value.trim()) onQueueMessage?.(value);
     // Sender 会先调用 onKeyDown；返回 false 可以阻止它继续走内置的提交逻辑。
     return false;
   };
@@ -466,6 +470,7 @@ export function ChatComposer(props: ChatComposerProps) {
           onCancel={onCancel}
           onKeyDown={handleSenderKeyDown}
           onSubmit={(submitValue) => {
+            if (slash.submit(submitValue)) return;
             const full = withStickerMarkers(submitValue);
             if (!full.trim()) return;
             onSubmit(full);

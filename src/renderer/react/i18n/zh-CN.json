@@ -1490,6 +1490,13 @@
     "viewStatusShort": "按状态"
   },
   "slash": {
+    "plan": "讨论当前 Code 任务的计划",
+    "model": "打开现有模型选择器",
+    "diff": "查看本次任务的文件改动",
+    "planUnavailable": "请在已选工作区的空闲 Code 会话中规划；队列、待审或正在执行的计划不能被打断。草稿已保留。",
+    "planReady": "已进入计划讨论。",
+    "modelUsage": "请在有模型选择器时单独输入 /model。",
+    "noChanges": "本次任务没有可打开的文件改动记录。",
     "clear": "清空输入框",
     "compact": "压缩上下文，整理较早的对话",
     "compactDone": "已压缩上下文",

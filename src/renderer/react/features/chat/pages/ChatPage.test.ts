@@ -174,7 +174,7 @@ test.each(["work", "code"] as const)("uses the original %s workspace and leaves 
 // Actual ChatPage mounted with existing controlled component rendering, actual preload
 // IPC client and actual Main registrations/storage. Native chooser and Electron window
 // transport only are controlled boundaries; not a desktop GUI/OS picker attestation.
-async function actualWorkspacePage(isolated:boolean,welcome=false){
+async function actualWorkspacePage(isolated:boolean,welcome=false, taskMode:"work"|"code"="work"){
   vi.resetModules();nativeEdge.handlers.clear();nativeEdge.listeners.clear();nativeEdge.pick.mockReset();
   const base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-react-owner-")),folder=path.join(base,"project"),secondFolder=path.join(base,"second");
   fs.mkdirSync(folder);fs.mkdirSync(secondFolder);
@@ -204,14 +204,14 @@ async function actualWorkspacePage(isolated:boolean,welcome=false){
   const bridge=createChatStoreApi({invoke,send:(channel,...args)=>nativeEdge.listeners.get(channel)?.(event,args[0]),on:vi.fn(),removeListener:vi.fn()},"react-owner-fixture");
   let source:ChatSession|undefined;
   if(!welcome){
-    source=await bridge.create({mode:"work",title:"Revision example"});await bridge.setActiveSession(source!.id,"work");
+    source=await bridge.create({mode:taskMode,title:"Revision example"});await bridge.setActiveSession(source!.id,taskMode);
     nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[folder]});
-    const selected=await bridge.pickWorkspaceFolder(isolated?{purpose:"bind-session",mode:"work",sessionId:source!.id}:undefined);
+    const selected=await bridge.pickWorkspaceFolder(isolated?{purpose:"bind-session",mode:taskMode,sessionId:source!.id}:undefined);
     expect(selected.ok).toBe(true);
     expect(await bridge.setWorkspace(source!.id,selected.path!,selected.selectionRef)).toMatchObject({ok:true});
   }
   window.history.replaceState(null,"",window.location.pathname);
-  const view=await page("work",bridge as unknown as ChatStoreApi,true);
+  const view=await page(taskMode,bridge as unknown as ChatStoreApi,true);
   const unmount=dispose;dispose=async()=>{
     await unmount?.();targets.dispose();owner?.dispose();setReactChatWindow(null);
     fs.rmSync(base,{recursive:true,force:true});
@@ -391,4 +391,61 @@ test("actual composition capability rejects unavailable/failed transport without
     expect(f.invoke.mock.calls.map(([ch])=>ch)).not.toContain(IPC.CHATS_SET_WORKSPACE);
     expect(f.host.getWorkspaceBinding(id)).toEqual(binding);
   }
+});
+test.each(["","prepare fixture"] as const)("Code welcome /plan uses the real selection, active target and queue (topic=%s)",async topic=>{
+  const f=await actualWorkspacePage(true,true,"code");
+  expect(surface.composer?.onPlan).toBeUndefined();
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  const plan=vi.fn(async({conversationId}:{conversationId:string})=>{
+    expect(f.host.getWorkspaceBinding(conversationId)?.bindingId).toBeTruthy();
+    expect(f.targets.getActive()?.sessionId).toBe(conversationId);
+    return {ok:true,state:"PLAN_DISCUSSING"};
+  });vi.stubGlobal("settings",{setPlanMode:plan});
+  const text=topic?"/plan "+topic:"/plan";
+  await act(async()=>surface.composer!.onChange(text));
+  let success=false;
+  await act(async()=>{success=await surface.composer!.onPlan!(topic||undefined);});
+  expect(success).toBe(true);expect(plan).toHaveBeenCalledOnce();
+  const added=f.invoke.mock.calls.filter(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE);
+  if(topic){expect(added).toHaveLength(1);expect(added[0][1]).toMatchObject({entry:{rawContent:topic}});}
+  else expect(added).toHaveLength(0);
+});
+test.each(["EXECUTING","PLAN_REVIEW"])("does not send a /plan topic when Main returns %s",async state=>{
+  const f=await actualWorkspacePage(true,false,"code");
+  const plan=vi.fn(async()=>({ok:true,state}));vi.stubGlobal("settings",{setPlanMode:plan});
+  await act(async()=>surface.composer!.onChange("/plan new task"));
+  let success=true;await act(async()=>{success=await surface.composer!.onPlan!("new task");});
+  expect(success).toBe(false);expect(plan).toHaveBeenCalledOnce();expect(surface.composer!.value).toBe("/plan new task");
+  expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(false);
+});
+
+test("a delayed Plan acknowledgement cannot enqueue a topic after selection changes",async()=>{
+  const f=await actualWorkspacePage(true,false,"code");
+  const other=await f.bridge.create({mode:"code",title:"Another example"});
+  let finish!:(v:{ok:boolean;state:string})=>void,called!:()=>void;
+  const pending=new Promise<void>(resolve=>{called=resolve;});
+  const setPlanMode=vi.fn(()=>new Promise<{ok:boolean;state:string}>(resolve=>{finish=resolve;called();}));
+  vi.stubGlobal("settings",{setPlanMode});
+  let done:Promise<boolean>;
+  await act(async()=>{done=surface.composer!.onPlan!("old topic");await pending;});
+  await act(async()=>surface.navigation!.onSelectSession(other.id));
+  await act(async()=>{finish({ok:true,state:"PLAN_DISCUSSING"});expect(await done).toBe(false);});
+  expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(false);
+});
+test("bare Plan carries a welcome attachment forward; a topic submits that exact attachment once",async()=>{
+  const f=await actualWorkspacePage(true,true,"code");
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  const file={kind:"document",name:"fixture.txt",filePath:path.join(f.folder,"fixture.txt")};
+  fs.writeFileSync(file.filePath,"fixture");
+  vi.stubGlobal("chat",{ingestDroppedFiles:vi.fn(async()=>[file])});
+  vi.stubGlobal("settings",{setPlanMode:vi.fn(async()=>({ok:true,state:"PLAN_DISCUSSING"}))});
+  await act(async()=>surface.composer!.onChooseFiles([new File(["fixture"],file.name)]));
+  await act(async()=>{expect(await surface.composer!.onPlan!()).toBe(true);});
+  expect(surface.composer!.attachments).toEqual([file]);
+  await act(async()=>{expect(await surface.composer!.onPlan!("inspect fixture")).toBe(true);});
+  const added=f.invoke.mock.calls.filter(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE);
+  expect(added).toHaveLength(1);expect(added[0][1]).toMatchObject({entry:{rawContent:"inspect fixture",attachments:[file]}});
+  expect(surface.composer!.attachments).toEqual([]);
 });
