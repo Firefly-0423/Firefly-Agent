@@ -672,8 +672,10 @@ it("records a vendor-declared input type when a fetched model is picked, and dro
   }));
   openExisting();
   element<HTMLButtonElement>("fetch-models-btn").click();
-  await vi.waitFor(() => expect(document.querySelectorAll("#fetch-models-list [data-model-id]")).toHaveLength(2));
+  await vi.waitFor(() => expect(document.querySelectorAll("#fetch-models-list [data-model-id]")).toHaveLength(3));
   document.querySelector<HTMLButtonElement>('[data-model-id="vendor-vision-x"]')!.click();
+  document.querySelector<HTMLInputElement>('[data-model-id="old-manual-model"]')!.click();
+  element("model-picker-apply").click();
   expect(element<HTMLInputElement>("model-input").value).toBe("vendor-vision-x");
   expect(pressedInputType()).toBe("auto");
   submitProfile();
@@ -698,7 +700,7 @@ it("also records the vendor-declared input type when a fetched model id is chose
   }));
   openExisting();
   element<HTMLButtonElement>("fetch-models-btn").click();
-  await vi.waitFor(() => expect(document.querySelectorAll("#fetch-models-list [data-model-id]")).toHaveLength(2));
+  await vi.waitFor(() => expect(document.querySelectorAll("#fetch-models-list [data-model-id]")).toHaveLength(3));
   // 不点自定义选择器：直接把输入框设成列表里的 id，等同于在原生 datalist 里选中
   const model = element<HTMLInputElement>("model-input");
   model.value = "vendor-vision-x";
@@ -747,10 +749,9 @@ it("已保存档案从 Flash 切到 Pro，保留原凭据和档案 ID", async ()
   const { apiState } = await import("./api/state");
   apiState.profiles[0].availableModels = ["deepseek-flash", "deepseek-v4-pro"];
   document.querySelector<HTMLButtonElement>('[data-profile-action="edit"]')!.click();
-  const picker = element<HTMLSelectElement>("model-choices");
+
   for (const id of ["deepseek-flash", "deepseek-v4-pro"]) {
-    picker.value = id;
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>(`[data-choice="${id}"]`)!.click();
     expect(element<HTMLInputElement>("model-input").value).toBe(id);
   }
   element<HTMLFormElement>("api-form").requestSubmit();
@@ -763,9 +764,12 @@ it("已保存档案从 Flash 切到 Pro，保留原凭据和档案 ID", async ()
 
 it("中转和本地连接可手填多个型号而不改变当前型号", async () => {
   openExisting();
-  const extra = element<HTMLTextAreaElement>("additional-model-ids");
-  extra.value = "model-a\nmodel-b\nmodel-a";
-  extra.dispatchEvent(new Event("input", { bubbles: true }));
+  element("model-manage").click();
+  for (const id of ["model-a","model-b","model-a"]) {
+    element<HTMLInputElement>("model-manual").value = id;
+    element("model-add").click();
+  }
+  element("model-picker-apply").click();
   element<HTMLFormElement>("api-form").requestSubmit();
   await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
   expect(saveProfile.mock.calls[0][0]).toMatchObject({
@@ -786,13 +790,47 @@ it("本地备用型号的独立容量随连接保存，删除型号时移除对�
   type("base-url","http://127.0.0.1:18081/v1");
   type("model-input","flash");
   type("context-window-input","8192");
-  type("additional-model-ids","flash\npro\ntiny");
+  element("model-manage").click();
+  for (const id of ["pro","tiny"]) {
+    type("model-manual",id);
+    element("model-add").click();
+  }
+  element("model-picker-apply").click();
   const field = document.querySelector<HTMLInputElement>('[data-model-window="pro"]')!;
   field.value="16384";
   field.dispatchEvent(new Event("input",{bubbles:true}));
-  type("additional-model-ids","flash\npro");
+  element("model-manage").click();
+  document.querySelector<HTMLInputElement>('[data-model-id="tiny"]')!.click();
+  element("model-picker-apply").click();
   expect(document.querySelector('[data-model-window="tiny"]')).toBeNull();
   element<HTMLFormElement>("api-form").requestSubmit();
   await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
   expect(saveProfile.mock.calls[0][0].modelWindows).toEqual({pro:16384});
+});
+
+it("获取后跨搜索勾选，更新列表仅保存选中型号，取消不会改动草稿", async () => {
+  window.settings!.fetchModels = vi.fn(async () => ({ ok: true as const, models: ["flash","pro","other"].map(id => ({ id })) }));
+  openExisting();
+  const fetch = async () => {
+    element("fetch-models-btn").click();
+    await vi.waitFor(() => expect(element("fetch-models-picker").hidden).toBe(false));
+  };
+  await fetch();
+  expect(document.querySelector("#additional-model-ids")).toBeNull();
+  const check = (id: string) => document.querySelector<HTMLInputElement>(`input[data-model-id="${id}"]`)!;
+  check("other").click();
+  element("model-picker-cancel").click();
+  await fetch();
+  expect(check("other").checked).toBe(false);
+  check("old-manual-model").click();
+  check("flash").click();
+  const search = element<HTMLInputElement>("fetch-models-search");
+  search.value = "pro";
+  search.dispatchEvent(new Event("input"));
+  element("model-picker-all").click();
+  element("model-picker-apply").click();
+  expect(element<HTMLInputElement>("model-input").value).toBe("flash");
+  submitProfile();
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+  expect(saveProfile.mock.calls[0][0].availableModels).toEqual(["flash","pro"]);
 });

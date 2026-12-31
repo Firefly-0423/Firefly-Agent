@@ -73,7 +73,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
   function profileDraftSnapshot(): string {
     return JSON.stringify([
       apiState.activeProvider, displayNameInput.value, baseUrlInput.value,
-      apiForm.querySelector<HTMLTextAreaElement>("#additional-model-ids")?.value,
+      Array.from(apiForm.querySelectorAll<HTMLElement>("[data-choice]"), item => item.dataset.choice),
       modelInput.value, apiKeyInput.value, apiForm.querySelector<HTMLInputElement>("#api-key-clear")?.checked, transportSelect.value,
       contextWindowInput.value,
       Array.from(apiForm.querySelectorAll<HTMLInputElement>("[data-model-window]"), field => [field.dataset.modelWindow,field.value]),

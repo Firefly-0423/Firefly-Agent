@@ -127,6 +127,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const [resolvedProfileId, setResolvedProfileId] = useState<string | null>(null);
   const [view, setView] = useState<ReasoningDropdownView>();
   const [open, setOpen] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const catalogRequest = useRef(0), reasoningRequest = useRef(0), selection = useRef(0);
 
@@ -163,6 +164,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   useEffect(() => {
     const refreshSavedModel = () => {
       setPreview(null);
+      setSaveFailed(false);
       setView(undefined);
       void loadProfiles(true);
       void refreshReasoning();
@@ -184,9 +186,8 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     };
   }, [sessionId, activeProfileId]);
 
-  const active = profiles.find((item) => item.id === activeProfileId)
-    ?? profiles.find((item) => item.id === defaultProfileId)
-    ?? profiles[0];
+  const active = activeProfileId ? profiles.find(item => item.id === activeProfileId)
+    : profiles.find(item => item.id === defaultProfileId) ?? profiles[0];
   const sharedName = active?.displayName && profiles.some(item =>
     item.id !== active.id && item.displayName === active.displayName && item.model !== active.model);
   const modelName = (sharedName ? active?.model : active?.displayName) || active?.model || t("modelSelector.chooseModel");
@@ -222,7 +223,13 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     const api = reasoningApi();
     if (!item || item.disabled || !api || !providerKey) return;
     const currentSelection = selection.current;
-    await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference: item.preference });
+    try {
+      await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference: item.preference });
+    } catch {
+      if (currentSelection === selection.current) setSaveFailed(true);
+      return;
+    }
+    if (currentSelection === selection.current) setSaveFailed(false);
     if (currentSelection === selection.current) await refreshReasoning();
   }
 
@@ -377,6 +384,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             ))}
           </div>
         ) : null}
+        {saveFailed && <p role="alert">{t("modelEffort.saveFailed")}</p>}
         <p className="ff-effort__meaning">
           <Info size={13} strokeWidth={1.7} aria-hidden="true" />
           <span>{meaningText}</span>

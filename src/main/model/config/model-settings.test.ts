@@ -472,3 +472,59 @@ it("本地连接为额外型号单独保存窗口，不复用主型号容量或�
   expect(saved().modelProfiles[0].modelWindows).toEqual({pro:16384});
   expect(m.normalizeModelSettings(saved()).modelProfiles?.[1].contextWindowTokens).toBe(16384);
 });
+
+it("附加型号调整思考强度后重读仍生效，主型号不变，取消勾选后清理偏好", () => {
+  const base = { ...profile, model: "flash", availableModels: ["flash", "pro"], reasoning: { mode: "off" as const } };
+  const initial = m.saveModelSettings({ modelProfiles: [base], defaultModelProfileId: base.id });
+  const pro = initial.modelProfiles![1];
+  expect(() => m.saveModelProfile({ ...pro, reasoning: { mode: "on", effort: "high" } })).toThrow("MODEL_VARIANT_READ_ONLY");
+  m.saveVariantReasoning(pro.id, { mode: "on", effort: "high" });
+  expect(saved().modelProfiles).toHaveLength(1);
+  const restored = m.normalizeModelSettings(saved());
+  expect(m.resolveModelSettingsProfile(restored, pro.id).reasoning).toEqual({ mode: "on", effort: "high" });
+  expect(m.resolveModelSettingsProfile(restored, base.id).reasoning).toEqual({ mode: "off" });
+  m.saveModelProfile({ ...base, displayName: "edited" });
+  expect(m.normalizeModelSettings(saved()).modelProfiles![1].reasoning).toEqual({ mode: "on", effort: "high" });
+  m.saveModelProfile({ ...base, availableModels: ["flash"] });
+  expect(saved().modelProfiles![0].modelReasoning).toBeUndefined();
+  expect(m.normalizeModelSettings(saved()).modelProfiles!.map(p => p.model)).toEqual(["flash"]);
+});
+
+it("同连接主型号互换后保留各自偏好，子代理拿到同一份解析结果，移除后拒绝旧路由", async () => {
+  const { resolveSpecialistModelProfile } = await import("./agent-model-routing");
+  const base = { ...profile, model: "flash", availableModels: ["flash", "pro"], reasoning: { mode: "off" as const } };
+  const first = m.saveModelSettings({ modelProfiles: [base], defaultModelProfileId: base.id });
+  const id = first.modelProfiles![1].id;
+  m.saveVariantReasoning(id, { mode: "on", effort: "max" });
+  const promoted = m.saveModelProfile({ ...base, model: "pro" }).settings;
+  expect(promoted.modelProfiles!.map(p => [p.model,p.reasoning])).toEqual([["pro",{mode:"on",effort:"max"}],["flash",{mode:"off"}]]);
+  const restored = m.saveModelProfile(base).settings;
+  const routes = { ...restored, specialistModelProfiles: { research: id } };
+  expect(resolveSpecialistModelProfile(routes,"research","any")).toMatchObject({id,model:"pro",reasoning:{mode:"on",effort:"max"}});
+  const removed = m.saveModelProfile({...base, availableModels:["flash"]}).settings;
+  expect(() => resolveSpecialistModelProfile({...routes,modelProfiles:removed.modelProfiles},"research","any")).toThrow("AGENT_MODEL_PROFILE_NOT_FOUND");
+  expect(() => m.resolveModelSettingsProfile(removed,id)).toThrow("MODEL_PROFILE_NOT_FOUND");
+});
+
+it("同一连接从保存的 Pro 偏好生成实际请求，附加型号不会回用 Flash 的关闭设置", async () => {
+  const { createSecondaryModelTasks } = await import("../providers/secondary-model-tasks");
+  const connection = { ...profile, provider:"DeepSeek（深度求索）", model:"deepseek-flash", reasoning:{mode:"off" as const},
+    availableModels:["deepseek-flash","deepseek-v4-pro"] };
+  const settings = m.saveModelSettings({modelProfiles:[connection],defaultModelProfileId:profile.id});
+  const pro = settings.modelProfiles![1];
+  m.saveVariantReasoning(pro.id,{mode:"on",effort:"max"});
+  m.saveModelProfile({...connection,summarizerProfileId:pro.id});
+  const catalog = m.normalizeModelSettings(saved());
+  const request = vi.fn(async (url: string | Request, init?: RequestInit) => {
+    const req = url instanceof Request ? url : new Request(url,init);
+    const body = await req.json();
+    expect(body).toMatchObject({model:"deepseek-v4-pro",thinking:{type:"enabled"},reasoning_effort:"max"});
+    return Response.json({choices:[{message:{role:"assistant",content:"ok"},finish_reason:"stop"}]});
+  });
+  vi.stubGlobal("fetch",request);
+  try {
+    const tasks = createSecondaryModelTasks(m.resolveModelSettingsProfile(catalog,profile.id),()=>catalog);
+    expect(await tasks.summarize([{role:"user",content:"fixture"}])).toBe("ok");
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); }
+});

@@ -1,6 +1,4 @@
 {
-  "settings.api.catalogTitle": "可切换的模型",
-  "settings.api.catalogHint": "每行一个模型 ID。获取列表后可编辑，保存后聊天、伙伴和摘要共用。",
   "settings.api.googleCache.label": "允许 Gemini 显式缓存",
   "settings.api.googleCache.hint": "默认关闭。仅缓存固定系统提示和工具定义，约 5 分钟。Google 可能收取写入和存储费用，不缓存会话内容。",
   "settings": {
@@ -363,7 +361,7 @@
               "loading": "正在向厂商获取…",
               "http": "厂商返回了 {{status}}。",
               "empty": "返回的内容里没有型号列表，请手填型号。",
-              "done": "已从厂商获取 {{count}} 个型号，点下面的列表选择。",
+              "done": "已从厂商获取 {{count}} 个型号。",
               "button": "获取可用模型"
             },
             "contextWindowHint": "按档案保存。云端留空默认 1M；本地留空时尝试探测实际容量，探测不到可手填上限。",
@@ -1001,6 +999,19 @@
       "hint": "11 位专业子代理并列列出。每位可以继承主模型，也可以单独指定一个模型档案。"
     },
     "api": {
+      "manageModels": "管理模型",
+      "pickModels": "选择模型",
+      "catalogHint": "保存后，聊天、子代理和摘要只可选择勾选的型号。",
+      "modelId": "模型 ID",
+      "addModel": "添加模型",
+      "cancelList": "取消",
+      "applyList": "更新列表",
+      "selectAll": "全选",
+      "clearAll": "取消全选",
+      "selectedCount": "已选 {{count}} 项",
+      "selectionLimit": "请选 1–1001 项",
+      "configured": "已配置",
+      "defaultModel": "默认型号",
       "unknownError": "未知错误",
       "transportHint": {
         "default": "请按服务商实际提供的接口类型选择（OpenAI 兼容 / Anthropic 兼容 / OpenAI Responses）；程序不会自动识别协议。"

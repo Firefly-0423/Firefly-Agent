@@ -36,6 +36,7 @@ import { isHarnessTier, normalizeTurnMeterRates, type HarnessTier } from "../../
 export type ProviderProfile = {
   availableModels?: string[];
   modelWindows?: Record<string, number>;
+  modelReasoning?: Record<string, ReasoningPreference>;
   connectionId?: string;
   targetCompactWindowTokens?: number;
   harnessTier?: HarnessTier;
@@ -284,14 +285,17 @@ function expandConnections(connections: SavedModelProfile[]): SavedModelProfile[
       // 型号能力、计价和推理设置不能从另一个型号复制。
       const { provider, baseUrl, apiKey, explicitTransport, displayName, summarizerProfileId } = connection;
       choices.push({ id, connectionId: connection.id, provider, model, baseUrl, apiKey, explicitTransport, displayName,
-        contextWindowTokens: connection.modelWindows?.[model],
+        contextWindowTokens: connection.modelWindows && Object.hasOwn(connection.modelWindows, model)
+          ? connection.modelWindows[model] : undefined,
+        reasoning: connection.modelReasoning && Object.hasOwn(connection.modelReasoning, model)
+          ? connection.modelReasoning[model] : undefined,
         summarizerProfileId: summarizerProfileId === id ? undefined : summarizerProfileId });
     }
   }
   return connections.concat(choices);
 }
 
-function modelCatalog(input: Partial<ProviderProfile>, provider: string): Pick<ProviderProfile, "availableModels" | "modelWindows"> {
+function modelCatalog(input: Partial<ProviderProfile>, provider: string): Pick<ProviderProfile, "availableModels" | "modelWindows" | "modelReasoning"> {
   const defaults = presetModelsForEndpoint(provider, input.baseUrl ?? "");
   const candidates = Array.isArray(input.availableModels) ? input.availableModels : defaults;
   const models = [...new Set(candidates.filter((id): id is string =>
@@ -304,7 +308,14 @@ function modelCatalog(input: Partial<ProviderProfile>, provider: string): Pick<P
         const tokens = parseContextWindowTokens(windows[id], {local:true});
         return tokens ? [[id,tokens]] : [];
       })) : {};
-  return { availableModels:models, ...(Object.keys(modelWindows).length ? {modelWindows} : {}) };
+  const preferences = input.modelReasoning;
+  const modelReasoning = Object.fromEntries(models.flatMap(id => {
+    if (id === input.model || !preferences || !Object.hasOwn(preferences, id)) return [];
+    const value = normalizeReasoningPreference(preferences[id]);
+    return value ? [[id, value]] : [];
+  }));
+  return { availableModels: models, ...(Object.keys(modelWindows).length ? { modelWindows } : {}),
+    ...(Object.keys(modelReasoning).length ? { modelReasoning } : {}) };
 }
 
 export function normalizeModelSettings(input: Partial<ModelSettings> | null | undefined): ModelSettings {
@@ -457,6 +468,18 @@ export function assertLocalOllamaProfile(input: Pick<SavedModelProfile, "explici
   normalizeOllamaNativeOptions(input.ollamaNative);
 }
 
+// 附加型号没有独立凭据。仅把它的思考偏好写回所属连接，禁止通过该入口编辑连接。
+export function saveVariantReasoning(id: string, preference: ReasoningPreference): void {
+  assertModelSettingsReadable();
+  const profiles = listSavedModelProfiles(loadModelSettings());
+  const variant = profiles.find(item => item.id === id);
+  if (!variant?.connectionId) throw new Error("MODEL_PROFILE_NOT_FOUND");
+  const updated = profiles.map(item => item.id === variant.connectionId
+    ? { ...item, modelReasoning: { ...item.modelReasoning, [variant.model]: preference } }
+    : item);
+  saveModelSettings({ modelProfiles: updated });
+}
+
 export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: string }): { settings: ModelSettings; added: boolean } {
   assertLocalOllamaProfile(input);
   assertModelSettingsReadable();
@@ -474,7 +497,15 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
     throw new Error("INVALID_SECONDARY_MODEL_BINDING");
   }
   if (previousBinding?.connectionId) throw new Error("MODEL_VARIANT_READ_ONLY");
-  const profile: SavedModelProfile = { ...modelCatalog({ ...input, availableModels, modelWindows }, input.provider), ...normalizeProviderProfile({ ...input,
+  const sameConnection = previousBinding && previousBinding.provider === input.provider &&
+    previousBinding.baseUrl === input.baseUrl && previousBinding.explicitTransport === resolveProfileTransport(input, input.provider);
+  const modelReasoning = sameConnection ? { ...previousBinding.modelReasoning,
+    ...(previousBinding.reasoning ? { [previousBinding.model]: previousBinding.reasoning } : {}) } : {};
+  let reasoning = input.reasoning;
+  if (sameConnection && previousBinding.model !== input.model) {
+    reasoning = Object.hasOwn(modelReasoning, input.model) ? modelReasoning[input.model] : undefined;
+  }
+  const profile: SavedModelProfile = { ...modelCatalog({ ...input, availableModels, modelWindows, modelReasoning }, input.provider), ...normalizeProviderProfile({ ...input, reasoning,
     harnessTier: input.harnessTier ?? previousBinding?.harnessTier,
     meterRates: input.meterRates ?? (previousBinding?.model === input.model && previousBinding.baseUrl === input.baseUrl
       && previousBinding.provider === input.provider ? previousBinding.meterRates : undefined),

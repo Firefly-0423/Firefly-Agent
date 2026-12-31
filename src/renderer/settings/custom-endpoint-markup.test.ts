@@ -157,7 +157,7 @@ test("Ollama remains compatible until native is explicitly selected locally", as
   native.click();
   expect(native.getAttribute("aria-pressed")).toBe("true");
   expect(field("ollama-native-options").hidden).toBe(false);
-  expect(field<HTMLButtonElement>("fetch-models-btn").disabled).toBe(true);
+  expect(field<HTMLButtonElement>("fetch-models-btn").disabled).toBe(false);
   await vi.waitFor(() => expect(field<HTMLButtonElement>("test-connection-btn").disabled).toBe(true));
   expect(field("endpoint-preview").textContent).toContain("/api/chat");
 });

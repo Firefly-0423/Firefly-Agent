@@ -780,6 +780,7 @@
     "userStickerAlt": "用户表情"
   },
   "modelEffort": {
+    "saveFailed": "思考强度未能保存，请检查模型配置。",
     "autoButton": "自动",
     "fasterLabel": "更快",
     "meaningAuto": "由模型自动决定是否思考及深度",

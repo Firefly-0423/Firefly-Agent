@@ -5,14 +5,14 @@ const state = vi.hoisted(() => {
         { id: "reasoning-primary", provider: "ChatGPT（OpenAI）", model: "profile-reasoning-model", baseUrl: "https://api.openai.com/v1", apiKey: "primary-test-key", explicitTransport: "openai" as const, reasoning: { mode: "on" as const, effort: "high" as const } },
         { id: "reasoning-custom", provider: "自定义", model: "custom-reasoner", baseUrl: "https://reasoning.invalid/v1", apiKey: "custom-test-key", explicitTransport: "openai" as const, reasoningLevels: { efforts: ["low" as const, "high" as const], allowOff: true } },
     ];
-    return { handlers: new Map<string, any>(), sessions: new Map<string, any>(), saveProfile: vi.fn(), saveSettings: vi.fn(), sender: { id: 317, mainFrame: {}, isDestroyed: () => false, on: vi.fn(), once: vi.fn(), removeListener: vi.fn() }, settings: { provider: "MiniMax（稀宇科技）", model: "global-mirror-model", baseUrl: "https://api.minimaxi.com/anthropic", apiKey: "mirror-test-key", perProvider: {}, thinkingOverride: -1, modelProfiles: profiles } };
+    return { handlers: new Map<string, any>(), sessions: new Map<string, any>(), saveVariant: vi.fn(), saveProfile: vi.fn(), saveSettings: vi.fn(), sender: { id: 317, mainFrame: {}, isDestroyed: () => false, on: vi.fn(), once: vi.fn(), removeListener: vi.fn() }, settings: { provider: "MiniMax（稀宇科技）", model: "global-mirror-model", baseUrl: "https://api.minimaxi.com/anthropic", apiKey: "mirror-test-key", perProvider: {}, thinkingOverride: -1, modelProfiles: profiles } };
 });
 vi.mock("electron", () => ({ BrowserWindow: { fromWebContents: vi.fn(), getAllWindows: () => [] }, screen: { getCursorScreenPoint: () => ({ x: 1, y: 1 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 900 } }) }, ipcMain: { handle: (channel: string, handler: any) => state.handlers.set(channel, handler), on: vi.fn() } }));
 vi.mock("../../model/config/model-settings", () => ({
     loadModelSettings: () => state.settings, listSavedModelProfiles: (settings: any) => settings.modelProfiles,
     getDefaultModelProfile: (settings: any) => settings.modelProfiles[0],
     resolveModelSettingsProfile: (settings: any, id: string) => ({ ...settings, ...settings.modelProfiles.find((profile: any) => profile.id === id) }),
-    saveModelProfile: state.saveProfile, saveModelSettings: state.saveSettings,
+    saveVariantReasoning: state.saveVariant, saveModelProfile: state.saveProfile, saveModelSettings: state.saveSettings,
 }));
 vi.mock("./chats-store", () => ({ getSession: (id: string) => state.sessions.get(id) }));
 vi.mock("../../platform/windows/window-state", () => ({ reactChatWindow: { webContents: state.sender, isDestroyed: () => false }, reactChatSession: {} }));
@@ -23,6 +23,11 @@ describe("reasoning profile selection", () => {
         state.sessions.set("bound-session", { id: "bound-session", modelProfileId: "reasoning-primary" });
         await register();
         expect(state.handlers.get(IPC.CHAT_GET_REASONING_STATE)({}, { sessionId: "bound-session" })).toMatchObject({ providerKey: "ChatGPT（OpenAI）", providerId: "chatgpt", model: "profile-reasoning-model", preference: { mode: "on", effort: "high" }, thinkingOverride: 0, transport: "openai", modelProfileId: "reasoning-primary" });
+    });
+    it("已移除的会话型号不显示默认型号的思考偏好", async () => {
+        state.sessions.set("removed", { modelProfileId: "variant-removed" });
+        await register();
+        expect(() => state.handlers.get(IPC.CHAT_GET_REASONING_STATE)({}, { sessionId: "removed" })).toThrow("MODEL_PROFILE_NOT_FOUND");
     });
     it("returns custom API effort declarations in their original order", async () => {
         state.sessions.set("custom-session", { id: "custom-session", modelProfileId: "reasoning-custom" });
@@ -45,6 +50,25 @@ describe("reasoning profile selection", () => {
         state.handlers.get(IPC.CHAT_SET_REASONING)({}, { ...(bound ? { sessionId: "bound-session" } : { modelProfileId: "reasoning-primary" }), providerKey: "ChatGPT（OpenAI）", preference: { mode: "on", effort: "max" } });
         expect(state.saveProfile).toHaveBeenCalledWith(expect.objectContaining({ id: "reasoning-primary", provider: "ChatGPT（OpenAI）", reasoning: { mode: "on", effort: "max" } }));
         expect(state.saveSettings).not.toHaveBeenCalled();
+    });
+    it("同一供应商的附加型号只保存自身偏好，迟到的写入不能覆盖另一型号", async () => {
+        const base = state.settings.modelProfiles[0];
+        const variant = { ...base, id: "variant-pro", model: "pro", connectionId: base.id };
+        state.settings.modelProfiles.push(variant);
+        try {
+            await register();
+            const write = state.handlers.get(IPC.CHAT_SET_REASONING);
+            const preference = { mode: "on", effort: "high" };
+            const request = { sessionId: "s", modelProfileId: variant.id, providerKey: base.provider, preference };
+            state.sessions.set("s", { modelProfileId: variant.id });
+            write({}, request);
+            state.sessions.set("s", { modelProfileId: base.id });
+            write({}, request);
+            write({}, { ...request, sessionId: undefined, modelProfileId: "removed" });
+            expect(state.saveVariant.mock.calls).toEqual([[variant.id, preference]]);
+            expect(state.saveProfile).not.toHaveBeenCalled();
+            expect(state.saveSettings).not.toHaveBeenCalled();
+        } finally { state.settings.modelProfiles.pop(); }
     });
     it("rejects a provider mismatch without saving either profile or global settings", async () => {
         await register();
