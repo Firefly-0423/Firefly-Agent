@@ -337,6 +337,7 @@ export function registerAgUiIpc(
   resolveChatWindow = getChatWindow;
 
   const mainOwnedRuns = new Set<string>();
+  const semanticPreparations=new Map<string,{origin:WebContents;frame:IpcMainInvokeEvent["senderFrame"];sessionId:string;cancel:()=>void}>();
   if (pendingTurns) {
     routes.on(IPC.AGUI_RUN_PERSISTED, (_notice, data: unknown) => {
       const confirmation = data as { runId?: unknown; finalMessageId?: unknown };
@@ -505,7 +506,7 @@ export function registerAgUiIpc(
     const pending=storedSession.pendingDispatch?.messageId===request.userTurnId?storedSession.pendingDispatch:undefined;
     const requestedCheckpoint=typeof request.resumeFromRunId==="string"?continuationStore().get(request.resumeFromRunId):null;
     const desktopResume=!!(requestedCheckpoint?.foregroundDesktopObserved||typeof requestedCheckpoint?.foregroundDesktopGoal==="string");
-    let ordinaryResume=false;
+    let ordinaryResume=false,conversationOnly=false;
     let explicitContinuationText:string|undefined;
     const originalTarget=activeChatTargetRegistry.getActive(),originalWindow=resolveChatWindow(),originalFrame=invocation.senderFrame;
     const recoveryEpoch=activeChatTargetRegistry.captureActiveSignal(),permissionGeneration=readPermissionGeneration();
@@ -516,16 +517,19 @@ export function registerAgUiIpc(
       &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode;
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
     const directUser=storedSession.messages.find(row=>row.id===request.userTurnId&&row.role==="user");
-    const management=!!directUser&&!!classifyExplicitMemoryCommand(directUser.content);
     const desktopDirect=!!directUser&&parseDesktopOperatorRequest(directUser.content)!==undefined;
-    const eligibleIngress=isWorkCodeMode(conversationMode)&&!side&&!desktopResume&&!desktopDirect&&!pilotToken&&!management
+    const eligibleIngress=isWorkCodeMode(conversationMode)&&!side&&!desktopResume&&!desktopDirect&&!pilotToken
       &&!request.channel&&!request.promptSource&&!request.promptChannel&&!request.takeoverFromRunId&&!request.workCodeTurnEdit&&!request.transcriptRewind
       &&request.workspaceBindingSessionId===undefined&&!storedSession.temporary&&!storedSession.purpose
       &&!!request.userTurnId&&!!request.assistantTurnId&&!!directUser&&nativeOwnerCurrent();
     const latest=eligibleIngress?continuationStore().getLatestWorkCodeRecovery(conversationId,conversationMode):null;
-    const semanticCandidate=latest?.recoveryReason&&latest.request.workspaceBindingId&&latest.request.workspaceRoot
+    const interruptedCandidate=latest?.recoveryReason&&latest.request.workspaceBindingId&&latest.request.workspaceRoot
       &&latest.request.canonicalIncarnation===transcriptStore.workspaceSessionIncarnation(conversationId,false)
       &&originScope?.matchesRecoveryBinding(latest.request.workspaceBindingId,latest.request.workspaceRoot)?latest:null;
+    const management=!!interruptedCandidate&&!!directUser&&!!classifyExplicitMemoryCommand(directUser.content);
+    const semanticCandidate=management?null:interruptedCandidate;
+    // Explicit memory management remains the existing F1 transaction/reply, not a new task or classifier request.
+    if(management&&interruptedCandidate)conversationOnly=true;
     const modelSelectionRevision=semanticCandidate?chatsStore.getSessionModelSelectionRevision(conversationId):undefined;
     const semanticProfile=storedSession.modelProfileId;
     const oldApprovedPlan=semanticCandidate&&conversationMode==="code"?getApprovedPlan(conversationId):undefined;
@@ -682,6 +686,10 @@ export function registerAgUiIpc(
         relinquish=()=>{claim.release();release();};
         explicitContinuationText=chatsStore.beginPendingRecoveryIntent(conversationId,request.userTurnId!,semanticCandidate.runId);
         if(!explicitContinuationText)throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
+        // Renderer stop before ACK must reach the active classifier, not accidentally cancel a side or background session.
+        semanticPreparations.set(executionId,{origin,frame:invocation.senderFrame,sessionId:conversationId,cancel:cancelRun});
+        const freePreparation=relinquish!;
+        relinquish=()=>{semanticPreparations.delete(executionId);freePreparation();};
       }
       if(originScope!==undefined){
         turnAttempt=originScope.beginTurn();
@@ -811,7 +819,7 @@ export function registerAgUiIpc(
         throw failure;
       }
     }
-    request.useTranscriptContext = Boolean(request.userTurnId) && (Boolean(semanticCandidate) || ordinaryResume || Boolean(side) || Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
+    request.useTranscriptContext = Boolean(request.userTurnId) && (Boolean(interruptedCandidate) || ordinaryResume || Boolean(side) || Boolean(taskEdit) || mustUseTranscript || contextSource === "transcript");
     const executionMode: AgentExecutionMode = conversationMode === "chat" ? "chat" : "work";
     let preparation;
     let desktopGoal: string | undefined;
@@ -927,24 +935,37 @@ export function registerAgUiIpc(
           signal:abortSource.signal,isCurrent:claimCurrent});
         if(!claimCurrent())throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
         if(intent!=="same_task"&&intent!=="new_task"){
-          chatsStore.finishPendingRecoveryIntent(conversationId,request.userTurnId!,semanticCandidate.runId,"unclear");
-          throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
-        }
-        if(!chatsStore.finishPendingRecoveryIntent(conversationId,request.userTurnId!,semanticCandidate.runId,intent))throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
-        if(intent==="same_task"){
-          ordinaryResume=true;request.resumeFromRunId=semanticCandidate.runId;continuationAdmitted=true;
+          if(!chatsStore.finishPendingRecoveryIntent(conversationId,request.userTurnId!,semanticCandidate.runId,"unclear"))throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
+          // A normal question or unresolved relation deserves a normal answer even while the old task is interrupted.
+          // Use the existing no-tool text loop. It creates no task journal, executes nothing and cannot consume that candidate.
+          conversationOnly=true;recoveryClaim?.release();recoveryClaim=undefined;
         }else{
-          // A genuinely new task must not reuse the former plan's approval. The plan file remains unmodified.
-          // Never retire a different plan which appeared while the intent call was in flight.
-          if(conversationMode==="code"&&oldApprovedPlan&&getApprovedPlan(conversationId)===oldApprovedPlan&&getPlanState(conversationId)==="EXECUTING")
-            exitPlanMode(conversationId);
-          recoveryClaim?.release();recoveryClaim=undefined;
+          if(!chatsStore.finishPendingRecoveryIntent(conversationId,request.userTurnId!,semanticCandidate.runId,intent))throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
+          if(intent==="same_task"){
+            ordinaryResume=true;request.resumeFromRunId=semanticCandidate.runId;continuationAdmitted=true;
+          }else{
+            // A genuinely new task must not reuse the former plan's approval. The plan file remains unmodified.
+            // Never retire a different plan which appeared while the intent call was in flight.
+            if(conversationMode==="code"&&oldApprovedPlan&&getApprovedPlan(conversationId)===oldApprovedPlan&&getPlanState(conversationId)==="EXECUTING")
+              exitPlanMode(conversationId);
+            recoveryClaim?.release();recoveryClaim=undefined;
+          }
         }
       }catch(failure){abandonPreparedRun();throw failure;}
     }
     // Private sides keep their temporary Chat storage identity, but the validated lease owns execution.
-    if (!side) runOptions.executionMode = executionMode;
-    const recovery = [runOptions.recoveryContext, semanticCandidate||ordinaryResume?undefined:request.recoveryContext]
+    if (!side) runOptions.executionMode = conversationOnly?"chat":executionMode;
+    if(conversationOnly){
+      runOptions.continuationConversationOnly=true;
+      runOptions.tools=[];runOptions.allowedBuiltinToolIds=new Set();runOptions.allowDelegation=false;
+      if(runOptions.capabilities)runOptions.capabilities={...runOptions.capabilities,tools:[],toolIds:new Set()};
+      runOptions.foregroundPublicQuery=undefined;runOptions.imageCaptionFallback=undefined;
+      runOptions.prepareRunEvidence=undefined;runOptions.backgroundMemory=undefined;
+      runOptions.collectTurnPluginContext=undefined;runOptions.currentScopedExternalTools=undefined;runOptions.refreshScopedExternalTools=undefined;
+      runOptions.soulRuntimeContext=[runOptions.soulRuntimeContext,
+        "Answer only the current user message conversationally. Do not perform, restart or claim completion of any interrupted task. If the user wants an action and the intention is unclear, ask a normal clarifying question."].filter(Boolean).join("\n\n");
+    }
+    const recovery = [runOptions.recoveryContext, interruptedCandidate||ordinaryResume?undefined:request.recoveryContext]
       .filter((fragment): fragment is string => Boolean(fragment?.trim())).join("\n\n");
     if (recovery) runOptions.recoveryContext = recovery;
     runOptions.resumeFromRunId = request.resumeFromRunId;
@@ -970,7 +991,7 @@ export function registerAgUiIpc(
     const continuationCurrent=()=>!!sqliteIncarnation&&transcriptStore.workspaceSessionIncarnation(conversationId,false)===sqliteIncarnation&&nativeOwnerCurrent()&&!abortSource.signal.aborted&&memoryAuthorization?.signal.aborted===false
       &&runsByConversation.get(conversationId)?.runId===executionId&&turnAttempt?.current()===true
       &&(!ordinaryResume||recoveryClaim?.current()===true);
-    const ordinaryOwner=isWorkCodeMode(conversationMode)&&!side&&!pilotToken&&!runOptions.codeWritePilot&&!desktopResume&&desktopGoal===undefined
+    const ordinaryOwner=!conversationOnly&&isWorkCodeMode(conversationMode)&&!side&&!pilotToken&&!runOptions.codeWritePilot&&!desktopResume&&desktopGoal===undefined
       &&!request.channel&&!request.promptSource&&!request.promptChannel&&!request.takeoverFromRunId&&!taskEdit&&!request.transcriptRewind
       &&request.workspaceBindingSessionId===undefined&&!runOptions.controlledResponses&&!runOptions.workspaceAutoPermit&&!runOptions.usagePluginId
       &&!runOptions.channelToolsOnly&&!!request.userTurnId&&!!request.assistantTurnId&&!!canonicalUserEntryId&&!!canonicalUserRevision&&!!runOptions.transcriptSink&&!!memoryAuthorization&&continuationCurrent();
@@ -1032,7 +1053,7 @@ export function registerAgUiIpc(
       const reviewEpoch = runOptions.desktopControlTargetSignal;
       const binding = preparation.boundRunWorkspace;
       const owner = runsByConversation.get(conversationId);
-      if (runOptions.desktopOperatorRequest === undefined && owner?.runId === executionId && target.mode === "code" && conversationMode === "code" && reviewEpoch &&
+      if (!conversationOnly && runOptions.desktopOperatorRequest === undefined && owner?.runId === executionId && target.mode === "code" && conversationMode === "code" && reviewEpoch &&
         isCurrent() && binding && binding.workspaceRoot === runOptions.resolvedWorkspaceRoot &&
         !runOptions.codeWritePilot && !runOptions.workspaceAutoPermit && !runOptions.channelToolsOnly && !runOptions.usagePluginId &&
         request.workspaceBindingSessionId === undefined) {
@@ -1235,7 +1256,7 @@ export function registerAgUiIpc(
 
     let explicitSuccessfulTerminal=false,ordinaryCompleted=false;
     async function captureCurrentTurnProof(){
-      if(side||!conversationId||!storedSession||turnAttempt&&!turnAttempt.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult||runner.lastResult.localSettlement!==undefined
+      if(conversationOnly||side||!conversationId||!storedSession||turnAttempt&&!turnAttempt.current()||!ordinaryCompleted||!explicitSuccessfulTerminal||!runner.lastResult||runner.lastResult.localSettlement!==undefined
         ||abortSource.signal.aborted||runsByConversation.get(conversationId)?.runId!==executionId
         ||!identity||!request.userTurnId||!request.assistantTurnId||!canonicalUserEntryId||!canonicalAssistantEntryId||!runOptions.transcriptSink
         ||request.resumeFromRunId||request.takeoverFromRunId||request.workspaceBindingSessionId!==undefined||request.channel||request.promptSource||request.promptChannel
@@ -1270,7 +1291,7 @@ export function registerAgUiIpc(
       chatsStore.retryRunTerminal(identity, frozen, (saved) => {
         if (saved) {
           activePendingTurns?.confirmPersistence(executionId, { finalMessageId: identity.assistantTurnId });
-          if(!side&&ordinaryCompleted&&runner.lastResult&&!runner.lastResult.localSettlement&&outcome.status==="success"&&!runOptions.codeWritePilot&&!runOptions.controlledResponses){
+          if(!conversationOnly&&!side&&ordinaryCompleted&&runner.lastResult&&!runner.lastResult.localSettlement&&outcome.status==="success"&&!runOptions.codeWritePilot&&!runOptions.controlledResponses){
             void runWithUsageAttribution({feature:"memory"},async()=>memory?.onTurnSucceeded?.({sessionId:conversationId,runId:executionId})).catch(()=>undefined);
           }
           if(turnAttempt&&outcome.status==="success"){
@@ -1520,7 +1541,7 @@ export function registerAgUiIpc(
           });
         }
         try {
-          if (!side && runner.lastResult && succeeded) {
+          if (!conversationOnly && !side && runner.lastResult && succeeded) {
             const response = runner.lastResult;
             const extras = runOptions.codeWritePilot ? undefined : await telemetry.track("on_run_finished", async () => finishTurn(response, userText, {
               source: "desktop",
@@ -1588,7 +1609,7 @@ export function registerAgUiIpc(
           emit(deferredTerminal);
           deferredTerminal = null;
         }
-        if (conversationMode === "code" && succeeded && runner.lastResult?.localSettlement!=="memory-forget") {
+        if (!conversationOnly && conversationMode === "code" && succeeded && runner.lastResult?.localSettlement!=="memory-forget") {
           startPlanReviewFlow({ sessionId: conversationId, threadId: threadKey, runId: executionId, authority:originScope,send: emit });
         }
         const proof=succeeded?await captureCurrentTurnProof().catch(()=>undefined):undefined;
@@ -1601,11 +1622,18 @@ export function registerAgUiIpc(
         subscription: streamSubscription, endLifecycle, abortController: abortSource, cancel: cancelRun,
       });
     }
+    semanticPreparations.delete(executionId);
     return { success: true, runId: executionId, ...(ordinaryResume&&request.resumeFromRunId?{resumedFromRunId:request.resumeFromRunId}:{}), ...(identity ? { mainOwnsTerminal: true } : {}), ...(codeTurn ? {observedCodeTurn:true as const} : {}) };
   });
   routes.handle(IPC.AGUI_RUN, (invocation, payload) => startRun(invocation, payload));
 
-  routes.handle(IPC.AGUI_CANCEL, (_notice, runId?: string) => {
+  routes.handle(IPC.AGUI_CANCEL, (notice, runId?: string) => {
+    const cancelSemantic=(execution:string):void=>{
+      const owner=semanticPreparations.get(execution),target=activeChatTargetRegistry.getActive();
+      if(owner&&owner.origin===notice.sender&&!!owner.frame&&notice.senderFrame===owner.frame&&owner.origin.mainFrame===owner.frame
+        &&target?.sessionId===owner.sessionId&&target.webContentsId===owner.origin.id&&runsByConversation.get(owner.sessionId)?.runId===execution)
+        owner.cancel();
+    };
     const abortRun = (execution: string): void => {
       if (isSideRunId(execution)) return;
       const running = runsById.get(execution);
@@ -1615,8 +1643,10 @@ export function registerAgUiIpc(
       cancelPendingQuizzesForRun(execution);
     };
     if (runId) {
+      cancelSemantic(runId);
       abortRun(runId);
     } else {
+      for(const execution of [...semanticPreparations.keys()])cancelSemantic(execution);
       for (const execution of [...runsById.keys()]) abortRun(execution);
     }
     return true;

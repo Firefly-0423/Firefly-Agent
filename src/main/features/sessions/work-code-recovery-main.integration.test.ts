@@ -34,10 +34,10 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
   edge.home=home;vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
   const config={provider:"Offline continuation OpenAI compatible",model:"offline-fixture",baseUrl:"http://127.0.0.1:19777/v1",apiKey:"synthetic-only",explicitTransport:"openai" as const};
   const settings={...config,contextWindowTokens:128000,modelProfiles:[{id:"offline-continuity",...config,contextWindowTokens:128000}],defaultModelProfileId:"offline-continuity",chatRequestTimeoutSec:15} as ModelSettings;
-  type Step={id:string;step:string}|{disconnect:true}|{reply:true}|{hold:true};
+  type Step={id:string;step:string}|{disconnect:true}|{reply:true|string}|{hold:true};
   const sequence:Step[]=[];
   const requests:any[]=[], decisions:{userText:string;candidate:unknown}[]=[];
-  let intentDecision:"same_task"|"new_task"|"unclear"="same_task";
+  let intentDecision:"same_task"|"new_task"|"unclear"|"fail"|"hold"="same_task",intentHeld=false,intentAborted=false;
   let expectedUser="", enteredHold=false;
   vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
     const request=new Request(input,init),url=new URL(request.url);
@@ -52,6 +52,14 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
       expect(Object.keys(decoded.candidate).sort()).toEqual(["mode","reason","rounds","todoCount"]);
       expect(body.messages.filter((m:any)=>m.role!=="system")).toHaveLength(1);
       decisions.push(decoded);
+      if(intentDecision==="fail")throw Object.assign(new TypeError("Synthetic classifier transport failure"),{cause:{code:"ECONNRESET"}});
+      if(intentDecision==="hold"){
+        intentHeld=true;
+        return new Promise<Response>((_resolve,reject)=>{
+          const abort=()=>{intentAborted=true;reject(request.signal.reason);};
+          if(request.signal.aborted)abort();else request.signal.addEventListener("abort",abort,{once:true});
+        });
+      }
       const content=JSON.stringify({intent:intentDecision,evidence:expectedUser});
       const chunk=(delta:object,finish_reason:string|null)=>JSON.stringify({id:"intent-fixture",object:"chat.completion.chunk",created:1,model:"offline-fixture",choices:[{index:0,delta,finish_reason}],...(finish_reason?{usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}:{})});
       return body.stream?new Response("data: "+chunk({role:"assistant",content},null)+"\n\ndata: "+chunk({},"stop")+"\n\ndata: [DONE]\n\n",{status:200,headers:{"content-type":"text/event-stream"}}):new Response(JSON.stringify({id:"intent-fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:{role:"assistant",content},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}),{status:200,headers:{"content-type":"application/json"}});
@@ -69,10 +77,11 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
         else request.signal.addEventListener("abort",()=>reject(request.signal.reason),{once:true});
       });
     }
+    const answer="reply" in step&&typeof step.reply==="string"?step.reply:"Finished remaining synthetic work";
     const planned="id" in step?{id:step.id,type:"function",function:{name:step.step==="partial"?"continuity_fixture_uncertain":"continuity_fixture_mutation",arguments:JSON.stringify({step:step.step})}}:undefined;
     const chunk=(delta:object,finish_reason:string|null)=>JSON.stringify({id:"continuation-"+requests.length,object:"chat.completion.chunk",created:1,model:"offline-fixture",choices:[{index:0,delta,finish_reason}],...(finish_reason?{usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}:{})});
-    return body.stream ? new Response("data: "+chunk(planned?{role:"assistant",tool_calls:[{...planned,index:0}]}:{role:"assistant",content:"Finished remaining synthetic work"},null)+"\n\ndata: "+chunk({},planned?"tool_calls":"stop")+"\n\ndata: [DONE]\n\n",{status:200,headers:{"content-type":"text/event-stream"}}):
-      new Response(JSON.stringify({id:"continuation",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:planned?{role:"assistant",tool_calls:[planned]}:{role:"assistant",content:"Finished remaining synthetic work"},finish_reason:planned?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}),{status:200,headers:{"content-type":"application/json"}});
+    return body.stream ? new Response("data: "+chunk(planned?{role:"assistant",tool_calls:[{...planned,index:0}]}:{role:"assistant",content:answer},null)+"\n\ndata: "+chunk({},planned?"tool_calls":"stop")+"\n\ndata: [DONE]\n\n",{status:200,headers:{"content-type":"text/event-stream"}}):
+      new Response(JSON.stringify({id:"continuation",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:planned?{role:"assistant",tool_calls:[planned]}:{role:"assistant",content:answer},finish_reason:planned?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}),{status:200,headers:{"content-type":"application/json"}});
   });
   let close: (() => Promise<void>) | undefined;
   try {
@@ -196,20 +205,68 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(original.map(e=>e.kind==="tool_result"&&e.payload.outcome)).toEqual(["success","failure"]);
     expect(runStore.get(first.ack.runId)?.toolCalls.find(c=>c.toolCallId==="completed-one")?.completedEffectKey).toMatch(/^sha256:/);
     sequence.length=0;
-    // Mentioning the word or asking what it means is not a continuation instruction.
-    intentDecision="unclear";expectedUser="你刚才说的继续是什么意思？";
-    const questionId=randomUUID(),questionReply=randomUUID();
-    expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:questionId,rawContent:expectedUser,visibleContent:expectedUser}})).toMatchObject({ok:true,enqueued:true});
-    expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true});
-    expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:questionReply,role:"model",content:"",answersUserMessageId:questionId,at:Date.now()}})).toMatchObject({id});
-    const ambiguous={sessionId:id,mode:"code",messages:[{role:"user",content:expectedUser}],userTurnId:questionId,assistantTurnId:questionReply};
-    await expect(invoke(IPC.AGUI_RUN,ambiguous)).rejects.toThrow("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
-    expect(store.getSession(id)?.pendingDispatch?.recoveryDisposition).toEqual({candidateRunId:first.ack.runId,decision:"unclear"});
-    await expect(invoke(IPC.AGUI_RUN,ambiguous)).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
-    expect(decisions).toHaveLength(1);
-    expect(executions).toEqual(["A","partial"]);
+    // Normal conversation while a task is interrupted: no tool dispatch, no new task journal, no old-plan completion.
+    // The semantic request deliberately returns unclear for a question, fails for another, and is not sent for very long input.
+    for(const [text,decision,expectedClassifications] of [
+      ["你刚才说的继续是什么意思？","unclear",1],
+      ["请解释一下为什么会发生模型断流","fail",1],
+      ["请解释这个很长的普通问题："+"内容".repeat(1100),"same_task",0],
+    ] as const){
+      intentDecision=decision;
+      const before=decisions.length,wireBefore=requests.length;
+      sequence.push({reply:"这是当前问题的解释，没有执行旧任务。"});
+      const conversational=await send(text);await idle();
+      expect(decisions.length-before).toBe(expectedClassifications);
+      expect(requests.slice(wireBefore).at(-1)?.tools??[]).toEqual([]);
+      expect(events.find(e=>e.runId===conversational.ack.runId&&e.type==="RUN_FINISHED")).toMatchObject({result:{status:"success"}});
+      expect(runStore.get(conversational.ack.runId)).toBeNull();
+      expect((await transcript.read(id)).entries.some(e=>e.runId===conversational.ack.runId&&e.kind==="assistant"&&e.payload.content==="这是当前问题的解释，没有执行旧任务。")).toBe(true);
+      expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toMatchObject({runId:first.ack.runId});
+      expect(executions).toEqual(["A","partial"]);
+      expect(plan.getPlanState(id)).toBe("EXECUTING");
+    }
+    // Ordinary authenticated F1 management is not a task, even in Code with a retained plan.
+    const priorSemanticDecisions=decisions.length;
+    for(const [text,notice] of [["Remember that I like tea","MEMORY_COMMAND_RECORDED"],["请记住我的回复语言是中文","MEMORY_COMMAND_RECORDED"],["纠正：我偏好英文","MEMORY_COMMAND_CORRECTED"],["记住我不能吃花生","MEMORY_COMMAND_NEEDS_CONFIRMATION"]] as const){
+      sequence.push({reply:"这是当前记忆请求的回复，没有执行旧任务。"});const before=requests.length;
+      const managed=await send(text);await idle();
+      expect(requests.length-before).toBe(1);
+      expect(requests.at(-1)?.tools??[]).toEqual([]);
+      expect(JSON.stringify(requests.at(-1))).toContain(notice);
+      expect(events.find(e=>e.runId===managed.ack.runId&&e.type==="RUN_FINISHED")).toMatchObject({result:{status:"success"}});
+      expect(runStore.get(managed.ack.runId)).toBeNull();
+      expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toMatchObject({runId:first.ack.runId});
+      expect(plan.getPlanState(id)).toBe("EXECUTING");
+    }
+    const beforeForget=requests.length,forgotten=await send("Forget that I like tea");await idle();
+    expect(requests.length).toBe(beforeForget); // The existing successful explicit forget settles locally.
+    expect(events.find(e=>e.runId===forgotten.ack.runId&&e.type==="RUN_FINISHED")).toMatchObject({result:{status:"success"}});
+    expect(runStore.get(forgotten.ack.runId)).toBeNull();
+    expect(decisions).toHaveLength(priorSemanticDecisions);
     expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toMatchObject({runId:first.ack.runId});
-    expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:questionId})).toMatchObject({ok:true,cleared:true});
+    expect(plan.getPlanState(id)).toBe("EXECUTING");
+    expect(executions).toEqual(["A","partial"]);
+    // Cancellation before the Main run acknowledgement must cancel only this currently held semantic request.
+    intentDecision="hold";expectedUser="接着刚才的工作";
+    const holdId=randomUUID(),holdReply=randomUUID();
+    expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:holdId,rawContent:expectedUser,visibleContent:expectedUser}})).toMatchObject({ok:true,enqueued:true});
+    expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true});
+    expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:holdReply,role:"model",content:"",answersUserMessageId:holdId,at:Date.now()}})).toMatchObject({id});
+    const beforeStop=decisions.length,heldRequest={sessionId:id,mode:"code",messages:[{role:"user",content:expectedUser}],userTurnId:holdId,assistantTurnId:holdReply};
+    const held=Promise.resolve(invoke(IPC.AGUI_RUN,heldRequest));void held.catch(()=>undefined);
+    await expect.poll(()=>intentHeld,{timeout:15000}).toBe(true);
+    await edge.handlers.get(IPC.AGUI_CANCEL)!({sender:{id:998,mainFrame:{}},senderFrame:{}});
+    expect(intentAborted).toBe(false);
+    await invoke(IPC.AGUI_CANCEL);
+    await expect(held).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    await idle();
+    expect(intentAborted).toBe(true);expect(decisions.length-beforeStop).toBe(1);
+    expect(store.getSession(id)?.pendingDispatch?.recoveryDisposition).toEqual({candidateRunId:first.ack.runId,decision:"deciding"});
+    await expect(invoke(IPC.AGUI_RUN,heldRequest)).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    expect(decisions.length-beforeStop).toBe(1);
+    expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toMatchObject({runId:first.ack.runId});
+    expect(executions).toEqual(["A","partial"]);
+    expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:holdId})).toMatchObject({ok:true,cleared:true});
     intentDecision="same_task";
     sequence.push({id:"repeat-new-id",step:"A"},{id:"uncertain-new-id",step:"partial"},{id:"new-B",step:"B"},{reply:true});
     const next=await send("流萤接着把刚才的任务做完吧",first.ack.runId);
@@ -234,7 +291,7 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     const priorKey=runStore.get(first.ack.runId)?.toolCalls.find(c=>c.toolCallId==="completed-one")?.completedEffectKey;
     expect(JSON.stringify(requests)).not.toContain(priorKey!);
     expect(sequence).toEqual([]);
-    expect(decisions.map(row=>row.userText)).toEqual(["你刚才说的继续是什么意思？","流萤接着把刚才的任务做完吧","Please pick up where we left off"]);
+    expect(decisions.map(row=>row.userText)).toEqual(["你刚才说的继续是什么意思？","请解释一下为什么会发生模型断流","接着刚才的工作","流萤接着把刚才的任务做完吧","Please pick up where we left off"]);
 
     // A genuinely different, newly authored task must stay an ordinary turn. It must neither reuse the old approval nor be frozen.
     sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;id=sessionId;
@@ -250,7 +307,7 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     const old=await send("Review the old synthetic task");await idle();
     expect(runStore.get(old.ack.runId)).toMatchObject({status:"interrupted",recoveryReason:"model_interrupted"});
     expect(plan.getPlanState(id)).toBe("EXECUTING");
-    expect(decisions).toHaveLength(3);
+    expect(decisions).toHaveLength(5);
     sequence.length=0;sequence.push({reply:true});intentDecision="new_task";
     const unrelated=await send("不要做刚才的任务了，给我解释今天的课程安排");await idle();
     expect(runStore.get(unrelated.ack.runId)).toMatchObject({status:"completed"});
@@ -258,7 +315,7 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toBeNull();
     expect(plan.getPlanState(id)).toBe("NORMAL");
     expect(fs.readFileSync(newPlan,"utf8")).toBe("- Old approved synthetic task");
-    expect(decisions).toHaveLength(4);
+    expect(decisions).toHaveLength(6);
     expect(executions).toEqual(["A","partial","B"]);
   }finally{
     await close?.();vi.unstubAllGlobals();vi.unstubAllEnvs();

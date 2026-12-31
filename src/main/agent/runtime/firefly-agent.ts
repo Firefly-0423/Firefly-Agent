@@ -44,6 +44,8 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  /** Main-only conversational reply to a message whose relation to an interrupted task is unresolved. No agent loop, tools or task completion. */
+  continuationConversationOnly?: true;
   foregroundPublicQuery?: true;
   /** Main-only private F0 admission. A structured clone cannot represent the original lease. */
   privateSide?: SideChatLease;
@@ -216,6 +218,9 @@ export class FireflyAgent extends AbstractAgent {
 
   runWithEvents(options: FireflyRunOptions): Observable<BaseEvent> {
     const side = options.privateSide;
+    if(options.continuationConversationOnly&&(side||options.executionMode!=="chat"||!Array.isArray(options.tools)||options.tools.length!==0
+      ||options.controlledResponses||options.desktopOperatorRequest!==undefined||options.codeWritePilot||options.workspaceAutoPermit||options.resumeFromRunId))
+      return new Observable<BaseEvent>(observer=>observer.error(Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE")));
     if ((side !== undefined || isPrivateSideSession(options.conversationId)) &&
         (!isLiveSideChatLease(side) || options.conversationId !== side.sessionId
           || options.conversationMode !== side.mode || options.executionMode !== (side.mode==="chat"?"chat":"work")
@@ -358,7 +363,7 @@ export class FireflyAgent extends AbstractAgent {
               runtimeContext: options.soulRuntimeContext ?? "", runtimeEnvironmentContext: options.runtimeEnvironmentContext,
               timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
               runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
-              ...(side ? { strictTextOnly: true as const } : {}),
+              ...(side||current.continuationConversationOnly ? { strictTextOnly: true as const } : {}),
               onEvent: notify, signal: cancellation.signal, mode: options.conversationMode, transcriptSink: current.transcriptSink, memoryRun: current.memoryRun,
             }));
           } else {
