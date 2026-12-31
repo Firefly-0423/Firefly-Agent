@@ -36,7 +36,8 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
   const settings={...config,contextWindowTokens:128000,modelProfiles:[{id:"offline-continuity",...config,contextWindowTokens:128000}],defaultModelProfileId:"offline-continuity",chatRequestTimeoutSec:15} as ModelSettings;
   type Step={id:string;step:string}|{disconnect:true}|{reply:true}|{hold:true};
   const sequence:Step[]=[];
-  const requests:any[]=[];
+  const requests:any[]=[], decisions:{userText:string;candidate:unknown}[]=[];
+  let intentDecision:"same_task"|"new_task"|"unclear"="same_task";
   let expectedUser="", enteredHold=false;
   vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
     const request=new Request(input,init),url=new URL(request.url);
@@ -44,6 +45,17 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     if(url.pathname==="/api/ps"||url.pathname==="/api/show")return new Response("",{status:404});
     if(url.pathname!=="/v1/chat/completions"||request.method!=="POST")throw Error("Unexpected synthetic transport request");
     const body=JSON.parse(await request.text());requests.push(body);
+    if(body.messages?.some((m:any)=>m.role==="system"&&String(m.content).startsWith("Classify only the current user's direct message"))){
+      expect(body.tools??[]).toEqual([]);
+      const raw=body.messages.find((m:any)=>m.role==="user");const decoded=JSON.parse(raw.content);
+      expect(decoded.userText).toBe(expectedUser);
+      expect(Object.keys(decoded.candidate).sort()).toEqual(["mode","reason","rounds","todoCount"]);
+      expect(body.messages.filter((m:any)=>m.role!=="system")).toHaveLength(1);
+      decisions.push(decoded);
+      const content=JSON.stringify({intent:intentDecision,evidence:expectedUser});
+      const chunk=(delta:object,finish_reason:string|null)=>JSON.stringify({id:"intent-fixture",object:"chat.completion.chunk",created:1,model:"offline-fixture",choices:[{index:0,delta,finish_reason}],...(finish_reason?{usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}:{})});
+      return body.stream?new Response("data: "+chunk({role:"assistant",content},null)+"\n\ndata: "+chunk({},"stop")+"\n\ndata: [DONE]\n\n",{status:200,headers:{"content-type":"text/event-stream"}}):new Response(JSON.stringify({id:"intent-fixture",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:{role:"assistant",content},finish_reason:"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}),{status:200,headers:{"content-type":"application/json"}});
+    }
     if(!body.messages?.some((m:any)=>m.role==="user"&&m.content===expectedUser))throw Error("Missing current canonical user message");
     // Disconnect remains terminal even if the SDK internally attempts a bounded retry.
     const step=sequence[0];
@@ -129,7 +141,7 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     close = async () => { expect(agui.hasActiveConversationRun()).toBe(false); await memory.close(); permissionScope.dispose(); toolRegistry.unregister(toolId);toolRegistry.unregister(uncertaintyId); owner.dispose(); setReactChatWindow(null); transcriptOwner.close(); repo.close(); };
     const invoke = (channel: string, value?: unknown) => edge.handlers.get(channel)!(event, value);
     sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;
-    const id=sessionId;
+    let id=sessionId;
     expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode:"code",rendererTargetId:"239-main"})).toBe(true);
     edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
     const pick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"code",sessionId:id});
@@ -144,14 +156,13 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     async function send(text:string, previous?:string){
       expectedUser=text;
       const user=randomUUID(),assistant=randomUUID(),at=Date.now();
-      if(previous){
-        expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:user,rawContent:text,visibleContent:text,resumeFromRunId:previous}})).toMatchObject({ok:true,enqueued:true});
-        expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true,resumeFromRunId:previous,userMessage:{id:user}});
-      }else expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:user,role:"user",content:text,at}})).toMatchObject({id});
+      expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:user,rawContent:text,visibleContent:text}})).toMatchObject({ok:true,enqueued:true});
+      expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true,userMessage:{id:user}});
       expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:assistant,role:"model",content:"",answersUserMessageId:user,at:at+1}})).toMatchObject({id});
-      const ack=await invoke(IPC.AGUI_RUN,{sessionId:id,mode:"code",messages:[{role:"user",content:text}],userTurnId:user,assistantTurnId:assistant,...(previous?{resumeFromRunId:previous}:{})});
+      const ack=await invoke(IPC.AGUI_RUN,{sessionId:id,mode:"code",messages:[{role:"user",content:text}],userTurnId:user,assistantTurnId:assistant});
       expect(ack).toMatchObject({success:true,mainOwnsTerminal:true,runId:expect.any(String)});
-      if(previous)expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:user})).toMatchObject({ok:true,cleared:true});
+      if(previous)expect(ack.resumedFromRunId).toBe(previous);else expect(ack.resumedFromRunId).toBeUndefined();
+      expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:user})).toMatchObject({ok:true,cleared:true});
       return {ack,user,assistant};
     }
     async function approve(runId:string,toolCallId:string,allowed:boolean){
@@ -180,12 +191,28 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(prior).toMatchObject({kind:"work_code",mode:"code",reason:"model_interrupted",runId:first.ack.runId});
     // A renderer can ask as soon as it sees the failure terminal, including before a delayed presentation save.
     expect(await Promise.resolve(terminalCandidates[0])).toMatchObject({kind:"work_code",runId:first.ack.runId});
+    expect(decisions).toHaveLength(0);
     const original=(await transcript.read(id)).entries.filter(e=>e.runId===first.ack.runId&&e.kind==="tool_result");
     expect(original.map(e=>e.kind==="tool_result"&&e.payload.outcome)).toEqual(["success","failure"]);
     expect(runStore.get(first.ack.runId)?.toolCalls.find(c=>c.toolCallId==="completed-one")?.completedEffectKey).toMatch(/^sha256:/);
     sequence.length=0;
+    // Mentioning the word or asking what it means is not a continuation instruction.
+    intentDecision="unclear";expectedUser="你刚才说的继续是什么意思？";
+    const questionId=randomUUID(),questionReply=randomUUID();
+    expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:questionId,rawContent:expectedUser,visibleContent:expectedUser}})).toMatchObject({ok:true,enqueued:true});
+    expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true});
+    expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:questionReply,role:"model",content:"",answersUserMessageId:questionId,at:Date.now()}})).toMatchObject({id});
+    const ambiguous={sessionId:id,mode:"code",messages:[{role:"user",content:expectedUser}],userTurnId:questionId,assistantTurnId:questionReply};
+    await expect(invoke(IPC.AGUI_RUN,ambiguous)).rejects.toThrow("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
+    expect(store.getSession(id)?.pendingDispatch?.recoveryDisposition).toEqual({candidateRunId:first.ack.runId,decision:"unclear"});
+    await expect(invoke(IPC.AGUI_RUN,ambiguous)).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
+    expect(decisions).toHaveLength(1);
+    expect(executions).toEqual(["A","partial"]);
+    expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toMatchObject({runId:first.ack.runId});
+    expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:questionId})).toMatchObject({ok:true,cleared:true});
+    intentDecision="same_task";
     sequence.push({id:"repeat-new-id",step:"A"},{id:"uncertain-new-id",step:"partial"},{id:"new-B",step:"B"},{reply:true});
-    const next=await send("继续",first.ack.runId);
+    const next=await send("流萤接着把刚才的任务做完吧",first.ack.runId);
     await approve(next.ack.runId,"new-B",true);
     await idle();
     expect(executions).toEqual(["A","partial","B"]);
@@ -196,7 +223,7 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(plan.getPlanState(id)).toBe("EXECUTING");
     expect(runStore.get(next.ack.runId)?.state.uncertainEffects).toContainEqual(expect.objectContaining({toolName:uncertaintyId}));
     sequence.push({hold:true});
-    const stopped=await send("Continue this task",next.ack.runId);
+    const stopped=await send("Please pick up where we left off",next.ack.runId);
     await expect.poll(()=>enteredHold,{timeout:15000}).toBe(true);
     await invoke(IPC.AGUI_CANCEL,stopped.ack.runId);
     await idle();
@@ -207,6 +234,32 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     const priorKey=runStore.get(first.ack.runId)?.toolCalls.find(c=>c.toolCallId==="completed-one")?.completedEffectKey;
     expect(JSON.stringify(requests)).not.toContain(priorKey!);
     expect(sequence).toEqual([]);
+    expect(decisions.map(row=>row.userText)).toEqual(["你刚才说的继续是什么意思？","流萤接着把刚才的任务做完吧","Please pick up where we left off"]);
+
+    // A genuinely different, newly authored task must stay an ordinary turn. It must neither reuse the old approval nor be frozen.
+    sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;id=sessionId;
+    expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode:"code",rendererTargetId:"239-main"})).toBe(true);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+    const newPick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"code",sessionId:id});
+    expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:newPick.path,selectionRef:newPick.selectionRef})).toMatchObject({ok:true});
+    const newAuthority=store.captureWorkspaceBindingForRun(id,"code")!;
+    expect(plan.enterPlanDiscussing(id,project,newAuthority).ok).toBe(true);
+    const newPlan=plan.getPlanPath(id);fs.mkdirSync(path.dirname(newPlan),{recursive:true});fs.writeFileSync(newPlan,"- Old approved synthetic task");
+    plan.markPlanWritten(id);expect(plan.moveToReview(id)).toBe(true);expect(approveFixturePlan(id,"- Old approved synthetic task")).toBe(true);
+    sequence.push({disconnect:true});
+    const old=await send("Review the old synthetic task");await idle();
+    expect(runStore.get(old.ack.runId)).toMatchObject({status:"interrupted",recoveryReason:"model_interrupted"});
+    expect(plan.getPlanState(id)).toBe("EXECUTING");
+    expect(decisions).toHaveLength(3);
+    sequence.length=0;sequence.push({reply:true});intentDecision="new_task";
+    const unrelated=await send("不要做刚才的任务了，给我解释今天的课程安排");await idle();
+    expect(runStore.get(unrelated.ack.runId)).toMatchObject({status:"completed"});
+    expect(runStore.get(unrelated.ack.runId)?.resumedFromRunId).toBeUndefined();
+    expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toBeNull();
+    expect(plan.getPlanState(id)).toBe("NORMAL");
+    expect(fs.readFileSync(newPlan,"utf8")).toBe("- Old approved synthetic task");
+    expect(decisions).toHaveLength(4);
+    expect(executions).toEqual(["A","partial","B"]);
   }finally{
     await close?.();vi.unstubAllGlobals();vi.unstubAllEnvs();
     fs.rmSync(base,{recursive:true,force:true});
