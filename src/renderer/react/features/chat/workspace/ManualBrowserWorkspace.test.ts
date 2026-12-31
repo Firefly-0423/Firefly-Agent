@@ -26,6 +26,20 @@ async function go() {
   act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://example.com/"); input.dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
 }
+it("shows a verified task invitation without a screenshot, navigation, automatic grant or default Allow", async () => {
+  const decide=vi.fn(), tool=vi.fn(); window.manualBrowserWorkspace!.tool=tool;
+  window.manualBrowserWorkspace!.getPermission=async()=>({ok:true,value:{...permission("required"),scope:{mode:"manual",web:true,hosts:[],resourceHosts:[],actions:["navigate"]}}});
+  const entry={id:"entry",tabId:"a",runId:"run",sessionId:"s",origin:"https://example.com"};
+  await act(async()=>root.render(createElement(ManualBrowserTab, {workspaceId:"w",tabId:"a",active:true,taskEntry:entry,onTaskEntry:decide,onClose(){}})));
+  const dialog=host.querySelector('[role="dialog"]');
+  expect(dialog?.textContent).toContain("https://example.com");
+  expect(document.activeElement).toBe(dialog?.querySelector("[data-browser-cancel-agent]"));
+  expect(tool).not.toHaveBeenCalled(); expect(request).not.toHaveBeenCalled();
+  expect(execute).not.toHaveBeenCalledWith({kind:"enable-agent"},"a");
+  await act(async()=>dialog!.querySelector<HTMLButtonElement>("[data-browser-confirm-agent]")!.click());
+  expect(decide).toHaveBeenCalledOnce(); expect(decide).toHaveBeenCalledWith("entry",true);
+  expect(execute).not.toHaveBeenCalledWith({kind:"enable-agent"},"a");
+});
 it("enables welcome-page Go through the workspace bridge as one ordinary web grant", async () => {
   await render(); expect(host.querySelector<HTMLInputElement>("input")!.disabled).toBe(false); await go();
   expect(request).toHaveBeenCalledWith({ mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] }, "a");

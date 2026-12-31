@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createAbortError } from "../../base/utils/abort-utils";
 import { logger, LogTag } from "../../base/logging/logger";
 import {
@@ -10,10 +11,12 @@ import {
 } from "../../platform/permission/permission";
 import { policyForTool, type ToolPolicyTarget } from "../../platform/permission/permission-policy";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
-import type { ToolContext } from "../../tooling/registry/tool-context";
+import { delegatedFileReadFor, isIssuedOrdinaryWorkspaceRead, type ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
-import type { ToolDefinition } from "../../tooling/registry/tool-registry";
+import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import { isPlanReadOnly } from "../tools/plan-mode";
+import { isOrdinaryFileReadSource } from "../tools/file-read-source";
+import { isFileWriteSource } from "../tools/file-write-source";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
 import { isCatastrophicCommand } from "../tools/shell-execution-policy";
 import {
@@ -41,6 +44,8 @@ export interface GovernanceEvaluation {
   rejectContent?: string;
   governedAutoAllow?: boolean;
   governedVerifiedCwd?: string;
+  ownerWorkspaceRead?: true;
+  ownerWorkspaceWrite?:(files?:readonly string[])=>boolean;
 }
 
 export interface GovernanceAuthorizationResult {
@@ -48,6 +53,7 @@ export interface GovernanceAuthorizationResult {
   verdict: GovernanceVerdict;
   reason?: string;
   receiptIssued?: boolean;
+  ownerWorkspaceWrite?:(files:readonly string[])=>boolean;
   rejectContent?: string;
   governedAutoAllow?: boolean;
   governedVerifiedCwd?: string;
@@ -81,6 +87,8 @@ export interface GovernanceToolInput {
   permissionMode?: "normal" | "allow_all";
   getCurrentLevel?: () => AgentFileAccessLevel;
   inboundTaint?: InboundProbeResult;
+  /** Trusted external registration/scope generation; not supplied by tool arguments. */
+  ownerGeneration?: string;
 }
 
 export interface GovernanceAuthorizeInput extends GovernanceToolInput {
@@ -100,6 +108,7 @@ interface ForceAskReceipt {
   fingerprint: string;
   runId?: string;
   toolCallId?: string;
+  ownerGeneration?: string;
   used: boolean;
 }
 
@@ -123,30 +132,69 @@ function buildPolicyTarget(tool: Pick<ToolDefinition, "risk" | "risks" | "plugin
  * 确定性 L7 治理策略求值：严格遵循 `deny > force_ask > soft_reject > ask > allow`。
  * 硬拒绝（受保护路径、只读档位写入、计划只读模式、灾难性命令）永不降级为弹窗或软拒绝。
  */
-function effectiveSkillTool(input:GovernanceToolInput):GovernanceToolInput["tool"] {
-  const {tool,args,toolContext}=input;
-  // Only the two reserved host definitions may classify a Skill. Interface text,
-  // plugin declarations and model arguments are never a source of a verdict.
-  if(tool.pluginMeta || (tool.id!=="invoke_skill"&&tool.id!=="read_skill_reference"))return tool;
-  let effect:ToolDefinition["effectKind"]="unknown";
-  const id=args.skill_id;
-  const validReference=tool.id!=="read_skill_reference" || (typeof args.ref==="string"&&args.ref.length>0&&!args.ref.includes("/")&&!args.ref.includes("\\")&&!args.ref.includes("..")
-    && (args.source===undefined||args.source==="reference"||args.source==="body"&&args.ref==="SKILL.md")
-    && (args.offset===undefined||Number.isSafeInteger(args.offset)&&Number(args.offset)>=0));
-  if(typeof id==="string"&&toolContext?.allowedSkillIds?.has(id)&&!toolContext.signal?.aborted&&validReference){
-    try{const candidate=tool.effectResolver?.(args);
-      if(candidate==="read"||candidate==="verification"||candidate==="mutation"||candidate==="external_side_effect")effect=candidate;
-    }catch{/* Unknown classification cannot become a lower-risk operation. */}
-  }
-  return {...tool,effectKind:effect};
+/** This is the ordinary foreground workspace selection, not sandbox Auto Allow.
+ * Only a live registered host read of one current file or directory may use the existing
+ * Main-issued authority. All hard denials and classifier tightening still apply. */
+function isOwnerWorkspaceRead(input:GovernanceToolInput):boolean{
+  const {tool,toolContext:ctx,args}=input;
+  const access=ctx?.caller==="firefly"?ctx.localRetrieval:delegatedFileReadFor(ctx);
+  if((tool.id!=="read_file"&&tool.id!=="list_dir")||!access||!ctx?.workspaceAuthority
+    ||(ctx.mode!=="work"&&ctx.mode!=="code")||!ctx.conversationId||!ctx.runId||!ctx.signal||ctx.signal.aborted||!ctx.revalidateToolPermission
+    ||(input.conversationId!==undefined&&input.conversationId!==ctx.conversationId)
+    ||ctx.strictWorkspacePolicy||ctx.codeWritePilot||ctx.workReadScopes?.length)return false;
+  try{
+    const registered=toolRegistry.getById(tool.id);
+    if(!registered||registered!==tool||!isOrdinaryFileReadSource(registered)||!registered.enabled||registered.deprecated||registered.isAvailable
+      ||registered.mcpServerId||registered.pluginMeta||registered.risk!=="fs-read"||registered.risks?.length
+      ||registered.effectKind!=="read"||registered.effectResolver||!registered.fileTargets)return false;
+    const targets=registered.fileTargets(args,ctx);
+    return targets.length===1&&isIssuedOrdinaryWorkspaceRead(access,{workspace:ctx.workspaceAuthority,
+      session:ctx.conversationId,mode:ctx.mode,file:targets[0],toolId:tool.id});
+  }catch{return false;}
 }
-function needsSkillApproval(tool:GovernanceToolInput["tool"]):boolean{
-  return !tool.pluginMeta && (tool.id==="invoke_skill"||tool.id==="read_skill_reference")
-    && tool.effectKind!=="read"&&tool.effectKind!=="verification";
+const writePathKey=(file:string)=>process.platform==="win32"?path.resolve(file).toLowerCase():path.resolve(file);
+/** Ordinary writes use the selected Owner, not the old sandbox Auto Allow
+ * lane or a file/attachment consent. The exact built-in target parser remains authoritative. */
+function ownerWorkspaceWrite(input:GovernanceToolInput):((files?:readonly string[])=>boolean)|undefined{
+  const {tool,args,toolContext:ctx}=input;
+  try{
+    const registered=toolRegistry.getById(tool.id),root=ctx?.workspaceAuthority?.binding.workspaceRoot;
+    if(!ctx||!root||!ctx.ownerWorkspaceWriteEligible||!ctx.revalidateToolPermission||ctx.strictWorkspacePolicy||ctx.codeWritePilot
+      ||!registered||registered!==tool||!registered.enabled||registered.deprecated||registered.isAvailable||registered.pluginMeta||registered.mcpServerId
+      ||registered.risk!=="fs-write"||registered.risks?.length||registered.effectKind!=="mutation"||registered.effectResolver||!registered.fileTargets
+      ||!isFileWriteSource(registered,args))return undefined;
+    const targets=registered.fileTargets(args,ctx);
+    if(!targets.length||targets.some(file=>!path.isAbsolute(file)))return undefined;
+    const authorized=new Map<string,string>();
+    const canonicalTargets:string[]=[];
+    for(const file of targets){
+      const canonical=resolveTargetStrictlyInsideWorkspace(file,root);
+      if(!canonical)return undefined;
+      canonicalTargets.push(canonical);authorized.set(writePathKey(file),writePathKey(canonical));
+    }
+    if(!ctx.ownerWorkspaceWriteEligible(tool.id,[...targets,...canonicalTargets]))return undefined;
+    let retired=false;
+    const current=(files:readonly string[])=>{
+      try{
+        if(!files.length||toolRegistry.getById(tool.id)!==registered||!registered.enabled||registered.deprecated||registered.isAvailable
+          ||registered.pluginMeta||registered.mcpServerId||registered.risk!=="fs-write"||registered.risks?.length
+          ||registered.effectKind!=="mutation"||registered.effectResolver||!isFileWriteSource(registered,args))return false;
+        const actual:string[]=[];
+        for(const file of files){
+          const canonical=resolveTargetStrictlyInsideWorkspace(file,root);
+          if(!canonical||authorized.get(writePathKey(file))!==writePathKey(canonical))return false;
+          actual.push(canonical);
+        }
+        return ctx.ownerWorkspaceWriteEligible!(tool.id,[...files,...actual]);
+      }catch{return false;}
+    };
+    return (files=targets)=>{if(retired)return false;if(current(files))return true;retired=true;return false;};
+  }catch{return undefined;}
 }
 export function evaluateGovernancePolicy(input: GovernanceToolInput): GovernanceEvaluation {
   const { args, toolContext } = input;
-  const tool=effectiveSkillTool(input);
+  const tool = input.tool;
+  if (!tool.pluginMeta && ["invoke_skill", "read_skill_reference"].includes(tool.id)) return { verdict: "deny", reason: "retired_host_tool" };
   const conversationId = input.conversationId ?? toolContext?.conversationId;
   const permissionMode = input.permissionMode ?? toolContext?.permissionMode ?? "normal";
   const globalLevel = (input.getCurrentLevel ?? getCurrentLevel)();
@@ -207,10 +255,12 @@ export function evaluateGovernancePolicy(input: GovernanceToolInput): Governance
     };
   }
 
-  if(needsSkillApproval(tool))return {verdict:"ask",reason:"skill_effect_requires_human_approval"};
 
   // 6. ask: standard per-action approval
   if (permissionMode !== "allow_all" && (sessionVerdict === "ask" || globalVerdict === "ask")) {
+    if(isOwnerWorkspaceRead(input))return {verdict:"allow",ownerWorkspaceRead:true,reason:"owner_workspace_read"};
+    const ownerWrite=ownerWorkspaceWrite(input);
+    if(ownerWrite)return {verdict:"allow",ownerWorkspaceWrite:ownerWrite,reason:"owner_workspace_write"};
     return { verdict: "ask" };
   }
 
@@ -295,6 +345,7 @@ export interface GovernanceEngine {
     governedAutoAllow?: boolean;
     toolCallId?: string;
     runId?: string;
+    phase?: "check" | "consume";
   }) => boolean;
 }
 
@@ -329,35 +380,39 @@ export function createGovernanceEngine(defaults?: {
     softRejectStreaks.delete(streakKeyFor(input));
   };
 
-  const issueReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string): void => {
+  const receiptKey = (toolId: string, fingerprint: string, runId?: string, toolCallId?: string): string | undefined =>
+    runId && toolCallId ? stableStringify([runId, toolCallId, toolId, fingerprint]) : undefined;
+
+  const issueReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string,
+    ownerGeneration?: string): void => {
     const fingerprint = stableStringify(args);
-    const receipt: ForceAskReceipt = { toolId, fingerprint, runId, toolCallId, used: false };
+    const receipt: ForceAskReceipt = { toolId, fingerprint, runId, toolCallId, ownerGeneration, used: false };
     receiptsByArgs.set(args, receipt);
-    if (runId && toolCallId) {
-      receiptsByKey.set(`${runId}:${toolCallId}:${toolId}:${fingerprint}`, receipt);
-    }
+    // External dispatch retains one parsed args object from the actual approval through dispatch.
+    // Do not lend an abandoned external approval to a later newly parsed invocation.
+    const key = ownerGeneration ? undefined : receiptKey(toolId, fingerprint, runId, toolCallId);
+    if (key) receiptsByKey.set(key, receipt);
   };
 
-  const consumeReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string): boolean => {
+  const checkReceipt = (toolId: string, args: Record<string, unknown>, runId?: string, toolCallId?: string,
+    ownerGeneration?: string, phase: "check" | "consume" = "consume"): boolean => {
+    if (ownerGeneration && (!runId || !toolCallId)) return false;
     const fingerprint = stableStringify(args);
+    const matches = (r: ForceAskReceipt | undefined): r is ForceAskReceipt => !!r && !r.used &&
+      r.toolId === toolId && r.fingerprint === fingerprint && r.runId === runId &&
+      r.toolCallId === toolCallId && r.ownerGeneration === ownerGeneration;
     const byArgs = receiptsByArgs.get(args);
-    if (byArgs && !byArgs.used && byArgs.toolId === toolId && byArgs.fingerprint === fingerprint) {
-      byArgs.used = true;
-      if (byArgs.runId && byArgs.toolCallId) {
-        receiptsByKey.delete(`${byArgs.runId}:${byArgs.toolCallId}:${toolId}:${fingerprint}`);
-      }
-      return true;
+    const key = ownerGeneration ? undefined : receiptKey(toolId, fingerprint, runId, toolCallId);
+    const byKey = key ? receiptsByKey.get(key) : undefined;
+    const receipt = matches(byArgs) ? byArgs : matches(byKey) ? byKey : undefined;
+    if (!receipt) return false;
+    // The pre-lookup authority check never spends a one-use approval. Spend it only at dispatch
+    // or when disclosing a matching cached result, after a fresh policy and ownership check.
+    if (phase === "consume") {
+      receipt.used = true;
+      if (key && receiptsByKey.get(key) === receipt) receiptsByKey.delete(key);
     }
-    if (runId && toolCallId) {
-      const key = `${runId}:${toolCallId}:${toolId}:${fingerprint}`;
-      const byKey = receiptsByKey.get(key);
-      if (byKey && !byKey.used) {
-        byKey.used = true;
-        receiptsByKey.delete(key);
-        return true;
-      }
-    }
-    return false;
+    return true;
   };
 
   const evaluateBase = (input: GovernanceToolInput): GovernanceEvaluation =>
@@ -411,10 +466,9 @@ export function createGovernanceEngine(defaults?: {
     if (input.signal?.aborted) throw createAbortError();
     let evaluation = evaluate(input);
     const { args, runId, origin, signal } = input;
-    const tool=effectiveSkillTool(input);
+    const tool = input.tool;
     const risk: ToolRiskLevel = tool.risk ?? "safe";
-    const skillRequiredApproval=needsSkillApproval(tool);
-    let classifierRequiredApproval = skillRequiredApproval;
+    let classifierRequiredApproval = false;
 
     if (
       autoModeClassifier.enabled === true &&
@@ -486,6 +540,17 @@ export function createGovernanceEngine(defaults?: {
 
     if (evaluation.verdict === "allow") {
       resetSoftRejectStreak(input);
+      // The formal workspace-read decision, after any asynchronous classifier,
+      // must remain valid under the same live owner and file policy. Do not
+      // synthesize an approval or enter the unrelated sandbox auto-allow lane.
+      if(evaluation.ownerWorkspaceRead){
+        const now=evaluateBase(input);
+        return {allowed:now.verdict==="allow"&&now.ownerWorkspaceRead===true,verdict:now.ownerWorkspaceRead?"allow":"deny",reason:now.reason};
+      }
+      if(evaluation.ownerWorkspaceWrite){
+        const current=evaluation.ownerWorkspaceWrite;
+        return evaluateBase(input).ownerWorkspaceWrite&&current() ? {allowed:true,verdict:"allow",ownerWorkspaceWrite:current} : {allowed:false,verdict:"deny"};
+      }
       if (evaluation.governedAutoAllow) {
         return {
           allowed: true,
@@ -556,7 +621,6 @@ export function createGovernanceEngine(defaults?: {
           ...origin,
         }, signal, input.desktopStop);
       } else {
-        if(skillRequiredApproval)return {allowed:false,verdict:"deny",reason:"skill_approval_unavailable"};
         // 仅在单元测试局部 mock 了 permission.ts 且未提供 requestApproval 时回退到 checkPermission
         const fallbackCheck = input.checkPermissionFn ?? defaults?.checkPermissionFn ?? checkPermission;
         if (typeof fallbackCheck === "function") {
@@ -598,7 +662,7 @@ export function createGovernanceEngine(defaults?: {
 
       resetSoftRejectStreak(input);
       if (evaluation.verdict === "force_ask") {
-        issueReceipt(tool.id, args, runId, origin?.toolCallId);
+        issueReceipt(tool.id, args, runId, origin?.toolCallId, input.ownerGeneration);
         return { allowed: true, verdict: "force_ask", receiptIssued: true };
       }
       return { allowed: true, verdict: "ask" };
@@ -640,12 +704,14 @@ export function createGovernanceEngine(defaults?: {
       governedAutoAllow?: boolean;
       toolCallId?: string;
       runId?: string;
+      phase?: "check" | "consume";
     },
   ): boolean => {
     const base = evaluateBase(input);
     if (base.verdict === "deny") return false;
     if (base.verdict === "force_ask") {
-      return consumeReceipt(input.tool.id, input.args, input.runId ?? input.toolContext?.runId, input.toolCallId ?? input.toolContext?.toolCallId);
+      return checkReceipt(input.tool.id, input.args, input.runId ?? input.toolContext?.runId,
+        input.toolCallId ?? input.toolContext?.toolCallId, input.ownerGeneration, input.phase);
     }
     if (base.verdict === "ask") {
       if (input.approvalRequired) return true;

@@ -17,11 +17,6 @@ import { t } from "../i18n";
 import type { InputModalitiesPanel } from "./input-modalities";
 import type { initEndpointView } from "./endpoint-view";
 
-const secondaryFields = [
-  ["summarizerProfileId", "summary-profile-select", "settings.secondaryModels.primary"],
-  ["classifierProfileId", "classifier-profile-select", "settings.secondaryModels.none"],
-] as const;
-
 function responsesCompactionInput(): HTMLInputElement | null {
   return document.getElementById("responses-native-compaction") as HTMLInputElement | null;
 }
@@ -38,28 +33,24 @@ function updateResponsesCompactionField(): void {
   const label = input.closest<HTMLElement>("label");
   if (label) label.hidden = !enabled;
 }
-export function readSecondaryProfileDraft(): Partial<Pick<SavedProfileLite, "summarizerProfileId" | "classifierProfileId">> {
-  return Object.fromEntries(secondaryFields.flatMap(([field, id]) => {
-    const select = document.getElementById(id) as HTMLSelectElement | null;
-    return select ? [[field, select.value]] : [];
-  }));
+export function readSecondaryProfileDraft(): Pick<SavedProfileLite, "summarizerProfileId"> {
+  const select = document.getElementById("summary-profile-select") as HTMLSelectElement | null;
+  return select ? { summarizerProfileId: select.value } : {};
 }
 
-function writeSecondaryProfileDraft(profile?: SavedProfileLite): void {
-  for (const [field, id, label] of secondaryFields) {
-    const select = document.getElementById(id) as HTMLSelectElement | null;
-    if (!select) continue;
-    select.replaceChildren(new Option(t(label), ""));
-    for (const candidate of apiState.profiles) {
-      if (candidate.id === profile?.id) continue;
-      select.add(new Option(candidate.displayName || candidate.model, candidate.id));
-    }
-    const wanted = profile?.[field];
-    if (wanted && !Array.from(select.options).some(option => option.value === wanted)) {
-      select.add(new Option(t("settings.secondaryModels.unavailable"), wanted));
-    }
-    select.value = wanted ?? "";
+export function writeSecondaryProfileDraft(profile?: SavedProfileLite): void {
+  const select = document.getElementById("summary-profile-select") as HTMLSelectElement | null;
+  if (!select) return;
+  select.replaceChildren(new Option(t("settings.secondaryModels.primary"), ""));
+  for (const candidate of apiState.profiles) {
+    if (candidate.id === profile?.id) continue;
+    select.add(new Option([candidate.displayName || candidate.provider, candidate.model].join(" · "), candidate.id));
   }
+  const wanted = profile?.summarizerProfileId;
+  if (wanted && !Array.from(select.options).some(option => option.value === wanted)) {
+    select.add(new Option(t("settings.secondaryModels.unavailable"), wanted));
+  }
+  select.value = wanted ?? "";
 }
 
 export function initProfileDraftController(deps: { inputModalities: InputModalitiesPanel; applyPreset: ReturnType<typeof initEndpointView>["applyPreset"] }) {
@@ -82,8 +73,10 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
   function profileDraftSnapshot(): string {
     return JSON.stringify([
       apiState.activeProvider, displayNameInput.value, baseUrlInput.value,
+      apiForm.querySelector<HTMLTextAreaElement>("#additional-model-ids")?.value,
       modelInput.value, apiKeyInput.value, apiForm.querySelector<HTMLInputElement>("#api-key-clear")?.checked, transportSelect.value,
       contextWindowInput.value,
+      Array.from(apiForm.querySelectorAll<HTMLInputElement>("[data-model-window]"), field => [field.dataset.modelWindow,field.value]),
       ...Object.values(readSecondaryProfileDraft()),
       readAnthropicNativeDraft() ?? null,
       readGoogleCacheDraft() ?? null,
@@ -143,7 +136,8 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
   /** 已配置模型列表：每个档案一张卡片，编辑器内联在选中的卡片里。 */
   function renderProfileList(): void {
     if (!profileList) return;
-    const count = apiState.profiles.length;
+    const connections = apiState.profiles.filter(item => !item.connectionId);
+    const count = connections.length;
     profileListCount.textContent = count ? t("settings.profile.count", { count }) : "";
     const editingId = apiState.editorOpen ? apiState.editingProfileId : undefined;
     // 编辑器挂在选中的卡片里：重绘前先让出，重绘后挂回（草稿与焦点原样保留）。
@@ -160,7 +154,7 @@ export function initProfileDraftController(deps: { inputModalities: InputModalit
         profileList.appendChild(empty);
         return;
       }
-      renderProviderRows(profileList, apiState.profiles, apiState.defaultProfileId, editingId);
+      renderProviderRows(profileList, connections, apiState.defaultProfileId, editingId);
     });
   }
 

@@ -18,7 +18,6 @@
 | 目录 | 职责 |
 |---|---|
 | `browser/` | 浏览器控制与代理。 |
-| `command-sandbox/` | 命令沙箱的严格通道：每次执行的策略推导（`policy.ts`，纯函数）、辅助进程线协议与结果分类（`protocol.ts`）、持久收据（`receipts.ts`）、串行客户端（`client.ts`）、Windows 离线 MXC 后端（`windows.ts` 纯逻辑：能力判定、解释器选择、路径映射；`mxc-host.ts`：产物与固定提交核对、辅助进程启动、串联执行）；目前只有测试和开发探针脚本调用，生产 shell 派发不经过这里，设计见 `docs/design/command-sandbox.md`。 |
 | `git/` | Code 模式的 Git 服务与 IPC。 |
 | `interaction/` | 向用户提问（`user-choice.ts`、`ask-card.ts`）、提醒事件（`toast-events.ts`）和当前聊天目标（`active-chat-target.ts`）。 |
 | `lsp/` | 语言服务客户端。 |
@@ -47,7 +46,6 @@
 - 分层设计：`docs/design/main-process-layering.md`
 - 施工计划与进度：`docs/superpowers/plans/main-process-layering.md` 及同名 `-progress.md`
 - 本层的功能施工计划在 `docs/superpowers/plans/` 下，开工前在这里补上链接。
-- 命令沙箱：[施工计划](../../../docs/superpowers/plans/command-sandbox.md)、[施工进度](../../../docs/superpowers/plans/command-sandbox-progress.md)。
 - 电脑操作 B 包：[施工计划](../../../docs/superpowers/plans/computer-use-driver.md)、[施工进度](../../../docs/superpowers/plans/computer-use-driver-progress.md)。
 - 电脑操作 C 包：[安全与停机进度（C1）](../../../docs/superpowers/plans/computer-use-safety.md)。
 
@@ -56,3 +54,5 @@
 
 - 检查器终端与侧聊 V1：[共享施工计划](../../../docs/superpowers/plans/2026-12-26-inspector-backends-v1.md) · [施工进度](../../../docs/superpowers/plans/2026-12-26-inspector-backends-v1-progress.md)。
 - 检查器 A/B：[终端独立施工](../../../docs/superpowers/plans/ui-user-terminal.md)、[侧聊独立施工](../../../docs/superpowers/plans/2026-12-26-side-chat-v1.md)。
+
+现行 Shell：受限 AI Shell 使用 Anthropic SRT；独立手动终端和 Full 保持各自权限。尚无执行后端的严格无人值守 Shell 必须明确拒绝，不能降级到普通 Shell。

@@ -1,5 +1,5 @@
 /**
- * 不依赖 Electron 的分级日志器，主进程与纯模块（如 skill-scanner）共用。
+ * 不依赖 Electron 的分级日志器，主进程与纯模块共用。
  *
  * 行格式：LEVEL Tag(16 列) message
  * 级别：debug < info < warn < error

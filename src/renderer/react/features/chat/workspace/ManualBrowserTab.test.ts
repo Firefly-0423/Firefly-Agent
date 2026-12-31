@@ -2,13 +2,14 @@
 import { act, createElement, createRef, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowserPageDto, BrowserPermissionDto, BrowserPermissionScope, ManualBrowserCommand } from "../../../../../shared/manual-browser";
+import type { ManualBrowserApi, BrowserPageDto, BrowserPermissionDto, BrowserPermissionScope, ManualBrowserCommand } from "../../../../../shared/manual-browser";
 vi.mock("../../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 import { ManualBrowserTab, type ManualBrowserTabHandle } from "./ManualBrowserTab";
 import en from "../../../i18n/en.json";
 import zhCN from "../../../i18n/zh-CN.json";
 const page = (id = "b", requestId = 1): BrowserPageDto => ({ browserId: id, conversationId: "s", requestId, closed: false, loading: false, url: "https://example.com/", pendingUrl: null, canGoBack: true, canGoForward: false, error: null });
 const permission = (status: "required" | "pending" | "granted" | "denied") => ({ conversationId: "s", status, scope: { hosts: ["example.com", "github.com", "github.githubassets.com", "avatars.githubusercontent.com"], actions: ["navigate", "observe", "click", "type"] as const }, requestId: null });
+let testFixtureApi: ManualBrowserApi;
 let changed: (p: BrowserPageDto) => void, host: HTMLDivElement, root: ReturnType<typeof createRoot>;
 // The pane closes the tab through its handle (the tab strip's close control); the toolbar has no close button.
 const handle = createRef<ManualBrowserTabHandle>();
@@ -22,11 +23,11 @@ beforeEach(() => {
   onClose = vi.fn(); off = vi.fn(); execute = vi.fn(async (command: ManualBrowserCommand) => ({ ok: true, value: command.kind === "open" ? page() : null }));
   requestPermission = vi.fn(async () => ({ ok: true, value: permission("granted") }));
   revokePermission = vi.fn(async () => ({ ok: true, value: permission("required") }));
-  window.manualBrowser = { getAvailability: async () => ({ available: true }), getPermission: async () => ({ ok: true, value: permission("granted") }), requestPermission, revokePermission, execute, onChanged: fn => { changed = fn; return off; } };
+  testFixtureApi = { getAvailability: async () => ({ available: true }), getPermission: async () => ({ ok: true, value: permission("granted") }), requestPermission, revokePermission, execute, onChanged: fn => { changed = fn; return off; } };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); delete window.manualBrowser; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-async function render(sessionId: string | undefined = "s", active = true) { await act(async () => root.render(createElement(ManualBrowserTab, { sessionId, active, onClose, ref: handle }))); }
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+async function render(sessionId: string | undefined = "s", active = true) { await act(async () => root.render(createElement(ManualBrowserTab, { sessionId, active, onClose, ref: handle, testFixtureApi }))); }
 async function navigate(url = "https://example.com/") {
   const input = host.querySelector("input")!;
   act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, url); input.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -105,10 +106,17 @@ describe("manual browser Main bridge and viewport lifecycle", () => {
     expect(execute.mock.calls.some(([command]) => command.kind === "close")).toBe(false);
   });
   it("does not mint a fake conversation on welcome; closed production availability cannot navigate", async () => {
-    await act(async () => root.render(createElement(ManualBrowserTab, { onClose: vi.fn() }))); await navigate(); expect(execute).not.toHaveBeenCalled();
-    window.manualBrowser!.getAvailability = async () => ({ available: false, reason: "network_unavailable" });
+    await act(async () => root.render(createElement(ManualBrowserTab, { onClose: vi.fn(), testFixtureApi }))); await navigate(); expect(execute).not.toHaveBeenCalled();
+    testFixtureApi.getAvailability = async () => ({ available: false, reason: "network_unavailable" });
     await render("closed-gate"); await navigate(); expect(execute).not.toHaveBeenCalled();
     expect(host.querySelector("iframe, webview, a[href]")).toBeNull();
+  });
+  it("does not use a historical direct fixture API outside the test build", async () => {
+    vi.stubEnv("MODE", "production");
+    await render();
+    expect(execute).not.toHaveBeenCalled();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="browserWorkspace.go"]')?.disabled).toBe(true);
   });
   it("loading and error notices re-send the viewport position without detaching the page", async () => {
     await render(); await navigate();
@@ -156,7 +164,7 @@ describe("manual browser Main bridge and viewport lifecycle", () => {
 
 describe("manual browser permission and current page", () => {
   it("shows exact scope, requests Main approval once and never navigates before Main grants", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: permission("required") });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: permission("required") });
     let approve!: (value: unknown) => void;
     requestPermission.mockImplementation(() => new Promise(resolve => { approve = resolve; }));
     await render(); await navigate();
@@ -173,7 +181,7 @@ describe("manual browser permission and current page", () => {
     await navigate(); expect(execute).toHaveBeenCalledWith({ kind: "open", url: "https://example.com/" });
   });
   it("keeps Main denial closed and exposes a retry", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: permission("required") });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: permission("required") });
     requestPermission.mockResolvedValue({ ok: true, value: permission("denied") });
     await render();
     await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-enable]')!.click());
@@ -203,7 +211,7 @@ describe("manual browser permission and current page", () => {
     expect(execute).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "layout", browserId: "restored", bounds: expect.any(Object) }));
   });
   it("ignores a permission reply from a previous session", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: permission("required") });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: permission("required") });
     let approve!: (value: unknown) => void;
     requestPermission.mockImplementation(() => new Promise(resolve => { approve = resolve; }));
     await render(); await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-enable]')!.click());
@@ -221,7 +229,7 @@ const manualPermission = (status: BrowserPermissionDto["status"] = "required", h
 describe("separate Agent browser approval controls", () => {
   const agentScope = { ...permission("required").scope, mode: "agent" as const };
   it("revokes approved Agent permission on explicit close (×) but preserves it on passive unmount/sidebar collapse", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...permission("granted"), scope: agentScope, agentScope } });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: { ...permission("granted"), scope: agentScope, agentScope } });
     execute.mockResolvedValue({ ok: true, value: null });
     await render();
     expect(revokePermission).not.toHaveBeenCalled();
@@ -239,15 +247,15 @@ describe("separate Agent browser approval controls", () => {
     expect(execute.mock.calls.some(([command]) => command.kind === "open")).toBe(false);
   });
   it("manual navigation never requests the separately offered Agent scope", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } });
     requestPermission.mockResolvedValue({ ok: true, value: { ...manualPermission("granted", ["example.com"]), agentScope } });
     await render(); await navigate();
     expect(requestPermission).toHaveBeenCalledExactlyOnceWith({ mode: "manual", hosts: ["example.com"], resourceHosts: [], actions: ["navigate"] });
   });
   it.each(["failed reply", "rejected promise"])("recovers Main permission after an Agent request %s so the same manual host can be approved again", async outcome => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...manualPermission("granted", ["example.com"]), agentScope } });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: { ...manualPermission("granted", ["example.com"]), agentScope } });
     await render(); await navigate();
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } });
     if (outcome === "failed reply") requestPermission.mockResolvedValueOnce({ ok: false, code: "permission_denied" });
     else requestPermission.mockRejectedValueOnce(new Error("native dialog unavailable"));
     await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-authorize-agent]")!.click());
@@ -258,9 +266,9 @@ describe("separate Agent browser approval controls", () => {
     expect(execute.mock.calls.filter(([command]) => command.kind === "open")).toHaveLength(2);
   });
   it("fails closed if a failed Agent request cannot recover or revoke Main permission", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...manualPermission("granted", ["example.com"]), agentScope } });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: { ...manualPermission("granted", ["example.com"]), agentScope } });
     await render(); await navigate();
-    window.manualBrowser!.getPermission = vi.fn().mockRejectedValue(new Error("unavailable"));
+    testFixtureApi.getPermission = vi.fn().mockRejectedValue(new Error("unavailable"));
     requestPermission.mockResolvedValueOnce({ ok: false, code: "permission_denied" });
     revokePermission.mockResolvedValueOnce({ ok: false, code: "cleanup_failed" });
     await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-authorize-agent]")!.click());
@@ -270,7 +278,7 @@ describe("separate Agent browser approval controls", () => {
     expect(host.querySelector<HTMLButtonElement>('[aria-label="browserWorkspace.go"]')!.disabled).toBe(true);
   });
   it("offers the Main Agent scope separately without navigating on approval", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } as BrowserPermissionDto });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } as BrowserPermissionDto });
     requestPermission.mockImplementation(async (scope: BrowserPermissionScope) => ({ ok: true, value: { ...manualPermission("granted"), scope, agentScope } }));
     await render();
     const agent = host.querySelector<HTMLButtonElement>("[data-browser-authorize-agent]");
@@ -286,7 +294,7 @@ describe("separate Agent browser approval controls", () => {
     expect(revokePermission).toHaveBeenCalledTimes(1);
   });
   it("waits for explicit Agent approval, ignores a late reply after close, and allows retry after denial", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } as BrowserPermissionDto });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: { ...manualPermission(), agentScope } as BrowserPermissionDto });
     requestPermission.mockResolvedValueOnce({ ok: true, value: { ...manualPermission("denied"), agentScope } });
     await render();
     expect(host.querySelector("[data-browser-authorize-agent]")).not.toBeNull();
@@ -303,7 +311,7 @@ describe("separate Agent browser approval controls", () => {
   });
 });
 function useManualPermission(status: BrowserPermissionDto["status"] = "required", hosts: readonly string[] = [], resourceHosts: readonly string[] = []) {
-  window.manualBrowser!.getPermission = async () => ({ ok: true, value: manualPermission(status, hosts, resourceHosts) });
+  testFixtureApi.getPermission = async () => ({ ok: true, value: manualPermission(status, hosts, resourceHosts) });
   requestPermission.mockImplementation(async (scope: BrowserPermissionScope) => ({ ok: true, value: { ...manualPermission("granted"), scope } }));
   revokePermission.mockResolvedValue({ ok: true, value: manualPermission() });
 }
@@ -573,7 +581,7 @@ describe("manual public HTTPS site consent", () => {
   });
   it("ignores a stale initial permission read after a newer explicit site grant", async () => {
     useManualPermission(); let oldRead!: (reply: unknown) => void;
-    window.manualBrowser!.getPermission = vi.fn().mockResolvedValueOnce({ ok: true, value: manualPermission() })
+    testFixtureApi.getPermission = vi.fn().mockResolvedValueOnce({ ok: true, value: manualPermission() })
       .mockImplementationOnce(() => new Promise(resolve => { oldRead = resolve; }));
     await render(); await act(async () => changed(page()));
     await navigate("https://new.example/path");
@@ -634,7 +642,7 @@ describe("browser chrome state follows user intent and confirmed Main cleanup", 
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("browserWorkspace.loadFailed");
   });
   it("reports an unreadable permission state and retries without opening a native authorization dialog", async () => {
-    window.manualBrowser!.getPermission = vi.fn().mockRejectedValueOnce(new Error("bridge unavailable")).mockResolvedValue({ ok: true, value: permission("required") });
+    testFixtureApi.getPermission = vi.fn().mockRejectedValueOnce(new Error("bridge unavailable")).mockResolvedValue({ ok: true, value: permission("required") });
     await render();
     expect(host.textContent).toContain("browserWorkspace.stateUnavailable");
     expect(host.querySelector('[data-browser-enable]')).toBeNull();
@@ -676,7 +684,7 @@ describe("browser chrome state follows user intent and confirmed Main cleanup", 
 });
 it("closes Main's scope even when initial browser availability is still being checked", async () => {
   let ready!: (value: { available: boolean }) => void;
-  window.manualBrowser!.getAvailability = () => new Promise(resolve => { ready = resolve; });
+  testFixtureApi.getAvailability = () => new Promise(resolve => { ready = resolve; });
   await render();
   await act(async () => closeTab());
   expect(revokePermission).toHaveBeenCalledExactlyOnceWith("s");
@@ -696,7 +704,7 @@ it.each([en, zhCN])("provides browser state, terminal cleanup, and address-contr
 
 it("does not revoke on passive unmount before initial Main permission recovery resolves and ignores late recovery", async () => {
     let recover!: (value: unknown) => void;
-    window.manualBrowser!.getPermission = () => new Promise(resolve => { recover = resolve; });
+    testFixtureApi.getPermission = () => new Promise(resolve => { recover = resolve; });
     await render();
     await act(async () => root.render(null));
     expect(revokePermission).not.toHaveBeenCalled();
@@ -706,7 +714,7 @@ it("does not revoke on passive unmount before initial Main permission recovery r
 
 it("recovers the existing Main grant and page through StrictMode effect replay", async () => {
     execute.mockImplementation(async (c: ManualBrowserCommand) => ({ ok: true, value: c.kind === "get" ? page("restored", 7) : null }));
-    await act(async () => root.render(createElement(StrictMode, null, createElement(ManualBrowserTab, { sessionId: "s", onClose: vi.fn() }))));
+    await act(async () => root.render(createElement(StrictMode, null, createElement(ManualBrowserTab, { sessionId: "s", onClose: vi.fn(), testFixtureApi }))));
     expect(revokePermission).not.toHaveBeenCalled();
     expect(execute.mock.calls.some(([c]) => c.kind === "close")).toBe(false);
     expect(host.querySelector<HTMLInputElement>("input")!.value).toBe("https://example.com/");
@@ -734,7 +742,7 @@ it("preserves the old session grant on session switch without calling revokePerm
   });
 
 it("cancels a pending native permission on close and ignores its late approval", async () => {
-    window.manualBrowser!.getPermission = async () => ({ ok: true, value: permission("required") });
+    testFixtureApi.getPermission = async () => ({ ok: true, value: permission("required") });
     let approve!: (value: unknown) => void;
     requestPermission.mockImplementation(() => new Promise(resolve => { approve = resolve; }));
     await render();
@@ -747,7 +755,7 @@ it("cancels a pending native permission on close and ignores its late approval",
   });
 
 it("offers explicit exact Agent sites and resource-only hosts without granting them automatically", async () => {
-  window.manualBrowser!.getPermission = async () => ({ ok:true, value:{...permission('required'), scope:{mode:'manual',hosts:[],actions:['navigate']}, agentScope:permission('required').scope, agentSiteSelection:true} });
+  testFixtureApi.getPermission = async () => ({ ok:true, value:{...permission('required'), scope:{mode:'manual',hosts:[],actions:['navigate']}, agentScope:permission('required').scope, agentSiteSelection:true} });
   await render();
   const sites = host.querySelector<HTMLTextAreaElement>('[data-browser-agent-sites]');
   const resources = host.querySelector<HTMLTextAreaElement>('[data-browser-agent-resources]');
@@ -785,7 +793,7 @@ it("shows a resume button for the human-controlled page and sends only its brows
 });
 
 it("shows a single guide card instead of an address bar before the Agent has any site", async () => {
-  window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...permission("required"), scope: { mode: "manual", hosts: [], actions: ["navigate"] }, agentScope: permission("required").scope, agentSiteSelection: true } });
+  testFixtureApi.getPermission = async () => ({ ok: true, value: { ...permission("required"), scope: { mode: "manual", hosts: [], actions: ["navigate"] }, agentScope: permission("required").scope, agentSiteSelection: true } });
   await render();
   expect(host.querySelector(".ff-browser-agent-empty")).not.toBeNull();
   expect(host.querySelector("input")).toBeNull();
@@ -794,7 +802,7 @@ it("shows a single guide card instead of an address bar before the Agent has any
 });
 
 it("shows one slim bar with a take-over action for a granted Agent page and sends only its browser ID", async () => {
-  window.manualBrowser!.getPermission = async () => ({ ok: true, value: { ...permission("granted"), scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate", "observe", "click", "type"] }, agentSiteSelection: true } });
+  testFixtureApi.getPermission = async () => ({ ok: true, value: { ...permission("granted"), scope: { mode: "agent", hosts: ["example.com"], actions: ["navigate", "observe", "click", "type"] }, agentSiteSelection: true } });
   await render();
   await act(async () => changed(page()));
   expect(host.querySelector(".ff-browser-agent-bar")).not.toBeNull();
@@ -873,4 +881,89 @@ it("unified workspace tab shows one takeover button, slim active/paused bar with
   await act(async () => root.render(createElement(ManualBrowserTab, { workspaceId: "w", tabId: "t2", active: true, onClose: () => {} })));
   expect(host.querySelector("[data-browser-enable-agent]")).toBeNull();
   delete window.manualBrowserWorkspace;
+});
+
+it("shows only the active controlled workspace tab's ephemeral action feedback and clears it on pause", async () => {
+  const dto = { ...page(), workspaceId:"w", tabId:"t", conversationId:null, agentControlled:true };
+  let emit!: (p: import("../../../../../shared/manual-browser").BrowserWorkspacePageDto) => void;
+  const grant = { conversationId:null, workspaceId:"w", tabId:"t", status:"granted" as const,
+    agentControlled:true, scope:{mode:"manual" as const,web:true,hosts:[],resourceHosts:[],actions:["navigate" as const]},requestId:null };
+  window.manualBrowserWorkspace = {
+    getAvailability: async () => ({available:true}), getPermission:async()=>({ok:true,value:grant}),
+    requestPermission:vi.fn(), revokePermission:vi.fn(async()=>({ok:true as const,value:grant})),
+    getTabs:vi.fn(), newTab:vi.fn(), selectTab:vi.fn(), closeTab:vi.fn(),
+    execute: vi.fn(async (cmd: ManualBrowserCommand)=>({ok:true as const,value:cmd.kind==="get"?dto:null})),
+    onChanged: cb=>{emit=cb;return ()=>{};},
+  };
+  try {
+    await act(async()=>root.render(createElement(ManualBrowserTab,{workspaceId:"w",tabId:"t",active:true,isAgentTab:true,onClose})));
+    const feedback = host.querySelector(".ff-browser-agent-bar--workspace .ff-browser-agent-bar__label")!;
+    expect(feedback.textContent).toBe("browserWorkspace.agentTakeover.active");
+    await act(async()=>emit({...dto,agentAction:{kind:"type",phase:"running"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.type.running");
+    await act(async()=>emit({...dto,tabId:"other",agentAction:{kind:"click",phase:"done"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.type.running");
+    await act(async()=>emit({...dto,pausedByUser:true,agentAction:{kind:"type",phase:"done"}}));
+    expect(feedback.textContent).toBe("browserWorkspace.agentTakeover.paused");
+    expect(en.browserWorkspace.agentFeedback.type.running).toBeTruthy();
+    expect(zhCN.browserWorkspace.agentFeedback.type.running).toBeTruthy();
+    for (const phase of ["running","done","failed","boundary","not_scrollable","unconfirmed"] as const) {
+      expect(en.browserWorkspace.agentFeedback.scroll[phase]).toBeTruthy();
+      expect(zhCN.browserWorkspace.agentFeedback.scroll[phase]).toBeTruthy();
+      await act(async()=>emit({...dto,agentAction:{kind:"scroll",phase}}));
+      expect(feedback.textContent).toBe("browserWorkspace.agentFeedback.scroll."+phase);
+    }
+  } finally { delete window.manualBrowserWorkspace; }
+});
+
+it("does not shrink the native viewport for the workspace handback/re-observe notice", async () => {
+  const dto = { ...page(), workspaceId:"w", tabId:"t", conversationId:null, agentControlled:true };
+  const paused = {...dto, pausedByUser:true, agentBlockedReason:"observe_required" as const};
+  const resumed = {...dto, pausedByUser:false, agentBlockedReason:"observe_required" as const};
+  let emit!: (p: import("../../../../../shared/manual-browser").BrowserWorkspacePageDto) => void;
+  const grant = { conversationId:null, workspaceId:"w", tabId:"t", status:"granted" as const,
+    agentControlled:true, scope:{mode:"manual" as const,web:true,hosts:[],resourceHosts:[],actions:["navigate" as const]},requestId:null };
+  const wsExecute = vi.fn(async (cmd: ManualBrowserCommand)=>({ok:true as const,value:cmd.kind==="get"?paused:cmd.kind==="resume-agent"?resumed:null}));
+  window.manualBrowserWorkspace = {
+    getAvailability: async () => ({available:true}), getPermission:async()=>({ok:true,value:grant}),
+    requestPermission:vi.fn(), revokePermission:vi.fn(async()=>({ok:true as const,value:grant})),
+    getTabs:vi.fn(), newTab:vi.fn(), selectTab:vi.fn(), closeTab:vi.fn(), execute:wsExecute,
+    onChanged: cb=>{emit=cb;return ()=>{};},
+  };
+  // JSDOM has no flex layout. Model a separate status row's occupied height
+  // from the real rendered component structure, then exercise its real layout effect.
+  let height=300;
+  vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+    const separate = Array.from(host.querySelectorAll('[role="status"]')).some(node=>
+      node.textContent==="browserWorkspace.observeRequired" && !node.closest(".ff-browser-agent-bar--workspace"));
+    const offset=this.classList.contains("ff-browser-workspace__viewport")&&separate?40:0;
+    return {x:0,left:0,y:80+offset,top:80+offset,width:400,height:height-offset,right:400,bottom:80+height,toJSON(){}};
+  });
+  const lastBounds = () => {
+    const cmd = wsExecute.mock.calls.map(c=>c[0]).findLast(c=>c.kind==="layout");
+    return cmd?.kind==="layout"?cmd.bounds:null;
+  };
+  try {
+    await act(async()=>root.render(createElement(ManualBrowserTab,{workspaceId:"w",tabId:"t",active:true,isAgentTab:true,onClose})));
+    expect(host.querySelector("[data-browser-resume-agent]")).not.toBeNull();
+    const before = lastBounds();
+    expect(before).toEqual({x:0,y:80,width:400,height:300});
+    await act(async()=>host.querySelector<HTMLButtonElement>("[data-browser-resume-agent]")!.click());
+    await act(async()=>resize?.());
+    expect(lastBounds()).toEqual(before);
+    const label = host.querySelector(".ff-browser-agent-bar--workspace .ff-browser-agent-bar__label")!;
+    expect(label.textContent).toBe("browserWorkspace.agentTakeover.observeRequired");
+    expect(label.getAttribute("title")).toBe("browserWorkspace.observeRequired");
+    await act(async()=>emit({...resumed, agentAction:{kind:"observe",phase:"running"}}));
+    expect(label.textContent).toBe("browserWorkspace.agentFeedback.observe.running");
+    await act(async()=>emit({...dto, agentAction:{kind:"observe",phase:"done"}}));
+    await act(async()=>resize?.());
+    expect(label.textContent).toBe("browserWorkspace.agentFeedback.observe.done");
+    expect(lastBounds()).toEqual(before);
+    expect(en.browserWorkspace.agentTakeover.observeRequired).toBeTruthy();
+    expect(zhCN.browserWorkspace.agentTakeover.observeRequired).toBeTruthy();
+    // Genuine geometry changes still pass through the existing bridge.
+    height=260;await act(async()=>resize?.());
+    expect(lastBounds()).toEqual({x:0,y:80,width:400,height:260});
+  } finally { delete window.manualBrowserWorkspace; }
 });

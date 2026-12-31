@@ -34,7 +34,6 @@ export type RunModelSettings = {
   anthropicNative?: import("../../model/providers/types").AnthropicNativeOptions;
   profileId?: string;
   summarizerProfileId?: string;
-  classifierProfileId?: string;
   contextWindowTokens: number;
   profileTargetCompactTokens?: number;
   globalTargetCompactTokens?: number;
@@ -49,6 +48,8 @@ export type RunModelSettings = {
 export interface MainMemoryRun {
   call(input: SdkStreamRunInput & {validatePlanSend?:()=>void}): Promise<ChatResponse>;
   bindSink(sink: TranscriptSink): TranscriptSink;
+  /** A Main-owned, successfully committed explicit forget receipt settles locally without any provider call. */
+  settleExplicitForget?(): Promise<string | undefined>;
   getContextPolicy?(): import("../../../shared/context-policy").ContextPolicy | undefined;
   getAcceptedCompactionGeneration?(): number | undefined;
   getCompactionDiagnostics?(): import("../../../shared/context-policy").CompactionDiagnostics | undefined;
@@ -58,11 +59,12 @@ export interface MainMemoryRun {
   getEvidenceUse?():import("../../../shared/context-usage").EvidenceDeliveryReceipt|undefined;
   close(): Promise<void>;
 }
-export interface DelegationCapability { id: DelegationCapabilityId; description: string }
+export interface DelegationCapability { id: DelegationCapabilityId; description: string; partners?: ReadonlyArray<{ id: string; label: string }> }
 export interface DelegationRouting {
   readonly capabilities: readonly DelegationCapability[];
   /** Main-only opt-in for a normal, workspace-bound desktop task. */
   readonly localResearchBatch?: true;
+  readonly researchConcurrency?: number;
   available(): boolean;
   observeTools(calls: readonly import("../../model/providers/types").ToolCall[]): void;
   userScopeChanged(): void;

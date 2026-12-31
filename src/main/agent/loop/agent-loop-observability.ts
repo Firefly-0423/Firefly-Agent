@@ -12,7 +12,7 @@ export function emitContextUsage(run: AgentLoopRun, phase: "preRequest" | "termi
   request.onEvent?.({ type: "context_usage", snapshot: { ...buildContextUsageSnapshot({
     phase, ...(request.runId ? { runId: request.runId } : {}), round: run.rounds,
     contextWindowTokens: signals.policy?.hardWindowTokens ?? run.config.contextWindowTokens, personaContent: layers.personaContent,
-    toolLayerContent: layers.toolLayerContent, ...(layers.skillLayerContent ? { skillLayerContent: layers.skillLayerContent } : {}),
+    toolLayerContent: layers.toolLayerContent,
     toolSpecs: run.allToolSpecs, messages: view, runtimeContext, ...(run.measuredUsage ? { measured: run.measuredUsage } : {}),
   }), ...signals } });
 }

@@ -1,6 +1,4 @@
 import type {} from "electron";
-import type { BrowserAvailabilityApi } from "../shared/browser-availability";
-import { IPC } from "../shared/ipc-channels";
 import { MANUAL_BROWSER_WORKSPACE_IPC, type ManualBrowserWorkspaceApi } from "../shared/manual-browser";
 
 export interface BrowserIpcRenderer {
@@ -12,38 +10,6 @@ export interface BrowserIpcRenderer {
 const withTab = (tabId: string | undefined) => {
     return (tabId === undefined ? {} : { tabId });
 };
-
-export function createManualBrowserApi(ipcRenderer: BrowserIpcRenderer): BrowserAvailabilityApi {
-    return {
-        getPermission: () => {
-            return ipcRenderer.invoke(IPC.BROWSER_PERMISSION, { kind: "get" });
-        },
-        requestPermission: (scope) => {
-            return ipcRenderer.invoke(IPC.BROWSER_PERMISSION, { kind: "request", scope });
-        },
-        revokePermission: (conversationId) => {
-            return ipcRenderer.invoke(IPC.BROWSER_PERMISSION, {
-                kind: "revoke",
-                ...(conversationId === undefined ? {} : { conversationId }),
-            });
-        },
-        getAvailability: () => {
-            return ipcRenderer.invoke(IPC.BROWSER_AVAILABILITY);
-        },
-        execute: (command) => {
-            return ipcRenderer.invoke(IPC.BROWSER_COMMAND, command);
-        },
-        onChanged: (receive) => {
-            const forwardEvent = (_ipcEvent: Electron.IpcRendererEvent, page: import("../shared/manual-browser").BrowserPageDto) => {
-                return receive(page);
-            };
-            ipcRenderer.on(IPC.BROWSER_CHANGED, forwardEvent);
-            return () => {
-                return ipcRenderer.removeListener(IPC.BROWSER_CHANGED, forwardEvent);
-            };
-        },
-    };
-}
 
 export function createManualBrowserWorkspaceApi(ipcRenderer: BrowserIpcRenderer): ManualBrowserWorkspaceApi {
     const browserWorkspaceCommand = (message: object) => {
@@ -61,6 +27,12 @@ export function createManualBrowserWorkspaceApi(ipcRenderer: BrowserIpcRenderer)
         },
         revokePermission: (workspaceId, tabId) => {
             return ipcRenderer.invoke(MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "revoke", workspaceId, ...withTab(tabId) });
+        },
+        respondTaskEntry: (id,tabId,allow) => browserWorkspaceCommand({kind:"task-entry",id,tabId,allow}),
+        onTaskEntryChanged: (receive) => {
+            const refresh=()=>receive();
+            ipcRenderer.on(MANUAL_BROWSER_WORKSPACE_IPC.taskEntryChanged,refresh);
+            return ()=>{ipcRenderer.removeListener(MANUAL_BROWSER_WORKSPACE_IPC.taskEntryChanged,refresh);};
         },
         getTabs: () => {
             return browserWorkspaceCommand({ kind: "tabs" });

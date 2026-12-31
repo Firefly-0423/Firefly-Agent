@@ -7,14 +7,18 @@ import type { IpcScope } from "../base/ipc/ipc-scope";
 import type { InteractiveExecutionLease } from "../base/lifecycle/interactive-execution-exclusion";
 import { onPermissionGenerationChange, readPermissionGeneration } from "../base/status/observed-permission-generation";
 import { getStorageContext, installedStorageContext } from "../base/storage/storage-context";
+import { isPlanReadOnly } from "../agent/tools/plan-mode";
+import { getAgentRunStore } from "../agent/loop/run-store";
+import { FileToolOutputStore } from "../agent/loop/tool-output/file-tool-output-store";
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { subscribeDirectBackgroundJobCreated } from "../agent/tools/builtin-tools/shell-job-origin";
 import { findActiveConversationForRun, type SideAguiIngress } from "../features/chat/agui-bridge";
+import { inspectLiveChildTask, configureLiveChildTask } from "../features/chat/child-task-inspector";
 import { registerSideChatIpc } from "../features/chat/side-chat-ipc";
 import * as chatsStore from "../features/sessions/chats-store";
 import { registerUserTerminalIpc } from "../features/sessions/user-terminal-ipc";
 import { createTerminalJobsOwner } from "../features/sessions/user-terminal-jobs";
-import { acquireSavedModelProfileLease, getDefaultModelProfile, listCachedSavedModelProfileIds, loadModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
+import { acquireSavedModelProfileLease, getCachedSavedModelProfile, getDefaultModelProfile, listCachedSavedModelProfileIds, loadModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
 import { activeChatTargetRegistry } from "../platform/interaction/active-chat-target";
 import { createInspectorTerminalAuthority } from "../platform/interaction/inspector-terminal-authority";
 import { isPrivateSideSession } from "../platform/interaction/side-chat-owner";
@@ -118,7 +122,8 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
   let side: ReturnType<typeof registerSideChatIpc>;
   try {
     // Retire the original managed transcript even after authority/path changes. Never re-resolve a root on cleanup.
-    const transcript = getConversationTranscriptStore(getStorageContext().dataRoot);
+    const ownerDataRoot = getStorageContext().dataRoot;
+    const transcript = getConversationTranscriptStore(ownerDataRoot);
     registerUserTerminalIpc(options.ipc, { captureRequester: authority.captureRequester, captureTerminalRequester: authority.captureTerminalRequester, owner: terminal, jobs });
     side = registerSideChatIpc({
       targets,
@@ -130,16 +135,33 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
       },
       readParent: id => options.isReady() ? parent.read(id) : null,
       acquireModelLease: acquireSavedModelProfileLease,
+      isSelectableProfile: id => {
+        const profile = getCachedSavedModelProfile(id);
+        return !!profile?.model.trim() && !!profile.baseUrl.trim();
+      },
+      inspectTask: inspectLiveChildTask, configureTask: configureLiveChildTask,
+      parentFileAccessLevel: id => isPlanReadOnly(id) ? "read-only" : getCurrentLevel(),
+      readParentWorkspace: (id,mode) => {
+        const scope = chatsStore.captureWorkspaceBindingForRun(id,mode);
+        if (!scope?.binding.bindingId) return undefined;
+        return { bindingId:scope.binding.bindingId, root:scope.binding.workspaceRoot, current:scope.directoryCurrent };
+      },
+      onParentWorkspaceChanged: chatsStore.onWorkspaceBindingChanged,
       onParentAuthorityChanged(listener) {
         const offSelection = chatsStore.onSessionModelSelectionChanged(listener);
         try {
           const offModel = onModelConnectionChanged(listener);
-          return () => { offSelection(); offModel(); };
+          const offLevel = onPermissionGenerationChange(listener);
+          return () => { offSelection(); offModel(); offLevel(); };
         } catch (error) { offSelection(); throw error; }
       },
       clearObservedParent: parent.clear,
       ingress: options.sideIngress,
       deleteTemporaryTranscript: id => transcript.deleteConversation(id),
+      async deleteTemporaryExecution(id) {
+        getAgentRunStore(ownerDataRoot).deleteConversation(id);
+        await new FileToolOutputStore(ownerDataRoot).deleteConversation(id);
+      },
     }, options.ipc);
   } catch (error) {
     // Any partially registered terminal handlers now fail the document admission.

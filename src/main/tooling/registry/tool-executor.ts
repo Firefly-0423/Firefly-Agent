@@ -1,6 +1,6 @@
 import { getToolWriteEvidence } from "../execution/tool-write-evidence";
 import { isAbortError } from "../../base/utils/abort-utils";
-import { recordSkillUse, recordToolCall } from "../../base/storage/token-usage-store";
+import { recordToolCall } from "../../base/storage/token-usage-store";
 import { currentUsageAttribution, runWithUsageAttribution } from "../../base/storage/usage-attribution";
 import type { ToolContext } from "./tool-context";
 import type { ToolDefinition } from "./tool-registry";
@@ -59,7 +59,6 @@ export async function executeToolDefinition(
     const evidence = getToolWriteEvidence(runContext);
     return normalizeToolExecutionOutcome({ ...facts, ...(evidence.length ? { writes: evidence } : {}) });
   };
-  if (definition.id === "invoke_skill" && typeof input.skill_id === "string") recordSkillUse(input.skill_id);
   const inherited = currentUsageAttribution();
   const invocationUsage = inherited ? { ...inherited, delegations: 0 } : undefined;
   const began = performance.now();

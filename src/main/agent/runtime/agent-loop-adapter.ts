@@ -4,6 +4,7 @@ import { createSecondaryModelTasks } from "../../model/providers/secondary-model
 import { loadModelSettings } from "../../model/config/model-settings";
 import { runAgentLoop } from "../loop";
 import type { AgentLoopEvent, AgentLoopInput, AgentLoopResult } from "../loop";
+import { readTranscriptSinkBinding } from "../loop/transcript-sink";
 import type { RunResult, FireflyRunOptions, RunModelSettings } from "./firefly-agent";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
 import { mapTerminateReason, mapTerminateReasonToTerminal } from "./adapter/terminal-mapper";
@@ -102,7 +103,30 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     throw new Error("DESKTOP_OPERATOR_SCOPE_UNAVAILABLE");
   }
   let deliveredInsertions = 0;
+  let activeJournalRun=run, activeSink=options.transcriptSink;
   const invocation: AgentLoopInput = {
+    ...(options.privateSide&&options.prepareSessionModelChange?{prepareSessionModelChange:(round:number)=>{
+      const pending=options.prepareSessionModelChange!(round);
+      return pending?.then(change=>{
+        if(!change.memoryRun||!change.transcriptSink)throw Error("SIDE_MODEL_UNAVAILABLE");
+        const binding=readTranscriptSinkBinding(change.transcriptSink);
+        if(binding.conversationId!==thread||binding.runId===activeJournalRun||!binding.runId.startsWith("side-run-"))
+          throw Error("SIDE_MODEL_UNAVAILABLE");
+        return {...change,activate(){
+          change.validateCurrent();
+          const prior=journal.get(activeJournalRun);
+          if(!prior||prior.status!=="running")throw Error("SIDE_MODEL_UNAVAILABLE");
+          const {reasoning:_oldReasoning,...request}=prior.request;
+          journal.create({conversationId:thread,runId:binding.runId,messages:change.messages,
+            request:{...request,provider:change.vendorConfig.provider,model:change.vendorConfig.model,
+              contextWindowTokens:change.contextWindowTokens}});
+          journal.markTerminal(activeJournalRun,"completed");
+          activeJournalRun=binding.runId;
+          change.activate();
+          activeSink=change.memoryRun!.bindSink(change.transcriptSink!);
+        }};
+      });
+    }}:{}),
     lifecycleHooks: options.lifecycleHooks,
     ...(!strict && !march7 && !pilot && !options.usagePluginId && !options.channelToolsOnly && !options.allowedBuiltinToolIds && options.refreshScopedExternalTools && runtime.updateExternalAdmission ? {
       refreshScopedExternalTools:()=>{const fresh=options.refreshScopedExternalTools!();runtime.updateExternalAdmission!(fresh);return fresh;},
@@ -132,10 +156,11 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       summarizeForProfile: createSecondaryModelTasks(options.settings, loadModelSettings).summarize,
     } : {}),
     config: {
-      ...(march7 ? { maxParallelToolCalls: 1, maxRounds: Math.min(options.maxToolRounds ?? 24, 24) } : {
+      ...(march7 ? { maxParallelToolCalls: 1, maxRounds: options.maxToolRounds && options.maxToolRounds > 0 ? Math.min(options.maxToolRounds, 24) : 24 } : {
         ...(options.maxParallelToolCalls !== undefined ? { maxParallelToolCalls: options.maxParallelToolCalls } : {}),
         ...(options.maxToolRounds !== undefined ? { maxRounds: options.maxToolRounds } : {}),
       }),
+      ...(options.modelRequestTimeoutMs !== undefined ? { modelRequestTimeoutMs: options.modelRequestTimeoutMs } : {}),
       ...(options.runTimeoutMs !== undefined ? { totalTimeoutMs: options.runTimeoutMs } : {}),
       ...(options.settings.contextWindowTokens !== undefined ? { contextWindowTokens: options.settings.contextWindowTokens } : {}),
       targetCompactWindowTokens: options.targetCompactWindowTokens,
@@ -151,7 +176,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     },
     onCheckpoint: (checkpoint) => {
       if (march7) return;
-      journal.checkpoint(run, {
+      journal.checkpoint(activeJournalRun, {
         messages: checkpoint.messages, state: checkpoint.state, toolOutputs: checkpoint.toolOutputs, rounds: checkpoint.rounds, cache: checkpoint.cache,
         insertions: checkpoint.insertions,
       });
@@ -160,9 +185,9 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
         options.onRunInsertionsCheckpointed();
       }
     },
-    onToolsPlanned: (events) => { journal.recordTools(run, events.map((event) => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), status: event.status }))); },
-    onToolLifecycle: (event) => { journal.recordTool(run, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), ...(event.toolName==="confirm_uncertain_effect" && event.status==="committed" && event.confirmedEffectId ? {confirmedEffectId:event.confirmedEffectId}:{}), status: event.status }); },
-    onCompactionLifecycle: (event) => journal.recordCompaction(run, event),
+    onToolsPlanned: (events) => { journal.recordTools(activeJournalRun, events.map((event) => ({ toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), status: event.status }))); },
+    onToolLifecycle: (event) => { journal.recordTool(activeJournalRun, { toolCallId: event.toolCallId, toolName: event.toolName, sideEffect: event.toolSideEffect, ...(event.externalTargetFingerprint?{externalTargetFingerprint:event.externalTargetFingerprint}:{}), ...(event.toolName==="confirm_uncertain_effect" && event.status==="committed" && event.confirmedEffectId ? {confirmedEffectId:event.confirmedEffectId}:{}), status: event.status }); },
+    onCompactionLifecycle: (event) => journal.recordCompaction(activeJournalRun, event),
     ...(march7 ? { onToolFinished(event) {
       // Stop only after the tool receipt was settled; no further model turn may mask the first failure.
       if (event.toolId === desktopToolId && runtime.desktopBackgroundFailure()) runtime.quiesceExecution();
@@ -223,9 +248,9 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
         journal.checkpoint(run, { messages: invocation.messages });
       }
       const budget = openTaskModelBudget(journal, run, thread, options.settings.contextWindowTokens);
-      const releaseReviewBudget = !march7 && options.conversationMode === "code" && !pilot && !options.controlledResponses
+      const releaseReviewBudget = !options.privateSide && !march7 && options.conversationMode === "code" && !pilot && !options.controlledResponses
         ? options.publishLocalCodeReviewBudget?.(budget) : undefined;
-      const observations=options.conversationMode==="code" && !pilot && !strict && !march7 && !options.resumeFromRunId
+      const observations=!options.privateSide&&options.conversationMode==="code" && !pilot && !strict && !march7 && !options.resumeFromRunId
         && !options.controlledResponses && !options.usagePluginId && !options.channelToolsOnly
         ?activateObservedCodeRuntime(invocation,signal,()=>!!writer && !runtime.signal.aborted):undefined;
       try { return await runInTaskModelBudget(budget, runLoop); }
@@ -251,9 +276,9 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
       return { ...unopened, terminateReason: "error", failure,
         terminal: { status: "runtime_error", reason: failure.code, errorSource: failure.source, externalEffectsMayContinue } };
     }
-    if (march7) journal.markTerminal(run, "failed");
+    if (march7) journal.markTerminal(activeJournalRun, "failed");
     else if (runtime.foregroundDesktopState().observed || preparation.foregroundDesktopRecovery)
-      journal.markTerminal(run, "interrupted");
+      journal.markTerminal(activeJournalRun, "interrupted");
     throw error;
   });
   const desktopBackgroundFailure = runtime.desktopBackgroundFailure();
@@ -278,7 +303,7 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   let terminal = completed.terminal ?? mapTerminateReasonToTerminal(completed.terminateReason, unresolved, completed.failure);
   let status: "completed" | "cancelled" | "failed" = terminal.status === "success" ? "completed" : terminal.status === "cancelled" ? "cancelled" : "failed";
   if (terminal.status === "cancelled" || completed.terminateReason === "cancelled") {
-    try { await options.transcriptSink?.closeInterruption({ reason: "user_cancel", runSession: journal.get(run) }); }
+    try { await activeSink?.closeInterruption({ reason: "user_cancel", runSession: journal.get(activeJournalRun) }); }
     catch (failure) {
       console.error("[AgentLoopAdapter] transcript interruption closure failed:", failure);
       terminal = { status: "runtime_error", reason: "transcript_interruption_closure_failed", externalEffectsMayContinue: true };
@@ -288,11 +313,11 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
   const desktop = runtime.foregroundDesktopState();
   const canResumeDesktop = !march7 && (desktop.observed || preparation.foregroundDesktopRecovery)
     && (desktop.stopped || desktop.recoverable || status === "failed");
-  const session = journal.markTerminal(run, canResumeDesktop ? "interrupted" : status);
+  const session = journal.markTerminal(activeJournalRun, canResumeDesktop ? "interrupted" : status);
   try {
-    const review = getRunReviewTracker(app.getPath("userData"));
+    const review = options.privateSide ? undefined : getRunReviewTracker(app.getPath("userData"));
     const reviewStatus: ReviewRunStatus = status;
-    review.finalizeReview(run, session.createdAt, reviewStatus,options.workspaceAuthority===undefined?undefined:file=>{
+    review?.finalizeReview(run, session.createdAt, reviewStatus,options.workspaceAuthority===undefined?undefined:file=>{
       const authority=options.workspaceAuthority;
       if(!authority?.directoryCurrent())return false;
       try{reviewTargetVersion(authority.binding.workspaceRoot,file,false);return true;}catch{return false;}
@@ -314,7 +339,8 @@ export async function runAgentLoopWithAdapter(options: FireflyRunOptions, signal
     if (canPublishDesktopResult())
       sendAgentLoopEventAsAgui({ type: "final_answer", content: completed.finalAnswer }, message, thread, run, sendBaseEvent);
   }
-  try { await options.transcriptSink?.checkpoint(); }
-  catch (failure) { console.error("[ConversationTranscriptStore] snapshot checkpoint failed:", failure); }
+  try { await activeSink?.checkpoint(); }
+  catch (failure) { if(options.privateSide)console.error("[ConversationTranscriptStore] private side snapshot checkpoint failed");
+    else console.error("[ConversationTranscriptStore] snapshot checkpoint failed:",failure); }
   return { reply: completed.finalAnswer, toolResults, completionReason, terminal, totalUsage: undefined };
 }

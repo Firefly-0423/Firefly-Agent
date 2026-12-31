@@ -61,6 +61,6 @@ describe("external disclosure",()=>{
     expect(next.search({query:"read_16"}).tools).toEqual([]);
     alive=false;expect(a.resolve(call)).toMatchObject({error:{code:"schema_reference_invalid"}});
     expect(a.search({query:"read_00"}).tools).toEqual([]);
-    expect(a.recommend(["dev.firefly.docs"]).some(x=>x.toolId===list[0].id)).toBe(false);
+    expect(a.available(list[0].id)).toBeUndefined();
   });
 });

@@ -1,7 +1,7 @@
 import { assertPlanForRun, getApprovedPlan,getPlanState } from "../tools/plan-mode";
 import {codeDeclares,freezeCodeFacts} from "./observed-code-runtime";
 import {mergeInboundTaint} from "../governance/inbound-injection-probe";
-import {canUseOpaqueSkillCompaction} from "../../model/prompt/skill-budget";
+import {canUseOpaqueReceiptCompaction} from "../../model/prompt/tool-receipt-budget";
 import { emitPreCompact, emitPostCompact } from "./lifecycle-hooks";
 import { fitLocalContextReserves } from "../../../shared/context-window";
 import { isLocalModelEndpoint } from "../../../shared/custom-endpoint-state";
@@ -99,7 +99,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   } finally {
     current.clock.setDeadlineHandler(null);
     try { if (!returned) input.quiesceExecution?.(); }
-    finally { try { await drainRunExecution(current); } finally { retireScopedRetrievalReceipts(input.transcriptSink); } }
+    finally { try { await drainRunExecution(current); } finally { retireScopedRetrievalReceipts(current.input.transcriptSink); } }
   }
 }
 function failedStage(run: AgentLoopRun, cause: unknown, source: RunFailureSource, prefix = ""): Promise<AgentLoopResult> {
@@ -172,17 +172,47 @@ function syncMemoryDisclosureEpoch(run:AgentLoopRun,phase:"next_request"|"return
     run.observedMemoryGeneration=accepted;rotateDisclosureEpoch(run);
   }
 }
+/** A provider may only see its own fresh projection. Never replay an earlier provider's
+ * tool payloads, native compaction frames, cache handles or response chain. The task's
+ * clock, consumed rounds, effect ledger, and host-owned checkpoint identity do not restart.
+ */
+function applySessionModelChange(run:AgentLoopRun, change:import("./types").SessionModelChange):void {
+  change.validateCurrent();
+  const prior = run.input;
+  // Current main memory-bound callers may not drop that capability as a fallback.
+  if(prior.memoryRun && (!change.memoryRun || !change.transcriptSink))throw Error("SESSION_MODEL_REBIND_FAILED");
+  const input:AgentLoopInput={...prior,vendorConfig:change.vendorConfig, messages:change.messages,
+    memoryRun:change.memoryRun,transcriptSink:change.transcriptSink,
+    ...(change.promptLayers?{promptLayers:change.promptLayers,systemPrompt:change.promptLayers.stablePrefix,collectTurnPluginContext:undefined}:{}),
+    config:{...prior.config,contextWindowTokens:change.contextWindowTokens,profileTargetCompactTokens:undefined},
+    initialState:run.state,initialCache:{cacheEpoch:run.cache.cacheEpoch+1,epochReason:"model_changed"},
+    // Drop prior-provider artifact handles and model-bound history compaction.
+    toolOutputStore:prior.toolOutputStore?.forNextModel?.(),summarizeForProfile:undefined,disclosureSessionKey:undefined,
+    validateSessionModelSend:change.validateCurrent};
+  if(change.memoryRun && change.transcriptSink)input.transcriptSink=change.memoryRun.bindSink(change.transcriptSink);
+  const fresh=createRun(input);
+  change.activate();
+  retireScopedRetrievalReceipts(prior.transcriptSink);
+  Object.assign(run,fresh,{clock:run.clock,rounds:run.rounds, insertions:run.insertions,
+    currentAssistantEntryId:undefined,measuredUsage:undefined,compactionFuse:undefined,
+    routedToolDeclarations:undefined,pluginContext:undefined});
+}
 async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
-  const host = run.input;
   while (!run.clock.isExecutionTimeout()) {
     syncMemoryDisclosureEpoch(run);
     if (run.checkpointFailure) return checkpointFailed(run);
+    let host=run.input;
     if (host.signal?.aborted) return abortedResult(run);
     if (run.config.maxRounds > 0 && run.rounds >= run.config.maxRounds) {
       const reply = run.streamController.getBuffered() || buildMaxRoundsReply(run.state, run.config.maxRounds);
       host.onEvent?.({ type: "final_answer", content: reply });
       return finishRun(run, reply, true, "max_rounds");
     }
+    try {
+      const change=host.prepareSessionModelChange?.(run.rounds);
+      if(change){applySessionModelChange(run, await change);host=run.input;}
+      host.validateSessionModelSend?.();
+    }catch(cause){return host.signal?.aborted ? abortedResult(run) : failedStage(run,cause,"context");}
     // Nothing marked: pass straight through, so the first model request gains no extra await.
     const firstPoll = host.pollRunAdjustments?.();
     if (firstPoll) {
@@ -284,7 +314,7 @@ async function runAgentLoopRounds(run: AgentLoopRun): Promise<AgentLoopResult> {
     return finishRun(run, reply, false, undefined);
   }
   const reply = run.streamController.getBuffered() || buildTimeoutReply(run.state);
-  host.onEvent?.({ type: "final_answer", content: reply });
+  run.input.onEvent?.({ type: "final_answer", content: reply });
   return finishRun(run, reply, true, "timeout");
 }
 
@@ -351,7 +381,6 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
       }
       const next=surface(this.cache.cacheEpoch,false);
       this.disclosure=next.catalog;this.disclosureRefs=new WeakMap();
-      this.toolDispatchContext.recommendedPluginTools=next.catalog.recommend;
       this.toolDispatchContext.isExternalAdmitted=d=>next.catalog.available(d.id)===d;
       this.fullToolSpecs=next.specs;this.allToolSpecs=next.specs;
       activateDelegationForRequest(this);
@@ -361,7 +390,7 @@ function createRun(input: AgentLoopInput): AgentLoopRun {
     messages: [...input.messages], toolOutputs: [], insertions: [],
     cache: {...initialCache}, rounds: 0,
     checkpoint() { checkpoint(this); }, askDispatchContext: interactive,
-    toolDispatchContext: { ...interactive, recommendedPluginTools:disclosure.recommend,isExternalAdmitted:d=>disclosure.available(d.id)===d, checkPermission: input.checkPermission, toolContext: input.toolContext,
+    toolDispatchContext: { ...interactive, isExternalAdmitted:d=>disclosure.available(d.id)===d, checkPermission: input.checkPermission, toolContext: input.toolContext,
       executionLedger: input.executionLedger, agentExecutor: input.agentExecutor, deferOutputPersistence: true,
       delegationCapabilities: input.delegationRouting?.capabilities }, toolCallStartedAt: new Map(),
   };
@@ -474,9 +503,10 @@ async function runCompaction(run:AgentLoopRun,roundSystemPrompt:string,budget:To
     return { after: budget, failed: false };
   }
   // Only an explicitly opted-in opaque window can be compacted natively. Never send live tool groups to it.
-  const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length&&canUseOpaqueSkillCompaction({model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],tools:run.allToolSpecs});
+  const mayUseNative=native&&earliestProtectedToolIndex(run.messages)===run.messages.length&&canUseOpaqueReceiptCompaction({model:host.vendorConfig.model,messages:[{role:"system",content:roundSystemPrompt},...view],tools:run.allToolSpecs});
   if(!mayUseNative&&hasResponsesCompaction(run.messages))return {after:budget,failed:false};
-  if(host.toolContext?.localRetrieval)view=projectRetrievalMessages(view,false).messages;
+  if(host.toolContext?.localRetrieval||host.toolContext?.guardWorkspaceFileResults)
+    view=projectRetrievalMessages(view,false,undefined,host.toolContext.guardWorkspaceFileResults).messages;
   const messageCount=run.messages.length;
   const signal=limits.modelRequestTimeoutMs>0?AbortSignal.any([...(host.signal?[host.signal]:[]),AbortSignal.timeout(limits.modelRequestTimeoutMs)]):host.signal;
   let failed=false;
@@ -575,8 +605,8 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
     const { runId, toolContext } = run.input;
     const scope = runId && toolContext?.conversationId ? { runId, sessionId: toolContext.conversationId } : undefined;
     const expanded = window?.take(view, scope) ?? view;
-    const frame=!run.input.memoryRun && run.input.toolContext?.localRetrieval ? createSearchSendFrame(Object.freeze({})) : undefined;
-    const scoped = frame ? projectRetrievalMessages(expanded,true,{run,frame}):undefined;
+    const frame=!run.input.memoryRun && (toolContext?.localRetrieval||toolContext?.guardWorkspaceFileResults) ? createSearchSendFrame(Object.freeze({})) : undefined;
+    const scoped = frame ? projectRetrievalMessages(expanded,true,{run,frame},toolContext?.guardWorkspaceFileResults):undefined;
     const projected=scoped?.messages??expanded;
     const modelMessages = observation ? [...projected, observation] : projected;
     const validateRetrieval=scoped?.checks.length?()=>{
@@ -594,7 +624,8 @@ async function callRoundLLM(run: AgentLoopRun, promptLayers: PromptLayers, round
         runId: runId ?? null,
         round: run.rounds,
         ...(run.input.meterRates ? { rates: run.input.meterRates } : {}),
-      },frame,planSendAuthority(run));
+      },frame,(()=>{const plan=planSendAuthority(run), current=run.input.validateSessionModelSend;
+        return current&&plan?()=>{plan();current();}:current??plan;})());
   } finally {
     const remainder = prefix.finish();
     if (remainder) run.input.onEvent?.({ type: "candidate_text_delta", roundId, delta: remainder });

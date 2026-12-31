@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveExternalContentPaths, findPromptPath, findSkillPath, resolveSkillScanSources } from "./external-content-paths";
+import { resolveExternalContentPaths, findPromptPath } from "./external-content-paths";
+vi.mock("electron", () => ({ app: {} }));
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "content-location-")); });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -14,33 +15,15 @@ describe("content locations", () => {
         const appPath = isPackaged ? join(install, "resources", "app.asar") : install;
         expect(resolveExternalContentPaths({ isPackaged, appPath, executablePath: join(install, "desktop.exe"), userDataPath: user })).toEqual({
             installRoot: install, promptDirectories: isPackaged ? [join(user, "prompts"), join(install, "prompts")] : [join(install, "prompts")],
-            builtinSkillDirectory: join(install, "skills"), userSkillDirectories: [join(user, "skills")],
         });
     });
-    it("chooses current user prompts over bundled prompts without substituting skill identities", () => {
+    it("chooses current user prompts over bundled prompts", () => {
         const user = join(root, "overrides");
         const bundled = join(root, "bundled");
         create(join(bundled, "assistant.md"));
-        create(join(bundled, "canvas", "SKILL.md"));
-        create(join(user, "calendar", "SKILL.md"));
         expect(findPromptPath("assistant.md", [user, bundled])).toEqual(join(bundled, "assistant.md"));
         create(join(user, "assistant.md"));
         expect(findPromptPath("assistant.md", [user, bundled])).toEqual(join(user, "assistant.md"));
-        const paths = { builtinSkillDirectory: bundled, userSkillDirectories: [user] };
-        expect(findSkillPath("canvas", "SKILL.md", paths)).toEqual(join(bundled, "canvas", "SKILL.md"));
-        expect(findSkillPath("calendar", "SKILL.md", paths)).toEqual(join(user, "calendar", "SKILL.md"));
-        expect(findSkillPath("absent", "SKILL.md", paths)).toBeNull();
-    });
-    it("resolves assets from the highest-priority user source", () => {
-        const roots = ["builtin", "local", "profile"].map(folder => join(root, folder));
-        for (const folder of roots)
-            create(join(folder, "slides", "assets", "theme.json"));
-        expect(findSkillPath("slides", join("assets", "theme.json"), { builtinSkillDirectory: roots[0], userSkillDirectories: roots.slice(1) })).toEqual(join(roots[2], "slides", "assets", "theme.json"));
-    });
-    it("deduplicates scan roots and retains their low-to-high source ordering", () => {
-        const builtin = join(root, "builtin");
-        const user = join(root, "profile");
-        mkdirSync(builtin);
-        expect(resolveSkillScanSources({ builtinSkillDirectory: builtin, userSkillDirectories: [builtin, user] })).toEqual([{ directory: builtin, source: "builtin" }, { directory: user, source: "user" }]);
+        expect(findPromptPath("../private.md", [user, bundled])).toBeNull();
     });
 });

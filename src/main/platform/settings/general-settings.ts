@@ -1,7 +1,6 @@
 import type { ChatAppearanceSettings } from "../../../shared/chat-appearance";
 import type { LspServerOverride } from "../lsp/types";
 import type { ProactiveChatMode, ProactiveDeliveryTarget } from "../../../shared/preferences";
-import type { SkillModeOverrides } from "../../../shared/mode-overrides";
 import type { ToolModeOverrides } from "../../../shared/mode-overrides";
 import type { UiColors } from "../../../shared/ui-colors";
 import type { UiFont } from "../../../shared/ui-font";
@@ -18,7 +17,7 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   asrAliyunAccessKeySecret: string;
   asrAliyunAppKey: string;
   asrEngine: "off" | "aliyun" | "mossland" | "local";
-  asrLanguage: "zh" | "en" | "auto";
+  asrLanguage: string;
   /** 桌面听写与渠道语音转写共用的凭据。 */
   asrMosslandKey: string;
   /** 社交上下文抽取，默认关闭，开启后每轮多一次异步抽取。 */
@@ -60,6 +59,8 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   plugins: Record<string, boolean>;
   proactiveChatMode: ProactiveChatMode;
   proactiveDeliveryTarget: ProactiveDeliveryTarget;
+  /** Unified anonymous public webpage query, independently of legacy providers. */
+  publicWebQueryEnabled: boolean;
   searchAnySearchKey: string;
   searchBochaKey: string;
   searchEngine: "off" | "bocha" | "tavily" | "minimax" | "anySearch";
@@ -68,8 +69,6 @@ export interface GeneralSettings extends ChatAppearanceSettings {
   /** Chat-mode replies shown as several bubbles (display only). */
   segmentedChatEnabled: boolean;
   sidebarVisible: boolean;
-  /** Skill 按模式可见性覆盖，键为 skillId；覆盖优先于 skill 自身声明的 modes。 */
-  skillModeOverrides: SkillModeOverrides;
   /** 提醒中心的声音开关，关闭后仅静音，弹窗照常。 */
   toastSoundEnabled: boolean;
   /** 工具按模式可见性覆盖，键为 toolId；覆盖优先于工具自身声明的 modes。 */

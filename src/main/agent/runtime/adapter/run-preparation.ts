@@ -1,3 +1,4 @@
+import { isPublicQueryTool } from "../../../platform/settings/search-backend-filter";
 import { extractLastUserQuery } from "../../../tooling/registry/tool-context";
 import { desktopToolId, parseDesktopAction } from "../desktop-control-owner";
 import { registeredDesktopControl } from "../desktop-control-tool";
@@ -104,7 +105,9 @@ export async function prepareAgentLoopRun(
   logger.info(LogTag.Runtime, `starting harness run, mode=${config.conversationMode ?? "work"}${plannedState ? ` plan=${plannedState}` : ""}`);
   const vendor: VendorConfig = vendorConfigFromSettings(config.settings);
   const enabled = config.workspaceAutoPermit?.tools ?? config.capabilities?.tools ?? config.tools ?? toolRegistry.getEnabledTools();
-  const captured = config.codeWritePilot ? await narrowCodeWritePilotTools(enabled) : enabled;
+  const candidates = config.foregroundPublicQuery === true && !config.channelToolsOnly && !config.usagePluginId && !config.workspaceAutoPermit && config.approvals !== "refuse"
+    ? enabled : enabled.filter(definition => !isPublicQueryTool(definition.id));
+  const captured = config.codeWritePilot ? await narrowCodeWritePilotTools(candidates) : candidates;
   // Plan revalidation can turn a previously approved run back into a draft
   // after build-options captured its tool list. Apply the same read-only filter.
   const available = plannedState === "PLAN_DISCUSSING" || plannedState === "PLAN_REVIEW"

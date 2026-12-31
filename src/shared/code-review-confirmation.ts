@@ -11,7 +11,7 @@ export const CODE_REVIEW_REASON_TEXT = Object.freeze({
 } as const);
 export type CodeReviewReasonCode = keyof typeof CODE_REVIEW_REASON_TEXT;
 export type CodeReviewDiffView = "staged" | "workspace";
-export type CodeReviewLocalModel = Readonly<{ profileId: string; label: string; modelId: string; url: string }>;
+export type CodeReviewLocalModel = Readonly<{ preferred?: true; profileId: string; label: string; modelId: string; url: string }>;
 export type CodeReviewPreviewInput = Readonly<{ sessionId: string; view: CodeReviewDiffView; paths: readonly string[]; localModelProfileId?: string }>;
 export type CodeReviewTicket = Readonly<{ sessionId: string; previewId: string }>;
 export type CodeReviewHunkRange = Readonly<{ oldStart: number; oldLines: number; newStart: number; newLines: number }>;

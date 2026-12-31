@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
-import { browserDomScript } from "./browser-dom-script";
+import { browserDomScript, browserOrdinaryLinkScript } from "./browser-dom-script";
+import { validatePublicBrowserUrl } from "./browser-service";
 function page() {
   const dom = new JSDOM('<title>Public fixture</title><main><h1>Example</h1><a href="/next">Next page</a><button type="button" id="count">Count</button><input type="search" aria-label="Search"><input type="password" value="secret"><input name="token" value="secret"><a href="/login">Sign in</a></main>', { url: "https://example.com/", runScripts: "dangerously", pretendToBeVisual: true });
   let clicks = 0; dom.window.document.querySelector('#count')!.addEventListener('click', () => clicks++);
@@ -128,4 +129,206 @@ it("refuses observe/click/type on account paths and blocks local IP links when h
   expect(names).not.toContain("Loopback");
   expect(names).not.toContain("Local");
   publicDom.window.close();
+});
+
+it("observes an ordinary _blank anchor and uses its own same-tab default action on the existing snapshot", async () => {
+  const f = page();
+  f.dom.window.document.body.insertAdjacentHTML("beforeend",
+    '<a id="blank" href="/result" target="_blank"><span>Result</span></a>'
+    + '<a href="/result" target="other-frame">Other target</a>'
+    + '<a href="/login" target="_blank">Sign in</a>'
+    + '<a href="/result" target="_blank" download>Download result</a>'
+    + '<a href="https://other.example/" target="_blank">Outside host</a>'
+    + '<a href="javascript:void(0)" target="_blank">Script URL</a>'
+    + '<form method="get" target="_blank"><button>New-window form</button></form>');
+  const anchor = f.dom.window.document.getElementById("blank") as HTMLAnchorElement;
+  const targets: string[] = [];
+  anchor.addEventListener("click", event => { targets.push(anchor.target); event.preventDefault(); });
+  const url = "https://example.com/", hosts = ["example.com"];
+  const snapshot = f.run({ kind: "observe", snapshotId: "results", url, hosts });
+  const result = snapshot.elements.find((e: any) => e.name === "Result");
+  expect(result).toMatchObject({ tag: "a", href: "https://example.com/result" });
+  for (const denied of ["Other target", "Sign in", "Download result", "Outside host", "Script URL", "New-window form"]) {
+    expect(snapshot.elements.some((e: any) => e.name === denied)).toBe(false);
+  }
+  expect(f.run({ kind: "click", snapshotId: "wrong", url, hosts, ref: result.ref })).toEqual({ ok: false });
+  expect(f.run({ kind: "click", snapshotId: "results", url, hosts, ref: "missing" })).toEqual({ ok: false });
+  expect(targets).toEqual([]);
+  expect(f.run({ kind: "click", snapshotId: "results", url, hosts, ref: result.ref })).toEqual({ ok: true });
+  expect(targets).toEqual(["_self"]);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(anchor.target).toBe("_blank");
+  anchor.href = "https://other.example/";
+  expect(f.run({ kind: "click", snapshotId: "results", url, hosts, ref: result.ref })).toEqual({ ok: false });
+  expect(targets).toEqual(["_self"]);
+  f.dom.window.close();
+});
+
+it("the isolated manual hook does not retarget programmatically clicked anchors", async () => {
+  const f = page();
+  f.dom.window.document.body.insertAdjacentHTML("beforeend", '<a href="/result" target="_blank" id="blank">Result</a>');
+  const link = f.dom.window.document.getElementById("blank") as HTMLAnchorElement;
+  const targets: string[] = [];
+  link.addEventListener("click", event => { targets.push(link.target); event.preventDefault(); });
+  f.dom.window.eval(browserOrdinaryLinkScript());
+  f.dom.window.eval(browserOrdinaryLinkScript());
+  link.click();
+  expect(targets).toEqual(["_blank"]);
+  expect(link.target).toBe("_blank");
+  f.dom.window.close();
+});
+
+it("uses the first base target only when an anchor has no explicit target and restores the absent attribute", async () => {
+  const f = page(), doc = f.dom.window.document;
+  doc.head.insertAdjacentHTML("beforeend", '<base target="_blank"><base target="ignored">');
+  doc.body.insertAdjacentHTML("beforeend",
+    '<a id="base" href="/result">Inherited</a>'
+    + '<a id="self" href="/result" target="_self">Explicit self</a>'
+    + '<a id="empty" href="/result" target="">Explicit empty</a>'
+    + '<a id="named" href="/result" target="frame">Named frame</a>');
+  const seen: Array<string | null> = [];
+  for (const id of ["base", "self", "empty"]) {
+    const a = doc.getElementById(id)!;
+    a.addEventListener("click", event => { seen.push(a.getAttribute("target")); event.preventDefault(); });
+  }
+  const url = "https://example.com/";
+  const snap = f.run({ kind: "observe", snapshotId: "base-one", url });
+  for (const name of ["Inherited", "Explicit self", "Explicit empty"]) {
+    const ref = snap.elements.find((e: any) => e.name === name)?.ref;
+    expect(ref).toBeDefined();
+    expect(f.run({ kind: "click", snapshotId: "base-one", url, ref })).toEqual({ ok: true });
+  }
+  expect(snap.elements.some((e: any) => e.name === "Named frame")).toBe(false);
+  expect(seen).toEqual(["_self", "_self", ""]);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(doc.getElementById("base")!.hasAttribute("target")).toBe(false);
+  expect(doc.getElementById("self")!.getAttribute("target")).toBe("_self");
+  expect(doc.getElementById("empty")!.getAttribute("target")).toBe("");
+  // An inherited named frame remains something other than an ordinary new-tab link.
+  doc.querySelector("base[target]")!.setAttribute("target", "frame");
+  const next = f.run({ kind: "observe", snapshotId: "base-two", url });
+  expect(next.elements.some((e: any) => e.name === "Inherited")).toBe(false);
+  f.dom.window.close();
+});
+
+it("restores a temporarily retargeted node even when detached, without overwriting a different page-specified target", async () => {
+  const f = page(), doc = f.dom.window.document;
+  doc.body.insertAdjacentHTML("beforeend", '<a id="reuse" href="/result" target="_blank">Reuse</a><a id="change" href="/result" target="_blank">Change</a>');
+  const reuse = doc.getElementById("reuse")!, change = doc.getElementById("change")!;
+  reuse.addEventListener("click", event => { event.preventDefault(); reuse.remove(); });
+  change.addEventListener("click", event => { event.preventDefault(); change.setAttribute("target", "page-frame"); });
+  const url = "https://example.com/";
+  const snap = f.run({ kind: "observe", snapshotId: "reuse-one", url });
+  for (const name of ["Reuse", "Change"]) {
+    const ref = snap.elements.find((e: any) => e.name === name)?.ref;
+    expect(f.run({ kind: "click", snapshotId: "reuse-one", url, ref })).toEqual({ ok: true });
+  }
+  await new Promise(resolve => setTimeout(resolve, 5));
+  doc.body.appendChild(reuse);
+  expect(reuse.getAttribute("target")).toBe("_blank");
+  expect(change.getAttribute("target")).toBe("page-frame");
+  f.dom.window.close();
+});
+
+it("does not preempt Main's existing public IPv4 or IPv6 URL policy when retargeting a manual link", async () => {
+  const f = page(), doc = f.dom.window.document;
+  doc.body.insertAdjacentHTML("beforeend",
+    '<a id="v4" href="https://8.8.8.8/" target="_blank">Public IPv4</a>'
+    + '<a id="v6" href="https://[2606:4700:4700::1111]/" target="_blank">Public IPv6</a>');
+  const events = vi.spyOn(f.dom.window, "addEventListener");
+  f.dom.window.eval(browserOrdinaryLinkScript());
+  const listener = events.mock.calls.find(call => call[0] === "click")?.[1];
+  expect(typeof listener).toBe("function");
+  for (const id of ["v4", "v6"]) {
+    const a = doc.getElementById(id) as HTMLAnchorElement;
+    expect(validatePublicBrowserUrl(a.href)).toBe(a.href);
+    // Unit-level direct listener invocation only. Real Chromium trusted input
+    // and Main's subsequent navigation decision are covered by native QA.
+    (listener as EventListener)({ isTrusted: true, defaultPrevented: false, button: 0, composedPath: () => [a] } as unknown as Event);
+    expect(a.getAttribute("target")).toBe("_self");
+  }
+  expect(validatePublicBrowserUrl("https://127.0.0.1/")).toBeNull();
+  expect(validatePublicBrowserUrl("https://[::1]/")).toBeNull();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  for (const id of ["v4", "v6"]) expect(doc.getElementById(id)!.getAttribute("target")).toBe("_blank");
+  events.mockRestore();
+  f.dom.window.close();
+});
+
+it.each(["own anchor", "other source", "script event", "cancelled navigation", "aborted navigation", "multiple navigations"] as const)(
+  "reports a navigation fact only for the exact anchor's actual native event: %s",
+  variant => {
+    const f = page(), doc = f.dom.window.document;
+    doc.body.insertAdjacentHTML("beforeend", '<a id="link" href="/result" target="_blank">Result link</a>');
+    const link = doc.getElementById("link") as HTMLAnchorElement;
+    let callback: ((event: unknown) => void) | undefined;
+    // jsdom has no Navigation API. Simulate the Chromium event only at this
+    // unit boundary; the real guest probe independently exercises the API.
+    Object.defineProperty(f.dom.window, "navigation", { configurable: true, value: {
+      addEventListener: (_name: string, fn: (event: unknown) => void) => { callback = fn; },
+      removeEventListener: () => { callback = undefined; },
+    }});
+    const url = "https://example.com/", target = url + "result";
+    link.addEventListener("click", event => {
+      event.preventDefault(); // no jsdom external navigation
+      const nativeEvent = { isTrusted: variant !== "script event", sourceElement: variant === "other source" ? null : link,
+        destination: { url: target }, defaultPrevented: variant === "cancelled navigation", signal: { aborted: variant === "aborted navigation" },
+        downloadRequest: null, formData: null, navigationType: "push" };
+      callback?.(nativeEvent);
+      if (variant === "multiple navigations") callback?.(nativeEvent);
+    });
+    const snap = f.run({ kind: "observe", snapshotId: "nav", url });
+    const ref = snap.elements.find((e: any) => e.name === "Result link")?.ref;
+    const acted = f.run({ kind: "click", snapshotId: "nav", url, ref });
+    expect(acted).toEqual(variant === "own anchor" ? { ok: true, navigation: { url: target } } : { ok: true });
+    expect(callback).toBeUndefined();
+    f.dom.window.close();
+  }
+);
+
+describe("one foreground document scroll", () => {
+  function scrollFixture() {
+    const f = page(), w = f.dom.window, doc = w.document, root = doc.documentElement;
+    let top = 0, height = 1200;
+    Object.defineProperties(root, {
+      clientHeight: { get: () => 400 }, scrollHeight: { get: () => height },
+      scrollTop: { get: () => top },
+      scrollBy: { value: ({top: dy, behavior}: ScrollToOptions) => {
+        expect(behavior).toBe("instant");
+        top = Math.min(height - 400, Math.max(0, top + (dy ?? 0)));
+      } },
+    });
+    Object.defineProperty(doc, "scrollingElement", { value: root });
+    const url = String(w.location), id = "fixture";
+    f.run({ kind: "observe", url, snapshotId: id });
+    return { ...f, root, runScroll: (direction: string, distance?: string, snapshotId = id) =>
+      f.run({kind:"scroll", direction, distance, url, snapshotId}), shortPage: () => { height = 400; }, getTop: () => top };
+  }
+  it("moves by one bounded preset and reports measured displacement", () => {
+    const f = scrollFixture();
+    try {
+      expect(f.runScroll("down")).toEqual({outcome:"moved", deltaY:200});
+      expect(f.runScroll("down","page")).toEqual({outcome:"moved", deltaY:400});
+      expect(f.runScroll("up","small")).toEqual({outcome:"moved", deltaY:-100});
+    } finally { f.dom.window.close(); }
+  });
+  it("distinguishes a boundary from a non-scrollable document", () => {
+    const f = scrollFixture();
+    try {
+      expect(f.runScroll("up")).toEqual({outcome:"boundary",deltaY:0});
+      f.shortPage();
+      expect(f.runScroll("down")).toEqual({outcome:"not_scrollable",deltaY:0});
+    } finally { f.dom.window.close(); }
+  });
+  it("does not scroll without a matching snapshot, a valid preset, or on a locked document", () => {
+    const f = scrollFixture();
+    try {
+      expect(f.runScroll("down","page","stale")).toEqual({ok:false});
+      expect(f.runScroll("left")).toEqual({ok:false});
+      expect(f.runScroll("down","unbounded")).toEqual({ok:false});
+      f.root.style.overflowY = "hidden";
+      expect(f.runScroll("down")).toEqual({outcome:"not_scrollable",deltaY:0});
+      expect(f.getTop()).toBe(0);
+    } finally { f.dom.window.close(); }
+  });
 });

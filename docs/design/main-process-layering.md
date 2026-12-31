@@ -68,10 +68,9 @@ src/main/
   tooling/         L2 工具契约：工具长什么样、怎么注册
     registry/        注册表、上下文、参数校验、结果归一（orchestrator/tools/registry，不含内置工具的登记）
 
-  knowledge/       L3 知识：检索与技能
+  knowledge/       L3 知识：检索与知识工作区
     rag/             文档索引与检索（rag）
     workspace/       知识工作区（knowledge）
-    skills/          技能安装与市场（skills）
     social/          社交上下文与关系记录（social-context、relationship）
 
   memory/          L3 记忆
@@ -111,7 +110,7 @@ src/main/
 | L2 `model` | 把一次请求发给模型并拿回结果；模型档案和能力 | 工具执行、记忆、运行循环 | L0–L1 |
 | L2 `conversation` | 会话记录的格式、存储和结算 | 怎么生成回复 | L0–L1、`model` 的类型 |
 | L2 `tooling` | 工具的定义、注册、参数校验契约 | 具体工具的实现 | L0–L1 |
-| L3 `knowledge` | 文档检索、知识工作区、技能 | 运行循环 | L0–L2 |
+| L3 `knowledge` | 文档检索、知识工作区 | 运行循环 | L0–L2 |
 | L3 `memory` | 记忆的提取、存储、召回和每轮上下文 | 运行循环、渠道、会话窗口 | L0–L2、`knowledge` |
 | L4 `agent` | 一次运行：组装提示词、调用模型、执行工具、伙伴委派、MCP | 窗口、渠道、定时触发 | L0–L3 |
 | L5 `features` | 聊天窗口、会话、渠道、定时任务、主动聊天、插件、设置 IPC | 装配 | L0–L4 |

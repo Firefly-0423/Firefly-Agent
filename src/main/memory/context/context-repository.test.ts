@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { initializeSchema } from "../core/schema";
+import { initializeSchema } from "../database/schema";
 import { canonicalJson } from "../core/repository-types";
 import type { BoundSourceRef } from "../../../shared/memory-contracts";
 import { ContextRepository, parseSourceDependencies } from "./context-repository";

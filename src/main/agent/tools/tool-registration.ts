@@ -1,9 +1,6 @@
 import { registerBrowserWorkspaceTool } from "./browser-workspace-tool";
 import type { BrowserWorkspaceExecutor } from "./browser-workspace-executor";
-import { loadGeneralSettings } from "../../platform/settings/settings-facade";
 import { loadModelSettings } from "../../model/config/model-settings";
-import type { GeneralSettings } from "../../platform/settings/general-settings";
-import { registerEmailTools } from "./email-tools";
 import { registerObsidianTools } from "../../knowledge/workspace/obsidian/obsidian-tools";
 import { registerDocumentTools } from "./document-tools";
 import "./fs-tools";
@@ -13,21 +10,12 @@ import { registerSearchCodeTool, registerSearchTextTool } from "./search-code-to
 import { registerApplyPatchTool } from "./apply-patch-tools";
 import { registerAstGrepTools } from "./ast-grep-tools";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
-import { registerTravelTools } from "./travel-tools";
 import type { GitService } from "../../platform/git/git-service";
 import { registerCodeGitTools } from "./git-tools";
 import type { LspManager } from "../../platform/lsp/manager";
 import { registerLspTool } from "./lsp-tool";
 import "./built-in-tools";
 import "./legacy-memory-tools";
-import { MUSIC_TOOL_IDS } from "./music-tools";
-
-export function syncBuiltInToolToggles(preferences: GeneralSettings): void {
-  toolRegistry.setEnabled("weather", preferences.weatherEnabled);
-  toolRegistry.setEnabled("plan_trip", preferences.travelEnabled);
-  MUSIC_TOOL_IDS.forEach(toolId => toolRegistry.setEnabled(toolId, preferences.musicEnabled));
-}
-
 export function registerAllTools(services: {
   codeGitService: GitService; lspManager: LspManager;
   browserWorkspace?: BrowserWorkspaceExecutor; personalMemoryMode?: "legacy" | "smh";
@@ -50,6 +38,5 @@ export function registerAllTools(services: {
       apiKey: modelSettings.apiKey, explicitTransport: modelSettings.explicitTransport,
     };
   });
-  for (const install of [registerLifeTools, registerTravelTools, registerEmailTools]) install();
-  syncBuiltInToolToggles(loadGeneralSettings());
+  registerLifeTools();
 }

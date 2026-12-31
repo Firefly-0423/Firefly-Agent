@@ -10,7 +10,11 @@ vi.mock("../../model/providers", () => ({
   streamChatWithSdk: network.stream, resolveTransport: () => "openai",
 }));
 vi.mock("../../base/storage/token-usage-store", () => ({ recordUsage: network.usage, recordRequest: network.requests, recordModelCall: vi.fn(), recordToolCall: vi.fn() }));
-vi.mock("./tool-dispatcher", () => ({ dispatchToolCall: vi.fn(), persistToolDispatchResult: async (_call: unknown, result: unknown) => result }));
+// Keep the real receipt-origin lookup; only execution and persistence are simulated.
+vi.mock("./tool-dispatcher", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./tool-dispatcher")>(),
+  dispatchToolCall: vi.fn(), persistToolDispatchResult: async (_call: unknown, result: unknown) => result,
+}));
 import { runAgentLoop } from "./agent-loop";
 import { dispatchToolCall } from "./tool-dispatcher";
 import { RunExecutionCoordinator } from "../../tooling/execution/execution-coordinator";

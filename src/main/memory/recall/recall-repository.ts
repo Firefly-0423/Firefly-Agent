@@ -158,6 +158,12 @@ export class RecallRepository {
      canonicalJson(next.pendingWriter)!==canonicalJson(current.pendingWriter))throw Error("MEMORY_PROJECT_STALE");
     // A retained receipt keeps its actual committed time (including an unknown
     // legacy date). A later grant, recall or retry cannot re-date that receipt.
+    for(const fact of next.firstPassFacts??[]){
+     if(next.rootKey!==current.rootKey)throw Error("MEMORY_PROJECT_STALE");
+     const old=current.firstPassFacts?.find(f=>f.sessionId===fact.sessionId&&f.runId===fact.runId);
+     if(old?canonicalJson(old)!==canonicalJson(fact):!current.write||!next.write||next.epoch!==current.epoch||
+       next.writeEpoch!==current.writeEpoch)throw Error("MEMORY_PROJECT_STALE");
+    }
     for(const e of next.entries){
      const prior=current.entries.find(old=>old.row.receiptId===e.row.receiptId);
      if(prior&&prior.verifiedAt!==e.verifiedAt)throw Error("MEMORY_PROJECT_STALE");

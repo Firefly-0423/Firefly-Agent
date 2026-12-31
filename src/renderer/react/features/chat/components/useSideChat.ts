@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { SideControlPatch } from "../../../../../shared/side-session-controls";
 import type { SideChatApi, SideChatKey, SideEvent, SideSnapshot } from "../../../../../shared/side-chat";
 
 type Connection = "connecting" | "ready" | "closing" | "open-failed" | "unavailable";
@@ -8,6 +9,7 @@ interface View {
   snapshot?: SideSnapshot;
   pendingIntent?: string;
   stopping?: boolean;
+  approvalPending?: string;
   notice?: string;
 }
 interface Refresh {
@@ -38,20 +40,20 @@ function queue(operation: () => Promise<void>): void {
   lifecycle = lifecycle.then(operation, operation).catch(() => undefined);
 }
 
-export function useSideChat(parent: string | undefined, api: SideChatApi | undefined) {
+export function useSideChat(parent: string | undefined, api: SideChatApi | undefined, expectedBinding?: string) {
   const active = useRef<Scope | undefined>(undefined);
   const [view, setView] = useState<View>({ parent, connection: api && parent ? "connecting" : "unavailable" });
   const current = (scope: Scope) => scope.mounted && active.current === scope;
   const publish = (scope: Scope) => {
     if (!current(scope)) return;
     setView({ parent: scope.parent, connection: scope.connection, snapshot: scope.snapshot,
-      pendingIntent: scope.pendingIntent, stopping: scope.stopping, notice: scope.notice });
+      pendingIntent: scope.pendingIntent, stopping: scope.stopping, approvalPending: scope.approvalPending, notice: scope.notice });
   };
   const valid = (scope: Scope, key: SideChatKey) => current(scope) && !scope.blocked && scope.connection !== "closing" && sameKey(scope.key, key);
   function invalidate(scope: Scope, connection: "unavailable" | "open-failed" = "unavailable"): void {
     scope.blocked = true; // lease retirement is irreversible, never an automatic reopen/replay
     scope.key = undefined; scope.snapshot = undefined; scope.pendingIntent = undefined; scope.pendingRunId = undefined;
-    scope.stopping = false; scope.notice = undefined; scope.refreshing = undefined; scope.connection = connection;
+    scope.stopping = false; scope.approvalPending = undefined; scope.notice = undefined; scope.refreshing = undefined; scope.connection = connection;
     publish(scope);
   }
   async function close(scope: Scope): Promise<boolean> {
@@ -70,7 +72,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     scope.connection = "connecting";
     publish(scope);
     try {
-      const next = await scope.api.open(scope.parent);
+      const next = await (expectedBinding ? scope.api.open(scope.parent,expectedBinding) : scope.api.open(scope.parent));
       scope.key = keyOf(next);
       if (!current(scope) || scope.blocked) { await close(scope); return; }
       if (scope.revokedKeys.has(keyName(next))) { invalidate(scope); return; }
@@ -171,7 +173,7 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
       unsubscribe();
       queue(async () => { await close(scope); });
     };
-  }, [api, parent]);
+  }, [api, parent, expectedBinding]);
 
   const visible: View = view.parent === parent ? view : { parent, connection: api && parent ? "connecting" : "unavailable" };
   const send = (text: string): boolean => {
@@ -225,12 +227,41 @@ export function useSideChat(parent: string | undefined, api: SideChatApi | undef
     const scope = active.current;
     if (!scope || scope.parent !== parent || !current(scope) || scope.connection === "closing" || scope.blocked) return;
     scope.connection = "closing"; scope.snapshot = undefined; scope.pendingIntent = undefined; scope.pendingRunId = undefined;
-    scope.stopping = false; scope.notice = undefined; scope.refreshing = undefined;
+    scope.stopping = false; scope.approvalPending = undefined; scope.notice = undefined; scope.refreshing = undefined;
     publish(scope);
     queue(async () => {
       if (!await close(scope)) { scope.connection = "unavailable"; publish(scope); return; }
       if (current(scope)) await open(scope);
     });
   };
-  return { view: visible, send, cancel, clear };
+  const configure = async (patch: SideControlPatch) => {
+    const scope = active.current, key = scope?.key;
+    if (!scope || !key || scope.parent !== parent || !valid(scope, key) || !scope.snapshot?.controls) return unavailable();
+    try {
+      const reply = await scope.api.configure({ ...key, ...patch });
+      if (!valid(scope, key) || !sameKey(reply, key)) return unavailable();
+      await refresh(scope); // reads the effective host state; never apply an optimistic patch over a newer turn
+    } catch (error) {
+      if (valid(scope, key)) await refresh(scope);
+      throw error;
+    }
+  };
+  const resolveApproval = async (approvalId: string, allowed: boolean): Promise<void> => {
+    const scope = active.current, key = scope?.key, snap = scope?.snapshot;
+    if (!scope || !key || !snap || scope.parent !== parent || !valid(scope,key) || scope.stopping
+        || scope.approvalPending || snap.phase !== "running" || !snap.runId || !snap.intentId
+        || !snap.pendingApprovals?.some(card=>card.id===approvalId && card.runId===snap.runId)) return;
+    scope.approvalPending = approvalId; scope.notice = undefined; publish(scope);
+    try {
+      const result = await scope.api.resolveApproval({...key,intentId:snap.intentId,runId:snap.runId,approvalId,allowed});
+      if (!valid(scope,key)) return;
+      if (!result.ok) scope.notice = "interaction.approvalStale";
+      await refresh(scope); // Main decides whether the pending waiter was settled.
+    } catch {
+      if (valid(scope,key)) { scope.notice = "interaction.approvalUnknown"; await refresh(scope); }
+    } finally {
+      if (valid(scope,key)) { scope.approvalPending = undefined; publish(scope); }
+    }
+  };
+  return { view: visible, send, cancel, clear, configure, resolveApproval };
 }

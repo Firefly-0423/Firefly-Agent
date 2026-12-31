@@ -42,3 +42,11 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.mcp-add-actions, .mcp-add-actions label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.mcp-add-actions { flex-wrap: wrap; gap: 12px; }

@@ -116,6 +116,8 @@ test("requires explicit selection and a second confirmation for the existing loc
     expect(host.textContent).toContain("合并冲突标记");
 
     await React.act(async () => button("关闭")!.click());
+    api.listReadOnlyReviewLocalModels.mockResolvedValueOnce([{ profileId:"local-choice", label:"Synthetic local model",
+      modelId:"synthetic-model", url:"http://127.0.0.1:18080/v1/chat/completions", preferred:true }]);
     api.previewReadOnlyReview.mockResolvedValueOnce({
       ...preview, destination: { provider: "local-model", profileId: "local-choice", modelId: "synthetic-model",
         url: "http://127.0.0.1:18080/v1/chat/completions" },
@@ -123,6 +125,7 @@ test("requires explicit selection and a second confirmation for the existing loc
     await React.act(async () => button("瓦尔特 · 本地检查")!.click());
     await React.act(async () => {
       const select = host.querySelector<HTMLSelectElement>('select[aria-label="检查方式"]')!;
+      expect(select.value).toBe("local-choice");
       select.value = "local-choice";
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });

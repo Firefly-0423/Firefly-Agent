@@ -43,7 +43,7 @@ test("Add collects command then name, uses stdio IPC, and reports the resulting 
   addButton().click();
   await vi.waitFor(() => expect(feedback.notice).toHaveBeenCalledTimes(1));
   const prompts = feedback.input.mock.calls.map(([options]) => [options.title, options.message]);
-  expect(prompts).toEqual([["添加 MCP Server", expect.stringContaining("输入启动命令")], ["MCP Server 名称", expect.stringContaining("给这个 MCP server 起个名字")]]);
+  expect(prompts).toEqual([["添加 MCP 服务器", expect.stringContaining("输入启动命令")], ["MCP Server 名称", expect.stringContaining("给这个 MCP server 起个名字")]]);
   expect(window.settings!.addMcpServer).toHaveBeenCalledWith(expect.objectContaining({ name: "云图服务", transport: "stdio", command: "node", args: ["observatory.js", "--listen", "9440"] }));
   expect(feedback.notice.mock.calls[0][0]).toMatchObject({ tone: "success" });
   expect(feedback.notice.mock.calls[0][0].message).toContain("已连接，发现");
@@ -79,4 +79,18 @@ test("the guide trigger supplies the complete provider, safety and compatibility
   guide.innerHTML = options.htmlBody;
   for (const text of ["官方云端模型", "OpenAI、Claude、Kimi、DeepSeek、MiniMax、智谱 GLM、通义千问、小米 MiMo、OpenRouter", "自定义端点", "高级", "OpenAI 或 Anthropic 兼容接口", "本地模型与自定义端点不在官方技术支持范围内", "系统不会扫描端口、探测模型或自动升级能力档位", "你的 API Key 仅存储在本地设备，不会上传至流萤的服务器", "测试连接", "连接成功仅表示服务能够响应"]) expect(guide.textContent).toContain(text);
   expect([...guide.querySelectorAll("details > summary")].map(item => item.textContent)).toEqual(["本地模型回复格式异常", "MiniMax 思考模式失效", "Claude 配置项比其他厂商少"]);
+});
+
+test("同一入口勾选凭证后取消，未确认、未添加，下一次恢复普通添加", async () => {
+  await mount();
+  const choice = document.querySelector<HTMLInputElement>("#mcp-requires-credential")!;
+  expect(choice.checked).toBe(false);
+  choice.click();
+  feedback.input.mockResolvedValueOnce("https://example.com/mcp").mockResolvedValueOnce("测试").mockResolvedValueOnce(null);
+  addButton().click();
+  await vi.waitFor(() => expect(feedback.input).toHaveBeenCalledTimes(3));
+  expect(feedback.input.mock.calls[2][0].sensitive).toBe(true);
+  expect(feedback.confirm).not.toHaveBeenCalled();
+  expect(window.settings!.addMcpServer).not.toHaveBeenCalled();
+  expect(choice.checked).toBe(false);
 });

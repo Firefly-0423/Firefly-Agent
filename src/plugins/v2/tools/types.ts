@@ -61,8 +61,7 @@ export interface PluginToolProgressEvent {
 }
 
 export interface PluginToolServiceOptions {
-  readToolModeOverrides?:()=>import("../../../shared/mode-overrides").ToolModeOverrides|undefined;
-  resolveRecommendedSkills?: (ids:readonly string[], ctx:import("../../../main/tooling/registry/tool-context").ToolContext)=>readonly string[];
+  composeMail?: (args:Record<string,unknown>, ctx:import("../../../main/tooling/registry/tool-context").ToolContext)=>Promise<string>;
   registry?: ToolRegistry;
   defaultTimeoutMs?: number;
   canExecute?: (pluginId: string, toolName: string) => boolean;

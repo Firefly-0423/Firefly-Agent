@@ -31,6 +31,7 @@ import { registerPluginProposalIpc } from "../features/scheduler/plugin-proposal
 import { IPC } from "../../shared/ipc-channels";
 
 export interface PluginV2BootstrapDeps {
+  mailHost?: ReturnType<typeof import("../features/mail/mail-host").createMailHost>;
   ipc: IpcScope;
   llmClient: Pick<LlmClient, "chatNonStream">;
   buildRunOptions: BuildOptionsFn;
@@ -156,6 +157,7 @@ export async function startPluginV2Bootstrap(deps: PluginV2BootstrapDeps): Promi
   };
 
   controller = createPluginV2HostController({
+    mailHost:deps.mailHost,
     dataRoot: storage.dataRoot,
     stateFile: storage.files.pluginState,
     toolRegistry,

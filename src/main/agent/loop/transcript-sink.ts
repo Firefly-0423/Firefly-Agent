@@ -23,6 +23,7 @@ import {
   type SAssistantSettlementResult, type TranscriptAppendInput,
 } from "../../conversation/transcript/conversation-transcript-types";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
+import {isLiveSideChatLease,type SideChatLease} from "../../platform/interaction/side-chat-owner";
 import type { AgentRunSession } from "./run-store";
 import type { ToolCallOutcome } from "./types";
 import type { ChatMessage } from "../../model/providers/types";
@@ -139,6 +140,13 @@ export function readTranscriptSinkBinding(sink:TranscriptSink,store?:Conversatio
  const binding=bindings.get(sink);
  if(!binding||!binding.assistantTurnId||store!==undefined&&binding.store!==store)throw Error("MEMORY_CONTEXT_STREAM_SINK_DENIED");
  return Object.freeze({conversationId:binding.conversationId,runId:binding.runId,assistantTurnId:binding.assistantTurnId});
+}
+/** Fresh provider epoch in the same approved private side transcript, never a cloned sink. */
+export function createPrivateSideTranscriptSection(source:TranscriptSink,lease:SideChatLease,runId:string):TranscriptSink {
+  const binding=bindings.get(source);
+  if(!binding?.assistantTurnId||!isLiveSideChatLease(lease)||binding.conversationId!==lease.sessionId
+    ||runId===binding.runId||!runId.startsWith("side-run-"))throw Error("MEMORY_CONTEXT_STREAM_SINK_DENIED");
+  return createTranscriptSink({store:binding.store,conversationId:binding.conversationId,runId,assistantTurnId:binding.assistantTurnId});
 }
 export function requireTranscriptSinkBinding(sink:TranscriptSink,target:{conversationId:string;runId:string;assistantTurnId:string},store?:ConversationTranscriptStore):void {
  const binding=bindings.get(sink);if(!binding||(store!==undefined&&binding.store!==store)||binding.conversationId!==target.conversationId||binding.runId!==target.runId||binding.assistantTurnId!==target.assistantTurnId)throw Error("MEMORY_CONTEXT_STREAM_SINK_DENIED");

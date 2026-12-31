@@ -1,7 +1,6 @@
 import {p24FixtureWire} from "../../model/providers/p24-wire.test-support";
 import { composePromptLayers } from "../../model/prompt/prompt-layers";
 import { buildAgentLoopPromptLayers } from "./adapter/prompt-builder";
-import {skillTokens} from "../../model/prompt/skill-budget";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import os from "node:os";
@@ -25,7 +24,6 @@ function dependencies(patch: Partial<AgentRuntimeDeps> = {}): AgentRuntimeDeps {
   return {
     loadModelSettings: savedSettings, loadGeneralSettings: () => ({ skillModeOverrides: { chat: ["calendar-skill"] } }), loadUserProfile: () => ({}),
     toolRegistry: { getEnabledTools: vi.fn(() => []), getEnabledToolsForMode: vi.fn(() => []) },
-    skillRegistry: { getEnabled: vi.fn(() => []), getEnabledForMode: vi.fn(() => []), getBody: vi.fn(() => null) },
     getStickerEmbeddingIndex: () => undefined, getEmbeddingProvider: () => undefined,
     socialContextScheduler: { schedule: vi.fn() }, chatsStore: { getWorkspaceBinding: vi.fn(() => ({ workspaceRoot: "E:/calendar-workspace", displayName: "Calendar", boundAt: 84 })) },
     socialAtomStore: { listActive: vi.fn(() => []) }, buildPluginPromptContext: vi.fn(async () => "[CALENDAR_PLUGIN]"),
@@ -45,10 +43,17 @@ beforeEach(() => {
 });
 afterEach(async () => {
   effects.root = "";
-  vi.restoreAllMocks(); directories.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
+  vi.restoreAllMocks(); vi.unstubAllEnvs(); directories.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
 });
 
 describe("Runtime completion notifications", () => {
+  it("does not notify plugins or invoke post-turn effects for a local memory forget settlement", async () => {
+    const publish=vi.fn(async()=>{}),runtime=createAgentRuntime(dependencies({publishPluginHostEvent:publish}));
+    await expect(runtime.onRunFinished({...result,localSettlement:"memory-forget",terminal:{status:"success",externalEffectsMayContinue:false}},
+      "Forget my reply language",context)).resolves.toEqual({sticker:null});
+    expect(effects.finish).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
   it("publishes only turn metadata after successful effects without waiting for plugin listeners", async () => {
     let release!: () => void;
     const listener = new Promise<void>((resolve) => { release = resolve; });
@@ -110,17 +115,10 @@ describe("Options dependency assembly", () => {
     withObserver.built.options.onToolFinished!(event); expect(publish).toHaveBeenCalledWith(event);
     expect((await createAgentRuntime(dependencies()).buildOptions({} as never)).options.onToolFinished).toBeUndefined();
   });
-  it("passes skill entries and history through to the real prompt builders, reading bodies from the skill registry", async () => {
-    const getBody = vi.fn((id: string) => id === "calendar-skill" ? "Plan Tuesday.\n## Soul 回复策略\nSpeak warmly." : null);
-    const deps = dependencies({ skillRegistry: { getEnabled: vi.fn(() => []), getEnabledForMode: vi.fn(() => []), getBody } as never }), { observed } = await capture(deps);
-    const entries = [{ id: "calendar-skill", description: "Read the calendar", enabled: true, manifest: { autoInject: true } }, { id: "off-skill", description: "Disabled", enabled: false }];
-    expect(observed.buildSkillCatalog(entries)).toContain("- calendar-skill: Read the calendar [自动注入：无需再次调用 invoke_skill]");
-    expect(observed.buildSkillCatalog(entries)).not.toContain("off-skill");
-    expect(observed.buildAutoInjectedSkillContext(entries)).toContain("### calendar-skill\nPlan Tuesday.");
-    expect(observed.buildAutoInjectedSoulContext!(entries)).toContain("### calendar-skill\nSpeak warmly.");
-    expect(observed.buildAutoInjectedSoulContext!(entries)).not.toContain("Plan Tuesday.");
-    expect(getBody.mock.calls.map(([id]) => id)).toEqual(["calendar-skill", "calendar-skill", "calendar-skill"]);
-    expect(observed.buildSkillCatalog([])).toBe("");
+  it("does not supply a registry or injectors to the prompt builder", async () => {
+    const {observed}=await capture(dependencies());
+    expect(observed).not.toHaveProperty("skillRegistry");
+    expect(observed).not.toHaveProperty("buildAutoInjectedSkillContext");
   });
   it("routes always-on context to the legacy or worldbook builder with the same query and history", async () => {
     const history = [{ role: "user", content: "Tuesday?" }];
@@ -132,11 +130,11 @@ describe("Options dependency assembly", () => {
     await expect(worldbook.observed.buildAlwaysOnContext("Tuesday?", history)).resolves.toBe("");
     expect(effects.worldbook).not.toHaveBeenCalled();expect(effects.legacy).not.toHaveBeenCalled();
   });
-  it("normalizes history and resolves slash activation through the real helpers", async () => {
+  it("normalizes history without a retired slash activation hook", async () => {
     const { observed } = await capture(dependencies());
     expect(observed.normalizeChatMessages("not a list" as never)).toEqual([]);
     expect(observed.normalizeChatMessages([{ role: "user", content: "Tuesday?" }, { role: "bogus", content: "kept as assistant" }]).map((message) => message.role)).toEqual(["user", "assistant"]);
-    expect(observed.resolveSlashActivation([{ role: "assistant", content: "No user turn yet" }], "chat")).toBe("");
+    expect(observed).not.toHaveProperty("resolveSlashActivation");
   });
   it("connects tool registries, workspace bindings, plugin prompts, social retrieval and image fallback", async () => {
     const deps = dependencies(), { observed } = await capture(deps);
@@ -163,21 +161,18 @@ describe("Options dependency assembly", () => {
 });
 
 describe("Scheduled run assembly", () => {
-  it("charges actual non-strict scheduled catalog at the provider boundary; strict retains no skills",async()=>{
-    const deps=dependencies();const item={id:"p24-scheduler",name:"p24-scheduler",description:" a".repeat(25500),enabled:true,source:"user",references:[]};
-    deps.skillRegistry.getEnabledForMode=vi.fn(()=>[item]) as typeof deps.skillRegistry.getEnabledForMode;
+  it("emits neither a catalog nor a legacy slash rule on either scheduled run path",async()=>{
+    const deps=dependencies(); Object.defineProperty(deps,"skillRegistry",{get(){throw Error("retired registry");}});
     const runtime=createAgentRuntime(deps);
-    const normal=await runtime.buildSchedulerOptions(task()),strict=await runtime.buildSchedulerOptions(task(),{strictWorkspaceAuto:true});
-    const wire=p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...normal, conversationMode: "work" }), normal.messages).messages);const sys=wire.messages[0].content;
-    const start=sys.indexOf("## Skill 选择"),end=sys.indexOf("[skill tail omitted]",start);expect(start).toBeGreaterThan(-1);expect(end).toBeGreaterThan(start);
-    expect(skillTokens(sys.slice(start,end+"[skill tail omitted]".length))).toBeLessThanOrEqual(25000);
-    expect(sys).toContain("不能降低目标工具");expect(sys).not.toContain("[firefly.skill.v1:");
-    expect(p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({ ...strict, conversationMode: "work" }), strict.messages).messages).messages[0].content).not.toContain("p24-scheduler");
+    for (const strictWorkspaceAuto of [true,false]) {
+      const opts=await runtime.buildSchedulerOptions(task(),{strictWorkspaceAuto});
+      const wire=p24FixtureWire(composePromptLayers(buildAgentLoopPromptLayers({...opts,conversationMode:"work"}),opts.messages).messages);
+      expect(wire.messages[0].content).not.toContain("[firefly.skill.v1:"); expect(opts.toolSystemContent).toBe("");
+    }
   });
   it("expands the saved profile and builds ordered work context with frozen mode and unlimited run duration", async () => {
     const deps = dependencies(), options = await createAgentRuntime(deps).buildSchedulerOptions(task());
     expect(options.settings).toMatchObject({ provider: "Calendar provider", baseUrl: "https://calendar-profile.invalid/v1", model: "calendar-model", apiKey: "calendar-profile-key", explicitTransport: "anthropic" });
-    expect(deps.skillRegistry.getEnabledForMode).toHaveBeenCalledWith("work", { chat: ["calendar-skill"] });
     expect(options.messages).toEqual([{ role: "user", content: "Find Tuesday appointments" }]);
     expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_LEGACY]");
     expect(options.soulSystemBaseContent).not.toContain("[CALENDAR_PLUGIN]");
@@ -191,7 +186,6 @@ describe("Scheduled run assembly", () => {
   it("omits skills in scheduled chat and forwards the configured tool observer", async () => {
     const publish = vi.fn(), deps = dependencies({ publishToolFinished: publish }), runtime = createAgentRuntime(deps);
     const options = await runtime.buildSchedulerOptions(task({ mode: "chat", prompt: "Read today's calendar" }));
-    expect(deps.skillRegistry.getEnabledForMode).not.toHaveBeenCalled();
     expect(deps.buildPluginPromptContext).toHaveBeenCalledWith({ source: "scheduler", mode: "chat", userText: "Read today's calendar" });
     expect(options.onToolFinished).toBeTypeOf("function");
     const event = { toolId: "run_shell", toolCallId: "calendar-call", runId: "calendar-run", status: "success", risk: "shell", durationMs: 28 } as const;
@@ -378,4 +372,88 @@ it("retires the old desktop workspace grant after same-tick clear and rebind, wi
  expect(old.assertCandidate("search_text",file)).toBe(false);
  expect((await runtime.buildOptions(request)).options.localRetrieval!.assertCandidate("search_text",file)).toBe(true);
  owner.dispose();
+});
+it("uses only the current selected A for ordinary side files, without enabling Main history or granting B", async () => {
+  vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",temporary());
+  const {initializeStorageContext}=await import("../../base/storage/storage-context");
+  const {resolveRuntimeProfile}=await import("../../base/identity/runtime-profile");
+  const storage=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+temporary()],env:{},isPackaged:false,productionAppData:temporary()}));
+  for(const dir of [storage.dataRoot,storage.sessionRoot,storage.logsRoot])fs.mkdirSync(dir,{recursive:true});effects.root=storage.dataRoot;
+  const {EventEmitter}=await import("node:events");
+  const {createActiveChatTargetRegistry}=await import("../../platform/interaction/active-chat-target");
+  const {createSideChatOwner}=await import("../../platform/interaction/side-chat-owner");
+  const {toolRegistry}=await import("../../tooling/registry/tool-registry");
+  await import("../tools/fs-tools");
+  const {evaluateGovernancePolicy}=await import("../governance/governance-engine");
+  const {captureIssuedWorkspaceReadAuthority}=await import("../../tooling/registry/tool-context");
+  const parentId="calendar-session",modelId="calendar-profile",root=fs.realpathSync.native(temporary());
+  const file=path.join(root,"side-a.txt"),outside=path.join(temporary(),"outside.txt");
+  fs.writeFileSync(file,"ordinary fixture");fs.writeFileSync(outside,"unselected fixture");
+  const authority=fixtureWorkspace(parentId,"work",root);
+  const sender=Object.assign(new EventEmitter(),{id:12,mainFrame:{},isDestroyed:()=>false}) as unknown as import("electron").WebContents;
+  const targets=createActiveChatTargetRegistry();targets.setActive({sender,sessionId:parentId,mode:"work",rendererTargetId:"test-page"});
+  const doc=new AbortController(),scope={},event={sender,senderFrame:sender.mainFrame};
+  const owner=createSideChatOwner({targets,getChatWindow:()=>({webContents:sender,isDestroyed:()=>false}),
+    readParent:()=>({id:parentId,mode:"work",modelProfileId:modelId,scope,selectionRevision:1}),
+    readParentWorkspace:()=>({bindingId:authority.binding.bindingId!,root,current:authority.directoryCurrent}),
+    parentFileAccessLevel:()=>"per-action",getDocumentSignal:()=>doc.signal,
+    createTemporary:id=>({id:"test-private-side",mode:"chat",temporary:true,modelProfileId:id}),
+    acquireModelLease:()=>({signal:doc.signal,release(){}}),onRevoked(){},onParentAuthorityChanged:()=>()=>{}});
+  const lease=owner.open(event,parentId,"test-page"),tool=toolRegistry.getById("read_file")!;
+  const {registerSearchTextTool}=await import("../tools/search-code-tools");registerSearchTextTool({native:"off"});
+  const write=toolRegistry.getById("write_file")!,directory=toolRegistry.getById("list_dir")!,search=toolRegistry.getById("search_text")!,nativeTools=[tool,write,directory,search];
+  const deps=dependencies({defaultMemory:{openRun:vi.fn()},toolRegistry:{getEnabledTools:()=>nativeTools,getEnabledToolsForMode:()=>nativeTools}} as never);
+  deps.chatsStore.captureWorkspaceBindingForRun=()=>authority;
+  const {options}=await createAgentRuntime(deps).buildOptions({sessionId:lease.sessionId,mode:"chat",executionMode:"chat",
+    modelProfileId:modelId,workspaceBindingSessionId:null,useTranscriptContext:true,userTurnId:"u",assistantTurnId:"a",messages:[]},{sideChat:lease});
+  const ctx={caller:"firefly" as const,userQuery:"",runId:"side-ordinary",conversationId:lease.sessionId,mode:"work" as const,
+    workspaceAuthority:options.workspaceAuthority,localRetrieval:options.localRetrieval,signal:lease.signal,revalidateToolPermission:()=>true};
+  const classify=(file:string)=>evaluateGovernancePolicy({tool,args:{path:file},toolContext:ctx,conversationId:lease.sessionId,
+    fileAccessLevel:"per-action",getCurrentLevel:()=>"per-action"});
+  expect(classify(file)).toMatchObject({verdict:"allow",ownerWorkspaceRead:true});
+  expect(classify(outside).ownerWorkspaceRead).toBeUndefined();
+  expect(captureIssuedWorkspaceReadAuthority(options.localRetrieval!,"read_file")).toBeUndefined();
+  expect(options.prepareRunEvidence).toBeUndefined();expect(options.backgroundMemory).toBeUndefined();
+  // Real product adapter, policy, dispatcher, and disk; only the global preference and OS window are fixture-owned.
+  const permission=await import("../../platform/permission/permission");
+  vi.spyOn(permission,"getCurrentLevel").mockReturnValue("per-action");
+  const {prepareToolRuntime}=await import("./adapter/tool-runtime"),{dispatchToolCall}=await import("../loop/tool-dispatcher"),
+    {ExecutionLedger}=await import("../loop/execution-ledger");
+  const rt=prepareToolRuntime({options:{...options,runId:"side-ordinary"},prepared:{threadId:lease.sessionId,runId:"side-ordinary",
+    systemPrompt:"fixture",vendorConfig:{},tools:options.tools,runStore:{}} as never,signal:lease.signal,sendBaseEvent:vi.fn()});
+  const env={tools:nativeTools,toolContext:rt.toolContext,checkPermission:rt.checkPermission,executionLedger:new ExecutionLedger(),state:{uncertainEffects:[],todoItems:[]}};
+  const r=await dispatchToolCall({id:"read",name:"read_file",arguments:JSON.stringify({path:file})},env);
+  expect(r.outcome,r.message).toBe("success");expect(r.output).toContain("ordinary fixture");
+  expect(r.retrievalCurrent?.()).toBe(true);
+  const {readHistoricalReadProof}=await import("../loop/observe-retrieval");
+  expect(readHistoricalReadProof(r)).toBeUndefined();
+  const newFile=path.join(root,"new.txt");
+  const action={id:"write",name:"write_file",arguments:JSON.stringify({path:newFile,content:"inside A"})};
+  const w=await dispatchToolCall(action,env);expect(w.outcome,w.message).toBe("success");expect(fs.readFileSync(newFile,"utf8")).toBe("inside A");
+  expect(await rt.checkPermission!("write_file",{path:outside,content:"out"})).toBe(false);
+  const listing=await dispatchToolCall({id:"list",name:"list_dir",arguments:JSON.stringify({path:root})},env);
+  expect(listing.outcome,listing.message).toBe("success");expect(listing.output).toContain("side-a.txt");expect(listing.retrievalCurrent?.()).toBe(true);
+  const found=await dispatchToolCall({id:"search",name:"search_text",arguments:JSON.stringify({query:"ordinary fixture"})},env);
+  expect(found.outcome,found.message).toBe("success");expect(found.output).toContain("ordinary fixture");expect(found.retrievalCurrent?.()).toBe(true);
+  expect((await dispatchToolCall({id:"mixed",name:"search_text",arguments:JSON.stringify({query:"fixture",paths:[file,outside]})},env)).outcome).not.toBe("success");
+  expect((await dispatchToolCall({id:"list-b",name:"list_dir",arguments:JSON.stringify({path:path.dirname(outside)})},env)).outcome).not.toBe("success");
+  await owner.close(event,lease.key,"test-page");
+  expect(await rt.checkPermission!("read_file",{path:file})).toBe(false);
+  expect(r.retrievalCurrent?.()).toBe(false);expect(listing.retrievalCurrent?.()).toBe(false);expect(found.retrievalCurrent?.()).toBe(false);
+  expect(classify(file).ownerWorkspaceRead).toBeUndefined();
+});
+
+it("三月七只按主进程标记使用独立模型，绑定丢失时拒绝回退", async () => {
+  const authority = fixtureWorkspace("calendar-session","work",fs.realpathSync.native(temporary()));
+  const saved = savedSettings();
+  saved.modelProfiles.push({...saved.modelProfiles[0], id:"march",model:"march-model",apiKey:"march-key"});
+  const deps = dependencies({ loadModelSettings: () => ({...saved, dedicatedModelProfiles:{"ui-visual":"march"}}) as any });
+  deps.chatsStore.captureWorkspaceBindingForRun=vi.fn(()=>authority);
+  const runtime=createAgentRuntime(deps);
+  const input={sessionId:"calendar-session",mode:"work" as const,executionMode:"work" as const,modelProfileId:"calendar-profile",
+    messages:[{role:"user" as const,content:"三月七，观察"}],desktopOperator:true};
+  expect((await runtime.buildOptions(input)).options.settings.model).toBe("calendar-model");
+  expect((await runtime.buildOptions(input,{desktopOperator:true})).options.settings).toMatchObject({model:"march-model",profileId:"march",apiKey:"march-key"});
+  saved.modelProfiles.pop();
+  await expect(runtime.buildOptions(input,{desktopOperator:true})).rejects.toThrow("AGENT_MODEL_PROFILE_NOT_FOUND");
 });

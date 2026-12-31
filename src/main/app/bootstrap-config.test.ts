@@ -42,14 +42,8 @@ vi.mock("../agent/tools/built-in-tools", () => ({
     h.timezone = getter;
   },
   configureMiniMaxCodingPlan: h.minimax,
-  setSearchConfig: (
-    engine: () => string,
-    bocha: () => string,
-    tavily: () => string,
-    anySearch: () => string,
-    modeSettings: () => GeneralSettings,
-  ) => {
-    h.search = { engine, bocha, tavily, anySearch, modeSettings };
+  setPublicQueryConfig: (modeSettings: () => GeneralSettings) => {
+    h.search = { modeSettings };
   },
 }));
 
@@ -160,75 +154,28 @@ function install(): void {
 describe("bootstrapConfigGetters", () => {
   it("wires every configuration getter", () => {
     install();
-    expect(h.weather.city).toEqual(expect.any(Function));
-    expect(h.weather.source).toEqual(expect.any(Function));
-    expect(h.weather.key).toEqual(expect.any(Function));
-    expect(h.weather.card).toEqual(expect.any(Function));
-    expect(h.weather.enabled).toEqual(expect.any(Function));
     expect(h.timezone).toEqual(expect.any(Function));
     expect(h.choiceCard).toEqual(expect.any(Function));
     expect(h.choiceDismiss).toEqual(expect.any(Function));
-    expect(h.search.engine).toEqual(expect.any(Function));
     expect((h.search.modeSettings as () => GeneralSettings)()).toBe(h.general);
     const [miniMaxEnabled, miniMaxKey] = h.minimax.mock.lastCall!;
     expect(miniMaxEnabled()).toBe(false);
     h.general = { ...h.general, searchEngine: "minimax", searchMinimaxKey: "fake-minimax-key" };
     expect(miniMaxEnabled()).toBe(true);
     expect(miniMaxKey()).toBe("fake-minimax-key");
-    expect(h.travel.key).toEqual(expect.any(Function));
-    expect(h.email.host).toEqual(expect.any(Function));
+    expect(h.email).toEqual({});
     expect(h.asr).toEqual(expect.any(Function));
   });
 
-  it("reads the user profile and general settings lazily", () => {
+  it("reads the unified setting lazily without configuring retired weather or route providers", () => {
     install();
-    const city = h.weather.city as () => string;
-    const source = h.weather.source as () => string;
-    const key = h.weather.key as () => string;
-    const enabled = h.weather.enabled as () => boolean;
-    expect(city()).toBe("Shanghai");
-    expect(source()).toBe("amap");
-    expect(key()).toBe("amap-key");
-    expect(enabled()).toBe(true);
-
-    h.profile = { defaultCity: "Beijing", timezone: "UTC" };
-    h.general = general({ weatherSource: "open-meteo", amapKey: "", weatherEnabled: false }) as unknown as Record<string, unknown>;
-    expect(city()).toBe("Beijing");
-    expect(source()).toBe("open-meteo");
-    expect(key()).toBe("");
-    expect(enabled()).toBe(false);
-  });
-
-  it("sends weather cards with the run id when a live chat window exists", () => {
-    install();
-    setReactChatWindow(fakeWindow());
-    const card = { source: "amap", location: { province: "上海", city: "上海" }, temp: 25, humidity: 60 };
-    (h.weather.card as (value: unknown, context?: { runId?: string }) => void)(card, { runId: "run-1" });
-
-    expect(h.sent).toEqual([[IPC.AGUI_EVENT, {
-      type: "CUSTOM",
-      name: "firefly.weather",
-      value: card,
-      runId: "run-1",
-    }]]);
-  });
-
-  it("omits the run id when no context run is supplied and skips missing windows", () => {
-    install();
-    (h.weather.card as (value: unknown, context?: { runId?: string }) => void)({ temp: 1 });
-    expect(h.sent).toEqual([]);
-
-    setReactChatWindow(fakeWindow(true));
-    (h.weather.card as (value: unknown, context?: { runId?: string }) => void)({ temp: 1 }, { runId: "run-2" });
-    expect(h.sent).toEqual([]);
-
-    setReactChatWindow(fakeWindow());
-    (h.weather.card as (value: unknown, context?: { runId?: string }) => void)({ temp: 1 });
-    expect(h.sent).toEqual([[IPC.AGUI_EVENT, {
-      type: "CUSTOM",
-      name: "firefly.weather",
-      value: { temp: 1 },
-    }]]);
+    const read = h.search.modeSettings as () => GeneralSettings;
+    expect(h.weather).toEqual({});
+    expect(h.travel).toEqual({});
+    h.general = general({ publicWebQueryEnabled: true }) as unknown as Record<string, unknown>;
+    expect(read().publicWebQueryEnabled).toBe(true);
+    h.general = general({ publicWebQueryEnabled: false }) as unknown as Record<string, unknown>;
+    expect(read().publicWebQueryEnabled).toBe(false);
   });
 
   it("sends choice cards and dismissals to the live chat window", () => {
@@ -247,37 +194,18 @@ describe("bootstrapConfigGetters", () => {
     ]);
   });
 
-  it("uses the profile timezone and search, travel and email settings", () => {
+  it("uses the profile timezone, unified search without activating legacy SMTP", () => {
     install();
     expect((h.timezone as () => string)()).toBe("America/New_York");
-    expect((h.search.engine as () => string)()).toBe("bocha");
-    expect((h.search.bocha as () => string)()).toBe("bocha-key");
-    expect((h.search.tavily as () => string)()).toBe("tavily-key");
-    expect((h.search.anySearch as () => string)()).toBe("any-key");
-    expect((h.travel.key as () => string)()).toBe("amap-key");
-    expect((h.travel.enabled as () => boolean)()).toBe(true);
-    expect((h.email.enabled as () => boolean)()).toBe(true);
-    expect((h.email.host as () => string)()).toBe("smtp.example.com");
-    expect((h.email.port as () => number)()).toBe(587);
-    expect((h.email.secure as () => boolean)()).toBe(false);
-    expect((h.email.user as () => string)()).toBe("user@example.com");
-    expect((h.email.pass as () => string)()).toBe("pass");
-    expect((h.email.fromName as () => string)()).toBe("Firefly");
   });
 
-  it("resolves the ASR config for mossland, aliyun and disabled engines", () => {
+  it("uses only the native local ASR for enabled legacy and local settings; preserves off", () => {
     install();
-    expect((h.asr as () => unknown)()).toEqual({ engine: "mossland", apiKey: "moss-key" });
-
-    h.general = general({ asrEngine: "aliyun" }) as unknown as Record<string, unknown>;
-    expect((h.asr as () => unknown)()).toEqual({
-      engine: "aliyun",
-      appKey: "ali-app",
-      accessKeyId: "ali-id",
-      accessKeySecret: "ali-secret",
-      language: "zh",
-    });
-
+    expect((h.asr as () => unknown)()).toEqual({ engine: "local", language: "zh" });
+    for (const asrEngine of ["aliyun", "local"] as const) {
+      h.general = general({ asrEngine, asrLanguage: "yue" }) as unknown as Record<string, unknown>;
+      expect((h.asr as () => unknown)()).toEqual({ engine: "local", language: "yue" });
+    }
     h.general = general({ asrEngine: "off" }) as unknown as Record<string, unknown>;
     expect((h.asr as () => unknown)()).toBeNull();
   });

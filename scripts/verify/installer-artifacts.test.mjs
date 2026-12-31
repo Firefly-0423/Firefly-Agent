@@ -37,3 +37,31 @@ test("verifies clean packaged extensions and refuses older payloads in resources
   await writeAsar();
   await assert.rejects(verifyNoBundledExtensions(unpacked), /retired.*extension/i);
 });
+
+test("rejects retired MXC in new package resources or archive without rejecting the existing SRT vendor layout", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "firefly-retired-command-sandbox-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const unpacked = path.join(root, "win-unpacked"), resources = path.join(unpacked, "resources");
+  const source = path.join(root, "fixture"), asar = path.join(resources, "app.asar");
+  const bundledSrt = path.join(resources, "app.asar.unpacked/node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64");
+  await mkdir(bundledSrt, { recursive: true });
+  await writeFile(path.join(bundledSrt, "srt-win.exe"), "fixture");
+  await mkdir(source);
+  await writeFile(path.join(source, "app.js"), "fixture");
+  await createPackage(source, asar);
+  await verifyNoBundledExtensions(unpacked);
+  for (const entry of ["bin/command-sandbox", "bin/firefly-command-host.exe", "bin/mxc_ffi.dll",
+    "app.asar.unpacked/dist/main/main/platform/command-sandbox"]) {
+    const retired = path.join(resources, entry);
+    await mkdir(path.dirname(retired), { recursive: true });
+    await writeFile(retired, "fixture");
+    await assert.rejects(verifyNoBundledExtensions(unpacked), /retired.*command sandbox/i);
+    await rm(retired);
+  }
+  const oldModule = path.join(source, "dist/main/main/platform/command-sandbox");
+  await mkdir(oldModule, { recursive: true });
+  await writeFile(path.join(oldModule, "mxc-host.js"), "fixture");
+  await rm(asar);
+  await createPackage(source, asar);
+  await assert.rejects(verifyNoBundledExtensions(unpacked), /retired.*command sandbox/i);
+});

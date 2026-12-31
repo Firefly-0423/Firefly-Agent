@@ -1,4 +1,4 @@
-import { initProfileDraftController, readResponsesCompactionDraft, readSecondaryProfileDraft } from "./profile-draft";
+import { initProfileDraftController, writeSecondaryProfileDraft, readResponsesCompactionDraft, readSecondaryProfileDraft } from "./profile-draft";
 import { initFetchModelsController } from "./fetch-models-controller";
 import { initEndpointView } from "./endpoint-view";
 import type {} from "../../global";
@@ -63,22 +63,6 @@ export function initApiPanel() {
   apiForm.addEventListener("change", syncCredentialChoice);
   apiForm.addEventListener("click", () => queueMicrotask(syncCredentialChoice));
 
-  const classifierProbeTarget = () => {
-    const saved = apiState.profiles.find(profile => profile.id === apiState.editingProfileId);
-    return saved && saved.classifierProfileId && saved.provider === apiState.activeProvider
-      && saved.baseUrl === baseUrlInput.value && saved.model === getCurrentModelValue().trim()
-      && saved.explicitTransport === transportSelect.value && !apiKeyInput.value.trim()
-      && !apiKeyClearInput?.checked && readSecondaryProfileDraft().classifierProfileId === saved.classifierProfileId
-      ? saved.classifierProfileId : undefined;
-  };
-  const updateClassifierProbeHint = () => {
-    const hint = document.getElementById("classifier-connection-probe-hint");
-    if (hint) hint.hidden = !classifierProbeTarget();
-  };
-  apiForm.addEventListener("input", updateClassifierProbeHint);
-  apiForm.addEventListener("change", updateClassifierProbeHint);
-  apiForm.addEventListener("click", () => queueMicrotask(updateClassifierProbeHint));
-
   async function testActiveConnection(): Promise<void> {
     if (testing || apiKeyClearInput?.checked || !canTestOllamaNative()) return;
     const provider = apiState.activeProvider;
@@ -92,7 +76,6 @@ export function initApiPanel() {
     }
     const apiKey = getApiKeyForRequest();
     const profileId = apiState.editingProfileId;
-    const classifierProbeProfileId = classifierProbeTarget();
     // The form may move to another profile or model while the test runs; a suggestion only fits the one tested.
     const stillTesting = (): boolean => apiState.editingProfileId === profileId && apiState.activeProvider === provider
       && baseUrlInput.value === baseUrl && getCurrentModelValue().trim() === model;
@@ -110,7 +93,6 @@ export function initApiPanel() {
       setSaveStatus(t("settings.api.testing"));
       const response = await window.settings!.testConnection!({
         provider, baseUrl, model, apiKey, ...(profileId ? { profileId } : {}),
-        ...(classifierProbeProfileId && classifierProbeTarget() === classifierProbeProfileId ? { classifierProbeProfileId } : {}),
         explicitTransport: transportSelect.value as ProviderProfile["explicitTransport"],
         anthropicNative: readAnthropicNativeDraft(),
         ...(transportSelect.value === "ollama-native" ? { ollamaNative: readOllamaNativeDraft() } : {}),
@@ -125,10 +107,7 @@ export function initApiPanel() {
           updateProfileDraftState();
         }
         const primaryStatus = t("settings.api.testOk", { latency: response.latency, sample: response.sample ?? "" });
-        const status = response.classifierProbe
-          ? primaryStatus + " " + t(response.classifierProbe === "passed" ? "settings.secondaryModels.probePassed" : "settings.secondaryModels.probeUnavailable")
-          : primaryStatus;
-        setSaveStatus(status, response.classifierProbe === "unavailable" ? "is-error" : "is-ok");
+        setSaveStatus(primaryStatus, "is-ok");
       }
     } catch (failure) {
       failed(failure instanceof Error ? failure.message : String(failure));
@@ -180,6 +159,8 @@ export function initApiPanel() {
       const isEditing = Boolean(apiState.editingProfileId);
       const profile = {
         id: apiState.editingProfileId,
+        availableModels: fetchModels.availableModels(),
+        modelWindows: fetchModels.modelWindows(),
         ...readSecondaryProfileDraft(),
         responsesNativeCompaction: readResponsesCompactionDraft(),
         provider: apiState.activeProvider,
@@ -209,7 +190,7 @@ export function initApiPanel() {
       // A retry must update that profile, rather than create a duplicate draft.
       if (!isEditing && result.added) {
         // 新建成功后切到编辑态，用户可直接再改再存
-        const saved = (result.profiles as SavedProfileLite[]).at(-1);
+        const saved = (result.profiles as SavedProfileLite[]).filter(item => !item.connectionId).at(-1);
         if (saved && saved.id) {
           apiState.editingProfileId = saved.id;
           apiState.editingReasoning = saved.reasoning;
@@ -233,6 +214,7 @@ export function initApiPanel() {
             applyPreset(saved.provider, saved.model, "", saved.baseUrl, saved.displayName,
               saved.explicitTransport);
             contextWindowInput.value = saved.contextWindowTokens ? String(saved.contextWindowTokens) : "";
+            writeSecondaryProfileDraft(saved);
             writeReasoningLevels(saved.reasoningLevels);
             inputModalities.load(declarationOf(saved), saved.model);
             apiState.editingReasoning = saved.reasoning;

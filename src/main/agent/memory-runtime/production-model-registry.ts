@@ -43,6 +43,14 @@ export function createProductionModelRegistry(options:Options) {
   return {config,window,profileTargetCompactTokens,globalTargetCompactTokens,revision:record.revision,fingerprint};
  }
  function profile(id:string) {const value=read(id);return value?Object.freeze({id,revision:value.revision}):null}
+ /** Configuration-only identity for journal admission/replay; no capacity probe. */
+ function extractionDefinition(id:string,expectedRevision?:number) {
+  const value=read(id);if(!value)return denied();
+  const assertCurrent=()=>{const current=read(id);if(!current||current.fingerprint!==value.fingerprint||current.revision!==value.revision||
+    (expectedRevision!==undefined&&current.revision!==expectedRevision))throw Error("MEMORY_RUN_PROFILE_CHANGED")};
+  assertCurrent();
+  return {definition:{...value.config,configured:true as const,window:value.window??0,timeout:options.settings().chatRequestTimeoutSec??0},assertCurrent};
+ }
  function bind(id:string,localRunWindow?:number,nativeCapacity?:RunContextCapacity,target:RunCompactTarget={}):MainMemoryModelBinding {
   const value=read(id);if(!value)return denied();
   const config=Object.freeze(value.config),transport=resolveTransport(config);
@@ -92,7 +100,7 @@ export function createProductionModelRegistry(options:Options) {
   if(binding.revision!==value.revision)throw Error("MEMORY_RUN_PROFILE_CHANGED");
   return binding;
  }
- return Object.freeze({profile,bind,bindForExtraction:bindForBackground,
+ return Object.freeze({profile,bind,extractionDefinition,bindForExtraction:bindForBackground,
   bindForCompaction:(id:string,target:RunCompactTarget)=>bindForBackground(id,undefined,undefined,target),
   invalidate(){epoch++},close(){closed=true;salt.fill(0);records.clear()}});
 }

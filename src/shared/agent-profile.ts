@@ -6,7 +6,6 @@ export interface AgentProfile {
   systemPrompt: string;
   modelProfile: string;
   allowedToolIds: readonly string[];
-  allowedSkillIds: readonly string[];
   supportedModes: readonly ("work" | "code")[];
   persistent: true;
   timeoutMs: number;

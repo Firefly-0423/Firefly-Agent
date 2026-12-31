@@ -243,42 +243,33 @@ describe("preload parameter filtering, normalization, defaults, and error guards
   });
 
   describe("settings, browser, codeGit, and live2dWork parameter guards", () => {
-    it("filters settings.externalSkills DTO payloads and defaults channelsLogGet limit with nullish coalescing", async () => {
+    it("exposes no legacy extension market and preserves channels log defaults", async () => {
       const settings = harness.exposed.get("settings")!;
-      await settings.externalSkills.list("openai");
-      await settings.externalSkills.detail("openai", "sk-1", undefined);
-      await settings.externalSkills.prepare("openai", "sk-2", undefined);
+      expect(settings).not.toHaveProperty("externalSkills");
+      expect(settings).not.toHaveProperty("getSkillCatalog");
       await settings.channelsLogGet();
       await settings.channelsLogGet(0);
 
-      expect(harness.invoke.mock.calls[0]).toEqual([IPC.EXTERNAL_SKILLS_LIST, { sourceId: "openai", refresh: false }]);
-      const detailPayload = harness.invoke.mock.calls[1][1] as Record<string, unknown>;
-      expect(Object.keys(detailPayload).sort()).toEqual(["id", "sourceId"]);
-      const preparePayload = harness.invoke.mock.calls[2][1] as Record<string, unknown>;
-      expect(Object.keys(preparePayload).sort()).toEqual(["id", "sourceId"]);
-      expect(harness.invoke.mock.calls[3]).toEqual([IPC.CHANNELS_LOG_GET, 100]);
-      expect(harness.invoke.mock.calls[4]).toEqual([IPC.CHANNELS_LOG_GET, 0]);
+      expect(harness.invoke.mock.calls).toEqual([[IPC.CHANNELS_LOG_GET, 100], [IPC.CHANNELS_LOG_GET, 0]]);
     });
 
-    it("omits optional tabId/conversationId keys on manualBrowser* and defaults codeGit.switchBranch create=false", async () => {
-      const manualBrowser = harness.exposed.get("manualBrowser")!;
+    it("omits optional tabId and conversationId keys on the shared browser bridge and defaults codeGit.switchBranch create=false", async () => {
+      expect(harness.exposed.has("manualBrowser")).toBe(false);
       const workspaceBrowser = harness.exposed.get("manualBrowserWorkspace")!;
       const codeGit = harness.exposed.get("codeGit")!;
 
-      await manualBrowser.revokePermission();
       await workspaceBrowser.getPermission();
       await workspaceBrowser.revokePermission("ws-1");
       await workspaceBrowser.execute({ kind: "get" });
       await codeGit.switchBranch("s-1", "main");
 
       expect(harness.invoke.mock.calls).toEqual([
-        [IPC.BROWSER_PERMISSION, { kind: "revoke" }],
         [MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "get" }],
         [MANUAL_BROWSER_WORKSPACE_IPC.permission, { kind: "revoke", workspaceId: "ws-1" }],
         [MANUAL_BROWSER_WORKSPACE_IPC.command, { kind: "get" }],
         [IPC.CODE_GIT_SWITCH_BRANCH, { sessionId: "s-1", branch: "main", create: false }],
       ]);
-      for (const call of harness.invoke.mock.calls.slice(0, 4)) {
+      for (const call of harness.invoke.mock.calls.slice(0, 3)) {
         const payload = call[1] as Record<string, unknown>;
         expect(Object.prototype.hasOwnProperty.call(payload, "tabId")).toBe(false);
         expect(Object.prototype.hasOwnProperty.call(payload, "conversationId")).toBe(false);

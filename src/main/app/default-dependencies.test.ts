@@ -79,6 +79,8 @@ const m = vi.hoisted(() => {
   state.sideIngress = { startSide: vi.fn() };
   state.pluginManager = { kind: "plugin-manager", publishHostEvent: vi.fn(), isRunning: vi.fn(), stop: vi.fn(async () => {}) };
   state.pluginV2 = {
+    stateStore: { get: vi.fn(() => undefined), isToolGranted: vi.fn(() => false) },
+    status: vi.fn(() => "disabled"),
     collectTurnPluginContext: vi.fn(async () => "[v2 context]"),
     onContextChanged: vi.fn(),
     stopAll: vi.fn(async () => {}),
@@ -88,7 +90,6 @@ const m = vi.hoisted(() => {
   state.channels = { kind: "channels" };
   state.browserService = { kind: "browser-service" };
   state.desktopAsr = { dispose: vi.fn(), cancelAll: vi.fn() };
-  state.externalSkillsIpc = { dispose: vi.fn(), refreshHost: vi.fn() };
   state.workspaceFiles = { confirmBeforeShutdown: vi.fn(async () => true) };
   state.screenshot = { prewarm: vi.fn() };
   state.update = { install: vi.fn() };
@@ -168,7 +169,7 @@ vi.mock("../platform/windows/app-icon", () => ({ getAppIconPath: vi.fn(() => "ap
 vi.mock("../base/identity/env", () => ({ isDev: false }));
 vi.mock("../base/logging/logger", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  LogTag: { Runtime: "runtime", RAG: "rag", Skills: "skills", Reranker: "reranker", MCP: "mcp" },
+  LogTag: { Runtime: "runtime", RAG: "rag", Reranker: "reranker", MCP: "mcp" },
 }));
 vi.mock("../../shared/banner", () => ({ renderBanner: () => "BANNER" }));
 vi.mock("../../shared/ipc-channels", () => ({
@@ -215,7 +216,10 @@ vi.mock("../platform/toast/toast-window", () => ({
 vi.mock("../platform/toast/toast-service", () => ({
   createToastService: vi.fn(() => ({ registerIpc: vi.fn(), dispose: vi.fn() })),
 }));
-vi.mock("../platform/interaction/toast-events", () => ({ toastEvents: {} }));
+vi.mock("../platform/interaction/toast-events", async () => {
+  const actual = await vi.importActual<typeof import("../platform/interaction/toast-events")>("../platform/interaction/toast-events");
+  return { ...actual, toastEvents: actual.createToastEventBus() };
+});
 vi.mock("../base/identity/create-splash-window", () => ({ createSplashWindow: vi.fn(() => ({})) }));
 vi.mock("../base/identity/startup-window-reveal", () => ({ revealStartupWindows: vi.fn() }));
 vi.mock("./bootstrap-config", () => ({ bootstrapConfigGetters: vi.fn() }));
@@ -256,20 +260,7 @@ vi.mock("../base/lifecycle/shutdown", () => ({
 }));
 vi.mock("./electron-lifecycle", () => ({ installUpdateShutdownFallback: vi.fn() }));
 
-// --- skills / plugins / schedulers ---
-vi.mock("../knowledge/skills", () => ({
-  initSkills: vi.fn(async () => {}),
-  rescanSkills: vi.fn(),
-  shippedSkillIds: () => new Set(),
-  skillRegistry: {},
-}));
-vi.mock("../knowledge/skills/external-service", () => ({ createExternalSkillService: vi.fn(() => ({})) }));
-vi.mock("../knowledge/skills/external-ipc", () => ({
-  registerExternalSkillsIpc: vi.fn(() => m.externalSkillsIpc),
-}));
-vi.mock("../knowledge/skills/external-install", () => ({ recoverExternalSkills: vi.fn() }));
-vi.mock("../knowledge/skills/external-state", () => ({ ExternalSkillStateStore: class {} }));
-vi.mock("../knowledge/skills/external-reviews", () => ({ EXTERNAL_SKILL_REVIEWS: [] }));
+// --- plugins / schedulers ---
 vi.mock("../platform/interaction/active-chat-target", () => ({ activeChatTargetRegistry: {
   onSessionDeleted: vi.fn(() => vi.fn()), onInvalidated: vi.fn(() => vi.fn()), getActive: vi.fn(()=>null), captureActiveSignal: vi.fn(()=>undefined),
 } }));
@@ -346,7 +337,7 @@ vi.mock("../platform/permission/bootstrap", () => ({ bootstrapPermission: vi.fn(
 // --- I/O services / updates / protocols ---
 vi.mock("../base/identity/gpu-sandbox-acl", () => ({ ensureGpuSandboxAcl: vi.fn() }));
 vi.mock("../base/storage/external-content-paths", () => ({
-  getExternalContentPaths: () => ({ installRoot: "", builtinSkillDirectory: "", userSkillDirectories: [], promptDirectories: [] }),
+  getExternalContentPaths: () => ({ installRoot: "", promptDirectories: [] }),
 }));
 vi.mock("../base/storage/external-content-migration", () => ({ migrateStagedExternalContent: vi.fn() }));
 vi.mock("../platform/updater/app-update-ipc", () => ({ registerAppUpdateIpc: vi.fn() }));
@@ -357,7 +348,6 @@ vi.mock("../platform/updater/github-app-updater", () => ({
 vi.mock("./protocols-bootstrap", () => ({ registerPrivilegedSchemes: vi.fn(), registerProtocolHandlers: vi.fn() }));
 vi.mock("../features/diagnostics/memory-online-once/runner", () => ({ ADMISSION_ROOT: "E:/admission" }));
 vi.mock("../features/diagnostics/memory-online-once/main-entry", () => ({ createMainProbeEntry: vi.fn(() => m.onlineEntry) }));
-vi.mock("../features/music/bootstrap", () => ({ bootstrapMusicService: vi.fn(() => ({})) }));
 vi.mock("../platform/screenshot/screenshot-lifecycle", () => ({ initializeScreenshotService: vi.fn(() => m.screenshot) }));
 vi.mock("../platform/git/git-service", () => ({ createGitService: vi.fn(() => ({})) }));
 vi.mock("../platform/git/git-executable", () => ({ resolveGitExecutable: vi.fn(async () => ({})) }));
@@ -381,11 +371,9 @@ vi.mock("../platform/browser/browser-tools-hub", () => ({ createBrowserToolsHub:
 vi.mock("../platform/browser/browser-tools-settings", () => ({ createBrowserToolSettingsStore: vi.fn(() => ({ get: vi.fn() })) }));
 vi.mock("../platform/browser/browser-startup-config", () => ({ createStartupBrowserService: vi.fn(() => m.browserService) }));
 vi.mock("../platform/browser/browser-host-owner", () => ({
-  registerBrowserHostOwner: vi.fn(() => ({ dispose: vi.fn(), refresh: vi.fn(), getCurrentOwner: vi.fn() })),
   registerManualBrowserHostOwner: vi.fn(() => ({ dispose: vi.fn() })),
 }));
 vi.mock("../platform/browser/browser-service-ipc", () => ({
-  registerBrowserServiceIpc: vi.fn(),
   registerManualBrowserWorkspaceIpc: vi.fn(),
   installBrowserServiceLifecycle: vi.fn(() => vi.fn()),
 }));
@@ -466,6 +454,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  await m.resources.get("mail-host")?.dispose();
   await m.resources.get("inspector-backends")?.dispose();
   m.resources.get("project-repair-observer")?.dispose();
   vi.restoreAllMocks();
@@ -798,14 +787,14 @@ describe("core phase", () => {
     expect(markStartupPhaseReady).toHaveBeenCalled();
   });
 
-  it("requires a primary process before initializing skills", async () => {
+  it("does not expose the retired catalog startup hook to secondary processes", async () => {
     const deps = createDeps();
     await deps.prepare();
     await deps.startShell();
     await deps.startCore(m.shellResult);
     m.lockResult = false;
     await m.prepareDeps.installSingleInstance(vi.fn());
-    await expect(m.coreDeps.initSkills()).rejects.toThrow("STATE_INVALID");
+    expect(m.coreDeps).not.toHaveProperty("initSkills");
   });
 
   it("assembles low-cost services and locale/bootstrap configuration", async () => {
@@ -1118,7 +1107,7 @@ it("composes exactly the real terminal and private side IPC owners in the deskto
     m.coreDeps.registerCoreIpc({ ipc: m.ipcScope, runtime: m.agentRuntime, services: m.coreResult.services });
     const terminalChannels = [IPC.USER_TERMINAL_OPEN, IPC.USER_TERMINAL_WRITE, IPC.USER_TERMINAL_RESIZE, IPC.USER_TERMINAL_READ,
       IPC.USER_TERMINAL_CLOSE, IPC.USER_TERMINAL_LIST_JOBS, IPC.USER_TERMINAL_STOP_JOB];
-    const sideChannels = [IPC.SIDE_CHAT_OPEN, IPC.SIDE_CHAT_SEND, IPC.SIDE_CHAT_STATUS, IPC.SIDE_CHAT_CANCEL, IPC.SIDE_CHAT_CLOSE];
+    const sideChannels = [IPC.SIDE_CHAT_OPEN, IPC.SIDE_CHAT_SEND, IPC.SIDE_CHAT_STATUS, IPC.SIDE_CHAT_CANCEL, IPC.SIDE_CHAT_CLOSE, IPC.SIDE_CHAT_CONFIGURE, IPC.SIDE_CHAT_APPROVAL_RESOLVE, IPC.SIDE_TASK_STATUS, IPC.SIDE_TASK_CONFIGURE];
     const calls = m.ipcScope.handle.mock.calls as Array<[string, (...args: unknown[]) => unknown]>;
     for (const channel of [...terminalChannels, ...sideChannels]) expect(calls.filter(([value]) => value === channel), channel).toHaveLength(1);
     expect(calls.some(([channel]) => channel === IPC.USER_TERMINAL_CHANGED || channel === IPC.SIDE_CHAT_EVENT)).toBe(false);
@@ -1137,4 +1126,86 @@ it("composes exactly the real terminal and private side IPC owners in the deskto
     for (const channel of sideChannels) expect(m.ipcScope.removeHandler).toHaveBeenCalledWith(channel);
     expect(await get(IPC.USER_TERMINAL_OPEN)(otherFrame, "foreign-page", { sessionId: "parent", cols: 80, rows: 24 })).toEqual({ ok: false, code: "unauthorized" });
   } finally { f.close(); }
+});
+
+describe("real core order with the default MailHost assembly", () => {
+  async function actualCoreFixture() {
+    const fixture = await preparedTranscriptStartup(true);
+    const deps = fixture.deps;
+    deps.startPersistence?.();
+    await deps.startShell();
+    await deps.startCore(m.shellResult); // existing test seam only captures the real default dependency object
+    const actual = await vi.importActual<typeof import("./core-bootstrap")>("./core-bootstrap");
+    const services = { ...m.coreResult.services, llm: m.llmClient };
+    const noOp = () => {};
+    const core = {
+      ...m.coreDeps,
+      // Retain actual default startPlugins and registerCoreIpc. Only unrelated OS/UI startup is inert.
+      migrateStagedExternalContent: noOp, createLowCostServices: () => services,
+      initSandbox: noOp, initPlanMode: noOp, registerAllTools: noOp, initRag: noOp,
+      createRuntime: () => m.agentRuntime,
+      createChannels: () => ({ initialize: noOp, adaptersRegistered: Promise.resolve() }),
+      createScheduler: () => ({ ...m.scheduler, initialize: noOp }),
+      wireToastCenter: noOp,
+      shell: { ...m.shellResult, chat: { load: noOp }, windowManager: {
+        createPetWindow: noOp, onPetWindowReady: noOp, onPetWindowClosed: noOp,
+        setPetWindowAlwaysOnTop: noOp, applyPetWindowZoom: noOp,
+      } },
+      readiness: { transition: noOp, markDegraded: noOp }, activation: { markReady: noOp },
+      applyGeneralSettings: noOp, revealStartupWindows: async () => {}, markStartupWindowsReady: noOp,
+    };
+    return { start: () => actual.startCore(core), close: () => fixture.close(), root: fixture.dataRoot };
+  }
+
+  it("hands the same initialized MailHost to plugin bootstrap before Settings IPC and closes it once", async () => {
+    const { startPluginV2Bootstrap } = await import("./plugin-v2-bootstrap");
+    const { registerSettingsIpc } = await import("../features/settings/settings-ipc");
+    const { start, close: cleanup, root } = await actualCoreFixture();
+    try {
+      let host: NonNullable<Parameters<typeof startPluginV2Bootstrap>[0]["mailHost"]> | undefined;
+      let close: ReturnType<typeof vi.spyOn> | undefined;
+      vi.mocked(startPluginV2Bootstrap).mockImplementationOnce(async input => {
+        host = input.mailHost;
+        expect(host, "MailHost must already exist when the real core starts plugins").toBeDefined();
+        close = vi.spyOn(host!, "close");
+        expect(m.resources.get("mail-host")?.phase).toBe("quiesce");
+        // During bootstrap the controller has not been assigned. A compose must fail before load/transport.
+        await expect(host!.compose({}, { caller: "firefly" } as never)).rejects.toThrow("MAIL_REVOKED");
+        expect(existsSync(path.join(root, "mail-accounts.json"))).toBe(false);
+        return m.pluginV2;
+      });
+      await start();
+      const settings = vi.mocked(registerSettingsIpc).mock.calls.at(-1)?.[0];
+      expect(settings?.mail).toBe(host?.command);
+      expect(m.shutdown.register.mock.calls.filter(([r]:[{id:string}])=>r.id==="mail-host")).toHaveLength(1);
+      await m.resources.get("mail-host").dispose();
+      await m.resources.get("mail-host").dispose();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      await m.resources.get("mail-host")?.dispose();
+      cleanup();
+    }
+  });
+
+  it("closes the initialized host exactly once when plugin bootstrap fails before Settings IPC", async () => {
+    const { startPluginV2Bootstrap } = await import("./plugin-v2-bootstrap");
+    const { registerSettingsIpc } = await import("../features/settings/settings-ipc");
+    const { start, close: cleanup } = await actualCoreFixture();
+    try {
+      let close: ReturnType<typeof vi.spyOn> | undefined;
+      vi.mocked(startPluginV2Bootstrap).mockImplementationOnce(async input => {
+        expect(input.mailHost, "startup failure must still own an initialized MailHost").toBeDefined();
+        close = vi.spyOn(input.mailHost!, "close");
+        throw Error("TRUSTED_FIXTURE_PLUGIN_START_FAILED");
+      });
+      await expect(start()).rejects.toThrow("TRUSTED_FIXTURE_PLUGIN_START_FAILED");
+      expect(registerSettingsIpc).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+      await m.resources.get("mail-host").dispose();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      await m.resources.get("mail-host")?.dispose();
+      cleanup();
+    }
+  });
 });

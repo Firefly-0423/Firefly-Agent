@@ -14,6 +14,11 @@ const PAGES: Array<{ panel: string; ids: string[] }> = [
     panel: "firefly-panel",
     ids: [
       "sticker-enabled", "sticker-size", "sticker-threshold", "sticker-threshold-val", "open-sticker-manager-btn", "add-sticker-btn",
+    ],
+  },
+  {
+    panel: "retrieval-form",
+    ids: [
       "embedding-bgem3-status", "embedding-dimensions-input", "reranker-standard-status",
     ],
   },

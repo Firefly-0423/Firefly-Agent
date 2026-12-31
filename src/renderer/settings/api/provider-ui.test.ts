@@ -271,7 +271,7 @@ it("uses readable section typography and grouped rows without decorative backgro
     expect(getComputedStyle(document.querySelector(".panel-heading h1")!).fontSize).toBe("22px");
     expect(getComputedStyle(document.querySelector(".setting-row")!).minHeight).toBe("72px");
     expect(getComputedStyle(document.querySelector(".settings-content")!).lineHeight).toBe("1.6");
-    expect(document.querySelectorAll(".settings-nav__group")).toHaveLength(5);
+    expect(document.querySelectorAll(".settings-nav__group")).toHaveLength(6);
   } finally { style.remove(); }
 });
 

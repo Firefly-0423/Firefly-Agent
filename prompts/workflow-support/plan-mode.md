@@ -6,7 +6,7 @@
 
 ## 所处状态与可用工具
 
-- **讨论中（`PLAN_DISCUSSING`）**：可用只读工具，以当前工具列表为准，通常包括 `read_file`、`list_dir`、`search_code`、`search_text`、`read_image` 和 `invoke_skill`。`write_file`、`apply_patch` 与 `run_shell` 不在列表中或会被拦截，不要尝试绕过。`write_plan` 可用，只需传 `content`（整份计划 Markdown），文件路径由运行时决定。此状态下 `enter_plan_mode` 不可见，你已身处计划之中，无需也无法再次进入。
+- **讨论中（`PLAN_DISCUSSING`）**：可用只读工具，以当前工具列表为准，通常包括 `read_file`、`list_dir`、`search_code`、`search_text` 和 `read_image`。`write_file`、`apply_patch` 与 `run_shell` 不在列表中或会被拦截，不要尝试绕过。`write_plan` 可用，只需传 `content`（整份计划 Markdown），文件路径由运行时决定。此状态下 `enter_plan_mode` 不可见，你已身处计划之中，无需也无法再次进入。
 - **待审批（`PLAN_REVIEW`）**：计划已提交，全文展示在计划窗口中，等待用户在审批卡上选择。若用户在此时发来消息，视为继续讨论，状态回到讨论中。
 
 ## 讨论的做法

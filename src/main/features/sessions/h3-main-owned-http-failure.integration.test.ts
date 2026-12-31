@@ -111,8 +111,7 @@ it("H3 actual Main-owned worldbook Chat: one verified HTTP 401, finite model not
     await import("../../agent/tools/fs-tools");
     const { createAgentRuntime } = await import("../../agent/runtime/agent-runtime"), hostSettings = await import("../../platform/settings/settings-facade");
     const runtime = createAgentRuntime({ chatsStore: store, toolRegistry, loadGeneralSettings: hostSettings.loadGeneralSettings, loadModelSettings: () => settings,
-      loadUserProfile: () => ({}), skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null },
-      socialAtomStore: { listActive: () => [] }, socialContextScheduler: { schedule: vi.fn() }, getEmbeddingProvider: () => undefined,
+      loadUserProfile: () => ({}), socialAtomStore: { listActive: () => [] }, socialContextScheduler: { schedule: vi.fn() }, getEmbeddingProvider: () => undefined,
       getStickerEmbeddingIndex: () => undefined, publishPluginHostEvent: async () => {}, buildPluginPromptContext: async () => "", defaultMemory: memory,
     } as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
     const agui = await import("../chat/agui-bridge");

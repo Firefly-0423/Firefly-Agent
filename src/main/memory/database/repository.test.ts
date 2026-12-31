@@ -7,7 +7,7 @@ import {afterEach,it,expect,vi} from "vitest";
 import {openMemoryRepository} from "./repository";
 import {canonicalJson} from "../core/repository-types";
 import {RecordCodec} from "../core/record-codec";
-import {MEMORY_SCHEMA_VERSION} from "../core/schema";
+import {MEMORY_SCHEMA_VERSION} from "./schema";
 import { exactly } from "../../../shared/testing/error-code.test-support";
 const dirs:string[]=[];const repos:any[]=[];
 afterEach(()=>{for(const repo of repos.splice(0))repo.close();for(const dir of dirs.splice(0))fs.rmSync(dir,{recursive:true,force:true})});
@@ -18,7 +18,7 @@ it("clears encrypted legacy shadow rows idempotently when opening an old databas
  const f=fixture(),original=openMemoryRepository(f);original.close();
  const db=new DatabaseSync(f.databasePath),codec=new RecordCodec(f.key);
  try{
-  db.exec("DROP TABLE dream_state; DROP TABLE dream_use_dependency; DROP TABLE dream_unindexed_use; DROP INDEX dream_policy_page; DROP TABLE history_origins; PRAGMA user_version=11");
+  db.exec("DROP TABLE fact_revision_bodies; DROP TABLE dream_state; DROP TABLE dream_use_dependency; DROP TABLE dream_unindexed_use; DROP INDEX dream_policy_page; DROP TABLE history_origins; PRAGMA user_version=11");
   for(const kind of ["control","record","attempt","stats"]){
    const id="old-"+kind,payload={actorKey:"old-actor",enabled:true,dailyCap:50,canary:"old-private-content"};
    db.prepare("INSERT INTO shadow_records VALUES (?,?,?,?)").run(id,"scope-a",kind,codec.seal("shadow-"+kind,"scope-a",id,payload));
@@ -33,7 +33,7 @@ it("clears encrypted legacy shadow rows idempotently when opening an old databas
   const reopenedAgain=openMemoryRepository(f);repos.push(reopenedAgain);
   expect(rows()).toEqual([]);
   expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(MEMORY_SCHEMA_VERSION);
-  expect(MEMORY_SCHEMA_VERSION).toBe(13);
+  expect(MEMORY_SCHEMA_VERSION).toBe(14);
   expect("shadowCommand" in reopenedAgain).toBe(false);
  }finally{db.close()}
 });

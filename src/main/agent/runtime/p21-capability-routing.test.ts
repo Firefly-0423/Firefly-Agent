@@ -284,8 +284,7 @@ async function runDesktopInput(mode: "work" | "code", userText: string,
     normalizeChatMessages, toolRegistry: { getEnabled: () => modelTools, getEnabledToolsForMode: () => modelTools },
     buildEnvironmentContext: () => "", buildToolSystemPrompt: () => "", buildSoulSystemBasePrompt: () => "Offline Firefly.",
     buildAlwaysOnContext: async () => "", buildRelationshipContext: async () => "",
-    buildToneInjection: () => "", resolveSlashActivation: () => "", buildAutoInjectedSkillContext: () => "", buildSkillCatalog: () => "",
-    skillRegistry: { getEnabled: () => [], getEnabledForMode: () => [], getBody: () => null }, chatRequestTimeoutMs: 3_000,
+    buildToneInjection: () => "", chatRequestTimeoutMs: 3_000,
   });
   const result = await runAgentLoopWithAdapter({
     ...built.options, conversationMode: mode, runId: "p21-run-" + sequence,
@@ -560,6 +559,8 @@ it.each(["work", "code"] as const)("runs two real %s Researcher reads in separat
   const [left, right] = agenda.map(task => childInitial.get(task.id)!);
   expect(left.tools?.map(tool => tool.name).sort()).toEqual(["read_file", "read_tool_result", "update_todo"]);
   expect(right.tools).toEqual(left.tools);
+  expect(JSON.stringify(left.messages)).toContain("本次伙伴：大黑塔");
+  expect(JSON.stringify(right.messages)).toContain("本次伙伴：丹恒");
   expect(serializedInstructionsAndTools(left)).toBe(serializedInstructionsAndTools(right));
   expect(JSON.stringify(left.messages)).not.toContain(agenda[1].objective);
   expect(JSON.stringify(right.messages)).not.toContain(agenda[0].objective);
@@ -571,10 +572,11 @@ it.each(["work", "code"] as const)("runs two real %s Researcher reads in separat
   expect(JSON.stringify(parentFinal?.messages)).toContain("version is one");
   expect(authority.size).toBe(1);
   expect(authority.has(undefined)).toBe(false);
-  expect(fixture.permission).toHaveBeenCalledWith(expect.objectContaining({ toolId: "read_file", args: { path: setting },
-    origin: expect.objectContaining({ agentId: "research", agentName: "大黑塔" }) }));
-  expect(fixture.permission).toHaveBeenCalledWith(expect.objectContaining({ toolId: "read_file", args: { path: sibling },
-    origin: expect.objectContaining({ agentId: "research", agentName: "丹恒" }) }));
+  // Both files are inside the user's selected A workspace. H4 authenticates
+  // each ordinary child read without opening a redundant approval.
+  expect(fixture.permission).not.toHaveBeenCalled();
+  expect(sessions().map(s => s.agent.id).sort()).toEqual(["knowledge", "research"]);
+  expect(new Set(sessions().map(s => s.childRunId)).size).toBe(2);
   expect(fs.readFileSync(setting, "utf8")).toBe(ORIGINAL);
   expect(fs.readFileSync(sibling, "utf8")).toBe("export const version = 1;\n");
 });
@@ -634,6 +636,29 @@ it("bounds a complex read to four distinct routes and keeps successful receipts 
   expect(outcomes[2].message).toContain("重复");
   expect(outcomes[5].message).toContain("四路");
   expect(JSON.stringify(replies)).toContain("Verified glossary source.");
+});
+
+it("does not borrow the Work-only document identity or lose a queued Code read while its preferred companion is busy", async () => {
+  const tasks = [...agenda, { id: "third", objective: "Read third file.", done_when: "Report third value." }];
+  const seen: string[] = [], third = Promise.withResolvers<void>();
+  let parentCalls = 0, final: ChatRequest | undefined;
+  fixture.respond = async request => {
+    const obj = childObjective(request);
+    if (!obj) {
+      if (!parentCalls++) return tools(...tasks.map(researchCall))(request);
+      final = request; return answer();
+    }
+    seen.push(obj);
+    if (obj === tasks[0].objective) await third.promise;
+    if (obj === tasks[2].objective) third.resolve();
+    return answer("Checked");
+  };
+  const deadline = setTimeout(() => third.resolve(), 1000);
+  try { expect((await run("code", {instruction: READ_COMPARISON})).terminal?.status).toBe("success"); }
+  finally { clearTimeout(deadline); third.resolve(); }
+  expect(seen.sort()).toEqual(tasks.map(t => t.objective).sort());
+  expect(toolReplies(final!).map(m => JSON.parse(String(m.content)).outcome)).toEqual(["success","success","success"]);
+  expect(new Set(sessions().map(s => s.agent.id))).toEqual(new Set(["research","knowledge"]));
 });
 
 it("cancels two active branches, does not launch the queued third, and drains their real session closures", async () => {

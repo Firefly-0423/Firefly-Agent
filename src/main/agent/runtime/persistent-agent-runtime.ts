@@ -1,4 +1,6 @@
-import {scopedSkillSections} from "../../model/prompt/skill-context";
+import { sharedResearchInstructions } from "./specialist-profiles";
+import { ordinaryCapability } from "./companion-capability";
+import {resolveChildModelSection} from "../loop/child-model-section";
 import type { AgentExecuteRequest, AgentExecuteResult } from "../loop/run-ports";
 export type { AgentExecuteRequest, AgentExecuteResult };
 import type { AcquireAgentSessionInput } from "../tasks/agent-session-registry";
@@ -14,8 +16,6 @@ import { AgentSessionRegistry } from "../tasks/agent-session-registry";
 import { taskCharacterLeasePool, type TaskCharacterLeasePool } from "../tasks/task-character-pool";
 import type { TaskSessionStore } from "../tasks/task-session-store";
 import { resolveSpecialistModelProfile, type AgentModelRoutingSettings } from "../../model/config/agent-model-routing";
-import { buildSkillCatalog, buildAutoInjectedSkillContext } from "../../knowledge/skills/skill-catalog";
-import { skillRegistry } from "../../knowledge/skills/skill-registry";
 import { resolveAgentCapabilities } from "./agent-capabilities";
 import { runChildSession } from "./child-session-runtime";
 import type { ChildSessionParent, DelegationScope } from "./child-session-types";
@@ -27,9 +27,6 @@ import { toolOutputRecordId, toolOutputResultRef } from "../loop/tool-output/fil
 import { buildDelegationContract, DELEGATED_BUILTINS, describeDelegationContract, MAX_RESEARCH_ROUTES } from "../loop/delegation-contract";
 import { resolveHarnessTier } from "../loop/turn-meter";
 
-// Presentation only. Every lane uses the same admitted Researcher capability,
-// regardless of the skin, matching the existing scheduler's three-partner pool.
-const researchPortraits = ["大黑塔", "丹恒", "知更鸟"] as const;
 
 export function createAgentExecutor(input: {
   parent: ChildSessionParent;
@@ -59,22 +56,13 @@ export function createAgentExecutor(input: {
       || input.admittedPluginPartners || !taskBudget || !input.parent.resolvedWorkspaceRoot || !input.parent.executionCoordinator)) {
       throw new Error("AGENT_RESEARCH_ROUTE_UNAVAILABLE");
     }
-    const capabilities = resolveAgentCapabilities(profile, input.parent.mode, input.parent.tools, input.parent.capabilities?.skills ?? []);
-    const skillBodies = new Map<string, string>();
-    for (const skill of capabilities.skills) {
-      if (!skill.enabled || skill.manifest?.autoInject !== true) continue;
-      const body = skillRegistry.getBody(skill.id);
-      if (!body?.trim()) throw new Error("AGENT_SKILL_BODY_UNAVAILABLE");
-      skillBodies.set(skill.id, body);
-    }
-    const skillContext = buildAutoInjectedSkillContext([...capabilities.skills], id => skillBodies.get(id) ?? null);
+    const capabilities = resolveAgentCapabilities(profile, input.parent.mode, input.parent.tools);
     const model = resolveSpecialistModelProfile(input.modelSettings, profile.id, profile.modelProfile);
     let prompt = request.prompt;
     if (request.intent) {
       const { intent } = request;
       const ownMode = input.parent.mode;
-      const isSupported = (intent.capability === "researcher" && profile.id === "research")
-        || (intent.capability === "coder" && profile.id === "implementation");
+      const isSupported = ordinaryCapability(profile.id) === intent.capability && (!intent.partnerId || intent.partnerId === profile.id);
       const budget = taskBudget ? "shared-parent" : input.admittedPluginPartners ? "plugin-run-policy" : undefined;
       if (!isSupported || (ownMode !== "work" && ownMode !== "code") || !budget ||
         !input.parent.toolOutputStore || !intent.toolCallId) throw new Error("AGENT_CONTRACT_UNAVAILABLE");
@@ -85,6 +73,7 @@ export function createAgentExecutor(input: {
         resultRef: toolOutputResultRef(recordId), budget, effort: resolveHarnessTier(model, model.harnessTier),
       });
       prompt = describeDelegationContract(contract);
+      if (route !== undefined) prompt += `\n本次伙伴：${profile.nickname}（${profile.role}）。${profile.description}`;
     }
     // Restore only factual interruption state from the real prior run. A new run
     // receives fresh source capabilities; this audit projection authorizes no send.
@@ -104,7 +93,8 @@ export function createAgentExecutor(input: {
       if (priorRun.conversationId !== previous.id || priorRun.runId !== priorId) throw Error("AGENT_RECOVERY_EVIDENCE_MISMATCH");
       if (priorRun) {
         if (priorRun.status === "running" || priorRun.status === "interrupted") recoverRunId = priorId;
-        const recovered = prepareAgentRunRecovery({ ...priorRun, status: "interrupted" }, {
+        const section=resolveChildModelSection(priorRun,id=>recoveryStore?.get(id));
+        const recovered = prepareAgentRunRecovery({ ...section??priorRun, status: "interrupted" }, {
           workspaceRoot: input.parent.resolvedWorkspaceRoot, provider: model.provider, model: model.model, enabledToolIds: capabilities.tools.map(tool => tool.id),
         });
         const instructionIndex = previous.messages.map(message => message.role).lastIndexOf("user");
@@ -116,12 +106,12 @@ export function createAgentExecutor(input: {
           else if (effect.argumentsUnavailable === true) existing.argumentsUnavailable = true;
         }
         input.store.checkpoint(previous.id, {
-          ...(previous.recoveryRunId ? {} : { messages: [...prefix, ...recovered.messages] as TaskTranscriptMessage[] }),
+          ...(previous.recoveryRunId || section ? {} : { messages: [...prefix, ...recovered.messages] as TaskTranscriptMessage[] }),
           uncertainEffects: effects, recoveryRunId: recoverRunId ?? null,
         });
       }
     }
-    const nickname = route === undefined ? profile.nickname : researchPortraits[route % researchPortraits.length]!;
+    const nickname = profile.nickname;
     const lease = (input.characterPool ?? taskCharacterLeasePool).acquire(input.parent.parentConversationId, nickname);
     let session;
     try {
@@ -131,8 +121,9 @@ export function createAgentExecutor(input: {
       throw error;
     }
     const result = await runChildSession({
-      ...input, session, lease, delegationScope, recoverRunId, prompt, description: profile.role,
-      systemPrompt: [profile.systemPrompt, scopedSkillSections(buildSkillCatalog([...capabilities.skills]), skillContext)].filter(Boolean).join("\n\n"),
+      ...input, session, lease, delegationScope, recoverRunId, prompt, description: request.intent?.objective ?? request.prompt,
+      publicRolePrompt:profile.systemPrompt,
+      systemPrompt: route === undefined ? profile.systemPrompt : sharedResearchInstructions,
       tools: [...capabilities.tools],
       config: { totalTimeoutMs: profile.timeoutMs, ...(model.contextWindowTokens ? { contextWindowTokens: model.contextWindowTokens } : {}) },
       parent: {

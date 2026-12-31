@@ -2,7 +2,7 @@
 import { act, createElement, useImperativeHandle } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import type { BrowserWorkspaceStateDto } from "../../../../../shared/manual-browser";
+import type { BrowserWorkspaceStateDto, ManualBrowserApi } from "../../../../../shared/manual-browser";
 vi.mock("../../../i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 let agentClose: ReturnType<typeof vi.fn>;
 vi.mock("./ManualBrowserTab", () => ({ ManualBrowserTab: (p: any) => { useImperativeHandle(p.ref, () => ({ close: () => agentClose() })); return createElement("input", { "data-tab": p.tabId ?? "agent", "data-active": p.active, defaultValue: "", "aria-label": "address" }); } }));
@@ -31,6 +31,19 @@ it("keeps each tab component and address draft across tab selection and conversa
   await render("new-conversation"); expect(input.value).toBe("draft-a"); expect(input.dataset.active).toBe("true");
   await render("new-conversation",false); expect(input.dataset.active).toBe("false");
 });
+it("shows an unavailable shared browser without falling back to a legacy single-page bridge", async () => {
+  delete window.manualBrowserWorkspace;
+  const oldExecute = vi.fn();
+  const legacyWindow = window as Window & { manualBrowser?: ManualBrowserApi };
+  legacyWindow.manualBrowser = { getAvailability: vi.fn(), getPermission: vi.fn(), requestPermission: vi.fn(), revokePermission: vi.fn(), execute: oldExecute, onChanged: () => () => {} };
+  try {
+    await render("work");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.stateUnavailable");
+    expect(host.querySelector('[data-tab]')).toBeNull();
+    expect(oldExecute).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.disabled).toBe(true);
+  } finally { delete legacyWindow.manualBrowser; }
+});
 it("plays the closing tab's exit before asking Main, and only closes the selected tab", async () => {
   await render(); const input=host.querySelector('[data-tab="a"]');
   await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.click());
@@ -47,6 +60,51 @@ it("returns a refused close to view with its error", async () => {
   await afterExit();
   expect(host.querySelector('[data-browser-close-tab="b"]')!.closest(".ff-browser-window__tab")!.classList.contains("is-closing")).toBe(false);
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
+});
+it("retains a failed tab's cleanup warning across normal selection/new tabs and never asks to clean it again", async () => {
+  const onClose = vi.fn(), ref = { current: null as any };
+  await act(async () => root.render(createElement(BrowserWorkspaceTabs, { active: true, paneClose: true, onClose, ref })));
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.click());
+  closeTab.mockResolvedValueOnce({ ok: false, code: "cleanup_failed" });
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-close-tab="b"]')!.click());
+  await afterExit();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-select-tab="a"]')!.click());
+  expect(selectTab).toHaveBeenCalledWith("a");
+  expect(host.querySelector('[data-tab="a"]')?.getAttribute("data-active")).toBe("true");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
+  newTab.mockImplementationOnce(async () => { state = { ...state, activeTabId: "c", tabs: [...state.tabs, { tabId: "c", page: null }] }; return { ok: true, value: state }; });
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.click());
+  expect(host.querySelector('[data-tab="c"]')).not.toBeNull();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
+  const failedClose = host.querySelector<HTMLButtonElement>('[data-browser-close-tab="b"]')!;
+  expect(failedClose.disabled).toBe(true);
+  await act(async () => failedClose.click());
+  await afterExit();
+  expect(closeTab).toHaveBeenCalledExactlyOnceWith("b");
+  await act(async () => expect(await ref.current.close()).toBe(false));
+  expect(window.manualBrowserWorkspace!.revokePermission).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-close-tab="c"]')!.click());
+  await afterExit();
+  expect(closeTab).toHaveBeenLastCalledWith("c");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
+  expect(host.querySelector('[data-tab="b"]')).not.toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("does not lose a pane cleanup failure when healthy interaction succeeds", async () => {
+  const onClose = vi.fn(), ref = { current: null as any };
+  vi.mocked(window.manualBrowserWorkspace!.revokePermission).mockResolvedValue({ ok: false, code: "cleanup_failed" });
+  await act(async () => root.render(createElement(BrowserWorkspaceTabs, { active: true, paneClose: true, onClose, ref })));
+  await act(async () => expect(await ref.current.close()).toBe(false));
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-new-tab]')!.click());
+  expect(host.querySelector('[data-tab="b"]')).not.toBeNull();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-browser-select-tab="b"]')!.click());
+  expect(selectTab).toHaveBeenCalledWith("b");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("browserWorkspace.cleanupFailed");
+  await act(async () => expect(await ref.current.close()).toBe(false));
+  expect(window.manualBrowserWorkspace!.revokePermission).toHaveBeenCalledExactlyOnceWith("w");
+  expect(host.querySelector<HTMLButtonElement>('[data-browser-close-tab="a"]')!.disabled).toBe(true);
 });
 it("keeps existing tabs and exposes a server tab-limit failure", async () => {
   await render(); newTab.mockResolvedValue({ ok:false, code:"tab_limit" });

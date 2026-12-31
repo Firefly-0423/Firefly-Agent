@@ -302,7 +302,8 @@ export function validateManifest(input: unknown, options: ValidateManifestOption
     c.add("schema_version_unsupported", "/schemaVersion", `schemaVersion 必须是 ${MANIFEST_SCHEMA_VERSION}`);
   }
 
-  rejectUnknownKeys(c, input, MANIFEST_KEYS.root, "");
+  // 旧包可携带已退役的提示，校验后丢弃，不再向新插件声明该字段。
+  rejectUnknownKeys(c, input, { ...MANIFEST_KEYS.root, recommendedSkills: true }, "");
 
   // 规则 2：id、version、sdk
   const id = readString(c, input, "id", "", true);
@@ -363,5 +364,7 @@ export function validateManifest(input: unknown, options: ValidateManifestOption
   validateUi(c, input);
 
   if (c.errors.length > 0) return { ok: false, errors: c.errors };
-  return { ok: true, manifest: input as unknown as PluginManifestV1, errors: [] };
+  // Validate the old wire field above, but do not publish it to the host.
+  const { recommendedSkills: _retired, ...manifest } = input;
+  return { ok: true, manifest: manifest as unknown as PluginManifestV1, errors: [] };
 }

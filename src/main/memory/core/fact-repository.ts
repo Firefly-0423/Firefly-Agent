@@ -1,9 +1,12 @@
-import {createHmac,hkdfSync,randomUUID,timingSafeEqual} from "node:crypto";
+import {subjectIndex} from "./subject-index";
+import {randomUUID,timingSafeEqual} from "node:crypto";
 import type {DatabaseSync} from "node:sqlite";
 import type {SourceRef,FactDraft,FactView,MutationResult,ActivationReason} from "../../../shared/memory-contracts";
 import {objectFields,parseSourceRef,parseFact,parseInternalId,positiveRevision,textField} from "./command-validation";
 import {executeTransaction,type TransactionFault} from "./command-transactions";
 import {sealPayload,openPayload} from "./payload-codec";
+import {RecordCodec} from "./record-codec";
+import {revisionAudit,revisionView,storeRevisionBody} from "./revision-bodies";
 import {Suppression} from "./suppression";
 import {canonicalJson} from "./repository-types";
 import {SourceLedger} from "./source-ledger";
@@ -37,20 +40,17 @@ export class FactRepository {
    .run(id,scope,revision,sourceId,parentId,state,this.seal(table,scope,id,payload));
   this.fault?.("after-record");
  }
- private subjectIndex(subject:string):Buffer{
-  const derived=Buffer.from(hkdfSync("sha256",this.key,Buffer.alloc(0),"FireflyMemorySubjectIndex-v1",32));
-  try{return createHmac("sha256",derived).update(subject,"utf8").digest()}finally{derived.fill(0)}
- }
+
  private projection(scope:string,factId:string):Projection{
   const row=this.row("current_facts",scope,factId);
   if(!row||row.state!=="active")throw new Error("MEMORY_FACT_NOT_FOUND");
   const projection=this.open<Projection>("current_facts",scope,factId,row.payload);
-  const index=this.subjectIndex(projection.view.subjectKey);
+  const index=subjectIndex(this.key,projection.view.subjectKey);
   if(projection.visibility!=="active"||projection.view.factId!==factId||projection.view.revision!==row.revision||!(row.subject_index instanceof Uint8Array)||row.subject_index.length!==index.length||!timingSafeEqual(index,row.subject_index))throw new Error("MEMORY_DATA_INVALID");
   return projection;
  }
  private assertNoIntervalConflict(scope:string,fact:FactDraft,exceptId?:string):void {
-  for(const row of this.db.prepare("SELECT id FROM current_facts WHERE scope_key=? AND subject_index=? AND state='active'").all(scope,this.subjectIndex(fact.subjectKey))){
+  for(const row of this.db.prepare("SELECT id FROM current_facts WHERE scope_key=? AND subject_index=? AND state='active'").all(scope,subjectIndex(this.key,fact.subjectKey))){
    if(row.id===exceptId)continue;
    const {subjectKey,assertion,assertionKind,time}=this.projection(scope,row.id as string).view;
    const previous=parseFact({subjectKey,assertion,assertionKind,time}),a=fact.time,b=previous.time;
@@ -60,7 +60,8 @@ export class FactRepository {
  private appendRevision(scope:string,view:FactView):string{
   const id=randomUUID();
   this.db.prepare("INSERT INTO fact_revisions (id,scope_key,revision,source_id,parent_id,state,payload,fact_id,event_kind) VALUES (?,?,?,?,?,?,?,?,?)")
-   .run(id,scope,view.revision,view.sourceRef.sourceId,null,"recorded",this.seal("fact_revisions",scope,id,view),view.factId,"assertion");
+   .run(id,scope,view.revision,view.sourceRef.sourceId,null,"recorded",this.seal("fact_revisions",scope,id,revisionAudit(view)),view.factId,"assertion");
+  storeRevisionBody(this.db,new RecordCodec(this.key),scope,id,view);
   this.fault?.("after-record");return id;
  }
  private lifecycle(scope:string,view:FactView,target:string,kind:"supersession"|"forget",at:number){
@@ -68,6 +69,52 @@ export class FactRepository {
   this.db.prepare("INSERT INTO fact_revisions (id,scope_key,revision,source_id,parent_id,state,payload,fact_id,event_kind) VALUES (?,?,?,?,?,?,?,?,?)")
    .run(id,scope,view.revision,view.sourceRef.sourceId,target,kind==="forget"?"forgotten":"superseded",this.seal("fact_revisions",scope,id,payload),view.factId,kind);
   this.fault?.("after-record");
+ }
+ /** Keep the old candidate→evidence relationship through revision. Current and historical
+  * references are checked separately so a shared evidence row is never erased early. */
+ retainReplacedEvidence(scope:string,candidateId:string,evidenceId:string|null):string[]{
+  if(!this.db.isTransaction)throw Error("MEMORY_TRANSACTION_REQUIRED");
+  if(!evidenceId)return [];
+  const candidate=this.row("candidates",scope,candidateId),evidence=this.row("evidence",scope,evidenceId);
+  if(!candidate||candidate.parent_id!==evidenceId||!evidence)throw Error("MEMORY_DATA_INVALID");
+  const previous=this.open<{priorEvidence?:string[]}>("candidates",scope,candidateId,candidate.payload);
+  const body=this.open<{sourceRef:SourceRef;text?:string;sourceSpan?:{start:number;end:number};quoteOmitted?:true;priorCandidates?:string[]}>("evidence",scope,evidenceId,evidence.payload);
+  if(!body.sourceRef||(typeof body.text!=="string"&&!body.sourceSpan&&body.quoteOmitted!==true))throw Error("MEMORY_DATA_INVALID");
+  body.priorCandidates=[...new Set([...(body.priorCandidates??[]),candidateId])];
+  this.db.prepare("UPDATE evidence SET payload=? WHERE scope_key=? AND id=?").run(this.seal("evidence",scope,evidenceId,body),scope,evidenceId);
+  return [...new Set([...(previous.priorEvidence??[]),evidenceId])];
+ }
+ /** Erase the exact proposal used to create the fact, not everything from the same chat turn. */
+ forgetInputs(scope:string,origins:Pick<FactView["provenance"],"candidateId"|"evidenceId">[]):SourceRef[] {
+  if(!this.db.isTransaction)throw Error("MEMORY_TRANSACTION_REQUIRED");
+  const evidenceIds=new Set<string>(),sources:SourceRef[]=[],forgotten={visibility:"forgotten"};
+  for(const {candidateId,evidenceId} of origins){
+   if(!candidateId||!evidenceId)continue;
+   const candidate=this.row("candidates",scope,candidateId);
+   if(!candidate||candidate.parent_id!==evidenceId)throw Error("MEMORY_DATA_INVALID");
+   const proposal=this.open<{priorEvidence?:string[]}>("candidates",scope,candidateId,candidate.payload);
+   for(const oldId of proposal.priorEvidence??[]){
+    const old=this.row("evidence",scope,oldId);if(!old)throw Error("MEMORY_DATA_INVALID");
+    const body=this.open<{sourceRef:SourceRef;priorCandidates?:string[]}>("evidence",scope,oldId,old.payload);
+    if(!body.priorCandidates?.includes(candidateId))throw Error("MEMORY_DATA_INVALID");
+    body.priorCandidates=body.priorCandidates.filter(id=>id!==candidateId);
+    this.db.prepare("UPDATE evidence SET payload=? WHERE scope_key=? AND id=?").run(this.seal("evidence",scope,oldId,body),scope,oldId);
+    evidenceIds.add(oldId);sources.push(body.sourceRef);
+   }
+   this.db.prepare("UPDATE candidates SET state='invalidated',payload=? WHERE scope_key=? AND id=?")
+    .run(this.seal("candidates",scope,candidateId,forgotten),scope,candidateId);
+   evidenceIds.add(evidenceId);
+  }
+  for(const id of evidenceIds){
+   const evidence=this.row("evidence",scope,id);
+   if(!evidence)throw Error("MEMORY_DATA_INVALID");
+   if(this.open<{priorCandidates?:string[]}>("evidence",scope,id,evidence.payload).priorCandidates?.length)continue;
+   const linked=this.db.prepare("SELECT id,payload FROM candidates WHERE scope_key=? AND parent_id=?").all(scope,id);
+   // Only an authenticated tombstone is proof that a candidate no longer needs its evidence.
+   if(linked.some(c=>this.open<{visibility?:string}>("candidates",scope,c.id as string,c.payload).visibility!=="forgotten"))continue;
+   this.db.prepare("UPDATE evidence SET state='invalidated',payload=? WHERE scope_key=? AND id=?").run(this.seal("evidence",scope,id,forgotten),scope,id);
+  }
+  return sources;
  }
  private invalidate(scope:string,factId:string,revision:number){
   this.insert("index_state",scope,randomUUID(),revision,"invalidated",{factId,revision});
@@ -106,7 +153,7 @@ export class FactRepository {
     }
     case "proposeCandidate":{
      const body=objectFields(command.body,["candidateId","evidenceId","fact"]),id=parseInternalId(body.candidateId),evidenceId=parseInternalId(body.evidenceId);
-     const evidence=this.row("evidence",scope,evidenceId);if(!evidence)throw new Error("MEMORY_EVIDENCE_NOT_FOUND");
+     const evidence=this.row("evidence",scope,evidenceId);if(!evidence||evidence.state==="invalidated")throw new Error("MEMORY_EVIDENCE_NOT_FOUND");
      const sourceRef=parseSourceRef(this.open<{sourceRef:SourceRef}>("evidence",scope,evidenceId,evidence.payload).sourceRef);
      this.source(scope,sourceRef);this.insert("candidates",scope,id,1,"proposed",{sourceRef,fact:parseFact(body.fact)},sourceRef.sourceId,evidenceId);
      return{id,revision:1};
@@ -124,7 +171,7 @@ export class FactRepository {
       if(event.intent!=="remember"||auth.reason!=="explicitUserConfirmed"||suppression.sourceBlocked(scope,eventRef)||suppression.sourceBlocked(scope,sourceRef))throw new Error("MEMORY_SUBJECT_SUPPRESSED");
       suppression.advance(scope);
      }else if(suppression.sourceBlocked(scope,sourceRef))throw new Error("MEMORY_SOURCE_SUPPRESSED");
-     const index=this.subjectIndex(fact.subjectKey);
+     const index=subjectIndex(this.key,fact.subjectKey);
      this.assertNoIntervalConflict(scope,fact);
      const id=randomUUID(),at=transactionNow(this.db),view:FactView={...fact,factId:id,revision:1,sourceRef,recordedAt:at,acceptedAt:at,supersededAt:null,activationReason:auth.reason as ActivationReason,policyVersion:auth.policyVersion as string|null,provenance:{candidateId,evidenceId:row.parent_id as string,activationSourceRef:eventRef}};
      const revisionId=this.appendRevision(scope,view);
@@ -137,7 +184,7 @@ export class FactRepository {
      const previous=this.projection(scope,id).view;if(previous.revision!==expected)throw new Error("MEMORY_REVISION_CONFLICT");
      if(this.source(scope,sourceRef).kind!=="user")throw new Error("MEMORY_ACCESS_DENIED");
      if(fact.subjectKey!==previous.subjectKey&&suppression.subjectBlocked(scope,fact.subjectKey))throw new Error("MEMORY_SUBJECT_SUPPRESSED");
-     const index=this.subjectIndex(fact.subjectKey);this.assertNoIntervalConflict(scope,fact,id);
+     const index=subjectIndex(this.key,fact.subjectKey);this.assertNoIntervalConflict(scope,fact,id);
      if(body.policyVersion!==undefined){
       const observation=new SourceLedger(this.db,this.key).assertCurrent(scope,sourceRef)?.published;
       if(body.policyVersion!=="main-maintenance-v1"||observation?.role!=="user"||observation.trust!=="direct-user-event"||fact.assertionKind!=="user-statement"||fact.subjectKey!==previous.subjectKey)throw new Error("MEMORY_ACTIVATION_DENIED");
@@ -153,8 +200,10 @@ export class FactRepository {
      const view=this.projection(scope,id).view;if(view.revision!==expected)throw new Error("MEMORY_REVISION_CONFLICT");
      if(this.source(scope,sourceRef).kind!=="user")throw new Error("MEMORY_ACCESS_DENIED");
      const at=transactionNow(this.db);this.lifecycle(scope,view,this.row("current_facts",scope,id)!.parent_id as string,"forget",at);
-     this.db.prepare("UPDATE current_facts SET state='forgotten',payload=? WHERE id=? AND scope_key=?").run(this.seal("current_facts",scope,id,{view,visibility:"forgotten"}),id,scope);
-     suppression.forget(scope,view,sourceRef,at);
+     this.db.prepare("UPDATE current_facts SET state='forgotten',payload=? WHERE id=? AND scope_key=?").run(this.seal("current_facts",scope,id,{visibility:"forgotten"}),id,scope);
+     const prior=this.forgetInputs(scope,suppression.forget(scope,view,sourceRef,at));
+     if(prior.length)suppression.includeOrigins(scope,id,prior);
+     this.db.prepare("DELETE FROM fact_revision_bodies WHERE scope_key=? AND fact_id=?").run(scope,id);
      this.invalidate(scope,id,expected);return{id,revision:expected};
     }
    }
@@ -175,7 +224,7 @@ export class FactRepository {
   const superseded=new Map<number,number>(),views:FactView[]=[];
   for(const row of rows){
    if(row.event_kind==="assertion"){
-    const view=this.open<FactView>("fact_revisions",scope,row.id as string,row.payload);
+    const view=revisionView(this.db,new RecordCodec(this.key),scope,row.id as string,row.payload);
     if(view.factId!==factId||view.revision!==row.revision)throw new Error("MEMORY_DATA_INVALID");
     views.push(view);
    }else if(row.event_kind==="supersession"){

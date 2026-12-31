@@ -659,3 +659,25 @@ describe("5-state soft_reject and governedAutoAllow revalidation", () => {
     }
   });
 });
+
+it("checks without spending and consumes only the exact force-ask run/call/owner/arguments, without lending approval to cloned external args", async () => {
+  getCurrentLevel.mockReturnValue("per-action" as never);
+  const engine=createGovernanceEngine();
+  const tool=makeTool({id:"plugin_fixture__draft",risk:"network",effectKind:"external_side_effect"});
+  const args={subject:"synthetic draft",to:["reader@example.invalid"]};
+  const binding={tool,args,fileAccessLevel:"per-action" as const,permissionMode:"normal" as const,runId:"bound-run",ownerGeneration:"owner-1"};
+  requestApproval.mockResolvedValueOnce(true);
+  expect(await engine.authorize({...binding,origin:{toolCallId:"bound-call"}})).toMatchObject({allowed:true,verdict:"force_ask",receiptIssued:true});
+  const revalidate={...binding,approvalRequired:true,toolCallId:"bound-call",phase:"check" as const};
+  expect(engine.revalidate({...revalidate,runId:"other-run"})).toBe(false);
+  expect(engine.revalidate({...revalidate,toolCallId:"other-call"})).toBe(false);
+  expect(engine.revalidate({...revalidate,toolCallId:undefined})).toBe(false);
+  expect(engine.revalidate({...revalidate,ownerGeneration:"different-owner"})).toBe(false);
+  expect(engine.revalidate({...revalidate,ownerGeneration:undefined})).toBe(false);
+  expect(engine.revalidate({...revalidate,args:{...args,subject:"changed"}})).toBe(false);
+  expect(engine.revalidate(revalidate)).toBe(true);
+  expect(engine.revalidate({...revalidate,args:structuredClone(args)})).toBe(false);
+  expect(engine.revalidate({...revalidate,phase:"consume"})).toBe(true);
+  expect(engine.revalidate(revalidate)).toBe(false);
+  expect(engine.revalidate({...revalidate,phase:"consume"})).toBe(false);
+});

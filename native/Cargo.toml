@@ -19,9 +19,7 @@ serial_test = "3.5.0"
 history-read = ["windows/Wdk_Foundation", "windows/Wdk_Storage_FileSystem", "windows/Wdk_System_SystemServices", "windows/Win32_Security", "windows/Win32_System_IO"]
 workspace-handle = ["history-read"]
 workspace-restart = []
-# Trusted per-execution helper for the command sandbox; loads the pinned mxc_ffi.dll at run time, so no MXC crate is linked.
-command-host = ["history-read", "windows/Win32_System_LibraryLoader", "windows/Win32_Foundation", "windows/Win32_System_Threading"]
-# User-only ConPTY: no extra crate and no command sandbox feature changes.
+# User-only ConPTY: no extra crate.
 user-terminal = ["windows/Win32_System_Console", "windows/Win32_System_JobObjects", "windows/Win32_System_Pipes", "windows/Win32_System_IO", "windows/Win32_System_SystemInformation"]
 
 [[bin]]
@@ -38,11 +36,6 @@ required-features = ["workspace-handle"]
 name = "firefly-history-presence"
 path = "src/bin/firefly-history-presence.rs"
 required-features = ["history-read"]
-
-[[bin]]
-name = "firefly-command-host"
-path = "src/bin/firefly-command-host.rs"
-required-features = ["command-host"]
 
 [[bin]]
 name = "firefly-user-terminal"

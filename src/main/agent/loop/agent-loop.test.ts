@@ -12,7 +12,11 @@ const provider = vi.hoisted(() => {
   return { adapter, select: vi.fn(() => adapter), stream: vi.fn(), usage: vi.fn(), requests: vi.fn() };
 });
 vi.mock("../../model/providers", () => ({ getAdapterForConfig: provider.select, streamChatWithSdk: provider.stream, resolveTransport: () => "openai" }));
-vi.mock("./tool-dispatcher", () => ({ dispatchToolCall: vi.fn(), persistToolDispatchResult: async (_call: unknown, result: unknown) => result }));
+// Keep the real receipt-origin lookup; only execution and persistence are simulated.
+vi.mock("./tool-dispatcher", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./tool-dispatcher")>(),
+  dispatchToolCall: vi.fn(), persistToolDispatchResult: async (_call: unknown, result: unknown) => result,
+}));
 vi.mock("../../base/storage/token-usage-store", () => ({ recordModelCall: vi.fn(), recordToolCall: vi.fn(), recordUsage: provider.usage, recordRequest: provider.requests }));
 import { ADJUSTMENT_RETRY_DELAYS_MS, runAgentLoop } from "./agent-loop";
 import { ResponsesAdapter } from "../../model/providers/responses-adapter";

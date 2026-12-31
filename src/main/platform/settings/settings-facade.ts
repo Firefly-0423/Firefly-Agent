@@ -20,7 +20,6 @@ import type { GeneralSettings } from "./general-settings";
 import { DEFAULT_MAX_TOOL_ROUNDS, DEFAULT_RUN_TIMEOUT_MS } from "./run-defaults";
 import { decodeCredentials, migrateCredentials, writeCredentials, GENERAL_CREDENTIAL_FIELDS } from "./credential-storage";
 import type { ToolModeOverrides } from "../../../shared/mode-overrides";
-import type { SkillModeOverrides } from "../../../shared/mode-overrides";
 import { normalizeLspServerOverrides } from "../lsp/server-catalog";
 import {
   applyInstallerLaunchAtLoginSelection,
@@ -35,7 +34,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   asrAliyunAccessKeyId: "",
   asrAliyunAccessKeySecret: "",
   asrAliyunAppKey: "",
-  asrEngine: "off",
+  asrEngine: "local",
   asrLanguage: "zh",
   asrMosslandKey: "",
   amapKey: "",
@@ -64,6 +63,7 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   proactiveDeliveryTarget: "local",
   runTimeoutMinutes: DEFAULT_RUN_TIMEOUT_MS / 60_000,
   screenshotHotkey: "Alt+Shift+S",
+  publicWebQueryEnabled: false,
   searchAnySearchKey: "",
   searchBochaKey: "",
   searchEngine: "off",
@@ -71,7 +71,6 @@ const FALLBACK_SETTINGS: GeneralSettings = {
   searchTavilyKey: "",
   segmentedChatEnabled: true,
   sidebarVisible: true,
-  skillModeOverrides: {},
   toastSoundEnabled: true,
   toolModeOverrides: {},
   travelEnabled: false,
@@ -242,6 +241,7 @@ export function normalizeGeneralSettings(
     searchBochaKey: asText(src.searchBochaKey),
     searchTavilyKey: asText(src.searchTavilyKey),
     searchMinimaxKey: asText(src.searchMinimaxKey),
+    publicWebQueryEnabled: src.publicWebQueryEnabled === true,
     searchAnySearchKey: asText(src.searchAnySearchKey),
     emailEnabled: Boolean(src.emailEnabled),
     emailSmtpHost: asText(src.emailSmtpHost),
@@ -251,11 +251,11 @@ export function normalizeGeneralSettings(
     emailSmtpPass: asText(src.emailSmtpPass),
     emailFromName: asText(src.emailFromName),
     asrMosslandKey: asText(src.asrMosslandKey, asText(src.ttsMosslandKey)),
-    asrEngine: oneOfOptions(src.asrEngine, ["off", "aliyun", "mossland", "local"] as const, "off"),
+    asrEngine: oneOfOptions(src.asrEngine, ["off", "aliyun", "mossland", "local"] as const, "local"),
     asrAliyunAppKey: asText(src.asrAliyunAppKey),
     asrAliyunAccessKeyId: asText(src.asrAliyunAccessKeyId),
     asrAliyunAccessKeySecret: asText(src.asrAliyunAccessKeySecret),
-    asrLanguage: oneOfOptions(src.asrLanguage, ["zh", "en", "auto"] as const, "zh"),
+    asrLanguage: typeof src.asrLanguage === "string" && src.asrLanguage.length <= 48 && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/i.test(src.asrLanguage) ? src.asrLanguage : "zh",
     screenshotHotkey: asText(src.screenshotHotkey).trim() || FALLBACK_SETTINGS.screenshotHotkey,
 
     ...normalizeChatAppearance(input),
@@ -263,7 +263,6 @@ export function normalizeGeneralSettings(
     chatToolsEnabled: Boolean(src.chatToolsEnabled),
     computerUseEnabled: src.computerUseEnabled === true,
     desktopControlGrant: normalizeDesktopControlRecord(src.desktopControlGrant),
-    skillModeOverrides: cleanModeOverrides(src.skillModeOverrides, ["work", "code"]) as SkillModeOverrides,
     lspServerOverrides: normalizeLspServerOverrides(src.lspServerOverrides),
     tunFakeIpCompatEnabled: Boolean(src.tunFakeIpCompatEnabled),
   };
@@ -295,7 +294,7 @@ function readFromDisk(): GeneralSettings {
   } catch {
     readHadFailed = true;
     logger.warn(LogTag.Runtime, "general settings read failed; writes blocked");
-    return { ...FALLBACK_SETTINGS };
+    return { ...FALLBACK_SETTINGS, asrEngine: "off" };
   }
 }
 

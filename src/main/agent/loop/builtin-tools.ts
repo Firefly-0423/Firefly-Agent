@@ -14,19 +14,21 @@ export const UPDATE_TODO_TOOL_ID = "update_todo";
 export const DELEGATE_AGENT_TOOL_ID = "delegate_agent";
 export const delegateAgentToolSpec = {
   name: DELEGATE_AGENT_TOOL_ID,
-  description: "委托已配置的持久专业 Agent。仅传 agent_id 与完整 prompt；运行时自动恢复当前会话和工作区下的该 Agent 上下文，不需要 task_id。父运行等待结果，子 Agent 不能再次委托；工具、Skills 与审批权限由运行时约束。",
+  description: "委托已配置的持久专业 Agent。仅传 agent_id 与完整 prompt；运行时自动恢复当前会话和工作区下的该 Agent 上下文，不需要 task_id。父运行等待结果，子 Agent 不能再次委托；工具与审批权限由运行时约束。",
   parameters: { type: "object", properties: {
     agent_id: { type: "string", description: "当前 Agent 目录中的准确 ID" },
     prompt: { type: "string", description: "本次完整委托指令" },
   }, required: ["agent_id", "prompt"], additionalProperties: false },
 } satisfies ToolSpec;
 function capabilityDelegateToolSpec(capabilities: readonly DelegationCapability[]): ToolSpec {
+  const partners = capabilities.flatMap(c => c.partners ?? []);
   return {
     name: DELEGATE_AGENT_TOOL_ID,
     description: "复杂任务确实需要协作才委派。权限与工具不因委派而扩大；等待结果后由主代理继续。"
-      + capabilities.map(({ id, description }) => `\n${id}: ${description}`).join(""),
+      + capabilities.map(({ id, description, partners }) => `\n${id}: ${description}${partners?.length ? " " + partners.map(p => p.id + "（" + p.label + "）").join("、") : ""}`).join(""),
     parameters: { type: "object", properties: {
       capability: { type: "string", enum: capabilities.map(role => role.id) },
+      ...(partners.length ? { partner_id: { type: "string", enum: partners.map(p => p.id), description: "可选；仅选择对应能力下的伙伴。" } } : {}),
       objective: { type: "string", description: "授权范围内的完整子任务目标" },
       done_when: { type: "string", description: "可验证的完成条件" },
     }, required: ["capability", "objective", "done_when"], additionalProperties: false },

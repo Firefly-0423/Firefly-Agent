@@ -266,14 +266,14 @@ describe("settings persistence and model profiles", () => {
   it("persists role links per primary; older clients keep links and clear is explicit", () => {
     m.saveModelProfile(profile);
     m.saveModelProfile({ ...profile, id: "p2", model: "small" });
-    expect(m.saveModelProfile({ ...profile, summarizerProfileId: "p2", classifierProfileId: "p2" }).settings.modelProfiles?.[0])
-      .toMatchObject({ summarizerProfileId: "p2", classifierProfileId: "p2" });
+    expect(m.saveModelProfile({ ...profile, summarizerProfileId: "p2" }).settings.modelProfiles?.[0])
+      .toMatchObject({ summarizerProfileId: "p2" });
     expect(m.saveModelProfile({ ...profile, model: "renamed" }).settings.modelProfiles?.[0])
-      .toMatchObject({ summarizerProfileId: "p2", classifierProfileId: "p2" });
+      .toMatchObject({ summarizerProfileId: "p2" });
     expect(() => m.saveModelProfile({ ...profile, summarizerProfileId: "missing" })).toThrow("INVALID_SECONDARY_MODEL_BINDING");
     const cleared = m.saveModelProfile({ ...profile, summarizerProfileId: "" }).settings.modelProfiles?.[0];
     expect(cleared?.summarizerProfileId).toBeUndefined();
-    expect(cleared?.classifierProfileId).toBe("p2");
+    expect(cleared).not.toHaveProperty("classifierProfileId");
   });
   it("updates existing IDs and accepts a previously deleted ID as a new profile", () => {
     m.saveModelProfile(profile);
@@ -374,4 +374,101 @@ it("does not carry the priced default into an unpriced profile", () => {
   const settings = m.normalizeModelSettings({ modelProfiles: [profile] });
   const priced = { ...settings, meterRates: { input: 1, output: 2 } };
   expect(m.resolveModelSettingsProfile(priced, "p1").meterRates).toBeUndefined();
+});
+
+it("同一连接切换型号，摘要独立选用另一型号，写盘只有一个档案", async () => {
+  const connection = { ...profile, model: "flash", availableModels: ["flash", "pro", "pro"] };
+  const settings = m.saveModelSettings({ modelProfiles: [connection], defaultModelProfileId: "p1" });
+  expect(settings.modelProfiles?.map(p => p.model)).toEqual(["flash", "pro"]);
+  const pro = settings.modelProfiles![1];
+  expect(m.resolveModelSettingsProfile(settings, pro.id)).toMatchObject({ model: "pro", apiKey: profile.apiKey, baseUrl: profile.baseUrl });
+  expect(settings.defaultModelProfileId).toBe("p1");
+  const bound = m.saveModelProfile({ ...connection, summarizerProfileId: pro.id, apiKey: "rotated" }).settings;
+  expect(bound.modelProfiles?.[1]).toMatchObject({ id: pro.id, apiKey: "rotated", model: "pro" });
+  expect(bound.modelProfiles?.[0].summarizerProfileId).toBe(pro.id);
+  expect(saved().modelProfiles).toHaveLength(1);
+  expect(m.normalizeModelSettings(saved()).modelProfiles?.map(p => p.id)).toEqual(["p1", pro.id]);
+  expect(m.saveModelSettings({ modelProfiles: [pro] }).modelProfiles).toEqual([]);
+});
+
+it("旧 DeepSeek 连接直接提供 Flash 和 Pro，失效型号不回落到默认模型", async () => {
+  const savedFlash = { ...profile, provider: "DeepSeek（深度求索）", baseUrl: "https://api.deepseek.com", model: "deepseek-flash" };
+  const catalog = m.normalizeModelSettings({ modelProfiles: [savedFlash], defaultModelProfileId: profile.id });
+  expect(catalog.modelProfiles?.map(p => p.model)).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
+  const id = catalog.modelProfiles![1].id;
+  expect(m.resolveModelSettingsProfile(catalog, id).model).toBe("deepseek-v4-pro");
+  expect(() => m.resolveModelSettingsProfile({ ...catalog, modelProfiles: [] }, id)).toThrow("MODEL_PROFILE_NOT_FOUND");
+  expect(io.write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["ChatGPT（OpenAI）", "https://api.openai.com/v1", "gpt-6.2-sol", "gpt-6.2-astra"],
+  ["Claude（Anthropic）", "https://api.anthropic.com/v1", "claude-opus-5-5", "claude-sonnet-5-5"],
+  ["GLM（智谱）", "https://open.bigmodel.cn/api/paas/v4/", "glm-5.3", "glm-5.2"],
+])("旧连接 %s 从共享预设展开型号，保持原默认模型", (provider, baseUrl, model, other) => {
+  const original = { ...profile, provider, baseUrl, model };
+  const settings = m.normalizeModelSettings({ modelProfiles: [original], defaultModelProfileId: original.id });
+  const choice = settings.modelProfiles!.find(item => item.model === other)!;
+  expect(m.resolveModelSettingsProfile(settings, choice.id)).toMatchObject({ provider, baseUrl, model: other, apiKey: profile.apiKey });
+  expect(m.resolveModelSettingsProfile(settings).model).toBe(model);
+  const relay = m.normalizeModelSettings({ modelProfiles: [{ ...original, baseUrl: "https://relay.invalid" }] });
+  expect(relay.modelProfiles?.map(item => item.model)).toEqual([model]);
+});
+
+it.each([
+  ["自定义端点（本地）", "http://localhost:11434", "ollama-native"],
+  ["自定义端点（云端）", "https://relay.invalid/v1", "openai"],
+  ["OpenRouter", "https://openrouter.ai/api/v1", "openai"],
+  ["Gemini（Google 原生）", "https://generativelanguage.googleapis.com/v1beta", "google-genai"],
+] as const)("中转和本地等连接 %s 的型号使用同一端点与协议", (provider, baseUrl, explicitTransport) => {
+  const original = { ...profile, provider, baseUrl, explicitTransport, availableModels: ["fixture", "second"] };
+  const settings = m.normalizeModelSettings({ modelProfiles: [original] });
+  expect(settings.modelProfiles?.map(item => item.model)).toEqual(["fixture", "second"]);
+  expect(m.resolveModelSettingsProfile(settings, settings.modelProfiles![1].id)).toMatchObject({
+    provider, baseUrl, explicitTransport, apiKey: profile.apiKey, model: "second",
+  });
+});
+
+it("同一中转连接下摘要请求实际使用独立型号与原授权，主模型不变", async () => {
+  const { createSecondaryModelTasks } = await import("../providers/secondary-model-tasks");
+  const connection = { ...profile, availableModels: ["fixture", "small"] };
+  const catalog = m.normalizeModelSettings({ modelProfiles: [connection], defaultModelProfileId: profile.id });
+  const summaryId = catalog.modelProfiles![1].id;
+  const settings = m.normalizeModelSettings({ ...catalog, modelProfiles: [{ ...connection, summarizerProfileId: summaryId }] });
+  const request = vi.fn(async (input: Request | string, init?: RequestInit) => {
+    const req = input instanceof Request ? input : new Request(input, init);
+    expect(new URL(req.url).origin).toBe("https://model.example");
+    expect(req.headers.get("authorization")).toBe("Bearer fake-key");
+    const body = await req.json();
+    expect(body.model).toBe("small");
+    expect(body.tools).toBeUndefined();
+    return Response.json({ choices: [{ message: { content: "summary" }, finish_reason: "stop" }] });
+  });
+  vi.stubGlobal("fetch", request);
+  try {
+    const primary = m.resolveModelSettingsProfile(settings, profile.id);
+    const tasks = createSecondaryModelTasks(primary, () => settings);
+    expect(await tasks.summarize([{ role: "user", content: "example" }])).toBe("summary");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(primary.model).toBe("fixture");
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("旧档案移除分类绑定，保留独立摘要和原模型", () => {
+  const old = { ...profile, classifierProfileId: "old", summarizerProfileId: "small" };
+  const loaded = m.normalizeModelSettings({ modelProfiles: [old, { ...profile, id: "small", model: "small" }] });
+  expect(loaded.modelProfiles?.[0]).toMatchObject({ model: profile.model, summarizerProfileId: "small" });
+  expect(JSON.stringify(loaded)).not.toContain("classifierProfileId");
+});
+
+it("本地连接为额外型号单独保存窗口，不复用主型号容量或保留已删除的型号", () => {
+  const connection = { ...profile, provider:"自定义端点（本地）", baseUrl:"http://127.0.0.1:19876/v1", model:"flash",
+    availableModels:["flash","pro","tiny"], contextWindowTokens:8192,
+    modelWindows:{pro:16384, tiny:-1, removed:4096, flash:2048} };
+  const result = m.saveModelSettings({ modelProfiles:[connection] });
+  expect(result.modelProfiles?.map(item => [item.model,item.contextWindowTokens])).toEqual([
+    ["flash",8192],["pro",16384],["tiny",undefined],
+  ]);
+  expect(saved().modelProfiles[0].modelWindows).toEqual({pro:16384});
+  expect(m.normalizeModelSettings(saved()).modelProfiles?.[1].contextWindowTokens).toBe(16384);
 });

@@ -26,11 +26,10 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
   section.className = "mcp-management";
   section.setAttribute("aria-labelledby", "mcp-panel-title");
   // All interpolated content below uses textContent, never service-provided HTML.
-  section.innerHTML = '<div class="mcp-management__toolbar"><button type="button" class="btn-secondary" id="mcp-refresh-btn"></button><button type="button" class="btn-secondary" id="mcp-add-credentials"></button></div><p id="mcp-server-feedback" role="status" aria-live="polite"></p><div id="mcp-server-list" class="plugin-list"></div>';
+  section.innerHTML = '<div class="mcp-management__toolbar"><button type="button" class="btn-secondary" id="mcp-refresh-btn"></button></div><p id="mcp-server-feedback" role="status" aria-live="polite"></p><div id="mcp-server-list" class="plugin-list"></div>';
   host.append(section);
   const refreshButton = section.querySelector<HTMLButtonElement>("#mcp-refresh-btn")!;
-  const addCredentials = section.querySelector<HTMLButtonElement>("#mcp-add-credentials")!;
-  addCredentials.addEventListener("click", () => { void add(true); });
+  const credentialChoice = addButton.closest("#mcp-panel")?.querySelector<HTMLInputElement>("#mcp-requires-credential");
   const feedback = section.querySelector<HTMLElement>("#mcp-server-feedback")!;
   const list = section.querySelector<HTMLElement>("#mcp-server-list")!;
   let disposed = false;
@@ -46,8 +45,7 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
     if (!alive()) return;
     addButton!.textContent = label("add");
     addButton!.disabled = pending || !window.settings?.addMcpServer;
-    addCredentials.textContent = label("addWithCredential");
-    addCredentials.disabled = addButton!.disabled;
+    if (credentialChoice) credentialChoice.disabled = addButton!.disabled;
     refreshButton.textContent = label(loading ? "loading" : "refresh");
     refreshButton.disabled = pending || loading || !window.settings?.listMcpServers;
     section.setAttribute("aria-busy", String(pending || loading));
@@ -186,8 +184,10 @@ export function mountMcpManagement(addButton: HTMLButtonElement | null): { add: 
     await showAlert({ tone: "error", title: label(`${action}Failed`), message });
   }
 
-  async function add(withCredential = false): Promise<void> {
+  async function add(): Promise<void> {
     if (!begin()) return;
+    const withCredential = credentialChoice?.checked === true;
+    if (credentialChoice) credentialChoice.checked = false;
     let remoteAdd = false;
     try {
       if (!window.settings?.addMcpServer) { await failure("add"); return; }

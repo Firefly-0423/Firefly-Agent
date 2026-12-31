@@ -59,6 +59,18 @@ extraFiles:
   - from: legal/MiniMax-document-themes-LICENSE.txt
     to: legal/MiniMax-document-themes-LICENSE.txt
 extraResources:
+  - from: resources/bin/tinyasr
+    to: bin/tinyasr
+    filter:
+      - firefly-tinyasr.exe
+      - model-catalog.json
+      - models/zh.tzf
+      - models/en-ru-uk.tzf
+      - models/tinylid.bin
+      - models/silero_vad.onnx
+      - licenses/Apache-2.0.txt
+      - licenses/Silero-MIT.txt
+      - licenses/NOTICE.txt
   - from: native/target/release/firefly-history-read.exe
     to: bin/firefly-history-read.exe
   - from: native/target/release/firefly-history-presence.exe
@@ -75,25 +87,6 @@ extraResources:
     to: bin/firefly-user-terminal.exe
   - from: native/target/release/firefly-user-terminal-manifest.json
     to: bin/firefly-user-terminal-manifest.json
-  - from: native/.cache/mxc/stage/firefly-command-host.exe
-    to: bin/command-sandbox/firefly-command-host.exe
-  - from: native/.cache/mxc/stage/mxc_ffi.dll
-    to: bin/command-sandbox/mxc_ffi.dll
-  - from: native/.cache/mxc/stage/command-sandbox-manifest.json
-    to: bin/command-sandbox/command-sandbox-manifest.json
-  - from: native/.cache/mxc/stage/LICENSE.md
-    to: bin/command-sandbox/LICENSE.md
-  - from: native/.cache/mxc/stage/THIRD_PARTY_LICENSES.txt
-    to: bin/command-sandbox/THIRD_PARTY_LICENSES.txt
-  - from: native/.cache/mxc/stage/third-party-licenses.json
-    to: bin/command-sandbox/third-party-licenses.json
-  - from: native/.cache/mxc/stage/command-sandbox-build-inputs.json
-    to: bin/command-sandbox/command-sandbox-build-inputs.json
-  # Optional evidence: prepare removes stale records; the filter copies only a present record.
-  - from: native/.cache/mxc/stage
-    to: bin/command-sandbox
-    filter:
-      - "unattended-acceptance.json"
   - from: models
     to: models
     filter:
@@ -104,8 +97,6 @@ extraResources:
     to: bin/firefly-screenshot.exe
   - from: resources/bin/cua-driver
     to: bin/cua-driver
-  - from: src/main/platform/music/scripts/qqmusic_gsmtc.ps1
-    to: music/qqmusic_gsmtc.ps1
   - from: resources/mingit
     to: mingit
 win:

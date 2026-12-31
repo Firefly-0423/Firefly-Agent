@@ -1,5 +1,5 @@
 import { captureDeepSeekField, nativeContinuationAuthorized } from "./native-continuation";
-import { projectSkillRequest } from "../prompt/skill-budget";
+import { projectReceiptRequest } from "../prompt/tool-receipt-budget";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
   ProviderCapability, HttpRequest, ChatVendorAdapter, ChatResponse, ChatRequest, ChatMessage,
@@ -58,7 +58,7 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
   constructor(public readonly id: string, public capability: ProviderCapability) {}
 
   buildRequest(req: ChatRequest, cfg: VendorConfig): HttpRequest {
-    req=projectSkillRequest(req,"openai");
+    req=projectReceiptRequest(req,"openai");
     const payload: Record<string, unknown> = { model: req.model, messages: toWireMessages(req.messages), stream: req.stream ?? false };
     if (req.stream) payload.stream_options = { include_usage: true };
     if (req.temperature !== undefined) payload.temperature = req.temperature;

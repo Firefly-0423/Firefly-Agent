@@ -21,6 +21,7 @@ const noSubscription = () => () => {};
 // 浏览器预览没有持久化后端；这些默认值按功能域分别构造，避免凭据对象被复用。
 function previewSearchSettings() {
   return {
+    publicWebQueryEnabled: false,
     searchEngine: "off" as const,
     searchBochaKey: "", searchTavilyKey: "",
     searchMinimaxKey: "", searchAnySearchKey: "",
@@ -115,10 +116,6 @@ export function installPreviewBridge(): void {
       getToolCatalog: emptyList,
       getToolModeOverrides: emptyObject,
       setToolModeOverride: unavailableSettings,
-      getSkillCatalog: emptyList,
-      rescanSkills: async () => ({ ok: false, count: 0, error: "settings api unavailable" }),
-      getSkillModeOverrides: emptyObject,
-      setSkillModeOverride: unavailableSettings,
       addMcpServer: unavailableSettings,
       authorizeMcpServer: unavailableSettings,
       removeMcpServer: unavailableSettings,

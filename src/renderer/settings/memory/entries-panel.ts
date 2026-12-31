@@ -40,6 +40,37 @@ export function createMemoryEntriesPanel(
   function time(value: number | null | undefined): string {
     return formatDateTime(value ?? 0);
   }
+  function sourceTime(value: number | null | undefined): string {
+    if (value == null || !Number.isSafeInteger(value) || value < 0 || !Number.isFinite(new Date(value).getTime())) return t("settings.panel.memory.entries.source.unknownTime");
+    // Unix epoch is a valid source timestamp; the generic formatter uses 0 as missing.
+    return value === 0 ? new Date(0).toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : time(value);
+  }
+  function sourceConversation(title: string | undefined): string {
+    return title?.trim() ? t("settings.panel.memory.entries.source.conversation", { title }) : t("settings.panel.memory.entries.source.unknownConversation");
+  }
+  function sourceValidity(value: string): string {
+    switch (value) {
+      case "valid": case "recorded": case "pending": case "stale": case "deleted": case "suppressed": case "untrusted": case "future":
+        return t(`settings.panel.memory.entries.source.validity.${value}`);
+      default: return t("settings.panel.memory.entries.source.validity.unknown");
+    }
+  }
+  function pendingReason(value: string): string {
+    switch(value) {
+      case "conflict": case "temporal-conflict": return t("settings.panel.memory.entries.pendingReason.conflict");
+      case "confirmation-required": return t("settings.panel.memory.entries.pendingReason.confirmation");
+      case "model-needs-confirmation": return t("settings.panel.memory.entries.pendingReason.proposed");
+      case "unknown-time": case "unknown-prior-time": return t("settings.panel.memory.entries.pendingReason.unknownTime");
+      case "future-source": return t("settings.panel.memory.entries.pendingReason.future");
+      case "out-of-order": return t("settings.panel.memory.entries.pendingReason.outOfOrder");
+      case "stale-base": case "prior-needs-review": return t("settings.panel.memory.entries.pendingReason.priorReview");
+      case "change-old-mismatch": case "change-without-prior": case "denial-unmatched": return t("settings.panel.memory.entries.pendingReason.unmatched");
+      case "untrusted-origin": return t("settings.panel.memory.entries.pendingReason.untrusted");
+      case "tentative-language": return t("settings.panel.memory.entries.pendingReason.tentative");
+      case "sensitive-explicit-confirmation": return t("settings.panel.memory.entries.pendingReason.sensitive");
+      default: return t("settings.panel.memory.entries.pendingReason.unknown");
+    }
+  }
   /** " · 所有会话" / " · 仅限项目「name」"; empty when the policy did not report a scope. */
   function scopeText(item: { scope?: "global" | "project"; projectName?: string }): string {
     if (!item.scope) return "";
@@ -146,6 +177,7 @@ export function createMemoryEntriesPanel(
       case "MEMORY_CANDIDATE_NOT_FOUND":
       case "MEMORY_FACT_NOT_FOUND": return t("settings.panel.memory.entries.reason.notFound");
       case "MEMORY_POLICY_SECRET": return t("settings.panel.memory.entries.reason.secret");
+      case "MEMORY_FACT_CONFLICT": return t(action === "confirm" ? "settings.panel.memory.entries.reason.factConflict" : "settings.panel.memory.entries.reason.editConflict");
       case "MEMORY_POLICY_UNRESOLVED": return t(action === "confirm" ? "settings.panel.memory.entries.referenceNeedsRestatement" : "settings.panel.memory.entries.reason.unresolved");
       case "MEMORY_BACKEND_UNAVAILABLE": return t("settings.panel.memory.entries.reason.backend");
       default: return t("settings.panel.memory.entries.reason.failed");
@@ -171,6 +203,7 @@ export function createMemoryEntriesPanel(
   }
 
   function renderFact(item: MemoryPanelState["facts"][number]) {
+    const sensitive = "sensitiveCategory" in item && (item.sensitiveCategory === "dietary-restriction" || item.sensitiveCategory === "communication-need");
     const kind = item.assertionKind === "inference" ? t("settings.panel.memory.entries.kindInference") : t("settings.panel.memory.entries.kindUser");
     const activation = item.activationReason === "explicitUserConfirmed"
       ? t("settings.panel.memory.entries.activationConfirmed")
@@ -180,14 +213,15 @@ export function createMemoryEntriesPanel(
       item.time.validTo != null ? t("settings.panel.memory.entries.effectiveUntil", { time: time(item.time.validTo) }) : "",
     ].filter(Boolean).map((part) => ` · ${part}`).join("");
     const entry = row(item.assertion, `${kind} · ${activation}${scopeText(item)} · ${t("settings.panel.memory.entries.recordedAt", { time: time(item.recordedAt) })}${effective}`);
-    if(item.recall){
+    if (sensitive) entry.main.append(element("p", "memory-record__meta", t("settings.panel.memory.entries.sensitiveLocal")));
+    if(!sensitive && item.recall){
       const s=item.recall;
       entry.main.append(element("div","memory-field",t("settings.panel.memory.entries.recallStrength",{strength:Math.round(s.strength*100)})));
       for(const action of [s.pinned?"unpin":"pin",s.visibility==="archived"?"restore":"archive"] as const){
         button(entry.actions,t(`settings.panel.memory.entries.recall.${action}`),action,()=>{void submit({kind:"projection",id:item.factId,expectedRevision:item.revision,action,generation:s.generation,projectionRevision:s.projectionRevision,visibilityRevision:s.visibilityRevision})});
       }
     }
-    button(entry.actions, t("settings.panel.memory.entries.edit"), "correct", () => {
+    if (!sensitive) button(entry.actions, t("settings.panel.memory.entries.edit"), "correct", () => {
       if (entry.main.querySelector("textarea")) return;
       const editor = element("div", "memory-field memory-field--full");
       const label = element("label", "", t("settings.panel.memory.entries.editLabel"));
@@ -215,14 +249,14 @@ export function createMemoryEntriesPanel(
             ? t("settings.panel.memory.entries.source.statusForgotten")
             : t("settings.panel.memory.entries.source.statusPendingReview");
         details.replaceChildren(element("p", "memory-record__meta", statusLabel));
+        if (!sensitive) details.append(element("p", "memory-record__meta", sourceConversation(item.sourceTitle)));
         for (const source of audit.sources) {
           const kindLabel = source.kind === "explicitUserConfirmed"
             ? t("settings.panel.memory.entries.source.kindConfirmed")
             : source.kind === "review"
               ? t("settings.panel.memory.entries.source.kindReview")
               : t("settings.panel.memory.entries.source.kindAutomatic");
-          const when = source.occurredAt == null ? t("settings.panel.memory.entries.source.unknownTime") : time(source.occurredAt);
-          details.append(element("p", "memory-record__meta", `${kindLabel} · ${when}`));
+          details.append(element("p", "memory-record__meta", `${kindLabel} · ${sourceTime(source.occurredAt)} · ${sourceValidity(source.validity)}`));
         }
         if (!audit.sources.length) details.append(element("p", "memory-record__meta", t("settings.panel.memory.entries.source.none")));
       }).catch(() => { details.textContent = t("settings.panel.memory.entries.source.failed"); });
@@ -235,8 +269,10 @@ export function createMemoryEntriesPanel(
     const effective = [item.time?.validFrom != null ? t("settings.panel.memory.entries.effectiveFrom", {time:time(item.time.validFrom)}) : "", item.time?.validTo != null ? t("settings.panel.memory.entries.effectiveUntil", {time:time(item.time.validTo)}) : ""].filter(Boolean).map(part=>` · ${part}`).join("");
     const entry = row(
       ready ? item.assertion : t("settings.panel.memory.entries.referenceTitle"),
-      `${t(ready ? "settings.panel.memory.entries.pendingTag" : "settings.panel.memory.entries.referenceTag")} · ${t(ready ? "settings.panel.memory.entries.pendingNeedsConfirm" : "settings.panel.memory.entries.referenceNeedsRestatement")}${scopeText(item)} · ${time(item.occurredAt)}${effective}`,
+      `${t(ready ? "settings.panel.memory.entries.pendingTag" : "settings.panel.memory.entries.referenceTag")} · ${t(ready ? "settings.panel.memory.entries.pendingNeedsConfirm" : "settings.panel.memory.entries.referenceNeedsRestatement")}${scopeText(item)} · ${sourceTime(item.occurredAt)}${effective}`,
     );
+    if (item.reason !== "sensitive-explicit-confirmation") entry.main.append(element("p", "memory-record__meta", sourceConversation(item.sourceTitle)));
+    entry.main.append(element("p", "memory-record__meta", pendingReason(item.reason)));
     if (ready && item.contentHash && /^[a-f0-9]{64}$/.test(item.contentHash)) {
       button(entry.actions, t("settings.panel.memory.entries.confirm"), "confirm", () => { void submit({ kind: "confirm", id: item.candidateId, expectedRevision: item.revision, contentHash: item.contentHash }); });
     }

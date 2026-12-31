@@ -1,6 +1,3 @@
-import { resolveRecommendedSkillIds } from "../../../knowledge/skills/skill-recommendations";
-import { skillRegistry } from "../../../knowledge/skills/skill-registry";
-import { loadGeneralSettings } from "../../../platform/settings/settings-facade";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -115,6 +112,7 @@ export interface PluginV2BorrowingEntry {
 }
 
 export interface PluginV2HostDependencies {
+  mailHost?: ReturnType<typeof import("../../mail/mail-host").createMailHost>;
   dataRoot: string;
   hostVersion?: string;
   stateFile?: string;
@@ -458,6 +456,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
   };
 
   const unsubState = stateStore.onChange((pluginId) => {
+    deps.mailHost?.changed();
     notifyAccessFor(pluginId);
     uiService.notifyAccessChanged(pluginId);
     if (!stateStore.isEnabled(pluginId) || !stateStore.hasPermission(pluginId, "ui.windows")) {
@@ -517,10 +516,9 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
   const contextService: PluginContextService = createPluginContextService();
 
   const toolService: PluginToolService = createPluginToolService({
+    composeMail:deps.mailHost?.compose,
     ...(deps.toolRegistry ? { registry: deps.toolRegistry } : {}),
     canExecute: (pluginId, toolName) => stateStore.isToolGranted(pluginId, toolName),
-    readToolModeOverrides:()=>loadGeneralSettings().toolModeOverrides,
-    resolveRecommendedSkills: (ids, ctx) => resolveRecommendedSkillIds(skillRegistry,ids,ctx,loadGeneralSettings().skillModeOverrides ?? {}),
     onProgress: deps.onToolProgress,
   });
 
@@ -1087,6 +1085,7 @@ export function createPluginV2HostController(deps: PluginV2HostDependencies) {
   };
 
   const offHostStatus = hostManager.onStatusChange(({ id, status }) => {
+    deps.mailHost?.changed();
     if (status === "enabled") {
       faultedIds.delete(id);
       lastErrors.delete(id);

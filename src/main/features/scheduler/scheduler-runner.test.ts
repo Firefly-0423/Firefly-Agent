@@ -178,7 +178,7 @@ it("selects strict workspace-auto branch before buildOptions, strips plugin hook
     timeoutMs: 1000,
     onToolFinished: vi.fn(),
     collectTurnPluginContext: vi.fn(),
-    capabilities: { tools: [], skills: [], skillIds: new Set(["s1"]) },
+    capabilities: { tools: [] },
     ...(opts?.strictWorkspaceAuto ? {} : {}),
   }));
   const runner = createSchedulerRunner({

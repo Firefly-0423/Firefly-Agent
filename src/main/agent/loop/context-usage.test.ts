@@ -9,16 +9,14 @@ describe("Context usage presented for a model turn", () => {
   });
   const buckets = (options: Partial<ContextUsageSnapshotInput> = {}) => Object.fromEntries(measure(options).categories.map(({ key, tokens }) => [key, tokens]));
 
-  it("separates skills and schemas while preserving the tool-layer charge", () => {
+  it("charges tool instructions and their schemas once", () => {
     const schema = { name: "calendar_lookup", description: "Find scheduled items", parameters: { type: "object", properties: { day: { type: "string" } } } };
-    const skill = "## Calendar skills\nRead and compare events";
-    const layer = "Tool access instructions\n\n---\n\n" + skill + "\n\nWorkspace: E:/Calendar";
-    const values = buckets({ toolLayerContent: layer, skillLayerContent: skill, toolSpecs: [schema] });
+    const layer = "Tool access instructions\n\nWorkspace: E:/Calendar";
+    const values = buckets({ toolLayerContent: layer, toolSpecs: [schema] });
     const schemaCost = cost(schema.name + schema.description + JSON.stringify(schema.parameters));
-    expect(values.skills).toEqual(cost(skill));
-    expect(values.tools).toEqual(cost(layer) - cost(skill) + schemaCost);
-    expect(values.tools + values.skills).toEqual(cost(layer) + schemaCost);
-    expect(buckets({ toolLayerContent: layer })).toMatchObject({ skills: 0, tools: cost(layer) });
+    expect(values).not.toHaveProperty("skills");
+    expect(values.tools).toEqual(cost(layer) + schemaCost);
+    expect(buckets({ toolLayerContent: layer })).toMatchObject({ tools: cost(layer) });
   });
 
   it("classifies checkpoints before internal visibility and tools as runtime logs", () => {
@@ -31,7 +29,7 @@ describe("Context usage presented for a model turn", () => {
     ] });
     expect(result.messageCount).toBe(5);
     expect(Object.fromEntries(result.categories.map(({ key, tokens }) => [key, tokens]))).toEqual({
-      systemPrompt: cost("Act as a desktop assistant."), tools: 0, skills: 0,
+      systemPrompt: cost("Act as a desktop assistant."), tools: 0,
       runtimeAndToolLogs: cost("09:30 dentist") + cost("Timezone is UTC") + 8,
       conversation: cost("Checking the calendar") + cost("List tomorrow's events") + cost(checkpoint.content as string) + 12,
       other: 0,

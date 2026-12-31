@@ -1,3 +1,6 @@
+import type { LiveTaskView, SideControlPatch, SideSessionControls } from "./side-session-controls";
+import type { ApprovalRequest } from "./permission-approval";
+
 /** Narrow renderer/preload contract: the real temporary ChatSession.id never crosses this wire. */
 export interface SideChatKey {
   readonly sideId: string;
@@ -11,7 +14,7 @@ export interface SideRunIdentity extends SideIntent {
 export type SideTerminal = "success" | "cancelled" | "timeout" | "runtime_error";
 export interface SideRunEvent extends SideRunIdentity {
   readonly seq: number;
-  readonly type: "started" | "text-delta" | "finished" | "error";
+  readonly type: "started" | "text-delta" | "finished" | "error" | "controls" | "approval";
   readonly text?: string;
   readonly terminal?: SideTerminal;
   readonly safeCode?: string;
@@ -27,10 +30,14 @@ export interface SideChatMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
 }
+export type SideTaskIdentity = { readonly taskId: string; readonly childRunId: string };
 export interface SideSnapshot extends SideChatKey {
+  readonly controls?: SideSessionControls;
   readonly phase: "idle" | "running" | "terminal" | "unavailable";
   readonly seq: number;
   readonly messages: readonly SideChatMessage[];
+  /** Actual pending native approvals for this live private run only; display projection, not authority. */
+  readonly pendingApprovals?: readonly ApprovalRequest[];
   /** Main-issued one-use intent for a new turn; not a renderer-selected authority. */
   readonly nextIntentId?: string;
   readonly truncated?: true;
@@ -41,7 +48,11 @@ export interface SideSnapshot extends SideChatKey {
   readonly safeCode?: string;
 }
 export interface SideChatApi {
-  open(parentSessionId: string): Promise<SideSnapshot>;
+  configure(request: SideChatKey & SideControlPatch): Promise<SideSnapshot>;
+  resolveApproval(request: SideIntent & { runId: string; approvalId: string; allowed: boolean }): Promise<{ ok: boolean }>;
+  taskStatus(request: SideChatKey & SideTaskIdentity): Promise<LiveTaskView>;
+  configureTask(request: SideChatKey & SideTaskIdentity & SideControlPatch): Promise<LiveTaskView>;
+  open(parentSessionId: string, expectedWorkspaceBindingId?: string): Promise<SideSnapshot>;
   send(request: SideIntent & { text: string }): Promise<SideRunIdentity>;
   status(request: SideChatKey): Promise<SideSnapshot>;
   cancel(request: SideIntent & { runId?: string }): Promise<{ ok: boolean }>;

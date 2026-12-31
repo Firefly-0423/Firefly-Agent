@@ -1,4 +1,5 @@
-import { beginWriteBatch } from "./file-write-evidence";
+import { beginWriteBatch, assertOwnerWorkspaceWrite } from "./file-write-evidence";
+import { identifyFileWriteSource } from "./file-write-source";
 import { MAX_REPAIR_SOURCE_BYTES, observeStrReplace } from "./project-repair-observer";
 import { readWorkspaceReviewSource } from "../review/workspace-review-source";
 import * as fs from "fs";
@@ -294,11 +295,13 @@ async function replaceObservedFile(args: ToolArguments, context: ToolContext | u
       after = undefined;
       review?.recordHandleAfter(context!.runId!, target);
       learning?.beforeCommit();
+      assertOwnerWorkspaceWrite(context,[target]);
       after = await lease.commit(Buffer.from(outcome.newContent, "utf8"), "replace");
       learning?.actualNativeAfter(after);
     } else {
       assertWorkspacePathFallback(target, "write", context);
       learning?.beforeCommit();
+      assertOwnerWorkspaceWrite(context,[target]);
       fs.writeFileSync(target, outcome.newContent, "utf8");
     }
   });
@@ -316,7 +319,7 @@ async function replaceObservedFile(args: ToolArguments, context: ToolContext | u
 }
 function registerStrReplaceTool(): void {
   const HANDLER_str_replace = replaceFile;
-  toolRegistry.register({
+  toolRegistry.register(identifyFileWriteSource({
   "id": "str_replace",
   fileTargets: args => args.file_path ? [String(args.file_path)] : [],
   "name": "精确替换",
@@ -370,7 +373,7 @@ function registerStrReplaceTool(): void {
       "file_path"
     ]
   }
-, execute: HANDLER_str_replace });
+, execute: HANDLER_str_replace }));
 }
 export function registerLifeTools(): void {
   registerExpenseTools();

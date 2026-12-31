@@ -60,7 +60,8 @@ beforeEach(() => {
 
 describe("Adapter orchestration boundaries", () => {
   it("persists startup before execution and terminal truth before review and return", async () => {
-    const response = await runAgentLoopWithAdapter(options("ordered-ochre") as never, new AbortController().signal, vi.fn());
+    const response = await runAgentLoopWithAdapter({ ...options("ordered-ochre"), modelRequestTimeoutMs: 42000 } as never, new AbortController().signal, vi.fn());
+    expect((collaborators.run.mock.calls[0][0] as AgentLoopInput).config).toMatchObject({ modelRequestTimeoutMs: 42000 });
     collaborators.trace.push("returned");
     expect(response.reply).toBe("Audit ready");
     expect(collaborators.trace).toEqual(["persist initial", "invoke harness", "persist terminal", "finalize review", "returned"]);
@@ -85,7 +86,7 @@ describe("Adapter orchestration boundaries", () => {
     expect(collaborators.store.markTerminal).toHaveBeenCalledWith("unavailable-march7", "failed");
   });
 
-  it("routes March 7 to bounded background despite Firefly foreground and a text-only model", async () => {
+  it.each([[0,24],[1,1],[23,23],[24,24],[25,24],[undefined,24]] as const)("桌控工具轮次配置 %s 时限制为 %s，保持后台串行", async (maxToolRounds, expected) => {
     const desktop = createDesktopControlTool(createDesktopControlOwner({
       tryAcquireExclusive: createInteractiveExecutionExclusion().tryAcquire.bind(undefined, "cua"),
       getSelectedMode: () => "foreground", getGrant: () => ({ mode: "readonly", grantedAt: 0, expiresAt: 0 }),
@@ -98,7 +99,7 @@ describe("Adapter orchestration boundaries", () => {
     const original = options("private-march7");
     const signal = new AbortController().signal;
     await runAgentLoopWithAdapter({
-      ...original, conversationId: "isolated-work", desktopOperatorRequest: "核对独立测试文档",
+      ...original, maxToolRounds, conversationId: "isolated-work", desktopOperatorRequest: "核对独立测试文档",
       desktopControlTargetSignal: signal, isDesktopControlCurrent: () => true, tools: [desktop],
       settings: { ...original.settings, provider: getCustomEndpointProvider("local"), baseUrl: "http://127.0.0.1:28331/v1",
         explicitTransport: "openai", multimodal: false },
@@ -107,7 +108,7 @@ describe("Adapter orchestration boundaries", () => {
     expect(collaborators.run).toHaveBeenCalledOnce();
     const input = collaborators.run.mock.calls[0]?.[0] as AgentLoopInput;
     expect(input.messages).toEqual([{ role: "user", content: "核对独立测试文档" }]);
-    expect(input.config).toMatchObject({ contextWindowTokens: 65_536, maxParallelToolCalls: 1 });
+    expect(input.config).toMatchObject({ contextWindowTokens: 65_536, maxParallelToolCalls: 1, maxRounds: expected });
     expect(input.allowedBuiltinToolIds).toEqual(new Set());
     expect(input.collectTurnPluginContext).toBeUndefined();
     expect(input.pollRunAdjustments).toBeUndefined();
@@ -347,8 +348,7 @@ it.each(["paired","unpaired"] as const)("fresh run blocks %s uncertain gateway a
  const messages=[{role:"user" as const,content:"next synthetic request"}];
  const assembled=await buildAgentRunOptions({sessionId:conversationId,userTurnId:"next-turn",messages,mode:"chat",executionMode:"chat",useTranscriptContext:true}, {
    loadModelSettings:()=>({provider:"custom",model:"audit-model",baseUrl:"https://fixture.invalid",apiKey:"",contextWindowTokens:96000}),
-   loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildEnvironmentContext:()=>"",buildSkillCatalog:()=>"",buildAutoInjectedSkillContext:()=>"",
-   skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},resolveSlashActivation:()=>"",buildToneInjection:()=>"",
+   loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),buildEnvironmentContext:()=>"",buildToneInjection:()=>"",
    buildAlwaysOnContext:async()=>"",buildRelationshipContext:async()=>"",buildToolSystemPrompt:()=>"",buildSoulSystemBasePrompt:()=>"Synthetic host",
    toolRegistry:{getEnabled:()=>[],getEnabledToolsForMode:()=>[]},normalizeChatMessages:raw=>raw as never,chatRequestTimeoutMs:900,
    buildModelContext:async key=>{expect(key).toBe(conversationId);return {...built,messages:[...built.messages,...messages]};}

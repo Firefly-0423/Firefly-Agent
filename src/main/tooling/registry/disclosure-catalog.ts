@@ -74,10 +74,6 @@ export function createDisclosureCatalog(definitions:readonly ToolDefinition[],pr
     if(!keys(input,["args","schemaRef"])||!isRecord(input.args))return repair("target_arguments_invalid","args must be a JSON object matching the loaded schema.",d.id);
     return {target:d,args:input.args};
   }
-  function recommend(pluginIds:readonly string[]){
-    const wanted=new Set(pluginIds),live=liveSet();return epoch.entries.flatMap(x=>{const d=get(x.toolId,live),id=d?.pluginMeta?.pluginId;
-      return id&&wanted.has(id)?[{pluginId:id,toolId:x.toolId,disclosure:epoch.progressive?"load_schema" as const:"direct" as const}]:[];}).slice(0,40);
-  }
   const stub=(id:string,description:string,inputSchema:ToolDefinition["inputSchema"]):ToolDefinition=>({
     id,name:id,description,inputSchema,enabled:true,effectKind:id===CALL?"unknown":"read",
     execute:async()=>{throw Error("DISCLOSURE_SLOT_NOT_EXECUTABLE");}
@@ -91,6 +87,6 @@ export function createDisclosureCatalog(definitions:readonly ToolDefinition[],pr
   function advertise(all:readonly ToolDefinition[]){
     const live=liveSet();return epoch.progressive?[...all.filter(d=>!isExternalDefinition(d)),...slots]:[...all.filter(d=>!isExternalDefinition(d)||Boolean(get(d.id,live)))];
   }
-  return {progressive:epoch.progressive,epoch,advertise,slots,search,load,resolve,recommend,available:get,retireReferences};
+  return {progressive:epoch.progressive,epoch,advertise,slots,search,load,resolve,available:get,retireReferences};
 }
 export type DisclosureCatalog=ReturnType<typeof createDisclosureCatalog>;

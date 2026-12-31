@@ -133,7 +133,7 @@ afterEach(async()=>{
   await Promise.allSettled(edge.hooks);await tick();server?.closeAllConnections();await new Promise<void>(resolve=>server?.close(()=>resolve())??resolve());
   vi.restoreAllMocks();fs.rmSync(edge.base,{recursive:true,force:true});expect(blockedExternal).toEqual([]);
 });
-async function setup(mode:"work"|"code"="work",localReview=false){
+async function setup(mode:"work"|"code"="work",localReview=false,withEditMemory=false){
   if(localReview){
     const inside=path.join(edge.base,"profile","selected-vault");
     fs.renameSync(edge.root,inside);edge.root=inside;
@@ -159,12 +159,33 @@ async function setup(mode:"work"|"code"="work",localReview=false){
   const settings={...profile,modelProfiles:[profile],defaultModelProfileId:profile.id,chatRequestTimeoutSec:5} as import("../../model/config/model-settings").ModelSettings;
   const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");const {toolRegistry}=await import("../../tooling/registry/tool-registry");
   const controls:{beforePluginContext?:()=>Promise<void>}={};
+  const editOutcomes:Array<{status:string;reason?:string}>=[];
+  const panelSender=Object.assign(new EventEmitter(),{id:112,mainFrame:{},isDestroyed:()=>false});
+  const panelEvent={sender:panelSender,senderFrame:panelSender.mainFrame};
+  const panelWindow={webContents:panelSender as unknown as WebContents,isDestroyed:()=>false};
+  const memory=withEditMemory?await (async()=>{
+    const {createMainDefaultMemory}=await import("../../agent/memory-runtime/main-default-memory");
+    const {openMemoryRepository}=await import("../../memory/database/repository");
+    const {getConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+    const {randomBytes}=await import("node:crypto");
+    const repo=openMemoryRepository({databasePath:path.join(edge.base,"edit-memory.sqlite"),key:randomBytes(32),clock:Date.now});
+    return createMainDefaultMemory({getChatWindow:()=>edge.window,getSettingsWindow:()=>panelWindow,targets,
+      getSession:store.getSession,getSessionKind:store.getSessionKind,captureWorkspaceBindingForRun:store.captureWorkspaceBindingForRun,
+      getSessionForWorkspaceAccess:store.getSessionForWorkspaceAccess,listSessionIds:()=>store.listSessions().map(row=>row.id),
+      store:getConversationTranscriptStore(edge.profile),settings:()=>settings,openBackend:async()=>({
+        transport:{sourceCommand:async c=>repo.sourceCommand(c),contextCommand:async c=>repo.contextCommand(c),policyCommand:async command=>{const result=repo.policyCommand(command);
+            if((command as {body?:{kind?:string}}).body?.kind==="explicitDirective")editOutcomes.push(result as {status:string;reason?:string});
+            return result;},
+          recallCommand:async c=>repo.recallCommand(c),historyCommand:async c=>repo.historyCommand(c)},
+        endpointFactory:async()=>{throw Error("HISTORY_NOT_PART_OF_EDIT_FIXTURE")},close:async()=>{repo.close()},
+      })});
+  })():undefined;
   const runtime=createAgentRuntime({chatsStore:store,toolRegistry,loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
-    skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
+    socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
     getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>{await controls.beforePluginContext?.();return "";},
     defaultMemory:{openRun:()=>{throw Error("no foreground model in fixture");}}} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
   const {registerAgUiIpc,hasActiveConversationRun}=await import("./agui-bridge");
-  const build=vi.fn(runtime.buildOptions);registerAgUiIpc(build,async()=>{},()=>edge.window);
+  const build=vi.fn(runtime.buildOptions);registerAgUiIpc(build,async()=>{},()=>edge.window,undefined,undefined,undefined,memory);
   const {getAdapterForConfig}=await import("../../model/providers");const adapter=getAdapterForConfig(profile);
   const buildRequest=vi.spyOn(adapter,"buildRequest");const parseResponse=vi.spyOn(adapter,"parseResponse");
   const {ObsidianWorkspaceService}=await import("../../knowledge/workspace/obsidian/obsidian-workspace-service");
@@ -186,7 +207,7 @@ async function setup(mode:"work"|"code"="work",localReview=false){
     const expected="synthetic-topic-"+(requests.length+1);finish();await waitWrite(expected);
     expect(buildRequest).toHaveBeenCalledTimes(1);expect(edit).toHaveBeenCalledTimes(1);
   };
-  return {id,store,owner,bind,begin,start,finish,hookStarted,waitHook,waitWrite,fresh,bytes,read,edit,actualRead,actualEdit,buildRequest,parseResponse,controls,invoke,contents,targets};
+  return {id,store,owner,bind,begin,start,memory,event,panelEvent,editOutcomes,finish,hookStarted,waitHook,waitWrite,fresh,bytes,read,edit,actualRead,actualEdit,buildRequest,parseResponse,controls,invoke,contents,targets};
 }
 describe("actual AGUI Learn post-turn hook uses the original workspace authority",()=>{
   it("an authorized synthetic Work turn actually reads, sends to local fixture and updates its own existing progress",async()=>{
@@ -370,10 +391,12 @@ describe("the original Main scope is required for editing, review and actual scr
     return {userTurnId:user,assistantTurnId:replacement,transcriptRewind:{disposition:"replace_user",anchorUserTurnId:user},
       workCodeTurnEdit:{previousAssistantTurnId:answer,workspaceRoot:binding.workspaceRoot,boundAt:binding.boundAt,text:"Revised synthetic question"}};
   }
-  async function completedTurn(f:Awaited<ReturnType<typeof setup>>,user:string,answer:string){
-    f.store.upsertMessage(f.id,{id:user,role:"user",content:"Original synthetic question",at:Date.now()});
+  async function completedTurn(f:Awaited<ReturnType<typeof setup>>,user:string,answer:string,text="Original synthetic question"){
+    const message={id:user,role:"user" as const,content:text,at:Date.now()};
+    if(f.memory)await f.memory.appendUser(f.event as never,f.id,message,()=>f.store.upsertMessage(f.id,message));
+    else f.store.upsertMessage(f.id,message);
     f.store.upsertMessage(f.id,{id:answer,role:"model",content:"",at:Date.now(),answersUserMessageId:user});
-    const ack=await f.begin({userTurnId:user,assistantTurnId:answer,messages:[{role:"user",content:"Original synthetic question"}]});
+    const ack=await f.begin({userTurnId:user,assistantTurnId:answer,messages:[{role:"user",content:text}]});
     expect(ack.success).toBe(true);await settleTurn(f);
     expect(f.store.getRunStatus(f.id,answer)).toMatchObject({phase:"finished",runId:ack.runId});
     return ack;
@@ -395,6 +418,27 @@ describe("the original Main scope is required for editing, review and actual scr
     expect(ack.success).toBe(true);await settleTurn(f);
     expect(f.store.getSession(f.id)?.messages.at(-2)?.content).toBe("Revised synthetic question");
   });
+  it.each((["work","code"] as const).flatMap(mode=>[false,true].map(conflict=>({mode,conflict}))))("applies the authenticated canonical $mode turn edit to memory on the existing AGUI route (old conflicting fact=$conflict)",async({mode,conflict})=>{
+    const f=await setup(mode,false,true);edge.permission="read-only";
+    try{
+      const binding=f.store.getWorkspaceBinding(f.id)!;
+      await completedTurn(f,"before-question","before-answer",conflict?"Remember: I prefer Chinese":"An ordinary synthetic note");
+      expect((await f.memory!.settingsHost.getState(f.panelEvent as never)).facts).toMatchObject(conflict?[
+        {assertion:"用户回复语言：zh",sourceRef:{binding:{messageId:"before-question",contentRevision:1}}}]:[]);
+      const input=taskInput(binding,"before-question","before-answer","edited-answer");
+      input.workCodeTurnEdit.text="Remember: I prefer English";
+      const ack=await f.begin(input);expect(ack.success).toBe(true);await settleTurn(f);
+      const panel=await f.memory!.settingsHost.getState(f.panelEvent as never);
+      if(conflict){
+        // Rev1 is no longer usable. Its under-review fact cannot be silently replaced either.
+        expect(panel.facts).toHaveLength(0);expect(f.editOutcomes).toMatchObject([{status:"recorded"},{status:"needs-confirmation",reason:"fact-under-review"}]);
+      }else{
+        expect(panel.facts).toMatchObject([{assertion:"用户回复语言：en",sourceRef:{binding:{sessionId:f.id,messageId:"before-question",contentRevision:2}}}]);
+        expect(f.editOutcomes).toMatchObject([{status:"recorded"}]);
+      }
+      expect(panel.candidates).toHaveLength(0);
+    }finally{await f.memory!.close()}
+  },30_000);
   it.each(["replace","revoke","recreate"] as const)("an actual completed turn cannot be edited after %s of its original grant, but a fresh completed turn can",async(kind)=>{
     const f=await setup("code"),clock=vi.spyOn(Date,"now").mockReturnValue(1900000000000);
     try{

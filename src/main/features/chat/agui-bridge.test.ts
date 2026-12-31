@@ -10,7 +10,7 @@ import { IPC } from "../../../shared/ipc-channels";
 const wire = vi.hoisted(() => ({
     root: "", handlers: new Map<string, any>(), notifications: new Map<string, any>(), sessions: new Map<string, any>(),
     run: vi.fn(), ask: vi.fn(), pending: vi.fn(), mark: vi.fn(), reset: vi.fn(), reads: [] as unknown[], events: [] as any[],
-    terminal: undefined as any, duplicate: false, failure: null as Error | null, lateFailure: false, omitTerminal: false, keepOpen: false, finishOnAbort: false, subscriptions: [] as any[],
+    terminal: undefined as any, localSettlement:false, duplicate: false, failure: null as Error | null, lateFailure: false, omitTerminal: false, keepOpen: false, finishOnAbort: false, subscriptions: [] as any[],
     commitInsertion: vi.fn(), writeCheckpoint: vi.fn(), terminalWrites: vi.fn(), holdTerminal:false, savedCallback:undefined as any, beginSettlement: vi.fn(), registerRun: vi.fn(), getRunStatus: vi.fn(), replaceTail: vi.fn(),
 }));
 vi.mock("fs", async () => {
@@ -24,7 +24,7 @@ vi.mock("../../platform/interaction/user-choice", () => ({ requestUserClarificat
 vi.mock("../../platform/permission/permission", () => ({ cancelPendingApprovalsForRun: vi.fn(), checkPermission: vi.fn(), getCurrentLevel: () => "read-only" }));
 vi.mock("../../agent/tools/history-tools", () => ({ indexConversationTurn: vi.fn() }));
 vi.mock("../../agent/runtime/firefly-agent", () => ({ FireflyAgent: class {
-        lastResult = { reply: "A helpful response", toolResults: [] };
+        lastResult = { reply: "A helpful response", toolResults: [],...(wire.localSettlement?{localSettlement:"memory-forget"}:{}) };
         runWithEvents(options: any) {
             wire.run(options);
             return new Observable(subscriber => {
@@ -64,6 +64,7 @@ beforeEach(() => {
     wire.reads = [];
     wire.subscriptions = [];
     wire.terminal = undefined;
+    wire.localSettlement = false;
     wire.duplicate = false;
     wire.failure = null;
     wire.lateFailure = false;
@@ -130,12 +131,14 @@ describe("explicit March 7 Work ingress", () => {
     ] as const)("does not infer a Desktop Operator from %s history or another mode (%s)", async (mode, text, expected) => {
         session("conversation", mode, [user("old-march7", "三月七：这是历史消息", 1), user("march7-fixture-user", text, 2),
             { ...answer("march7-fixture-answer", "", 3), answersUserMessageId: "march7-fixture-user" }]);
-        const f = await bridge({ taskRevisionMode: mode, build: vi.fn(async () => built({}, text)) });
+        const build = vi.fn(async () => built({}, text));
+        const f = await bridge({ taskRevisionMode: mode, build });
         const ack = await f.run("conversation", { userTurnId: "march7-fixture-user", assistantTurnId: "march7-fixture-answer",
             messages: [{ role: "user", content: text }] });
         await f.idle();
         expect(ack.success).toBe(true);
         expect(agentOptions().desktopOperatorRequest).toBe(expected);
+        expect((build.mock.calls[0] as unknown as [unknown, {desktopOperator?:true}?])[1]?.desktopOperator).toBe(expected === undefined ? undefined : true);
     });
 });
 
@@ -267,6 +270,28 @@ describe("stream content and interactions", () => {
         expect(wire.ask).toHaveBeenCalledTimes(1);
         expect(f.sent).toContainEqual(expect.objectContaining({ type: "CUSTOM", name: "firefly.choice", value: expect.objectContaining({ interactionId: "format-choice", runId: expect.any(String), revision: 1 }) }));
         expect(f.sent).toContainEqual(expect.objectContaining({ type: "CUSTOM", name: "firefly.choice.dismiss", value: expect.objectContaining({ id: "format-choice", runId: expect.any(String), revision: 1, reason: "timeout" }) }));
+    });
+    it("completes local memory forget without opening an old Code plan or waking normal learner completion",async()=>{
+        session("plan-session", "code");
+        const plan=await import("../../agent/tools/plan-mode");
+        plan.enterPlanDiscussing("plan-session",wire.root);
+        plan.markPlanWritten("plan-session");
+        const file=plan.getPlanPath("plan-session");
+        fs.mkdirSync(dirname(file),{recursive:true});
+        fs.writeFileSync(file,"# Prior synthetic plan\n");
+        wire.localSettlement=true;
+        wire.terminal={status:"success",externalEffectsMayContinue:false};
+        wire.ask.mockResolvedValue({requestId:"unused",answers:[]});
+        const onTurnSucceeded=vi.fn(async()=>{});
+        const f=await bridge({memory:{authorizeRun:()=>undefined,afterTranscript:async()=>{},onTurnSucceeded}});
+        const ack=await f.run("plan-session");
+        await f.idle();
+        expect(f.sent).toContainEqual(expect.objectContaining({type:"RUN_FINISHED",runId:ack.runId,result:{status:"success",externalEffectsMayContinue:false}}));
+        expect(onTurnSucceeded).toHaveBeenCalledExactlyOnceWith({sessionId:"plan-session",runId:ack.runId,localSettlement:"memory-forget"});
+        expect(plan.getPlanState("plan-session")).toBe("PLAN_DISCUSSING");
+        expect(plan.hasPlanWrittenThisRun("plan-session")).toBe(true);
+        expect(wire.ask).not.toHaveBeenCalled();
+        expect(f.sent.some(event=>event.name==="firefly.plan.review")).toBe(false);
     });
     it.each([false, true])("tags post-run plan cards and their timeout dismissal=%s", async (dismiss) => {
         session("plan-session", "code");
@@ -1445,6 +1470,78 @@ it("ordinary AGUI cannot dispatch a known private side session or inspect its pe
 });
 
 describe("private side admitted AGUI", () => {
+    it.each(["work","code"] as const)("preserves the live %s execution lane across the admitted private Chat AGUI entry", async (mode) => {
+        running(true);
+        const { createSideChatOwner, isLiveSideChatLease } = await import("../../platform/interaction/side-chat-owner");
+        const { ephemeralConversations } = await import("../../base/storage/ephemeral-conversations");
+        const parent = session("conversation", mode);
+        const sideId = "side-agui-mode-" + mode;
+        const doc = new AbortController(), scope = {};
+        const binding = { workspaceRoot: wire.root, bindingId: "side-workspace-a", displayName: "fixture", boundAt: 23 };
+        const workspaceAuthority = {
+            binding, directoryCurrent: () => !doc.signal.aborted, observedDirectoryKey: () => !doc.signal.aborted,
+        };
+        const memory = {
+            authorizeSideRun: vi.fn((lease: any) => ({ signal: lease.signal, release: vi.fn() })),
+            usesCanonicalUserContent: true, onTurnSucceeded: vi.fn(),
+        };
+        const build = vi.fn(async (_input: any, context: any) => ({
+            ...built({
+                privateSide: context.sideChat, conversationMode: mode, executionMode: "work",
+                resolvedWorkspaceRoot: binding.workspaceRoot, workspaceAuthority,
+                tools: [], capabilities: { mode, tools: [], toolIds: new Set() },
+                allowedBuiltinToolIds: new Set(["update_todo","read_tool_result"]), allowDelegation: false,
+                openMemoryRun: async () => { throw Error("synthetic runner observes the actual AGUI handoff"); },
+            }),
+            boundRunWorkspace: undefined,
+        }));
+        const f = await bridge({ taskRevisionMode: mode, memory, build });
+        const { activeChatTargetRegistry: targets } = await import("../../platform/interaction/active-chat-target");
+        const owner = createSideChatOwner({
+            targets, getChatWindow: () => ({ webContents: f.sender as never, isDestroyed: () => false }),
+            getDocumentSignal: (_caller, key) => key === "page-key" ? doc.signal : undefined,
+            readParent: () => ({ id: parent.id, mode, modelProfileId: "saved-side", scope, selectionRevision: 0 }),
+            readParentWorkspace: () => ({ root: binding.workspaceRoot, bindingId: binding.bindingId, current: workspaceAuthority.directoryCurrent }),
+            parentFileAccessLevel: () => "per-action",
+            createTemporary: modelProfileId => {
+                const s = session(sideId, "chat", [user("side-u", "Read the selected fixture."),
+                    { ...answer("side-a", ""), answersUserMessageId: "side-u" }]);
+                s.modelProfileId = modelProfileId; s.temporary = true; ephemeralConversations.mark(s.id); return s;
+            },
+            acquireModelLease: () => ({ signal: new AbortController().signal, release() {} }),
+            onRevoked() {}, onParentAuthorityChanged: () => () => {},
+        });
+        const caller = { sender: f.sender as never, senderFrame: f.sender.mainFrame as never };
+        const completed = vi.fn(), cancel = new AbortController();
+        try {
+            const lease = owner.open(caller, parent.id, "page-key");
+            expect(isLiveSideChatLease(lease)).toBe(true);
+            expect(lease.mode).toBe(mode);
+            expect(lease.workspaceBindingId).toBe(binding.bindingId);
+            const ack = await f.ingress.startSide(caller, "page-key", {
+                lease, userTurnId: "side-u", assistantTurnId: "side-a", signal: cancel.signal,
+                onPacket: vi.fn(), onSettled: completed,
+            });
+            expect(ack.success).toBe(true);
+            expect(build.mock.calls[0][0]).toMatchObject({ sessionId: lease.sessionId, mode: "chat", executionMode: "chat" });
+            expect(build.mock.calls[0][1].sideChat).toBe(lease);
+            // AGUI must not replace the verified live execution mode with the temporary storage identity.
+            expect(wire.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                conversationId: lease.sessionId, privateSide: lease,
+                conversationMode: mode, executionMode: "work", resolvedWorkspaceRoot: binding.workspaceRoot,
+                workspaceAuthority, allowDelegation: false,
+            }));
+            expect(wire.sessions.get(lease.sessionId)).toMatchObject({ mode: "chat", temporary: true });
+            expect(targets.getActive()).toMatchObject({ sessionId: parent.id, mode });
+        } finally {
+            cancel.abort();
+            await vi.waitFor(() => expect(completed).toHaveBeenCalledTimes(1));
+            await f.idle();
+            await owner.dispose();
+            targets.dispose();
+            ephemeralConversations.release(sideId);
+        }
+    });
     it("routes independently via existing guarded AGUI, rejects forged owner, and cannot be stopped by primary cancel-all", async () => {
         wire.keepOpen = true; wire.omitTerminal = true; wire.finishOnAbort = true;
         const { createSideChatOwner } = await import("../../platform/interaction/side-chat-owner");
@@ -1454,8 +1551,8 @@ describe("private side admitted AGUI", () => {
         const memory = { authorizeRun: vi.fn(() => ({ signal: fakeMainGrant.signal, release: vi.fn() })),
             authorizeSideRun: authorizedSide, afterTranscript: vi.fn(), usesCanonicalUserContent: true, onTurnSucceeded: vi.fn() };
         const build = vi.fn(async (input: any, context?: any) => context?.sideChat
-            ? { ...built({ resolvedWorkspaceRoot: undefined, privateSide: context.sideChat, tools: [],
-                capabilities: { mode: "chat", tools: [], skills: [], toolIds: new Set(), skillIds: new Set() },
+            ? { ...built({ conversationMode:"chat",executionMode:"chat",resolvedWorkspaceRoot: undefined, privateSide: context.sideChat, tools: [],
+                capabilities: { mode: "chat", tools: [], toolIds: new Set() },
                 openMemoryRun: async () => { throw new Error("synthetic runner owns execution"); } }, "SIDE_RUNTIME_ONLY"),
                 boundRunWorkspace: undefined }
             : built());
@@ -1551,4 +1648,21 @@ it("drops native private reasoning packets before renderer broadcast and Main ch
   expect(wire.terminalWrites).toHaveBeenCalledTimes(1);
   expect(wire.terminalWrites.mock.calls[0][1]).toMatchObject({content:"Visible native answer",runActivity:{reasoningMs:expect.any(Number)}});
   expect(JSON.stringify(wire.terminalWrites.mock.calls)).not.toContain("PRIVATE_NATIVE_");
+});
+
+describe("ordinary desktop public-query authority", () => {
+  it.each(["chat", "work", "code"])("passes a host-issued admission on a real %s turn", async mode => {
+    session("conversation", mode, [user("input"), {...answer("output", ""), answersUserMessageId: "input"}]);
+    const f=await bridge();
+    await f.run("conversation", { userTurnId:"input", assistantTurnId:"output" });
+    expect(f.build.mock.calls[0][1]).toMatchObject({foregroundPublicQuery:true});
+    await f.idle();
+  });
+  it("does not trust a renderer assertion without a canonical turn", async () => {
+    session("conversation","chat");
+    const f=await bridge();
+    await f.run("conversation",{foregroundPublicQuery:true});
+    expect(f.build.mock.calls[0][1]?.foregroundPublicQuery).toBeUndefined();
+    await f.idle();
+  });
 });

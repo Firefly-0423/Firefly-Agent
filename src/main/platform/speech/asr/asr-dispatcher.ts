@@ -1,4 +1,6 @@
 import type { AsrConfig, AliyunAsrConfig } from "./asr-config";
+import { TinyAsrStream } from "./tinyasr-stream";
+import { nativeRecognition } from "./tinyasr-native";
 import { AliyunAsrStream } from "./aliyun-asr-engine";
 import { MosslandAsrStream } from "./mossland-asr-engine";
 
@@ -33,6 +35,7 @@ export function createAsrStream(
   onPartial: TranscriptListener,
   onFinal: TranscriptListener,
 ): AsrStreamSession {
+  if (config.engine === "local") return new TinyAsrStream(config.language, onFinal, nativeRecognition());
   return config.engine === "mossland"
     ? new MosslandAsrStream(config.apiKey, onFinal)
     : aliyunSession(config, onPartial, onFinal);

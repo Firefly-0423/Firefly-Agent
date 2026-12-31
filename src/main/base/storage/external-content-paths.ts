@@ -8,9 +8,7 @@ export interface ExternalContentPathInput {
 }
 export interface ExternalContentPaths {
   installRoot: string; promptDirectories: string[];
-  builtinSkillDirectory: string; userSkillDirectories: string[];
 }
-export interface SkillScanSource { directory: string; source: "builtin" | "user" }
 
 // All roots are outside the archive; the caller decides which installation owns them.
 export function resolveExternalContentPaths(input: ExternalContentPathInput): ExternalContentPaths {
@@ -20,8 +18,6 @@ export function resolveExternalContentPaths(input: ExternalContentPathInput): Ex
     : [path.join(installation, "prompts")];
   return {
     installRoot: installation, promptDirectories: prompts,
-    builtinSkillDirectory: path.join(installation, "skills"),
-    userSkillDirectories: [path.join(input.userDataPath, "skills")],
   };
 }
 
@@ -75,31 +71,4 @@ export function findFirstPartyPromptPath(relativePath: string): string | null {
     // A real installation with unavailable locations must not fall back to user data or cwd.
     return null;
   }
-}
-
-export function findSkillPath(
-  skillId: string, relativePath: string,
-  paths: Pick<ExternalContentPaths, "builtinSkillDirectory" | "userSkillDirectories"> = getExternalContentPaths(),
-): string | null {
-  const identity = confinedRelative(skillId);
-  const relative = confinedRelative(relativePath);
-  if (!identity || !relative || identity.includes(path.sep)) return null;
-  const roots = [...paths.userSkillDirectories].reverse();
-  roots.push(paths.builtinSkillDirectory);
-  return firstExisting(roots, [identity, relative]);
-}
-
-export function resolveSkillScanSources(
-  paths: Pick<ExternalContentPaths, "builtinSkillDirectory" | "userSkillDirectories"> = getExternalContentPaths(),
-): SkillScanSource[] {
-  const scans: SkillScanSource[] = [];
-  if (fs.existsSync(paths.builtinSkillDirectory)) scans.push({ directory: paths.builtinSkillDirectory, source: "builtin" });
-  const identities = new Set(scans.map(({ directory }) => path.resolve(directory).toLowerCase()));
-  for (const directory of paths.userSkillDirectories) {
-    const identity = path.resolve(directory).toLowerCase();
-    if (identities.has(identity)) continue;
-    identities.add(identity);
-    scans.push({ directory, source: "user" });
-  }
-  return scans;
 }

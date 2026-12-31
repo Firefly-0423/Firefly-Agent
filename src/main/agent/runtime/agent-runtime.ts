@@ -1,4 +1,3 @@
-import {scopedSkillSections} from "../../model/prompt/skill-context";
 import {createAttachmentDocumentMaterializer} from "../../memory/context/attachment-document-materializer";
 import type {BackgroundMemoryHost} from "../memory-runtime/background-memory-ingress";
 import type {MainMemoryRun} from "../memory-runtime/main-memory-runtime";
@@ -24,19 +23,13 @@ import { normalizeChatMessages } from "../../model/text/chat-api-utils";
 import { captionImageSafe, IMAGE_CAPTION_PROMPT } from "./image-caption";
 import { buildEnvironmentContext, needsCurrentClock } from "./environment";
 import { buildToneInjection } from "./tone-injector";
-import {workspaceBindingEpochReader,type BoundWorkspace,type WorkspaceRunAuthority} from "./run-local-retrieval";
+import {isSideWorkspaceTool} from "./side-workspace-tools";
+import {createRunLocalRetrieval,workspaceBindingEpochReader,type BoundWorkspace,type WorkspaceRunAuthority} from "./run-local-retrieval";
 import { buildAlwaysOnContext, scheduleMemoryWrite } from "./index";
 import { matchSticker } from "../../knowledge/stickers/sticker-embedder";
 import { buildRelationshipContext, recordRelationshipTurn } from "../../knowledge/relationship/relationship-log";
 import { compileSocialContextBlock } from "../../knowledge/social/context";
 import { rankSocialAtoms } from "../../knowledge/social/retrieval";
-import {
-  buildSkillCatalog,
-  buildAutoInjectedSkillContext,
-  buildAutoInjectedSoulContext,
-  skillRegistry,
-} from "../../knowledge/skills";
-import { resolveSlashActivation } from "../../knowledge/skills/slash-activation";
 import type { SocialAtom, SocialExtractionInput } from "../../knowledge/social/types";
 import type { ToolDefinition, ToolModeOverrides } from "../../tooling/registry/tool-registry";
 import { RETIRED_MEMORY_TOOL_IDS } from "../../tooling/registry/retired-memory-tools";
@@ -79,7 +72,6 @@ export type AgentRuntimeDeps = {
   socialContextScheduler: { schedule: (input: SocialExtractionInput) => void };
   getEmbeddingProvider: () => unknown;
   getStickerEmbeddingIndex: () => unknown;
-  skillRegistry: typeof skillRegistry;
   toolRegistry: { getEnabledTools: () => ToolDefinition[]; getEnabledToolsForMode: (mode: ConversationMode, overrides?: ToolModeOverrides) => ToolDefinition[]; };
   loadUserProfile: () => UserProfile;
   loadGeneralSettings: () => GeneralSettings;
@@ -179,23 +171,14 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       loadGeneralSettings: () => rawDeps.loadGeneralSettings(),
       loadUserProfile: () => rawDeps.loadUserProfile(),
       buildEnvironmentContext,
-      buildSkillCatalog: ((entries) => buildSkillCatalog(entries as Parameters<typeof buildSkillCatalog>[0])) as BuildOptionsDeps["buildSkillCatalog"],
-      buildAutoInjectedSkillContext: ((entries) => buildAutoInjectedSkillContext(entries as Parameters<typeof buildAutoInjectedSkillContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSkillContext"],
-      buildAutoInjectedSoulContext: ((entries) => buildAutoInjectedSoulContext(entries as Parameters<typeof buildAutoInjectedSoulContext>[0], (key) => rawDeps.skillRegistry.getBody(key))) as BuildOptionsDeps["buildAutoInjectedSoulContext"],
-      skillRegistry: {
-        getEnabled: () => rawDeps.skillRegistry.getEnabled() as unknown[],
-        getEnabledForMode: (mode, overrides) => rawDeps.skillRegistry.getEnabledForMode(mode, overrides) as unknown[],
-        getBody: (key) => rawDeps.skillRegistry.getBody(key),
-      },
-      resolveSlashActivation: ((history, mode, overrides) => resolveSlashActivation(history as Parameters<typeof resolveSlashActivation>[0], mode, overrides)) as BuildOptionsDeps["resolveSlashActivation"],
       buildToneInjection: (() => buildToneInjection()) as BuildOptionsDeps["buildToneInjection"],
       buildAlwaysOnContext: ((query, history) => rawDeps.defaultMemory?Promise.resolve(""):buildAlwaysOnContext(query, history as Parameters<typeof buildAlwaysOnContext>[1])) as BuildOptionsDeps["buildAlwaysOnContext"],
       buildRelationshipContext,
       buildModePrompt,
       buildToolSystemPrompt: ((mode, definitions) => buildToolSystemPrompt(mode, definitions as ToolDefinition[])) as BuildOptionsDeps["buildToolSystemPrompt"],
       buildSoulSystemBasePrompt,
-      resolveRunCapabilities: ({ mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled }) => resolveRunCapabilities({
-        mode, activeSearchBackend, toolModeOverrides, skillModeOverrides, chatToolsEnabled, toolRegistry: registry, skillRegistry: rawDeps.skillRegistry,
+      resolveRunCapabilities: ({ mode, activeSearchBackend, toolModeOverrides, chatToolsEnabled, publicWebQueryEnabled, foregroundPublicQuery }) => resolveRunCapabilities({
+        mode, activeSearchBackend, toolModeOverrides, chatToolsEnabled, publicWebQueryEnabled, foregroundPublicQuery, toolRegistry: registry,
       }),
       toolRegistry: {
         getEnabled: () => registry.getEnabledTools() as unknown[],
@@ -245,7 +228,7 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
   const toolFinished = rawDeps.publishToolFinished ? (event: AgentLoopToolFinishedEvent) => rawDeps.publishToolFinished!(event) : undefined;
 
   // Never invoke the ordinary options assembly for this ingress: it can consult workspace,
-  // F1/F2, plugin/skill/social/relationship context, and the optional controlled Responses route.
+  // F1/F2, plugin/social/relationship context, and the optional controlled Responses route.
   async function buildSideOptions(input: AguiRunInput, side: SideChatLease) {
     if (!isLiveSideChatLease(side) || !rawDeps.defaultMemory || input.sessionId !== side.sessionId
         || input.modelProfileId !== side.modelProfileId || input.mode !== "chat" || input.executionMode !== "chat"
@@ -254,24 +237,50 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
         || input.workCodeTurnEdit || input.transcriptRewind || input.resumeFromRunId || input.takeoverFromRunId
         || input.recoveryContext || input.attachments?.length || input.workDocuments?.length || input.imageAttachments?.length)
       throw Error("SIDE_CHAT_UNAVAILABLE");
-    const model = resolveModelSettingsProfile(rawDeps.loadModelSettings(), side.modelProfileId);
-    // The generic resolver falls back to top-level settings for an absent profile. Side must not.
-    if (model.profileId !== side.modelProfileId || !model.baseUrl || !model.model) throw Error("SIDE_CHAT_UNAVAILABLE");
-    const capacity = await resolveRunContextCapacity(model);
-    if (!isLiveSideChatLease(side)) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const mode = side.mode;
+    // The private storage conversation remains temporary Chat; only this host-owned
+    // execution lane may use the original parent selection. No renderer root/id is admitted.
+    const scope = mode === "chat" ? undefined : chatsStore.captureWorkspaceBindingForRun?.(side.parentSessionId,side.parentMode);
+    if (mode !== "chat" && (!scope || !side.workspaceCurrent() || scope.binding.bindingId !== side.workspaceBindingId
+        || scope.binding.workspaceRoot !== side.workspaceRoot || !scope.directoryCurrent())) throw Error("SIDE_CHAT_UNAVAILABLE");
+    const workspaceAuthority = scope ? Object.freeze({
+      binding:scope.binding, observedDirectoryKey:(key:string|undefined)=>isLiveSideChatLease(side)&&scope.observedDirectoryKey(key),
+      directoryCurrent:()=>isLiveSideChatLease(side)&&side.workspaceCurrent()&&scope.directoryCurrent(),
+    }) : undefined;
+    const available = () => mode === "chat" ? [] : registry.getEnabledToolsForMode(mode,rawDeps.loadGeneralSettings().toolModeOverrides)
+      .filter(isSideWorkspaceTool);
+    const tools = available(), toolIds = new Set(tools.map(tool=>tool.id));
+    const localRetrieval = workspaceAuthority && createRunLocalRetrieval({mode,session:side.sessionId,
+      currentMode:()=>isLiveSideChatLease(side)?side.mode:undefined,
+      workspaceAuthority, ordinarySideWorkspaceRead:true, available:id=>toolIds.has(id)&&available().some(tool=>tool.id===id),
+    });
+    const loadSideModel = async () => {
+      const id=side.modelProfileId;
+      const model=resolveModelSettingsProfile(rawDeps.loadModelSettings(),id);
+      // The generic resolver falls back to top-level settings for an absent profile. Side must not.
+      if(model.profileId!==id||!model.baseUrl||!model.model)throw Error("SIDE_CHAT_UNAVAILABLE");
+      const capacity=await resolveRunContextCapacity(model);
+      if(!isLiveSideChatLease(side)||side.modelProfileId!==id)throw Error("SIDE_CHAT_UNAVAILABLE");
+      const settings:FireflyRunOptions["settings"]={...vendorConfigFromSettings(model),profileId:id,contextWindowTokens:capacity.tokens,
+        profileTargetCompactTokens:model.profileTargetCompactTokens,globalTargetCompactTokens:model.targetCompactWindowTokens,
+        ...(capacity.source!=="legacy-policy"?{ollamaRunCapacity:capacity}:{}),
+        ...(model.harnessTier?{harnessTier:model.harnessTier}:{}),...(model.meterRates?{meterRates:model.meterRates}:{})};
+      return {model,settings};
+    };
+    const {model,settings}=await loadSideModel();
     const options: FireflyRunOptions = {
-      privateSide: side, conversationId: side.sessionId, conversationMode: "chat", executionMode: "chat",
-      settings: { ...vendorConfigFromSettings(model), profileId: model.profileId, contextWindowTokens: capacity.tokens,
-        profileTargetCompactTokens: model.profileTargetCompactTokens, globalTargetCompactTokens: model.targetCompactWindowTokens,
-        ...(capacity.source !== "legacy-policy" ? { ollamaRunCapacity: capacity } : {}),
-        ...(model.harnessTier ? { harnessTier: model.harnessTier } : {}),
-        ...(model.meterRates ? { meterRates: model.meterRates } : {}) },
+      privateSide: side, conversationId: side.sessionId, conversationMode: mode, executionMode: mode === "chat" ? "chat" : "work",
+      ...(workspaceAuthority ? {resolvedWorkspaceRoot:workspaceAuthority.binding.workspaceRoot,workspaceAuthority,localRetrieval,
+        runtimeEnvironmentContext:buildEnvironmentContext({provider:model.provider,model:model.model,multimodal:model.multimodal},{},
+          {mode,tools,workspaceAuthority})} : {}),
+      settings, loadPrivateSideModelSettings:async()=>(await loadSideModel()).settings,
       // The actual F0 run always materializes the canonical in-memory transcript. Renderer
       // messages are never authority and this branch does not even copy them into the prompt.
-      messages: [], soulSystemBaseContent: buildModePrompt("chat"), toolSystemContent: "",
+      messages: [], soulSystemBaseContent: buildModePrompt(mode), toolSystemContent: mode === "chat" ? "" : buildToolSystemPrompt(mode,tools),
       timeoutMs: getTimeoutSettings().chatRequestTimeout,
-      tools: [], capabilities: { mode: "chat", tools: [], toolIds: new Set(), skills: [], skillIds: new Set() },
-      allowedBuiltinToolIds: new Set(), allowDelegation: false, interactiveTools: false, approvals: "refuse",
+      tools, capabilities: { mode, tools, toolIds },
+      allowedBuiltinToolIds: new Set(mode==="chat"?[]:["update_todo","read_tool_result"]), allowDelegation: false, interactiveTools: false,
+      approvals: mode==="chat"?"refuse":"prompt",
       openMemoryRun: current => {
         if (!isLiveSideChatLease(side) || current.privateSide !== side || current.conversationId !== side.sessionId
             || current.signal?.aborted) return Promise.reject(Error("SIDE_CHAT_UNAVAILABLE"));
@@ -299,6 +308,16 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       }
     }
     const dependencies = optionDependencies();
+    if (mainContext?.desktopOperator && !controlled && !mainContext.codeWritePilot &&
+        (input.mode === "work" || input.mode === "code") && !input.resumeFromRunId) {
+      dependencies.loadModelSettings = sessionProfile => {
+        const saved = rawDeps.loadModelSettings();
+        const id = saved.dedicatedModelProfiles?.["ui-visual"];
+        if (id && !saved.modelProfiles?.some(profile => profile.id === id)) throw Error("AGENT_MODEL_PROFILE_NOT_FOUND");
+        return resolveModelSettingsProfile(saved, id ?? sessionProfile);
+      };
+    }
+    if (mainContext?.foregroundPublicQuery) dependencies.foregroundPublicQuery = true;
     if(mainContext?.workspaceAuthority!==undefined)dependencies.originalWorkspaceAuthority=mainContext.workspaceAuthority;
     if (mainContext?.codeWritePilot) {
       dependencies.codeWritePilot = true;
@@ -358,6 +377,8 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
     runSContext,
     buildOptions,
     onRunFinished: async (result, query, context) => {
+      // A local memory receipt is not a plugin task or model turn.
+      if(result.localSettlement==="memory-forget")return {sticker:null};
       const controlled = context.source === "desktop" && context.mode === "chat" && rawDeps.sContext?.enabled === true
         && rawDeps.sContext.isControlledSession?.(context.conversationId) === true;
       const effects = controlled ? { sticker: null } : await onAgentRunFinished(result, query, finishDependencies(context.modelProfileId), context.channel as ChannelId | undefined, context.conversationId);
@@ -375,10 +396,8 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       if (rawDeps.defaultMemory && !modelProfile) throw Error("MEMORY_RUN_PROFILE_DENIED");
       const configuration = resolveModelSettingsProfile(saved, modelProfile?.id);
       const profile = rawDeps.loadUserProfile();
-      const general = rawDeps.loadGeneralSettings();
       const mode = task.mode ?? "work";
       const history = [{ role: "user" as const, content: task.prompt }];
-      const skills = strict || mode === "chat" ? [] : rawDeps.skillRegistry.getEnabledForMode(mode, general.skillModeOverrides);
       const v2Context = !strict && rawDeps.collectTurnPluginContext
         ? await rawDeps.collectTurnPluginContext({ source: "schedule", mode, sessionId: `scheduler-${task.id}` }).catch(() => "")
         : "";
@@ -389,13 +408,13 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       const runtimeEnvironmentContext = buildEnvironmentContext({ provider: configuration.provider, model: configuration.model, multimodal: configuration.multimodal },
         { nickname: profile.nickname, callPreference: profile.callPreference, timezone: profile.timezone },
         { mode, tools: options?.effectiveTools ?? [], includeCurrentTime: needsCurrentClock(task.prompt) });
-      const toolSystemContent = strict ? "" : scopedSkillSections(buildSkillCatalog(skills));
+      const toolSystemContent = "";
       const soulRuntimeContext = [pluginPromptContext, v2Context].filter(Boolean).join("\n\n---\n\n");
       const capacity = await resolveRunContextCapacity(configuration);
       return {
         ...(modelProfile ? { modelProfileId: modelProfile.id } : {}), ...(background ? { backgroundMemory: background } : {}),
         settings: { provider: configuration.provider, baseUrl: configuration.baseUrl, model: configuration.model, apiKey: configuration.apiKey,
-          summarizerProfileId: configuration.summarizerProfileId, classifierProfileId: configuration.classifierProfileId,
+          summarizerProfileId: configuration.summarizerProfileId,
           responsesNativeCompaction: configuration.responsesNativeCompaction,
           googleContextCaching: configuration.googleContextCaching, ollamaNative: configuration.ollamaNative, anthropicNative: configuration.anthropicNative, profileId: configuration.profileId,
           explicitTransport: configuration.explicitTransport, reasoning: configuration.reasoning, reasoningLevels: configuration.reasoningLevels, contextWindowTokens: capacity.tokens,

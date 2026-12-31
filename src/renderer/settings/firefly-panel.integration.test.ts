@@ -73,8 +73,13 @@ describe("settings firefly panel integration (T3)", () => {
       stickerEnabled: true,
       stickerSize: "large",
       stickerSimilarityThreshold: 0.8,
-      embeddingDimensions: 1024,
     });
+    expect(byId("knowledge-panel").contains(dimensionsInput)).toBe(true);
+    byId("retrieval-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+    expect(settings.saveConfig).toHaveBeenCalledTimes(2);
+    expect(settings.saveConfig).toHaveBeenLastCalledWith({ embeddingDimensions: 1024 });
+    expect(byId("retrieval-status").textContent).toBe("已保存");
     expect(saveStatus.textContent).toBe("已保存");
     expect(saveStatus.classList.contains("is-ok")).toBe(true);
     expect(saveStatus.classList.contains("is-error")).toBe(false);
@@ -97,7 +102,7 @@ describe("settings firefly panel integration (T3)", () => {
       },
     });
 
-    const form = byId<HTMLFormElement>("firefly-panel");
+    const form = byId<HTMLFormElement>("retrieval-form");
     const dimensionsInput = byId<HTMLInputElement>("embedding-dimensions-input");
     dimensionsInput.value = entered;
 
@@ -105,9 +110,6 @@ describe("settings firefly panel integration (T3)", () => {
     await flushMicrotasks();
 
     expect(settings.saveConfig).toHaveBeenCalledExactlyOnceWith({
-      stickerEnabled: true,
-      stickerSize: "standard",
-      stickerSimilarityThreshold: 0.55,
       embeddingDimensions: expected,
     });
   });

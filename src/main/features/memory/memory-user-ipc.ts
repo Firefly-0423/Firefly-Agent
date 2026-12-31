@@ -1,7 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
 import { dialog } from "electron";
-import type { IpcMainInvokeEvent } from "electron";
 import { IPC } from "../../../shared/ipc-channels";
 import type { ConversationMode } from "../../../shared/chat-types";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
@@ -11,13 +10,6 @@ import { registerMcpManagementIpc } from "../../agent/mcp/mcp-management-ipc";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import { RETIRED_MEMORY_TOOL_IDS } from "../../tooling/registry/retired-memory-tools";
 import { loadGeneralSettings, saveGeneralSettings } from "../../platform/settings/settings-facade";
-import { loadModelSettings, resolveModelSettingsProfile } from "../../model/config/model-settings";
-import { createLlmClient } from "../../agent/services/llm/llm-client";
-import { cachedZhMap, parseTranslation, translateMissing, translationMessages } from "../../knowledge/skills/skill-description-zh";
-import { isTrustedExternalMainFrame } from "../../knowledge/skills/external-ipc";
-import { isExternalSkillId } from "../../knowledge/skills/skill-scanner";
-import { setSkillEnabled, skillRegistry, rescanSkills } from "../../knowledge/skills";
-import type { SkillMode } from "../../knowledge/skills/types";
 import { loadUserProfile, saveUserProfile, getAvatarPath } from "../../base/storage/settings-store";
 import { deleteImportedDoc } from "../../knowledge/rag";
 import { loadImportedDocumentPanelData, loadMemoryPanelData } from "../../memory/legacy/panel";
@@ -177,78 +169,8 @@ export function registerMemoryUserToolIpc(deps: MemoryUserToolIpcDependencies): 
     return { ok: true };
   };
 
-  const toggleSkill = (event: IpcMainInvokeEvent, payload: unknown) => {
-    const invalid = { ok: false, error: "Invalid Skill enable request." };
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return invalid;
-    const p = payload as { id?: unknown; enabled?: unknown };
-    if (typeof p.id !== "string" || !p.id || typeof p.enabled !== "boolean" || !skillRegistry.getById(p.id)) return invalid;
-    if (isExternalSkillId(p.id)) {
-      const hasExtraKeys = Reflect.ownKeys(payload).some((key) => key !== "id" && key !== "enabled");
-      const chatContents = reactChatWindow && !reactChatWindow.isDestroyed() ? reactChatWindow.webContents : null;
-      if (hasExtraKeys || !isTrustedExternalMainFrame(event, chatContents)) {
-        return { ok: false, error: "External Skill enable request is not permitted." };
-      }
-    }
-    try {
-      setSkillEnabled(p.id, p.enabled);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: "Skill state could not be saved or verified. Refresh before trying again." };
-    }
-  };
 
   // 目录只暴露可序列化字段；hiddenFromUi 的技能（如角色语气校准）不在设置面板显示
-  const listSkillCatalog = () => {
-    const visible = skillRegistry.getAll().filter((s) => !s.hiddenFromUi);
-    const zh = cachedZhMap(visible);
-    return visible.map((skill) => {
-      const { id, name, description, enabled, source, version, references, external } = skill;
-      return {
-        descriptionZh: zh[id],
-        id,
-        name,
-        description,
-        enabled,
-        source,
-        modes: skill.modes ?? null,
-        version,
-        references,
-        external,
-      };
-    });
-  };
-
-  // 技能页打开时，把还没有中文的描述交给默认模型翻一次，存在本机（不改技能文件），返回所有已知中文描述
-  const translateSkillDescriptions = async () => {
-    const visible = skillRegistry.getAll()
-      .filter((s) => !s.hiddenFromUi)
-      .map((s) => ({ id: s.id, description: s.description }));
-    try {
-      const settings = resolveModelSettingsProfile(loadModelSettings());
-      const client = createLlmClient();
-      const translated = await translateMissing(visible, async (batch) => {
-        const reply = await client.chatNonStream(settings, translationMessages(batch), 0, 90_000, "skill-description-zh");
-        return parseTranslation(reply.text, batch);
-      });
-      return { ok: true, translated };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error), translated: cachedZhMap(visible) };
-    }
-  };
-
-  const setSkillModeOverride = (_event: unknown, payload: unknown) => {
-    const p = payload as { skillId?: string; mode?: string; enabled?: boolean };
-    if (!p.skillId || !p.mode) return { ok: false, error: "missing skillId or mode" };
-    if (!["work", "code"].includes(p.mode)) return { ok: false, error: "invalid mode" };
-    const mode = p.mode as SkillMode;
-    const enabled = p.enabled !== false;
-    saveGeneralSettings({ skillModeOverrides: withModeOverride(loadGeneralSettings().skillModeOverrides, p.skillId, mode, enabled) });
-    logger.info(LogTag.Firefly, `skill override ${p.skillId}@${mode}=${enabled}`);
-    return { ok: true };
-  };
-
-  // ───── 注册（顺序与历史保持一致） ─────
-
   ipc.handle(IPC.SETTINGS_OPEN_STICKER_MANAGER, openStickerManager);
   ipc.on(IPC.STICKERS_MINIMIZE, minimizeStickerManager);
   ipc.on(IPC.STICKERS_CLOSE, closeStickerManager);
@@ -274,12 +196,4 @@ export function registerMemoryUserToolIpc(deps: MemoryUserToolIpcDependencies): 
   ipc.handle(IPC.TOOL_GET_MODE_OVERRIDES, () => loadGeneralSettings().toolModeOverrides);
   ipc.handle(IPC.TOOL_SET_MODE_OVERRIDE, setToolModeOverride);
 
-  ipc.handle(IPC.SKILL_SET_ENABLED, toggleSkill);
-  ipc.handle(IPC.SKILL_GET_CATALOG, listSkillCatalog);
-  ipc.handle(IPC.SKILL_TRANSLATE_DESCRIPTIONS, translateSkillDescriptions);
-  // 重新扫描用户 skills 目录：安装或删除 skill 后无需重启即可刷新界面
-  ipc.handle(IPC.SKILL_RESCAN, () => ({ ok: true, count: rescanSkills() }));
-  // 覆盖层存在 general-settings.skillModeOverrides，优先于 skill 自己声明的 modes
-  ipc.handle(IPC.SKILL_GET_MODE_OVERRIDES, () => loadGeneralSettings().skillModeOverrides);
-  ipc.handle(IPC.SKILL_SET_MODE_OVERRIDE, setSkillModeOverride);
 }

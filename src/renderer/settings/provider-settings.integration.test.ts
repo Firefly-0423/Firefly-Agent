@@ -151,18 +151,17 @@ it("loads an existing model and protocol for editing without showing new-provide
   expect(document.activeElement).toBe(element("api-key"));
 });
 
-it("uses separate credential-free summary and classifier profile choices", async () => {
+it("supports independent summary selection without a classifier or credentials", async () => {
   const {apiState} = await import("./api/state");
   apiState.profiles.push({ ...apiState.profiles[0], id: "small", displayName: "Small" });
   document.querySelector<HTMLButtonElement>('[data-profile-action="edit"]')!.click();
   const summary = element<HTMLSelectElement>("summary-profile-select");
-  const classifier = element<HTMLSelectElement>("classifier-profile-select");
+  expect(document.getElementById("classifier-profile-select")).toBeNull();
   expect(Array.from(summary.options).map(option => option.value)).toEqual(["", "small"]);
   summary.value = "small";
-  classifier.value = "";
   element<HTMLFormElement>("api-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledWith(expect.objectContaining({
-    id: "existing", summarizerProfileId: "small", classifierProfileId: "", apiKey: "",
+    id: "existing", summarizerProfileId: "small", apiKey: "",
   })));
 });
 it("does not reset the current add draft when the already selected tab is clicked", () => {
@@ -231,7 +230,7 @@ it("places the desktop card after the language card with both switches and no Ab
   const toast = element<HTMLInputElement>("toast-sound-enabled");
   const launch = element<HTMLInputElement>("launch-at-login");
   const groupTitles = Array.from(form.querySelectorAll(".settings-group-title"), (node) => node.textContent);
-  expect(groupTitles).toEqual(["本地文件", "桌面与系统"]);
+  expect(groupTitles).toEqual(["桌面与系统"]);
   expect(toast.type).toBe("checkbox");
   expect(toast.closest("label")?.textContent).toContain("提醒音效");
   expect(launch.closest("label")?.textContent).toContain("开机自启");
@@ -241,8 +240,9 @@ it("places the desktop card after the language card with both switches and no Ab
   expect(form.textContent).not.toContain("轻量情感陪伴");
 });
 
-it("puts the local file permission control in the general settings, not in the tools panel", () => {
-  const form = element("general-form");
+it("本地文件权限仅在权限与安全页，保留三个档位", () => {
+  const form = element("permissions-panel");
+  expect(element("general-form").querySelector("#plugin-file-card")).toBeNull();
   expect(form.querySelector("#plugin-file-permission")).not.toBeNull();
   expect(form.querySelectorAll("#plugin-file-permission button[data-level]")).toHaveLength(3);
   expect(element("plugin-file-note")).toBeTruthy();
@@ -741,4 +741,58 @@ it("restores idle save status when discarding changes on Cancel, and preserves u
   expect(saveStatus.className).toBe("save-status");
   expect(document.activeElement).toBe(profileButton());
   expect(saveProfile).not.toHaveBeenCalled();
+});
+
+it("已保存档案从 Flash 切到 Pro，保留原凭据和档案 ID", async () => {
+  const { apiState } = await import("./api/state");
+  apiState.profiles[0].availableModels = ["deepseek-flash", "deepseek-v4-pro"];
+  document.querySelector<HTMLButtonElement>('[data-profile-action="edit"]')!.click();
+  const picker = element<HTMLSelectElement>("model-choices");
+  for (const id of ["deepseek-flash", "deepseek-v4-pro"]) {
+    picker.value = id;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(element<HTMLInputElement>("model-input").value).toBe(id);
+  }
+  element<HTMLFormElement>("api-form").requestSubmit();
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+  expect(saveProfile.mock.calls[0][0].availableModels).toContain("deepseek-flash");
+  expect(profiles.map(({ id, model, apiKey }) => ({ id, model, apiKey }))).toEqual([
+    { id: "existing", model: "deepseek-v4-pro", apiKey: "fixture-key" },
+  ]);
+});
+
+it("中转和本地连接可手填多个型号而不改变当前型号", async () => {
+  openExisting();
+  const extra = element<HTMLTextAreaElement>("additional-model-ids");
+  extra.value = "model-a\nmodel-b\nmodel-a";
+  extra.dispatchEvent(new Event("input", { bubbles: true }));
+  element<HTMLFormElement>("api-form").requestSubmit();
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+  expect(saveProfile.mock.calls[0][0]).toMatchObject({
+    model: "old-manual-model", availableModels: ["old-manual-model", "model-a", "model-b"],
+  });
+});
+
+it("本地备用型号的独立容量随连接保存，删除型号时移除对应设置", async () => {
+  element<HTMLButtonElement>("add-profile-btn").click();
+  element<HTMLButtonElement>("provider-custom-tab").click();
+  document.querySelector<HTMLButtonElement>('[data-custom-endpoint-mode="local"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('[data-custom-endpoint-mode="local"]')?.getAttribute("aria-pressed")).toBe("true"));
+  const type = (id:string, value:string) => {
+    const input=element<HTMLInputElement>(id);
+    input.value=value;
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  };
+  type("base-url","http://127.0.0.1:18081/v1");
+  type("model-input","flash");
+  type("context-window-input","8192");
+  type("additional-model-ids","flash\npro\ntiny");
+  const field = document.querySelector<HTMLInputElement>('[data-model-window="pro"]')!;
+  field.value="16384";
+  field.dispatchEvent(new Event("input",{bubbles:true}));
+  type("additional-model-ids","flash\npro");
+  expect(document.querySelector('[data-model-window="tiny"]')).toBeNull();
+  element<HTMLFormElement>("api-form").requestSubmit();
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+  expect(saveProfile.mock.calls[0][0].modelWindows).toEqual({pro:16384});
 });

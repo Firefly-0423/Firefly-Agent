@@ -119,7 +119,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
   fireflyScheduler: ["add", "confirmPluginProposal", "delete", "fireNow", "getHistory", "getTools", "list", "listPluginProposals", "rejectPluginProposal", "toggle", "update"],
   fireflyTheme: ["get", "getColors", "onChanged", "onColorsChanged"],
   live2dWork: ["getWorking", "onChanged"],
-  manualBrowser: ["execute", "getAvailability", "getPermission", "onChanged", "requestPermission", "revokePermission"],
   manualBrowserWorkspace: [
     "closeTab",
     "execute",
@@ -128,8 +127,10 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "getTabs",
     "newTab",
     "onChanged",
+    "onTaskEntryChanged",
     "onToolsChanged",
     "requestPermission",
+    "respondTaskEntry",
     "revokePermission",
     "selectTab",
     "tool",
@@ -154,7 +155,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "onModelDownloadProgress",
     "startModelDownload",
   ],
-  music: ["control", "getStatus"],
   openInApp: ["listApps", "open"],
   plugins: [
     "getV2Borrowing",
@@ -200,9 +200,9 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "deleteModelProfile",
     "embeddingSetModel",
     "endScreenshotHotkeyCapture",
-    "externalSkills",
     "fetchModels",
     "getAgentRouting",
+    "getAsrLanguageStatus",
     "getConfig",
     "getDesktopGrant",
     "getGeneral",
@@ -210,16 +210,17 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "getPermissionLevel",
     "getPlanState",
     "getRerankerStatus",
-    "getSkillCatalog",
-    "getSkillModeOverrides",
     "getTimeoutSettings",
     "getToolCatalog",
     "getToolModeOverrides",
     "getTtsCacheStats",
     "getTtsSettings",
     "importUiFont",
+    "installAsrLanguage",
+    "listAsrLanguages",
     "listMcpServers",
     "listModelProfiles",
+    "mail",
     "minimize",
     "onChannelsInstallProgress",
     "onChannelsStatusChanged",
@@ -239,7 +240,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "rejectAndStopApproval",
     "removeMcpServer",
     "rerankerSetMode",
-    "rescanSkills",
     "resetUiFont",
     "resolveInputModalities",
     "resolvePermissionApproval",
@@ -259,15 +259,12 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
     "setPetVisible",
     "setPetZoom",
     "setPlanMode",
-    "setSkillEnabled",
-    "setSkillModeOverride",
     "setToolModeOverride",
     "skipPopQuiz",
     "stickerAdd",
     "stickerPickFile",
     "stopTtsPreview",
     "testConnection",
-    "translateSkillDescriptions",
     "updateAgentRouting",
   ],
   sidebar: ["close", "minimize", "openSettings", "toggleAlwaysOnTop"],
@@ -281,7 +278,6 @@ const EXPECTED_NAMESPACE_KEYS: Record<string, readonly string[]> = {
 };
 
 const EXPECTED_NESTED_KEYS: Array<[namespace: string, nestedKey: string, keys: readonly string[]]> = [
-  ["settings", "externalSkills", ["cancel", "commit", "detail", "list", "prepare"]],
   ["chatStore", "sidebarLayout", ["get", "mutate", "onChanged"]],
 ];
 
@@ -300,9 +296,9 @@ describe("preload exposure surface", () => {
     await import("../preload/index");
   });
 
-  it("exposes the exact 33 window namespaces once each via contextBridge.exposeInMainWorld", () => {
+  it("exposes the exact 31 window namespaces once each via contextBridge.exposeInMainWorld", () => {
     const expectedNamespaces = Object.keys(EXPECTED_NAMESPACE_KEYS).sort();
-    expect(expectedNamespaces).toHaveLength(33);
+    expect(expectedNamespaces).toHaveLength(31);
     expect(harness.exposedCalls.map(([name]) => name).sort()).toEqual(expectedNamespaces);
     expect([...harness.exposed.keys()].sort()).toEqual(expectedNamespaces);
   });
@@ -340,7 +336,7 @@ describe("preload exposure surface", () => {
       if (!isMainFrame) return;
       const terminal = harness.exposed.get("workspaceTerminal")!, side = harness.exposed.get("sideChat")!;
       expect(Object.keys(terminal).sort()).toEqual(["close","listJobs","onChanged","open","read","resize","stopJob","write"]);
-      expect(Object.keys(side).sort()).toEqual(["cancel","close","onEvent","open","send","status"]);
+      expect(Object.keys(side).sort()).toEqual(["cancel","close","configure","configureTask","onEvent","open","resolveApproval","send","status","taskStatus"]);
       const { pageTargetKey } = await import("../preload/index");
       const chat = harness.exposed.get("chatStore")!;
       await (chat.setActiveSession as (id:string,mode:string)=>unknown)("current-chat","work");
@@ -391,7 +387,7 @@ describe("preload exposure surface", () => {
   );
 
   it("excludes retired namespaces and forbidden bypass/constructor properties", () => {
-    const retiredGlobals = ["moments", "call", "openCall", "LEGACY_WINDOW_API_NAMES"];
+    const retiredGlobals = ["music", "moments", "call", "openCall", "LEGACY_WINDOW_API_NAMES"];
     for (const forbidden of retiredGlobals) {
       expect(harness.exposed.has(forbidden), `unexpected global ${forbidden}`).toBe(false);
     }

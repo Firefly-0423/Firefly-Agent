@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentSessionRegistry } from "../tasks/agent-session-registry";
+import { getLiveChildControls } from "../tasks/live-child-controls";
+import type { ChildSessionParent } from "./child-session-types";
 import { TaskSessionStore } from "../tasks/task-session-store";
 import { requireBackgroundMemoryIngress, type BackgroundMemoryHost } from "../memory-runtime/background-memory-ingress";
 import { runChildSession } from "./child-session-runtime";
@@ -27,7 +29,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?: boolean; reasoningDeltas?: number; failAfterReasoning?: boolean; checkPermission?: AgentLoopInput["checkPermission"]; local?: boolean; contextLimit?: number } = {}) {
+function fixture(options: { observeRequest?: (id:string,wire:unknown)=>void; beforeModel?:()=>Promise<void>; live?: (root:string)=>NonNullable<ChildSessionParent["liveChild"]>; failPlannedWrite?: boolean; cancelAfterPlannedWrite?: boolean; reasoningDeltas?: number; failAfterReasoning?: boolean; checkPermission?: AgentLoopInput["checkPermission"]; local?: boolean; contextLimit?: number } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "firefly-child-planned-"));
   roots.push(root);
   const tasks = new TaskSessionStore(root), runs = new AgentRunStore(root), transcripts = new ConversationTranscriptStore(root);
@@ -68,6 +70,7 @@ function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?
       return "synthetic read complete";
     } };
   const host: BackgroundMemoryHost = { async prepareBackgroundRun(input) {
+    const profile = input.modelProfileId;
     const ingress = requireBackgroundMemoryIngress(input.ingress);
     await transcripts.append(ingress.sessionId, { id: input.userTurnId, turnId: input.userTurnId, revision: 1,
       kind: "user", payload: { text: input.instructionText } });
@@ -77,9 +80,11 @@ function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?
       openMemoryRun: async input => {
         memoryWindows.push(input.settings.contextWindowTokens);
         return { bindSink: candidate => candidate, close: async () => { memoryClosed = true; }, call: async request => {
+        options.observeRequest?.(profile, request.request);
+        await options.beforeModel?.();
         for (let n = 0; round === 0 && n < (options.reasoningDeltas ?? 0); n++) request.onDelta?.({ type: "reasoning_delta", delta: `thought-${n}` });
         if (options.failAfterReasoning) throw new Error("synthetic model failure");
-        const toolCalls = round++ === 0 ? calls : [];
+        const toolCalls = profile!=="alternate" && round++ === 0 ? calls : [];
         const text = toolCalls.length ? "" : "Synthetic work complete";
         if (text) request.onDelta?.({ type: "text_delta", delta: text });
         return { text, toolCalls, finishReason: toolCalls.length ? "tool_calls" : "stop", raw: {},
@@ -93,6 +98,7 @@ function fixture(options: { failPlannedWrite?: boolean; cancelAfterPlannedWrite?
     parent: { parentConversationId: "fixture-parent", parentRunId: "fixture-parent-run", mode: "code", systemPrompt: "fixture",
       vendorConfig: { provider: "fixture", model: "fixture-model", baseUrl: options.local ? "http://127.0.0.1:11434/v1" : "https://synthetic.invalid/v1", apiKey: "synthetic-only", explicitTransport: "openai" },
       tools: [tool], resolvedWorkspaceRoot: root, signal: controller.signal, backgroundMemory: host, includeInteractiveTools: false,
+      ...(options.live?{fileAccessLevel:"per-action" as const, liveChild:options.live(root)}:{}),
       ...(options.checkPermission ? { checkPermission: options.checkPermission } : {}) } });
   return { root, session, tasks, runs, transcripts, calls, plannedWrites, committedWrites, executionSnapshots, memoryWindows, loopWindows, execute,
     released: () => leaseReleased, closed: () => memoryClosed };
@@ -220,4 +226,48 @@ it("keeps public reasoning completion state when the model call fails", async ()
   expect(trace.filter(record => record.kind === "reasoning" && record.phase === "delta")).toHaveLength(0);
   expect(JSON.stringify(trace)).not.toContain("thought-");
   expect(trace.some(record => record.kind === "reasoning" && record.phase === "end")).toBe(true);
+});
+
+it("rotates the model of the same running child only at the next model request, without copying previous observations",async()=>{
+  const entered=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>();
+  const wires:{id:string,wire:unknown}[]=[];
+  const f=fixture({observeRequest:(id,wire)=>wires.push({id,wire}),beforeModel:async()=>{entered.resolve();await resume.promise;},
+    live:root=>({workspace:{binding:{bindingId:"A",workspaceRoot:root,boundAt:1,displayName:"A"},directoryCurrent:()=>true,observedDirectoryKey:()=>true},
+      knowsModel:id=>id==="alternate",resolveModel:id=>({vendorConfig:{provider:"fixture",model:id,baseUrl:"https://synthetic.invalid/v1",apiKey:"synthetic-only",explicitTransport:"openai"},contextWindowTokens:8192}),
+      check:async()=>true,revalidate:()=>true})});
+  const key={taskId:f.session.id,childRunId:f.session.childRunId};
+  const scope={parentSessionId:f.session.parentConversationId,bindingId:"A",workspaceRoot:f.root,parentFileAccessLevel:"per-action" as const};
+  const controls=getLiveChildControls(f.tasks), run=f.execute();
+  try { await entered.promise; expect(controls.configure(scope,key,{modelProfileId:"alternate"}).controls).toMatchObject({modelProfileId:"fixture-model",pending:{modelProfileId:"alternate"}}); }
+  finally{resume.resolve();}
+  expect(await run).toMatchObject({status:"completed",taskId:key.taskId});
+  expect(wires.map(w=>w.id)).toEqual(["fixture-model","alternate"]);
+  expect(JSON.stringify(wires[1]?.wire)).not.toMatch(/synthetic read complete|read-0|thought-/);
+  expect(controls.status(scope,key)).toMatchObject({childRunId:key.childRunId,controls:{modelProfileId:"alternate"},progress:{rounds:2,tools:3}});
+  expect(f.executionSnapshots).toHaveLength(3);
+});
+
+it("opens the specific active child during a held model request; a narrower child level reaches the next tool, without private content", async()=>{
+  const hold=Promise.withResolvers<void>(), entered=Promise.withResolvers<void>();
+  const check=vi.fn(async (level:string)=>level!=="read-only");
+  const f=fixture({
+    beforeModel:async()=>{entered.resolve();await hold.promise;},
+    live:root=>({workspace:{binding:{bindingId:"selected",workspaceRoot:root,boundAt:0,displayName:"selected"},directoryCurrent:()=>true,observedDirectoryKey:()=>true},knowsModel:id=>id==="fixture-model",check,revalidate:()=>true}),
+    checkPermission:async()=>true,
+  });
+  const task={taskId:f.session.id,childRunId:f.session.childRunId};
+  const scope={parentSessionId:f.session.parentConversationId,workspaceRoot:f.root,bindingId:"selected",parentFileAccessLevel:"per-action" as const};
+  const controls=getLiveChildControls(f.tasks), running=f.execute();
+  try{
+    await entered.promise;
+    const live=controls.status(scope,task);
+    expect(live).toMatchObject({status:"running",agentId:f.session.agent.id,controls:{modelProfileId:"fixture-model",workspaceBound:true},progress:{rounds:1}});
+    expect(JSON.stringify(live)).not.toContain("Read three synthetic inputs");
+    expect(()=>controls.status({...scope,bindingId:"replaced"},task)).toThrow();
+    controls.configure(scope,task,{fileAccessLevel:"read-only"});
+  }finally{hold.resolve();}
+  const result=await running;
+  expect(check).toHaveBeenCalled();expect(check.mock.calls.every(([level])=>level==="read-only")).toBe(true);
+  expect(f.executionSnapshots).toHaveLength(0);
+  expect(controls.status(scope,task).status).toBe(result.status);
 });

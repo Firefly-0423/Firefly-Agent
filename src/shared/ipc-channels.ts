@@ -24,11 +24,6 @@ export const IPC = {
   APP_UPDATE_GET_STATE: "app-update:get-state",
   APP_UPDATE_INSTALL: "app-update:install",
   APP_UPDATE_STATE: "app-update:state",
-  // ---- BROWSER ----
-  BROWSER_AVAILABILITY: "browser:availability",
-  BROWSER_CHANGED: "browser:changed",
-  BROWSER_COMMAND: "browser:command",
-  BROWSER_PERMISSION: "browser:permission",
   // ---- CHANNELS ----
   CHANNELS_CONTEXT_BIND: "channels:context-bindings:bind",
   CHANNELS_CONTEXT_BINDINGS_GET: "channels:context-bindings:get",
@@ -115,6 +110,9 @@ export const IPC = {
   CODE_REVIEW_PREVIEW: "code-review:preview",
   CODE_WRITE_PILOT: "code-write-pilot:request",
   // ---- DESKTOP ----
+  DESKTOP_ASR_LANGUAGES: "desktop-asr:languages",
+  DESKTOP_ASR_LANGUAGE_STATUS: "desktop-asr:language-status",
+  DESKTOP_ASR_LANGUAGE_INSTALL: "desktop-asr:language-install",
   DESKTOP_ASR_CANCEL: "desktop-asr:cancel",
   DESKTOP_ASR_FRAME: "desktop-asr:frame",
   DESKTOP_ASR_START: "desktop-asr:start",
@@ -122,11 +120,6 @@ export const IPC = {
   // ---- EMBEDDING ----
   EMBEDDING_SET_MODEL: "embedding:set-model",
   // ---- EXTERNAL ----
-  EXTERNAL_SKILLS_CANCEL: "external-skills:cancel",
-  EXTERNAL_SKILLS_COMMIT: "external-skills:commit",
-  EXTERNAL_SKILLS_DETAIL: "external-skills:detail",
-  EXTERNAL_SKILLS_LIST: "external-skills:list",
-  EXTERNAL_SKILLS_PREPARE: "external-skills:prepare",
   // ---- GOVERNANCE ----
   GOVERNANCE_GET_SETTINGS: "governance:get-settings",
   GOVERNANCE_SAVE_SETTINGS: "governance:save-settings",
@@ -164,8 +157,6 @@ export const IPC = {
   // ---- MUSIC ----
   MUSIC_OPEN_PLAYER: "music:open-player",
   MUSIC_OPEN_SETTINGS: "music:open-settings",
-  MUSIC_QQ_CONTROL: "music:qq:control",
-  MUSIC_QQ_GET_STATUS: "music:qq:get-status",
   // ---- PERMISSION ----
   PERMISSION_APPROVAL_REQUEST: "permission:approval-request",
   PERMISSION_APPROVAL_RESOLVE: "permission:approval-resolve",
@@ -233,6 +224,7 @@ export const IPC = {
   SCREENSHOT_SAVE_TEMP: "screenshot:save-temp",
   SCREENSHOT_START: "screenshot:start",
   // ---- SETTINGS ----
+  SETTINGS_MAIL: "settings:mail",
   SETTINGS_AGENT_ROUTING_GET: "settings:agent-routing:get",
   SETTINGS_AGENT_ROUTING_UPDATE: "settings:agent-routing:update",
   SETTINGS_CLOSE: "settings:close",
@@ -271,6 +263,10 @@ export const IPC = {
   // ---- SIDE_CHAT ----
   SIDE_CHAT_CANCEL: "side-chat:cancel",
   SIDE_CHAT_CLOSE: "side-chat:close",
+  SIDE_CHAT_APPROVAL_RESOLVE: "side-chat:approval:resolve",
+  SIDE_CHAT_CONFIGURE: "side-chat:configure",
+  SIDE_TASK_STATUS: "side-task:status",
+  SIDE_TASK_CONFIGURE: "side-task:configure",
   SIDE_CHAT_EVENT: "side-chat:event",
   SIDE_CHAT_OPEN: "side-chat:open",
   SIDE_CHAT_SEND: "side-chat:send",
@@ -280,13 +276,6 @@ export const IPC = {
   SIDEBAR_MINIMIZE: "sidebar:minimize",
   SIDEBAR_OPEN_SETTINGS: "sidebar:open-settings",
   SIDEBAR_TOGGLE_ALWAYS_ON_TOP: "sidebar:toggle-always-on-top",
-  // ---- SKILL ----
-  SKILL_GET_CATALOG: "skill:get-catalog",
-  SKILL_GET_MODE_OVERRIDES: "skill:get-mode-overrides",
-  SKILL_RESCAN: "skill:rescan",
-  SKILL_SET_ENABLED: "skill:set-enabled",
-  SKILL_SET_MODE_OVERRIDE: "skill:set-mode-override",
-  SKILL_TRANSLATE_DESCRIPTIONS: "skill:translate-descriptions",
   // ---- STICKERS ----
   STICKERS_ADD: "stickers:add",
   STICKERS_CLOSE: "stickers:close",

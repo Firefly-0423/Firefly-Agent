@@ -121,12 +121,14 @@ export function searchTargets(id: string, args: Record<string, unknown>, ctx?: B
   const selected = owner.listDocuments(id);
   const paths = args.paths === undefined ? null : list(args.paths, 32);
   if (args.paths !== undefined && !paths) return [];
-  return (paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)])
+  const targets = (paths ?? [...(root ? ["."] : []), ...selected.map((d) => d.filePath)])
     .map((p) => (path.isAbsolute(p) ? path.normalize(p) : root ? path.resolve(root, p) : ""))
     .filter((p) => {
       if(p&&paths&&isWithdrawnSearchPath(owner,p))contextFail("MEMORY_ATTACHMENT_DENIED");
       return p&&owner.assertCandidate(id,p);
     });
+  if(ctx?.workspaceSearchOnly&&(!root||selected.length||targets.length!==(paths?.length??1)))return [];
+  return targets;
 }
 export async function authorizedSearch(
   id: string,
@@ -591,10 +593,17 @@ export async function authorizedSearch(
       ...(root ? [{ item: ".", independent: false }] : []),
       ...selected.map(d => ({ item: d.filePath, independent: true })),
     ];
+    // A private side or delegated search must not silently reduce the requested
+    // scope. The Main search's existing selected-document behavior is unchanged.
+    if(ctx?.workspaceSearchOnly&&(!root||selected.length||!starts.length||starts.some(({item})=>{
+      const p=path.isAbsolute(item)?path.normalize(item):path.resolve(root,item);
+      return !nested(p,root)||!allowed(p);
+    })))throw Error("SEARCH_NOT_AUTHORIZED");
     for (const { item, independent } of starts) {
       if (limited) break;
       const p = path.isAbsolute(item) ? path.normalize(item) : root ? path.resolve(root, item) : null;
       if (!p || ((!root || !nested(p, root)) && !selected.some((d) => key(d.filePath) === key(p))) || !allowed(p)) {
+        if(ctx?.workspaceSearchOnly)throw Error("SEARCH_NOT_AUTHORIZED");
         rejectedPaths.push(item);
         continue;
       }

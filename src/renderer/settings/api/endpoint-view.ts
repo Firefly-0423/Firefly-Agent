@@ -214,11 +214,12 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     displayNameInput.placeholder = chosen.shortName;
     const protocol = preferredExplicitTransport ?? chosen.transport;
     baseUrlInput.value = presetAddress(chosen, protocol, preferredBaseUrl ?? chosen.baseUrl);
+    transportSelect.value = protocol;
+    apiState.activeProvider = chosen.providerName;
     fillModelOptions(chosen, preferredModel);
     const custom = getCustomEndpointMode(chosen.providerName);
     // 无鉴权的本地标记不显示在输入框；切换档案必须清掉上一份密钥。
     apiKeyInput.value = (preferredApiKey === LOCAL_ENDPOINT_NO_AUTH || preferredApiKey === "********") ? "" : preferredApiKey ?? "";
-    transportSelect.value = protocol;
     loadOllamaNativeDraft(custom === "local", protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.ollamaNative);
     loadGoogleCacheDraft(protocol, modelInput.value, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.googleContextCaching);
     loadAnthropicNativeDraft(chosen.providerName, protocol, apiState.profiles.find(profile => profile.id === apiState.editingProfileId)?.anthropicNative);
@@ -229,7 +230,6 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     if (clear) { clear.checked = false; clear.disabled = !hasKey; clear.dispatchEvent(new Event("change")); }
     updateEndpointPreview();
     showPresetWebsite(chosen);
-    apiState.activeProvider = chosen.providerName;
     applyProviderEditorLayout(apiForm, custom ? "custom" : "preset", Boolean(apiState.editingProfileId));
   }
 
@@ -288,6 +288,7 @@ export function initEndpointView(hooks: { fillModelOptions: (preset: ModelPreset
     if (!chosen) return;
     baseUrlInput.value = presetAddress(chosen, transportSelect.value as ApiTransport, chosen.baseUrl);
     updateEndpointPreview();
+    syncFetchAvailability();
     setSaveStatus(t("settings.api.baseUrlResetOk"));
     updateProfileDraftState();
   });

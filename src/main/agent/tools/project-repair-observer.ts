@@ -126,8 +126,8 @@ export function afterDurableRepairPair(ctx:ToolContext|undefined,id:string,tool:
     const r=runs.get(getToolRunScope(ctx));if(!r)return;
     if(!ok||ctx.signal?.aborted||!r.ownsSink(sink))r.capture.discard(id);
     else {
-      const at=isDurableToolResultReceipt(receipt)&&receipt.runId===ctx.runId&&receipt.callId===id?receipt.at:undefined;
-      r.capture.committed(id,tool,at);
+      const proof=isDurableToolResultReceipt(receipt)&&receipt.runId===ctx.runId&&receipt.callId===id?receipt:undefined;
+      r.capture.committed(id,tool,proof?.at,!!proof?.firstVerificationSession&&proof.firstVerificationSession===ctx.conversationId);
     }
   }catch{/* Do not modify the legitimate tool result. */}
 }

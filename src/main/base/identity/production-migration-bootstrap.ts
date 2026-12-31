@@ -6,7 +6,7 @@ import { migrateFireflyDataDirectorySync,finalizeMigratedCredentialReview,verifi
 import { invokeWorkspaceRestartNative, packagedWorkspaceRestartHelper } from "./workspace-restart-native";
 
 /** Runs synchronously before Electron ready, before setting either real Chromium path. */
-export function prepareProductionMigration(input:{appData:string;appVersion:string;resourcesPath:string;verifyLegacyMarketSkillIds?(source:string):readonly string[]}) {
+export function prepareProductionMigration(input:{appData:string;appVersion:string;resourcesPath:string}) {
   const root=fs.realpathSync.native(input.appData);
   if(path.relative(root,input.appData)!=="")throw Error("FIREFLY_MIGRATION_ROOT_INVALID");
   const helper=packagedWorkspaceRestartHelper(input.resourcesPath),source=path.join(root,FIREFLY_DATA_DIRECTORY);
@@ -26,7 +26,6 @@ export function prepareProductionMigration(input:{appData:string;appVersion:stri
   const result=migrateFireflyDataDirectorySync({
     appData:root,appVersion:input.appVersion,platform:process.platform,
     protection,
-    verifyLegacyMarketSkillIds:input.verifyLegacyMarketSkillIds,
     claimMigration(){
       const digest=createHash("sha256").update(root.toLowerCase()).digest("hex");
       const reply=invokeWorkspaceRestartNative(helper,["migration","claim",digest,String(process.pid)]);

@@ -18,9 +18,8 @@ function dependencies(): BuildOptionsDeps {
   const deps: BuildOptionsDeps = {
     loadModelSettings: () => ({ provider: "Calendar", model: "calendar-model", baseUrl: "https://calendar.invalid/v1", apiKey: "calendar-key", multimodal: true }),
     loadGeneralSettings: () => ({ chatSocialContextEnabled: false }), loadUserProfile: () => ({}),
-    buildEnvironmentContext: () => "CALENDAR_ENVIRONMENT", buildSkillCatalog: () => "", buildAutoInjectedSkillContext: () => "",
-    skillRegistry: { getEnabled: () => [], getEnabledForMode: () => deps.skillRegistry.getEnabled(), getBody: () => null },
-    resolveSlashActivation: () => "", buildToneInjection: () => "", buildAlwaysOnContext: async () => "CALENDAR_BACKGROUND", buildRelationshipContext: async () => "CALENDAR_RELATIONSHIP",
+    buildEnvironmentContext: () => "CALENDAR_ENVIRONMENT",
+    buildToneInjection: () => "", buildAlwaysOnContext: async () => "CALENDAR_BACKGROUND", buildRelationshipContext: async () => "CALENDAR_RELATIONSHIP",
     buildToolSystemPrompt: () => "CALENDAR_TOOLS", buildSoulSystemBasePrompt: () => "CALENDAR_PERSONA",
     toolRegistry: { getEnabled: () => [], getEnabledToolsForMode: () => deps.toolRegistry.getEnabled() },
     normalizeChatMessages: (raw) => raw as never, chatRequestTimeoutMs: 900,
@@ -57,6 +56,7 @@ describe("Prompt layering and run settings", () => {
     deps.buildModelContext = canonical;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ models: [{ model: "small-model:latest", context_length: 2048 }] })));
     const result = await build({ mode: "work", executionMode: "work", useTranscriptContext: true }, deps);
+    expect(result.options.modelRequestTimeoutMs).toBe(900);
     expect(result.options.settings.contextWindowTokens).toBe(2_048);
     expect(canonical).toHaveBeenCalledWith("calendar-session", Infinity);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -134,13 +134,9 @@ describe("Prompt layering and run settings", () => {
     expect(deps.buildPluginPromptContext).toHaveBeenCalledWith({ source: "plugin-agent", mode: "work", userText: "Collect calendar events", conversationId: "plugin:calendar-bot", channel: "calendar-channel" });
     expect(headless.options.soulRuntimeContext).toContain("[plugin-agent] calendar-channel");
   });
-  it("keeps skill invocation rules in tools and reply-only guidance in runtime context without style blocks", async () => {
+  it("ignores legacy extension settings on the foreground model path", async () => {
     const deps = dependencies();
-    deps.buildSkillCatalog = () => "CALENDAR_SKILL_CATALOG"; deps.buildAutoInjectedSkillContext = () => "CALENDAR_TOOL_GUIDANCE"; deps.buildAutoInjectedSoulContext = () => "CALENDAR_REPLY_GUIDANCE";
-    const result = await build({}, deps);
-    expect(result.options.toolSystemContent).toContain("CALENDAR_SKILL_CATALOG"); expect(result.options.soulSystemBaseContent).not.toContain("CALENDAR_SKILL_CATALOG");
-    expect(result.options.toolSystemContent).toContain("CALENDAR_TOOL_GUIDANCE"); expect(result.options.soulSystemBaseContent).not.toContain("CALENDAR_TOOL_GUIDANCE");
-    expect(result.options.soulRuntimeContext).toContain("CALENDAR_REPLY_GUIDANCE");
+    Object.defineProperty(deps, "skillRegistry", { get: () => { throw Error("retired registry"); } });
     for (const executionMode of ["chat", "work"] as const) {
       const built = await build({ executionMode }, deps);
       expect(built.options.soulRuntimeContext).not.toContain("[表达风格]"); expect(built.options.executionMode).toEqual(executionMode);
@@ -156,7 +152,7 @@ describe("Capabilities, planning and workspace boundaries", () => {
     const deps = dependencies(), inventory = tools(), sessionId = "calendar-plan-" + mode + state + authoritative;
     deps.toolRegistry.getEnabledToolsForMode = () => inventory;
     deps.loadGeneralSettings = () => ({ chatToolsEnabled: true, toolModeOverrides: Object.fromEntries(inventory.map(({ id }) => [id, { chat: true }])) });
-    if (authoritative) deps.resolveRunCapabilities = () => ({ mode, tools: inventory, toolIds: new Set(inventory.map(({ id }) => id)), skills: [], skillIds: new Set() });
+    if (authoritative) deps.resolveRunCapabilities = () => ({ mode, tools: inventory, toolIds: new Set(inventory.map(({ id }) => id)) });
     enterPlanDiscussing(sessionId);
     if (state === "PLAN_REVIEW") { markPlanWritten(sessionId); expect(moveToReview(sessionId)).toEqual(true); }
     const result = await build({ sessionId, mode, messages: [{ role: "user", content: "Inspect calendar plan" }] }, deps);
@@ -167,14 +163,12 @@ describe("Capabilities, planning and workspace boundaries", () => {
   it("restores writes after plan approval and loads the retained planning protocol separately", async () => {
     const deps = dependencies(), sessionId = "calendar-approved-plan", inventory = tools().slice(1);
     deps.toolRegistry.getEnabledToolsForMode = () => inventory;
-    const getBody = vi.fn(() => null); deps.skillRegistry.getBody = getBody;
     const loader = vi.spyOn(promptLoader, "loadFirstPartyPromptFile").mockReturnValue("CALENDAR_PLANNING_PROTOCOL");
     enterPlanDiscussing(sessionId);
     const planning = await build({ sessionId, mode: "code" }, deps);
     expect(loader).toHaveBeenCalledWith("workflow-support/plan-mode.md");
     for (const file of ["coverage-check.md", "execution-handoff.md", "plan-templates.md"]) expect(loader).toHaveBeenCalledWith("workflow-support/references/" + file);
-    expect(planning.options.planSkillContext).toContain("CALENDAR_PLANNING_PROTOCOL"); expect(planning.options.toolSystemContent).not.toContain("CALENDAR_PLANNING_PROTOCOL");
-    expect(getBody).not.toHaveBeenCalledWith("firefly-plan-mode");
+    expect(planning.options.planWorkflowContext).toContain("CALENDAR_PLANNING_PROTOCOL"); expect(planning.options.toolSystemContent).not.toContain("CALENDAR_PLANNING_PROTOCOL");
     markPlanWritten(sessionId); expect(moveToReview(sessionId)).toEqual(true); expect(approveFixturePlan(sessionId)).toEqual(true);
     const executing = await build({ sessionId, mode: "code" }, deps);
     expect(executing.options.tools?.map(({ id }) => id)).toEqual(["run_shell", "write_file"]); expect([...executing.options.capabilities!.toolIds]).toEqual(["run_shell", "write_file"]);
@@ -360,6 +354,16 @@ describe("Post-run effects and sticker policy", () => {
   function effects(patch: Partial<OnRunFinishedDeps> = {}): OnRunFinishedDeps {
     return { loadModelSettings: () => ({ provider: "Calendar", baseUrl: "", model: "", apiKey: "", stickerEnabled: true }), scheduleMemoryWrite: vi.fn(), scheduleSocialAtomExtraction: vi.fn(), stickerEmbeddingIndex: [{ id: "calendar-welcome", embedding: [0, 1] }], getEmbeddingProvider: () => ({ embed: async () => [0, 1] }), matchSticker: vi.fn(async () => ({ id: "calendar-welcome" })), loadStickerSettings: () => ({}), recordRelationshipTurn: vi.fn(async () => {}), ...patch };
   }
+  it("never submits a local forget receipt or its command to optional post-turn effects", async () => {
+    const getEmbeddingProvider=vi.fn(()=>({embed:vi.fn(async()=>[0,1])})),deps=effects({getEmbeddingProvider});
+    expect(await onAgentRunFinished({reply:"Forgotten.",toolResults:[],executionMode:"chat",localSettlement:"memory-forget"},
+      "Forget I prefer English",deps)).toEqual({sticker:null});
+    expect(deps.scheduleMemoryWrite).not.toHaveBeenCalled();
+    expect(deps.scheduleSocialAtomExtraction).not.toHaveBeenCalled();
+    expect(deps.recordRelationshipTurn).not.toHaveBeenCalled();
+    expect(getEmbeddingProvider).not.toHaveBeenCalled();
+    expect(deps.matchSticker).not.toHaveBeenCalled();
+  });
   it("records the relationship turn with its channel and uses the latest sticker index", async () => {
     const latest = [{ id: "calendar-welcome", embedding: [1, 0] }], deps = effects({ stickerEmbeddingIndex: null, getStickerEmbeddingIndex: () => latest });
     expect(await onAgentRunFinished({ reply: "很高兴陪你整理日程", toolResults: [] }, "今天行程好满", deps, "wechat")).toEqual({ sticker: "calendar-welcome" });
@@ -405,4 +409,20 @@ it.each([true,false])("binds typed recovery evidence independently of prompt his
  const {options}=await build({useTranscriptContext,mode:"work",userTurnId:"visible-turn"},deps);
  expect(options.canonicalRecovery).toEqual({conversationId:"calendar-session",effects:[effect]});
  expect(deps.buildModelContext).toHaveBeenCalledWith("calendar-session",Infinity);
+});
+
+describe("public query through options assembly", () => {
+  it.each(["chat","work","code"] as const)("builds the same generic tools into a foreground %s run",async mode=>{
+    const deps=dependencies();
+    deps.foregroundPublicQuery=true;
+    deps.loadGeneralSettings=()=>({publicWebQueryEnabled:true});
+    deps.toolRegistry.getEnabled=()=>["web_search","fetch_url","weather","plan_trip"].map(id=>({id,enabled:true}));
+    const result=await build({mode,executionMode:mode==="chat"?"chat":"work"},deps);
+    expect(result.options.foregroundPublicQuery).toBe(true);
+    expect(result.options.tools?.map(tool=>tool.id)).toEqual(["web_search","fetch_url"]);
+    deps.foregroundPublicQuery=undefined;
+    const background=await build({mode,executionMode:mode==="chat"?"chat":"work"},deps);
+    expect(background.options.foregroundPublicQuery).toBeUndefined();
+    expect(background.options.tools).toEqual([]);
+  });
 });

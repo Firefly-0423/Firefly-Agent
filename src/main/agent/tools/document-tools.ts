@@ -6,7 +6,6 @@ import { resolveContainedPath } from "./path-containment";
 import { app } from "electron";
 import { toolRegistry } from "../../tooling/registry/tool-registry";
 import type { ToolContext } from "../../tooling/registry/tool-context";
-import { findSkillPath } from "../../base/storage/external-content-paths";
 import documentThemes from "./document-themes.json";
 import { reviewTrackerFor } from "../review/review-tracker-access";
 import { randomUUID } from "node:crypto";
@@ -17,8 +16,6 @@ type Arguments = Record<string, unknown>;
 type Theme = { name: string; headerFill: string; headerFont: string; headerBorder: string; zebraFill: string; borderColor: string };
 type ThemeColors = { headerFill?: string; headerFont?: string; headerBorder?: string; zebraFill?: string; borderColor?: string };
 type SheetInput = { name: string; headers: string[]; rows: unknown[][] };
-interface StyleCacheEntry { [styleId: string]: Record<string, unknown> }
-const styleCatalogs = new Map<string, StyleCacheEntry>();
 const docLog = "[DocTools]";
 
 function validateFilename(filename: string, ext: string | string[]): string | null {
@@ -68,25 +65,6 @@ function resolveOutputPath(filename: string, workspaceRoot?: string): string | n
 function documentTargets(args: Arguments, ctx?: ToolContext): readonly string[] {
   return args.filename ? fileTarget(outputTarget(String(args.filename), ctx?.resolvedWorkspaceRoot)) : [];
 }
-function loadStylesDir(skillId: keyof typeof documentThemes): StyleCacheEntry {
-  const prior = styleCatalogs.get(skillId);
-  if (prior) return prior;
-  const collected: StyleCacheEntry = { ...documentThemes[skillId] };
-  try {
-    const directory = findSkillPath(skillId, "styles");
-    if (directory) for (const filename of fs.readdirSync(directory)) {
-      if (!filename.endsWith(".json")) continue;
-      const identifier = filename.slice(0, -5);
-      try {
-        const value: unknown = JSON.parse(fs.readFileSync(path.join(directory, filename), "utf8"));
-        if (value && typeof value === "object" && !Array.isArray(value) && identifier !== "__proto__")
-          collected[identifier] = value as Record<string, unknown>;
-      } catch { /* 单个样式失败不影响其他文件。 */ }
-    }
-  } catch { /* 用户样式不可读时仍可使用内置主题。 */ }
-  styleCatalogs.set(skillId, collected);
-  return collected;
-}
 function toHexColor(color: string): string {
   const digits = color.replace("#", "").toUpperCase();
   switch (digits.length) { case 8: return digits.slice(2); case 6: return digits; default: return "1F4E79"; }
@@ -111,7 +89,7 @@ function themeReader(): (style?: string) => Theme {
   function loadThemes(): void {
     if (initialized) return;
     initialized = true;
-    for (const [identifier, source] of Object.entries(loadStylesDir("xlsx"))) {
+    for (const [identifier, source] of Object.entries(documentThemes.xlsx)) {
       catalog.set(identifier, { name: String(source.name || identifier), headerFill: String(source.headerFill || fallback.headerFill),
         headerFont: String(source.headerFont || fallback.headerFont), headerBorder: String(source.headerBorder || fallback.headerBorder),
         zebraFill: String(source.zebraFill || fallback.zebraFill), borderColor: String(source.borderColor || fallback.borderColor) });
@@ -214,7 +192,7 @@ async function wordDocument(args: Arguments, context?: ToolContext): Promise<str
   if (!name) return filenameError(".docx", args);
   const destination = resolveOutputPath(name, context?.resolvedWorkspaceRoot);
   if (!destination) return "[错误] 路径不合法（禁止目录穿越或绝对路径）: " + name;
-  const catalog = loadStylesDir("docx");
+  const catalog = documentThemes.docx as Record<string, Record<string, unknown>>;
   const identifier = args.style ? String(args.style) : "default";
   const selected = (catalog[identifier] ?? catalog["default"]) as {
     name?: string; titleColor?: string; titleSize?: number; titleFont?: string; bodyFont?: string;

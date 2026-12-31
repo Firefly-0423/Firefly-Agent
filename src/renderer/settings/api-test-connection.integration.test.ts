@@ -305,25 +305,25 @@ describe("settings api testActiveConnection integration (T4)", () => {
   });
 });
 
-it("discloses and explicitly requests the saved classifier test, but not for an edited model draft", async () => {
+it("旧档案不显示分类设置，编辑前后都只请求主连接", async () => {
   const primary = {id:"primary", provider:CUSTOM_ENDPOINT_PROVIDERS.cloud, model:"primary-model", baseUrl:"https://primary.invalid/v1",
     apiKey:"********", hasApiKey:true, explicitTransport:"openai", classifierProfileId:"small"};
   const small = {...primary, id:"small", model:"small-model", classifierProfileId:undefined};
-  const testConnection = vi.fn(async (_request: unknown) => ({ok:true, latency:1, classifierProbe:"passed"}));
+  const testConnection = vi.fn(async (_request: unknown) => ({ok:true, latency:1}));
   await mountSettingsPage({settings:{testConnection, listModelProfiles: vi.fn(async () => ({
     profiles:[primary,small], defaultModelProfileId:"primary",
   }))}});
   try {
     document.querySelector<HTMLButtonElement>('[data-profile-id="primary"] [data-profile-action="edit"]')!.click();
     await flushMicrotasks();
-    expect(byId("classifier-connection-probe-hint").hidden).toBe(false);
+    expect(document.querySelector("#classifier-profile-select, #classifier-connection-probe-hint")).toBeNull();
     byId<HTMLButtonElement>("test-connection-btn").click();
-    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({profileId:"primary",classifierProbeProfileId:"small",apiKey:""})));
+    await vi.waitFor(() => expect(testConnection).toHaveBeenCalledTimes(1));
+    expect(testConnection.mock.calls[0][0]).not.toHaveProperty("classifierProbeProfileId");
     await flushMicrotasks();
     const model = byId<HTMLInputElement>("model-input");
     model.value = "unsaved";
     model.dispatchEvent(new Event("input", {bubbles:true}));
-    expect(byId("classifier-connection-probe-hint").hidden).toBe(true);
     byId<HTMLButtonElement>("test-connection-btn").click();
     await vi.waitFor(() => expect(testConnection).toHaveBeenCalledTimes(2));
     expect(testConnection.mock.calls[1]?.[0]).not.toHaveProperty("classifierProbeProfileId");

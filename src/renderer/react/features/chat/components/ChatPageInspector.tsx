@@ -1,6 +1,7 @@
 // ChatPageInspector — 把 ChatPage 的标签状态组装成 RightInspector 的标签列表。
 // 标签固定顺序：文件树（files）→ 文件预览（file:<路径>）→ Diff（diff:<run>:<路径>）→ 计划（plan:<会话>）。
 
+import type { SideTaskIdentity } from "../../../../../shared/side-chat";
 import type { ConversationMode, ToolFileChange } from "../../../../../shared/chat-types";
 import { WorkspaceChangeDiff, WorkspaceChangedFiles, WorkspaceOutputFiles, WorkspaceRunResults, type WorkspaceOutputFile } from "../workspace/WorkspaceRunResults";
 import { workspaceRelativePath, changesTabId, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
@@ -119,10 +120,11 @@ export interface ChatPageInspectorProps {
   onOpenTerminalTab?: () => void;
   pageTabOpen?: boolean;
   sideChatTabOpen?: boolean;
+  sideTask?: SideTaskIdentity;
   terminalTabOpen?: boolean;
   overviewOpen?: boolean;
   workspaceOutputs?: readonly WorkspaceRunOutput[];
-  onOpenTask?: (output: WorkspaceRunOutput, taskId: string) => void;
+  onOpenTask?: (output: WorkspaceRunOutput, taskId: string, childRunId: string) => void;
   pendingWorkspaceName?: string;
   onChooseWorkspace?: () => void;
   /** 文件树里点击文件时，会打开或激活对应的预览标签。 */
@@ -169,6 +171,7 @@ export function ChatPageInspector({
   onOpenTerminalTab,
   pageTabOpen = false,
   sideChatTabOpen = false,
+  sideTask,
   terminalTabOpen = false,
   overviewOpen: _overviewOpen = false,
   workspaceOutputs = [],
@@ -234,7 +237,7 @@ export function ChatPageInspector({
         label: task.description || task.nickname,
         meta: task.nickname,
         status: task.status,
-        onSelect: onOpenTask ? () => onOpenTask(output, task.taskId) : undefined,
+        onSelect: onOpenTask ? () => onOpenTask(output, task.taskId, task.invocationId) : undefined,
       })),
     ).reverse();
     const seenFiles = new Set<string>();
@@ -266,7 +269,7 @@ export function ChatPageInspector({
     tabs.push({ id: "page", kind: "page", label: t("scratchPage.tab"), content: <ScratchPagePanel sessionId={sessionId} /> });
   }
   if (sideChatTabOpen) {
-    tabs.push({ id: "sidechat", kind: "sidechat", label: t("sideChat.tab"), content: <SideChatPanel key={JSON.stringify([sessionId, mode])} sessionId={hostedSessionId} hasMainSession={!!sessionId} mainSessionPending={browserOwnerStatus === "pending"} /> });
+    tabs.push({ id: "sidechat", kind: "sidechat", label: t(sideTask ? "sideChat.child" : "sideChat.tab"), content: <SideChatPanel workspaceBindingKey={workspaceBindingKey} task={sideTask} onBackToChat={onOpenSideChatTab} key={JSON.stringify([sessionId, mode])} sessionId={hostedSessionId} hasMainSession={!!sessionId} mainSessionPending={browserOwnerStatus === "pending"} /> });
   }
   if (terminalTabOpen) {
     tabs.push({

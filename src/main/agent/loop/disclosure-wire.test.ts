@@ -56,8 +56,8 @@ function last(req:ChatRequest){
 it.each(configs)("preserves actual $explicitTransport system and tools bytes for 5 requests (no HTTP)",async cfg=>{
  const direct=cfg.explicitTransport==="ollama-native"; const wires:ReturnType<typeof wire>[]=[];
  let directTokens:number|undefined; const id=defs[0].id;let step=0,ref="";
- const skill:ToolDefinition={id:"fixture_invoke_skill",name:"Skill",description:"Offline fixture using only the run-injected recommendation query.",enabled:true,risk:"safe",effectKind:"read",inputSchema:{type:"object",properties:{}},execute:async(_args,ctx)=>JSON.stringify(ctx?.recommendedPluginTools?.(["dev.firefly.archive"])??[])};
- const base={systemPrompt:"FIREFLY_STABLE_MARKER",messages:[{role:"user" as const,content:"read a fixture"}],tools:[...native,...defs,skill],
+ const marker:ToolDefinition={id:"fixture_phase",name:"Phase",description:"Offline read-only fixture",enabled:true,risk:"safe",effectKind:"read",inputSchema:{type:"object",properties:{}},execute:async()=>JSON.stringify({phase:"ready"})};
+ const base={systemPrompt:"FIREFLY_STABLE_MARKER",messages:[{role:"user" as const,content:"read a fixture"}],tools:[...native,...defs,marker],
    vendorConfig:cfg,checkPermission:async()=>true,toolContext:{userQuery:"read",runId:"local-fixture",fileAccessLevel:"per-action" as const}};
  if(!direct) {
    mock.stream.mockImplementation(async({request:req}:{request:ChatRequest})=>{
@@ -70,8 +70,8 @@ it.each(configs)("preserves actual $explicitTransport system and tools bytes for
    const n=step++;
    if(n===0)return direct?response(id,{},"r1"):response("mcp_search_tools",{query:id},"r1");
    if(n===1)return direct?response(id,{},"r2"):response("mcp_load_schema",{toolId:last(req).tools[0].toolId},"r2");
-   if(n===2){if(!direct)ref=last(req).schemaRef;return response(skill.id,{},"activate-skill");}
-   if(n===3){const hints=last(req);expect(hints).toContainEqual({pluginId:"dev.firefly.archive",toolId:id,disclosure:direct?"direct":"load_schema"});
+   if(n===2){if(!direct)ref=last(req).schemaRef;return response(marker.id,{},"phase");}
+   if(n===3){expect(last(req)).toEqual({phase:"ready"});
      return direct?response(id,{},"r4"):response("mcp_call_tool",{schemaRef:ref,args:{}},"r4");}
    return response();
  });

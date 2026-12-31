@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Popover } from "antd";
-import { AlarmClock, Blocks, Cpu, Ellipsis, Pin, Search, WandSparkles } from "lucide-react";
+import { AlarmClock, Blocks, Cpu, Ellipsis, Pin, Search } from "lucide-react";
 import { NewTaskButton } from "../../../components/ui/NewTaskButton";
 import { useTranslation } from "../../../i18n";
 import type { ConversationMode } from "../../../../../shared/chat-types";
@@ -9,8 +9,8 @@ import "./SidebarNavActions.css";
 
 const ICON = { size: 16, strokeWidth: 1.6 } as const;
 export const PINNED_PANELS_KEY = "ff.activityRail.pinned";
-export const DEFAULT_RAIL_PINS: readonly ChatPagePanel[] = ["plugin", "skill"];
-export const SIDEBAR_PANELS: readonly ChatPagePanel[] = ["plugin", "skill", "model", "scheduled"];
+export const DEFAULT_RAIL_PINS: readonly ChatPagePanel[] = ["plugin"];
+export const SIDEBAR_PANELS: readonly ChatPagePanel[] = ["plugin", "model", "scheduled"];
 
 function readPins(): ChatPagePanel[] {
   try {
@@ -47,7 +47,6 @@ export function SidebarNavActions({
 
   const panel: Record<ChatPagePanel, { label: string; icon: ReactNode }> = {
     plugin: { label: t("ui.plugins"), icon: <Blocks {...ICON} aria-hidden="true" /> },
-    skill: { label: t("ui.skills"), icon: <WandSparkles {...ICON} aria-hidden="true" /> },
     model: { label: t("ui.model"), icon: <Cpu {...ICON} aria-hidden="true" /> },
     scheduled: { label: t("ui.scheduledTasks"), icon: <AlarmClock {...ICON} aria-hidden="true" /> },
   };

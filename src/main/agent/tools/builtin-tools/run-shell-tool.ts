@@ -82,10 +82,16 @@ async function resolveExecutionPlan(command: string, cwd: string | undefined, re
   if (wrapped.reason === "disabled" && level === "per-action") return { ...details, kind: "direct" };
   const rejection: Record<"disabled" | "not_ready" | "wrap_failed", string> = {
     "disabled": "沙箱未启用，该命令可能修改工作区，已终止",
-    "not_ready": "沙箱不可用（初始化失败），该命令已终止。请在设置中安装沙箱后重试。",
+    "not_ready": "沙箱不可用（初始化失败），该命令已终止（未执行）。尚不能确定是否需要安装或升级。可查阅 Anthropic 官方 Windows 说明（https://github.com/anthropics/sandbox-runtime/blob/v0.0.84/README.md#windows-alpha）。",
     "wrap_failed": "沙箱包装失败，该命令已终止（未执行）",
   };
   logger.warn(LogTag.BuiltinTools, `[run_shell] fail-closed before spawn: reason=${wrapped.reason} detail=${wrapped.detail ?? "(none)"} level=${level} command="${command.slice(0, 200)}"`);
+  if (wrapped.reason === "not_ready" && wrapped.setupRequired) {
+    const status = wrapped.setupRequired === "reinstall_required"
+      ? "现有 Windows 沙箱设置与此版本不匹配。"
+      : "Windows 沙箱尚未完成安装或需要修复。";
+    return { ...details, kind: "rejected", reason: `${status}该命令已终止（未执行）。请查阅 Anthropic 官方说明（https://github.com/anthropics/sandbox-runtime/blob/v0.0.84/README.md#windows-alpha），由你或管理员按说明手动完成必要的安装或升级及一次管理员确认。先核对旧版共存影响，完成后再重试；流萤不会自动安装或提权。` };
+  }
   return { ...details, kind: "rejected", reason: rejection[wrapped.reason] };
 }
 function buildSpawnSpec(plan: ExecutablePlan, resolvedShell: ResolvedShellExecutable): ShellSpawnSpec {

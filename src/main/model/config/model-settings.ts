@@ -5,6 +5,7 @@ import { createModelConnectionState, normalizeConnectionConfig } from "./model-c
 import type { ModelConnectionSnapshot } from "../../../shared/model-connection-types";
 import type { TestConnectionResult, VendorConfig } from "../providers/types";
 import path from "node:path";
+import { presetModelsForEndpoint } from "../../../shared/model-presets";
 import { createHash, randomUUID } from "node:crypto";
 import type { RuntimeProfile } from "../../base/identity/runtime-profile";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from "./";
@@ -33,6 +34,9 @@ import { isHarnessTier, normalizeTurnMeterRates, type HarnessTier } from "../../
 
 // 每个厂商各存一份配置：切走再切回来时，从这里把字段原样恢复。
 export type ProviderProfile = {
+  availableModels?: string[];
+  modelWindows?: Record<string, number>;
+  connectionId?: string;
   targetCompactWindowTokens?: number;
   harnessTier?: HarnessTier;
   meterRates?: import("../../../shared/harness-tier").TurnMeterRates;
@@ -41,7 +45,6 @@ export type ProviderProfile = {
   ollamaNative?: OllamaNativeOptions;
   anthropicNative?: AnthropicNativeOptions;
   summarizerProfileId?: string;
-  classifierProfileId?: string;
   inputModalitiesSource?: InputModalitySource; // inputModalities 的来源，仅用于界面说明：厂商接口记录或用户手动覆盖
   /** 显式声明的输入模态（图片 / 仅文本）。未声明时按内置目录，再回落到仅文本（见 resolveInputModalities）。只存一份，用户覆盖会替换厂商接口的记录。 */
   inputModalities?: InputModality[];
@@ -109,11 +112,11 @@ export type ModelSettings = {
   stickerSimilarityThreshold: number;
   stickerSize: StickerSize;
   stickerEnabled: boolean;
+  dedicatedModelProfiles?: Record<string, string>;
   specialistModelProfiles?: Record<string, string>;
   agentModelProfiles?: Record<string, string>;
   defaultModelProfileId?: string;
   summarizerProfileId?: string;
-  classifierProfileId?: string;
   /** 用户保存的可选模型；默认项决定新对话与非对话任务使用哪个模型。 */
   modelProfiles?: SavedModelProfile[];
   // 按厂商缓存：不是当前厂商的配置也留在这里，切回时从这里恢复。
@@ -236,7 +239,6 @@ function normalizeProviderProfile(input: Partial<ProviderProfile> | null | undef
     apiKey: trimmedText(input?.apiKey),
     displayName: trimmedText(input?.displayName) || undefined,
     ...(trimmedText(input?.summarizerProfileId) ? { summarizerProfileId: trimmedText(input?.summarizerProfileId) } : {}),
-    ...(trimmedText(input?.classifierProfileId) ? { classifierProfileId: trimmedText(input?.classifierProfileId) } : {}),
     explicitTransport,
     ...(input?.responsesNativeCompaction === true && getCapabilityOrOpenAI(provider).responsesEncryptedReasoning === true &&
       isNativeResponsesCompactionEndpoint(explicitTransport, trimmedText(input?.baseUrl), trimmedText(input?.model)) ? { responsesNativeCompaction: true } : {}),
@@ -265,8 +267,44 @@ export function normalizeAnthropicNative(value: AnthropicNativeOptions): Pick<Pr
   } } : {};
 }
 
-function secondaryBindings(profile?: ProviderProfile): Pick<ModelSettings, "summarizerProfileId" | "classifierProfileId"> {
-  return { summarizerProfileId: profile?.summarizerProfileId, classifierProfileId: profile?.classifierProfileId };
+function secondaryBindings(profile?: ProviderProfile): Pick<ModelSettings, "summarizerProfileId"> {
+  return { summarizerProfileId: profile?.summarizerProfileId };
+}
+
+// 仅在内存展开型号，沿用会话、伙伴和摘要已有的档案 ID 契约。
+function expandConnections(connections: SavedModelProfile[]): SavedModelProfile[] {
+  const ids = new Set(connections.map(item => item.id));
+  const choices: SavedModelProfile[] = [];
+  for (const connection of connections) {
+    for (const model of connection.availableModels ?? []) {
+      if (model === connection.model || !connection.model) continue;
+      const id = "variant-" + createHash("sha256").update(JSON.stringify([connection.id, model])).digest("hex").slice(0, 32);
+      if (ids.has(id)) continue;
+      ids.add(id);
+      // 型号能力、计价和推理设置不能从另一个型号复制。
+      const { provider, baseUrl, apiKey, explicitTransport, displayName, summarizerProfileId } = connection;
+      choices.push({ id, connectionId: connection.id, provider, model, baseUrl, apiKey, explicitTransport, displayName,
+        contextWindowTokens: connection.modelWindows?.[model],
+        summarizerProfileId: summarizerProfileId === id ? undefined : summarizerProfileId });
+    }
+  }
+  return connections.concat(choices);
+}
+
+function modelCatalog(input: Partial<ProviderProfile>, provider: string): Pick<ProviderProfile, "availableModels" | "modelWindows"> {
+  const defaults = presetModelsForEndpoint(provider, input.baseUrl ?? "");
+  const candidates = Array.isArray(input.availableModels) ? input.availableModels : defaults;
+  const models = [...new Set(candidates.filter((id): id is string =>
+    typeof id === "string" && !!id.trim() && id.length <= 256 && !/[\x00-\x1f]/.test(id)).map(id => id.trim()))].slice(0, 1001);
+  if (!models.length && !Array.isArray(input.availableModels)) return {};
+  const windows = input.modelWindows;
+  const modelWindows = isLocalModelEndpoint({provider, baseUrl:input.baseUrl}) && windows && typeof windows === "object" && !Array.isArray(windows)
+    ? Object.fromEntries(models.flatMap(id => {
+        if (id === input.model || !Object.hasOwn(windows, id)) return [];
+        const tokens = parseContextWindowTokens(windows[id], {local:true});
+        return tokens ? [[id,tokens]] : [];
+      })) : {};
+  return { availableModels:models, ...(Object.keys(modelWindows).length ? {modelWindows} : {}) };
 }
 
 export function normalizeModelSettings(input: Partial<ModelSettings> | null | undefined): ModelSettings {
@@ -310,11 +348,13 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
     declaredSource: profile.inputModalitiesSource,
   }).image;
 
-  const modelProfiles: SavedModelProfile[] = Array.isArray(input?.modelProfiles)
+  const connections: SavedModelProfile[] = Array.isArray(input?.modelProfiles)
     ? input.modelProfiles.filter((item): item is SavedModelProfile => Boolean(item && typeof item === "object" && typeof item.id === "string" && typeof item.provider === "string"))
-      .map((item) => ({ ...normalizeProviderProfile(item, item.provider, legacyContextWindow), id: item.id, provider: item.provider }))
+      .filter(item => !item.connectionId)
+      .map((item) => ({ ...modelCatalog(item, item.provider), ...normalizeProviderProfile(item, item.provider, legacyContextWindow), id: item.id, provider: item.provider }))
     : [];
 
+  const modelProfiles = expandConnections(connections);
   const endpoint = { provider, baseUrl: profile.baseUrl };
   const defaultWindow = defaultContextWindowTokensForEndpoint(endpoint);
   return {
@@ -333,6 +373,7 @@ export function normalizeModelSettings(input: Partial<ModelSettings> | null | un
     ...secondaryBindings(resolveDefaultModelProfile(modelProfiles, input?.defaultModelProfileId)),
     defaultModelProfileId: typeof input?.defaultModelProfileId === "string" ? input.defaultModelProfileId : modelProfiles[0]?.id,
     agentModelProfiles: normalizeAgentModelProfiles(input?.agentModelProfiles),
+    dedicatedModelProfiles: normalizeAgentModelProfiles(input?.dedicatedModelProfiles),
     specialistModelProfiles: normalizeAgentModelProfiles(input?.specialistModelProfiles),
     stickerEnabled: input?.stickerEnabled === true,
     stickerSize: input?.stickerSize === "small" || input?.stickerSize === "large" ? input.stickerSize : "standard",
@@ -381,6 +422,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
   const profile = id
     ? profiles.find((item) => item.id === id)
     : resolveDefaultModelProfile(profiles, settings.defaultModelProfileId);
+  if (!profile && id?.startsWith("variant-")) throw new Error("MODEL_PROFILE_NOT_FOUND");
   if (!profile) return settings;
   // 图片能力只看档案本身，不回落到顶层镜像（镜像只代表当前厂商那一份）
   const multimodal = resolveInputModalities({
@@ -395,7 +437,7 @@ export function resolveModelSettingsProfile(settings: ModelSettings, id?: string
     harnessTier: profile.harnessTier,
     meterRates: profile.meterRates,
     apiKey: profile.apiKey, explicitTransport: profile.explicitTransport, reasoning: profile.reasoning, reasoningLevels: profile.reasoningLevels,
-    summarizerProfileId: profile.summarizerProfileId, classifierProfileId: profile.classifierProfileId,
+    summarizerProfileId: profile.summarizerProfileId,
     responsesNativeCompaction: profile.responsesNativeCompaction,
     googleContextCaching: profile.googleContextCaching, ollamaNative: profile.ollamaNative, anthropicNative: profile.anthropicNative, profileId: profile.id,
     // 档案级的上下文窗口覆盖顶层值；本地端点未设置时保持未知，云端档案沿用全局值（默认 1M）。
@@ -420,20 +462,24 @@ export function saveModelProfile(input: Omit<SavedModelProfile, "id"> & { id?: s
   assertModelSettingsReadable();
   const existing = loadModelSettings();
   const previousBinding = listSavedModelProfiles(existing).find(item => item.id === input.id);
-  for (const field of ["summarizerProfileId", "classifierProfileId"] as const) {
-    const id = input[field];
-    if (id !== undefined && (typeof id !== "string" || (id !== "" && id !== previousBinding?.[field] &&
-      (id === input.id || listSavedModelProfiles(existing).filter(item => item.id === id).length !== 1)))) {
-      throw new Error("INVALID_SECONDARY_MODEL_BINDING");
-    }
+  const availableModels = input.availableModels ?? (previousBinding?.baseUrl === input.baseUrl &&
+    previousBinding?.provider === input.provider ? previousBinding?.availableModels : undefined);
+  const modelWindows = input.modelWindows ?? (previousBinding?.baseUrl === input.baseUrl &&
+    previousBinding?.provider === input.provider && previousBinding?.explicitTransport === input.explicitTransport
+    ? previousBinding?.modelWindows : undefined);
+  const summaryId = input.summarizerProfileId;
+  if (summaryId !== undefined && (typeof summaryId !== "string" || (summaryId !== "" &&
+    summaryId !== previousBinding?.summarizerProfileId &&
+    (summaryId === input.id || listSavedModelProfiles(existing).filter(item => item.id === summaryId).length !== 1)))) {
+    throw new Error("INVALID_SECONDARY_MODEL_BINDING");
   }
-  const profile: SavedModelProfile = { ...normalizeProviderProfile({ ...input,
+  if (previousBinding?.connectionId) throw new Error("MODEL_VARIANT_READ_ONLY");
+  const profile: SavedModelProfile = { ...modelCatalog({ ...input, availableModels, modelWindows }, input.provider), ...normalizeProviderProfile({ ...input,
     harnessTier: input.harnessTier ?? previousBinding?.harnessTier,
     meterRates: input.meterRates ?? (previousBinding?.model === input.model && previousBinding.baseUrl === input.baseUrl
       && previousBinding.provider === input.provider ? previousBinding.meterRates : undefined),
     responsesNativeCompaction: input.responsesNativeCompaction ?? previousBinding?.responsesNativeCompaction,
     summarizerProfileId: input.summarizerProfileId ?? previousBinding?.summarizerProfileId,
-    classifierProfileId: input.classifierProfileId ?? previousBinding?.classifierProfileId,
     targetCompactWindowTokens: input.targetCompactWindowTokens ?? previousBinding?.targetCompactWindowTokens,
     googleContextCaching: supportsGoogleExplicitContextCache(input.model)
       ? input.googleContextCaching ?? previousBinding?.googleContextCaching
@@ -492,7 +538,7 @@ function sameDestination(a:SavedModelProfile|undefined,b:SavedModelProfile):bool
     &&a.apiKey===b.apiKey&&a.explicitTransport===b.explicitTransport;
 }
 function saveWithDestinationGenerations(settings:ModelSettings,generations:Map<string,string>){
-  writeCredentials(getSettingsPath(),{...settings,projectLessonDestinationGenerations:Object.fromEntries(generations)},
+  writeCredentials(getSettingsPath(),{...settings,modelProfiles:settings.modelProfiles?.filter(item => !item.connectionId),projectLessonDestinationGenerations:Object.fromEntries(generations)},
     MODEL_CREDENTIAL_FIELDS,{requireEncryption:true});
   destinationGenerations=generations;
 }
@@ -527,7 +573,7 @@ export function getCachedSavedModelProfile(id: string): SavedModelProfile | unde
 /** 原生主进程的选择器只接收 ID，不做默认值或回退，也不导出给渲染进程。 */
 export function listCachedSavedModelProfileIds(): string[] {
   if (modelSettingsReadFailed || !modelSettingsCache) return [];
-  return (modelSettingsCache.modelProfiles ?? []).map(profile => profile.id);
+  return (modelSettingsCache.modelProfiles ?? []).filter(profile => !profile.connectionId).map(profile => profile.id);
 }
 
 

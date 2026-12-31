@@ -31,7 +31,9 @@ vi.mock("../../model/providers", () => ({
   resolveTransport: vi.fn(() => "openai"),
 }));
 
-vi.mock("./tool-dispatcher", () => ({
+// Keep the real receipt-origin lookup; only execution and persistence are simulated.
+vi.mock("./tool-dispatcher", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./tool-dispatcher")>(),
   dispatchToolCall: vi.fn(),
   persistToolDispatchResult: vi.fn(async (_call: unknown, result: unknown) => result),
 }));

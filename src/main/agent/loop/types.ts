@@ -19,7 +19,7 @@ export type SideEffectKind = "non_idempotent_side_effect" | "idempotent_mutation
 export type { ToolCallOutcome } from "../../../shared/tool-call-outcome";
 export type ToolPermissionDecision =
   | boolean
-  | { allowed: boolean; softReject?: boolean; rejectContent?: string; governedAutoAllow?: boolean; governedVerifiedCwd?: string };
+  | { allowed: boolean; softReject?: boolean; rejectContent?: string; approvalRequired?: true; governedAutoAllow?: boolean; governedVerifiedCwd?: string; ownerWorkspaceWrite?:(files:readonly string[])=>boolean };
 export type ToolObservation = {
   /** Fixed host confirmation only; not part of the model's output. */
   confirmedEffectId?: string;
@@ -122,7 +122,21 @@ export type RunAdjustmentPoll = {
   blocked?: { messageId: string; reason: string; retryable: boolean };
 };
 export type AgentLoopToolSpec = ToolSpec & { harnessBuiltin?: boolean };
+/** Main-owned boundary between dispatched provider requests; never accepted from IPC or a model. */
+export interface SessionModelChange {
+  vendorConfig: import("../../model/providers/types").VendorConfig;
+  contextWindowTokens:number;
+  messages:ChatMessage[];
+  memoryRun?:import("./run-ports").MainMemoryRun;
+  transcriptSink?:import("./transcript-sink").TranscriptSink;
+  /** Fresh destination-authorized role/system layers when the previous prefix included model-scoped data. */
+  promptLayers?:import("../../model/prompt/prompt-layers").PromptLayers;
+  validateCurrent:()=>void;
+  activate:()=>void;
+}
 export type AgentLoopInput = {
+  prepareSessionModelChange?:(round:number)=>Promise<SessionModelChange>|undefined;
+  validateSessionModelSend?:()=>void;
   /** Restricted runs keep their existing directly governed tool table. */
   disableExternalDisclosure?: boolean;
   currentScopedExternalTools?:()=>readonly ToolDefinition[];
@@ -170,7 +184,7 @@ export type AgentLoopInput = {
   initialInternalContext?: { content: string; kind: "run_start" | "recovery" };
   runId?: string;
   messages: ChatMessage[];
-  usageParts?: { skillLayerContent?: string; toolLayerContent: string; personaContent: string };
+  usageParts?: { toolLayerContent: string; personaContent: string };
   promptLayers?: import("../../model/prompt/prompt-layers").PromptLayers;
   collectTurnPluginContext?: (input: { round: number; signal?: AbortSignal }) => Promise<string | undefined>;
   systemPrompt: string;

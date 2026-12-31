@@ -377,8 +377,7 @@
    下面一条整行的"添加模型提供商"；编辑器直接接在卡片下方，顶上是"第三方模型提供商 / 自定义模型 API"分段切换，
    提供商和 API 协议都用下拉框选。列表自己的小标题、编辑器标题、分区标题只留给读屏。 */
 #api-form .provider-board__head,
-#api-form .profile-editor-heading,
-#api-form .provider-row__meta {
+#api-form .profile-editor-heading {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -400,7 +399,7 @@
 #api-form .provider-row:hover { border-color: var(--rb-border-strong); }
 #api-form .provider-row.is-active { padding-bottom: 16px; border-color: color-mix(in srgb, rgb(var(--rb-accent-rgb)) 36%, transparent); }
 #api-form .provider-row__head { min-height: 46px; }
-#api-form .provider-row__copy { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title chip"; align-self: stretch; padding: 0; }
+#api-form .provider-row__copy { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title chip" "meta chip"; align-self: stretch; padding: 6px 0; }
 #api-form .provider-row__name { font-size: var(--ff-fs-ui); font-weight: 600; }
 #api-form .provider-row__chip { height: 26px; padding: 0 10px; }
 #api-form .provider-row__action[data-profile-action="delete"] { height: 26px; padding-inline: 8px; }
@@ -444,3 +443,10 @@
 #api-form .reasoning-levels-manual { display: grid; gap: 8px; padding-top: 4px; }
 #api-form .reasoning-levels-help { padding-top: 2px; border-top: 0; }
 #api-form .reasoning-levels-help > p { margin: 6px 0 0; }
+
+#api-form .model-catalog-editor { font-size: var(--ff-fs-caption); color: var(--rb-text-muted); }
+#api-form .model-catalog-editor summary { cursor: pointer; }
+#api-form #additional-model-ids { width: 100%; min-height: 6em; resize: vertical; margin-top: 6px; }
+
+#model-window-list { display: grid; gap: 8px; max-height: 220px; overflow: auto; }
+#model-window-list label { display: grid; grid-template-columns: minmax(0, 1fr) 140px; align-items: center; gap: 8px; overflow-wrap: anywhere; }

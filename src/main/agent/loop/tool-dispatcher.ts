@@ -1,5 +1,5 @@
 import { observeRetrieval, bindHistoricalReadProof, carryHistoricalReadProof, historicalReadOutputDigest } from "./observe-retrieval";
-import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { isLocalRetrievalId, isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 import type { ToolCall } from "../../model/providers/types";
 import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ApprovalOrigin } from "../../../shared/permission-approval";
@@ -31,7 +31,7 @@ import type { DelegationCapability, DelegationScope } from "./run-ports";
 import { isAbortError, raceWithSignal } from "../../base/utils/abort-utils";
 import type { LeafPermit } from "../../tooling/execution/execution-coordinator";
 import { policyForTool } from "../../platform/permission/permission-policy";
-import { beginLocalRetrievalCall, createToolInvocationContext, type ToolContext } from "../../tooling/registry/tool-context";
+import { beginLocalRetrievalCall, createToolInvocationContext, delegatedFileReadFor, type ToolContext } from "../../tooling/registry/tool-context";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 import { ContextError } from "../../model/context/context-contracts";
 import { assertUnprotectedFileTargets } from "../tools/protected-file-targets";
@@ -61,7 +61,6 @@ export type ToolDispatchContext = {
   artifactWindow?: ArtifactTurnWindow;
   truncation?: TruncationConfig;
   toolContext?: import("../../tooling/registry/tool-context").ToolContext;
-  recommendedPluginTools?: ToolContext["recommendedPluginTools"];
   isExternalAdmitted?: (tool:ToolDefinition)=>boolean;
   externalSchemaRef?: string;
   checkPermission?: (toolId: string, args: Record<string, unknown>, signal?: AbortSignal, origin?: ApprovalOrigin) => Promise<ToolPermissionDecision>;
@@ -72,6 +71,14 @@ export type ToolDispatchContext = {
   state: AgentState;
 };
 export type ToolDispatchResult = ArtifactToolObservation & { rawResult?: ToolCallResult; artifactRef?: string; retrievalCurrent?:()=>boolean };
+
+// Only the pre-execution permission branch below can issue this process-local witness.
+// Receipt text, plugin output, cached observations and copied results cannot mint one.
+type DenialOrigin = {session:string; runId:string; name:string; call:string; args:string; lease:object};
+const refusedBeforeExecution = new WeakMap<ToolDispatchResult,DenialOrigin>();
+export function retrievalDenialOrigin(result:ToolDispatchResult):Readonly<DenialOrigin>|undefined {
+  return refusedBeforeExecution.get(result);
+}
 const retrievalLedgerProofs=new WeakMap<ExecutionLedger,Map<string,{owner:NonNullable<ToolContext["localRetrieval"]>;current:()=>boolean}>>();
 function cancelledBeforeDispatch(call: ToolCall): ToolDispatchResult {
   return { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: "aborted_before_dispatch" };
@@ -94,6 +101,7 @@ function revalidateToolPermission(
   args: Record<string, unknown>,
   approvalRequired: boolean,
   governedAutoAllow = false,
+  revalidation?: { toolCallId: string; phase: "check" | "consume" },
 ): boolean {
   const retrieval=ctx.toolContext?.localRetrieval;
   if(retrieval && isLocalRetrievalId(tool.id)){
@@ -102,7 +110,7 @@ function revalidateToolPermission(
   }
   if(isExternalDefinition(tool) && ctx.isExternalAdmitted?.(tool)===false)return false;
   if (isExternalDefinition(tool) && !externalDefinitionPresent(tool)) return false;
-  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow);
+  if (ctx.toolContext?.revalidateToolPermission) return ctx.toolContext.revalidateToolPermission(tool.id, args, approvalRequired, governedAutoAllow, revalidation);
   const risk = tool.risk ?? "safe";
   const target = toolPolicyTarget(tool);
   if (ctx.toolContext?.conversationId && isPlanReadOnly(ctx.toolContext.conversationId)
@@ -126,6 +134,8 @@ function revalidateToolPermission(
 }
 export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext): Promise<ToolDispatchResult> {
   if (ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
+  const childRead=isOrdinaryWorkspaceReadId(call.name)?delegatedFileReadFor(ctx.toolContext):undefined;
+  if(childRead&&ctx.toolContext)ctx={...ctx,toolContext:{...ctx.toolContext,localRetrieval:childRead,workspaceSearchOnly:true}};
   let parsed: Record<string, unknown>;
   try { parsed = parseToolCallArgs(call); }
   catch (cause) {
@@ -219,8 +229,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     message: beforeApproval.output, retryDecision: "no_retry", rawResult: beforeApproval };
   if (ctx.allowPreToolUse?.() === false) return deniedByPreToolUse(call);
   const governance = evaluateToolDispatchGovernance({ tool: definition, args: parsed, toolContext: ctx.toolContext });
-  if(!ctx.checkPermission && !definition.pluginMeta && (definition.id==="invoke_skill"||definition.id==="read_skill_reference") && governance.verdict!=="allow")
-    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"Skill 需要当前运行的审批服务；未执行。",retryDecision:"no_retry"};
+  if (governance.verdict === "deny" && governance.reason === "retired_host_tool")
+    return {outcome:"not_executed",category:"permission_denied",tool:call.name,message:"This host tool is retired.",retryDecision:"no_retry"};
   if (governance.errorCode === "E_SHELL_REJECTED" || (!ctx.checkPermission && governance.errorCode === "E_PLAN_READ_ONLY")) {
     return {
       outcome: "not_executed",
@@ -233,6 +243,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   let approvalRequired = false;
   let governedAutoAllow = false;
   let governedVerifiedCwd: string | undefined;
+  let ownerWorkspaceWrite:((files:readonly string[])=>boolean)|undefined;
   if (ctx.checkPermission) {
     if (!ctx.toolContext?.strictWorkspacePolicy && governance.verdict === "deny") {
       return { outcome: "failure", category: "permission_denied", tool: call.name, message: governance.reason ?? `工具 "${definition.id}" 被权限系统拒绝` };
@@ -247,10 +258,17 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
       if (isAbortError(cause) || ctx.toolContext?.signal?.aborted) return cancelledBeforeDispatch(call);
       throw cause;
     }
+    const refused = (result:ToolDispatchResult):ToolDispatchResult => {
+      const scope=ctx.toolContext;
+      if(originalLocalOwner && scope?.conversationId && scope.runId && !scope.signal?.aborted)
+        refusedBeforeExecution.set(result,{session:scope.conversationId,runId:scope.runId,
+          name:definition.id,call:call.id,args:call.arguments,lease:originalLocalOwner});
+      return result;
+    };
     if (typeof permissionResult === "boolean") {
-      if (!permissionResult) return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+      if (!permissionResult) return refused({ outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` });
     } else if (permissionResult.softReject === true) {
-      return {
+      return refused({
         outcome: "not_executed",
         category: "permission_denied",
         tool: call.name,
@@ -258,9 +276,14 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
         rejectContent: permissionResult.rejectContent,
         softRejected: true,
         retryDecision: "no_retry",
-      };
+      });
     } else if (!permissionResult.allowed) {
-      return { outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` };
+      return refused({ outcome: "failure", category: "permission_denied", tool: call.name, message: `工具 "${definition.id}" 被权限系统拒绝` });
+    } else if (permissionResult.ownerWorkspaceWrite) {
+      ownerWorkspaceWrite=permissionResult.ownerWorkspaceWrite;
+      approvalRequired=false;
+    } else if ((definition.id==="read_file"||definition.id==="list_dir"||governance.ownerWorkspaceWrite)&&permissionResult.approvalRequired===true) {
+      approvalRequired=true;
     } else if (permissionResult.governedAutoAllow === true) {
       // 自动放行与人工审批严格分离：清除 approvalRequired，确保 revalidate 必须在执行前重新核验沙箱与工作区授权
       approvalRequired = false;
@@ -276,8 +299,8 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const scope = owner ? { ...owner.scope, toolCallId: call.id } : undefined;
   const denied = (): ToolCallResult => ({ toolId: definition.id, args: parsed, status: "failed",
     output: `工具 "${definition.id}" 当前策略不再允许执行`, category: "permission_denied", errorCode: "E_PERMISSION_CHANGED", effectState: "not_applied" });
-  const revalidationDenial = (): ToolCallResult | undefined => {
-    try { return revalidateToolPermission(ctx,definition,parsed,approvalRequired,governedAutoAllow)?undefined:denied(); }
+  const revalidationDenial = (phase: "check" | "consume" = "consume"): ToolCallResult | undefined => {
+    try { return revalidateToolPermission(ctx,definition,parsed,approvalRequired,governedAutoAllow,{toolCallId:call.id,phase})?undefined:denied(); }
     catch(error){if(revokedLocalAttachment(error,ctx,definition))return attachmentDenial();throw error;}
   };
   // Only a real admitted Main builtin may return a prior read. Do not borrow a
@@ -286,10 +309,14 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
   const fileRead=definition.id==="read_file",risk=fileRead?"fs-read":"safe";
   // A one-call approval permits that already-read result, not a second execution. A permission-level change invalidates it.
   const readLevel=fileRead&&localOwner?getCurrentLevel():undefined;
-  const admittedVerdict=(v:string)=>v==="allow"||fileRead&&v==="ask"&&approvalRequired;
+  // The current dispatcher/runtime policy admitted this read under the
+  // original host workspace. Its existing read-time authority independently
+  // validates final disclosure; no manual approval or historical grant is made up.
+  const ownerWorkspaceRead=fileRead&&governance.ownerWorkspaceRead===true;
+  const admittedVerdict=(v:string)=>v==="allow"||fileRead&&v==="ask"&&(approvalRequired||ownerWorkspaceRead);
   const ordinaryPermission=localOwner&&(fileRead||definition.id==="search_text"||definition.id==="search_code"&&callContext?.mode==="code")&&registered&&registered.execute===execute&&!registered.isAvailable&&
     definition.risk===risk&&!definition.risks?.length&&definition.effectKind==="read"&&
-    (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly")&&!!callContext.conversationId&&!!callContext.runId&&
+    (callContext?.mode==="work"||callContext?.mode==="code")&&(!callContext.caller||callContext.caller==="firefly"||!!childRead)&&!!callContext.conversationId&&!!callContext.runId&&
     !callContext.strictWorkspacePolicy&&!callContext.codeWritePilot&&
     !!ctx.checkPermission&&admittedVerdict(governance.verdict)&&!governedAutoAllow
     ?()=>toolRegistry.getById(definition.id)===registered&&registered.execute===execute&&!registered.isAvailable&&registered.enabled===true&&registered.risk===risk&&
@@ -309,7 +336,6 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     if(afterApproval)return afterApproval;
     const context = ctx.toolContext ? createToolInvocationContext(ctx.toolContext, {
       ...(retrieval ? {localRetrieval:retrieval.access} : {}),
-      ...(ctx.recommendedPluginTools ? {recommendedPluginTools:ctx.recommendedPluginTools}:{}),
       ...(owner && scope ? { execution: { coordinator: owner.coordinator, scope, ...(permit ? { permit } : {}) } } : {}),
       toolCallId: call.id,
       authorizedToolCall: ctx.checkPermission
@@ -317,6 +343,7 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
           toolId: definition.id,
           args: parsed,
           approvalRequired,
+          ...(ownerWorkspaceWrite?{ownerWorkspaceWrite}:{}),
           ...(governedAutoAllow ? { governedAutoAllow: true } : {}),
           ...(governedVerifiedCwd ? { governedVerifiedCwd } : {}),
         }
@@ -336,12 +363,17 @@ export async function dispatchToolCall(call: ToolCall, ctx: ToolDispatchContext)
     return owner.coordinator.runLeaf(scope, classifyToolExecutionMode(call, ctx.tools) === "parallel" ? "shared" : "exclusive", ctx.toolContext?.signal, invoke);
   };
   // A cached success can contain output. Recheck the live target before looking it up, not just when executing.
-  const beforeLookup=(isExternalDefinition(definition)||ctx.toolContext?.localRetrieval&&isLocalRetrievalId(definition.id))?revalidationDenial():undefined;
+  const external=isExternalDefinition(definition);
+  const beforeLookup=(external||ctx.toolContext?.localRetrieval&&isLocalRetrievalId(definition.id))?revalidationDenial(external?"check":"consume"):undefined;
   if(beforeLookup)return {outcome:"not_executed",category:"permission_denied",tool:call.name,retryDecision:"no_retry",
     ...(beforeLookup.errorCode==="MEMORY_ATTACHMENT_DENIED"?{message:beforeLookup.output,rawResult:beforeLookup}:{message:"External tool is no longer authorized."})};
   if (ctx.executionLedger) {
     const cached = await ctx.executionLedger.execute({ logicalInvocationId,
       ...(isExternalDefinition(definition)?{ownerGeneration:externalOwnerGeneration(definition,ctx.toolContext?.mode)}:{}),capability: definition.id, targetRefs: targets, args: parsed }, coordinate);
+    // Cached external output can itself disclose data. A preflight was not a receipt spend;
+    // validate again at the actual disclosure boundary, and never replay stale owner output.
+    if(cached.cached && external && revalidationDenial())return {outcome:"not_executed",category:"permission_denied",
+      tool:call.name,retryDecision:"no_retry",message:"External tool is no longer authorized."};
     if(localOwner){
       const history=retrievalLedgerProofs.get(ctx.executionLedger)??new Map();
       retrievalLedgerProofs.set(ctx.executionLedger,history);
@@ -410,7 +442,7 @@ export async function persistToolDispatchResult(call: ToolCall, result: ToolDisp
     && (!ctx.allowedBuiltinToolIds || ctx.allowedBuiltinToolIds.has(LOAD_ARTIFACT_TOOL_ID)));
   const saved = await ctx.toolOutputStore.put({ conversationId: conversation, ownerSessionId: ctx.toolContext?.ownerSessionId,
     runId: run, toolCallId: call.id, toolName: call.name, outcome: result.outcome, output: content,
-    truncatedForModel: projected.truncated, ...(ctx.toolContext?.localRetrieval&&isLocalRetrievalId(call.name)?{requiresSourceLease:true}:{}), ...(artifactPaging ? {} : { artifactPaging:false }) });
+    truncatedForModel: projected.truncated, ...((ctx.toolContext?.localRetrieval&&isLocalRetrievalId(call.name)||isOrdinaryWorkspaceReadId(call.name)&&delegatedFileReadFor(ctx.toolContext))?{requiresSourceLease:true}:{}), ...(artifactPaging ? {} : { artifactPaging:false }) });
   const ref = !result.retrievalCurrent && artifactPaging && canReadArtifacts(ctx.toolContext) ? saved.artifactRef : undefined;
   const persisted={ ...result, preview: projected.preview, truncated: projected.truncated, ...(!result.retrievalCurrent ? { fullOutputRef:saved.resultRef } : {}),
     toolOutputRef: saved, ...(ref ? { artifactRef: ref } : {}) };

@@ -12,7 +12,7 @@ import { createHighlighter, type BundledLanguage, type Highlighter, type ThemedT
 import type { ToolFileChange } from "../../../../../shared/chat-types";
 import { useTranslation } from "../../../i18n";
 import { uiColorContrast, uiColorTokens } from "../../../../../shared/ui-colors";
-import type { WorkspaceFileEntry, WorkspaceFileErrorCode, WorkspaceReadResult } from "../../../../../shared/workspace-files-types";
+import type { WorkspaceFileEntry, WorkspaceFileErrorCode, WorkspacePreviewPageRequest, WorkspaceReadResult } from "../../../../../shared/workspace-files-types";
 import { WorkspaceChangeDiff } from "../workspace/WorkspaceRunResults";
 import { MarkdownContent } from "./ChatMessageList";
 import { releaseFocusedDescendant } from "./focus-handoff";
@@ -522,37 +522,32 @@ export function FilePreviewContent({
     setShowDiff(initialShowDiff);
   }, [sessionId, relPath, initialShowDiff]);
 
+  const readGeneration = useRef(0);
+  const readPage = useCallback(async (request: WorkspacePreviewPageRequest) => {
+    const generation = ++readGeneration.current;
+    setState({ phase: "loading" });
+    setTokens(null);
+    setCopied(false);
+    try {
+      const bridge = window.workspaceFiles;
+      if (!bridge) throw new Error("workspace read unavailable");
+      const result = await bridge.read(sessionId, relPath, request);
+      if (generation === readGeneration.current)
+        setState(result.ok ? { phase:"ok", ...result } : { phase:"error", code:result.code });
+    } catch {
+      if (generation === readGeneration.current) setState({phase:"error",code:"READ_FAILED"});
+    }
+  }, [sessionId, relPath]);
+
   useEffect(() => {
-    let cancelled = false;
     const draft = getWorkspaceEditorState(editorKey)?.draft;
     if (draft) {
       setState({ phase: "ok", ok: true, content: draft.original, size: draft.size, editVersion: draft.editVersion });
-      return;
+    } else {
+      void readPage({index:0});
     }
-    setState({ phase: "loading" });
-    setTokens(null);
-    const bridge = window.workspaceFiles;
-    if (!bridge) {
-      setState({ phase: "error", code: "READ_FAILED" });
-      return;
-    }
-    bridge.read(sessionId, relPath)
-      .then((result) => {
-        if (cancelled) return;
-        if (!result.ok) {
-          setState({ phase: "error", code: result.code });
-          return;
-        }
-        setState({ phase: "ok", ...result });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setState({ phase: "error", code: "READ_FAILED" });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, relPath, editorKey, refreshRevision, refreshSequence]);
+    return () => { ++readGeneration.current; };
+  }, [readPage, editorKey, refreshRevision, refreshSequence]);
 
   useEffect(() => {
     if (!editorState?.saved) return;
@@ -560,7 +555,8 @@ export function FilePreviewContent({
     consumeWorkspaceEditorSave(editorKey);
   }, [editorKey, editorState?.saved]);
 
-  const highlightedText = state.phase === "ok" ? state.content : undefined;
+  const page = state.phase === "ok" ? state.page : undefined;
+  const highlightedText = state.phase === "ok" && !page ? state.content : undefined;
   useEffect(() => {
     let cancelled = false;
     setTokens(null);
@@ -580,7 +576,7 @@ export function FilePreviewContent({
     row?.scrollIntoView({ block: "center", behavior: "auto" });
   }, [state.phase, scrollToLine, lineSeq, mdView]);
 
-  const text = state.phase === "ok" ? state.content : "";
+  const text = highlightedText ?? "";
   const totalLines = tokens ? tokens.length : text.split("\n").length;
   const lineTokens: ThemedToken[][] = tokens ?? text.split("\n").map((line) => [{ content: line, offset: 0 }]);
   const lines = lineTokens.slice(0, PREVIEW_MAX_LINES);
@@ -616,7 +612,7 @@ export function FilePreviewContent({
               <span>{showDiff ? t("fileTree.hideChanges") : t("fileTree.showChanges")}</span>
             </button>
           )}
-          {isMarkdown && !editing && (
+          {isMarkdown && !editing && !page && (
             <span className="ff-file-preview__md-toggle" role="group" aria-label={t("rightInspector.toggle")}>
               <button
                 type="button"
@@ -638,12 +634,12 @@ export function FilePreviewContent({
               </button>
             </span>
           )}
-          {state.phase === "ok" && !editing && (
+          {state.phase === "ok" && !editing && (!page || !showDiff || !diffChange) && (
             <button
               type="button"
               className="ff-file-refresh"
-              aria-label={t("fileTree.copyContent")}
-              title={t("fileTree.copyContent")}
+              aria-label={t(page ? "fileTree.copyPage" : "fileTree.copyContent")}
+              title={t(page ? "fileTree.copyPage" : "fileTree.copyContent")}
               onClick={copyFileContent}
             >
               {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
@@ -663,14 +659,32 @@ export function FilePreviewContent({
         </div>
       </div>
       <WorkspaceTextEditor editorKey={editorKey} sessionId={sessionId} relPath={relPath}
-        snapshot={state.phase === "ok" ? state : undefined} errorText={code => t(ERROR_KEYS[code])} />
-      {editing ? null : showDiff && diffChange ? (
+        snapshot={state.phase === "ok" && !page ? state : undefined} errorText={code => t(ERROR_KEYS[code])} />
+      {editing ? null : showDiff && diffChange && state.phase !== "loading" ? (
         <div className="ff-file-preview__diff">
           <WorkspaceChangeDiff change={diffChange.change} runId={diffChange.runId} workspaceRoot={workspaceRoot} />
         </div>
+      ) : state.phase === "ok" && page ? (
+        <>
+          <div className="ff-file-editor__toolbar">
+            <span role="status">{t("fileTree.pageRange", {
+              page: page.index + 1, pages: page.count, start: page.start + 1, end: page.end, size: state.size,
+            })}</span>
+            {([
+              ["fileTree.pagePrevious", page.index - 1],
+              ["fileTree.pageNext", page.index + 1],
+              ["fileTree.pageLast", page.count - 1],
+            ] as const).map(([key, index]) => (
+              <button key={key} type="button" className="ff-file-preview__pill" aria-label={t(key)}
+                disabled={index < 0 || index >= page.count || index === page.index}
+                onClick={() => void readPage({index,version:page.version})}>{t(key)}</button>
+            ))}
+          </div>
+          <pre key={page.index} className="ff-file-preview__code">{state.content}</pre>
+        </>
       ) : state.phase !== "ok" ? (
         <div className="ff-file-preview__state" role="status">
-          {state.phase === "loading" ? t("fileTree.previewLoading") : t(ERROR_KEYS[state.code])}
+          {state.phase === "loading" ? t("fileTree.previewLoading") : t(state.code === "CONFLICT" ? "fileTree.previewConflict" : ERROR_KEYS[state.code])}
         </div>
       ) : isMarkdown && mdView === "preview" ? (
         <div className="ff-file-preview__markdown">

@@ -102,8 +102,8 @@
       </article>
       <article class="entry spot">
         <span class="tile" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 13v7M13 16.5h7"/></svg></span>
-        <h3 data-i18n="entries.market.title">Skills 与插件市场</h3>
-        <p data-i18n="entries.market.body">在设置里一键安装。Skills 只装审查过的版本，插件安装前核对 SHA-256，装好后默认停用。</p>
+        <h3 data-i18n="entries.market.title">插件市场</h3>
+        <p data-i18n="entries.market.body">在设置里安装插件。安装前核对 SHA-256，装好后默认停用。</p>
         <a class="button block" href="https://github.com/Firefly-0423/firefly-plugins" data-i18n="entries.market.action">浏览插件市场</a>
       </article>
     </section>
@@ -175,12 +175,11 @@
         </article>
         <article class="cell spot">
           <div class="mock" aria-hidden="true">
-            <p class="mock-row"><span>Skills</span><span class="check" data-i18n="safety.verify.mock.pinned">锁定提交</span></p>
             <p class="mock-row"><span>SHA-256</span><span class="check" data-i18n="safety.verify.mock.match">一致</span></p>
             <p class="mock-row"><span data-i18n="safety.verify.mock.after">安装后</span><span class="chip" data-i18n="safety.verify.mock.off">默认停用</span></p>
           </div>
           <h3 data-i18n="safety.verify.title">安装前核验</h3>
-          <p data-i18n="safety.verify.body">Skills 只安装锁定提交、内容一致的审查版本；插件核对 SHA-256，装好后默认停用，由你决定是否开启。</p>
+          <p data-i18n="safety.verify.body">安装插件前核对 SHA-256，装好后默认停用，由你决定是否开启。</p>
         </article>
       </div>
     </section>
@@ -190,14 +189,6 @@
       <p class="eyebrow" data-i18n="extend.eyebrow">生态</p>
       <h2 class="section-title" id="extend-title" data-i18n="extend.title">扩展流萤</h2>
       <div class="cells two">
-        <a class="cell link-cell spot" href="https://github.com/Firefly-0423/firefly-skills">
-          <span class="tile" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 4l1.8 4.2L18 10l-4.2 1.8L12 16l-1.8-4.2L6 10l4.2-1.8z"/><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></span>
-          <h3 data-i18n="extend.skills.title">Skills 市场</h3>
-          <p data-i18n="extend.skills.body">为流萤添加做事的方法：研究、学习、写作等技能，以审查过的固定版本发布。</p>
-          <span class="cell-foot"><code class="tag">firefly-skills</code>
-            <span class="round-arrow" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></span>
-          </span>
-        </a>
         <a class="cell link-cell spot" href="https://github.com/Firefly-0423/firefly-plugins">
           <span class="tile" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 13v7M13 16.5h7"/></svg></span>
           <h3 data-i18n="extend.plugins.title">插件市场</h3>
@@ -245,7 +236,7 @@
         <div class="faq-tabs" role="tablist" aria-orientation="vertical" aria-label="问题分类" data-i18n-label="faq.label">
           <button type="button" role="tab" id="faq-tab-use" aria-controls="faq-use" aria-selected="true"><strong data-i18n="faq.tab.use">使用</strong><span class="count" aria-hidden="true"></span><small data-i18n="faq.tab.use.note">费用、系统与模型</small></button>
           <button type="button" role="tab" id="faq-tab-privacy" aria-controls="faq-privacy" aria-selected="false" tabindex="-1"><strong data-i18n="faq.tab.privacy">隐私与安全</strong><span class="count" aria-hidden="true"></span><small data-i18n="faq.tab.privacy.note">数据、权限与在线演示</small></button>
-          <button type="button" role="tab" id="faq-tab-extend" aria-controls="faq-extend" aria-selected="false" tabindex="-1"><strong data-i18n="faq.tab.extend">扩展</strong><span class="count" aria-hidden="true"></span><small data-i18n="faq.tab.extend.note">Skills、插件与 MCP</small></button>
+          <button type="button" role="tab" id="faq-tab-extend" aria-controls="faq-extend" aria-selected="false" tabindex="-1"><strong data-i18n="faq.tab.extend">扩展</strong><span class="count" aria-hidden="true"></span><small data-i18n="faq.tab.extend.note">插件与 MCP</small></button>
         </div>
         <div class="faq-panels">
           <div class="faq-list" id="faq-use" role="tabpanel" aria-labelledby="faq-tab-use">
@@ -260,7 +251,7 @@
             <details><summary data-i18n="faq.demo.q">网页上的演示会把我输入的内容发出去吗？</summary><p data-i18n="faq.demo.a">不会。演示页不发任何网络请求，回复是提前写好的，刷新页面就清空。</p></details>
           </div>
           <div class="faq-list" id="faq-extend" role="tabpanel" aria-labelledby="faq-tab-extend" hidden>
-            <details><summary data-i18n="faq.market.q">怎么装 Skills 和插件？</summary><p data-i18n="faq.market.a">设置里的 Skills 市场和插件市场可以直接安装。Skills 只装审查过的版本，插件核对 SHA-256，装好后默认停用，由你决定是否开启。</p></details>
+            <details><summary data-i18n="faq.market.q">怎么装插件？</summary><p data-i18n="faq.market.a">在设置里的插件市场安装。安装前核对 SHA-256，装好后默认停用，由你决定是否开启。</p></details>
             <details><summary data-i18n="faq.sdk.q">可以自己写插件吗？</summary><p data-i18n="faq.sdk.a">可以。插件 SDK 发布在 npm（@firefly_wu/plugin-sdk），仓库里有可运行的示例（examples/），插件只通过公开接口与流萤交互。</p></details>
             <details><summary data-i18n="faq.mcp.q">能接 MCP 服务吗？</summary><p data-i18n="faq.mcp.a">可以添加本机命令启动的服务（stdio），或填写远程地址（Streamable HTTP）。</p></details>
           </div>
@@ -279,7 +270,6 @@
         <div>
           <p class="footer-title" data-i18n="footer.projects">项目</p>
           <a href="https://github.com/Firefly-0423/Firefly-Agent">Firefly-Agent</a>
-          <a href="https://github.com/Firefly-0423/firefly-skills">firefly-skills</a>
           <a href="https://github.com/Firefly-0423/firefly-plugins">firefly-plugins</a>
           <a href="https://www.npmjs.com/package/@firefly_wu/plugin-sdk">@firefly_wu/plugin-sdk</a>
         </div>

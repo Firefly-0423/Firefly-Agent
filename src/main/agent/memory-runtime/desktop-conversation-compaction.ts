@@ -41,6 +41,8 @@ type Options = {
   lifetime: AbortSignal;
   lifecycleHooks?: RunLifecycleHooks;
   onChanged?(id: string): void;
+  /** Published compression only; manual edits and cancellation are not intake events. */
+  onPublished?(id: string): void;
   settings(): ModelSettings;
   getSession(id: string): ChatSession | null | undefined;
   isRunning(id: string): boolean;
@@ -135,7 +137,7 @@ export function createDesktopConversationCompaction(options: Options) {
     const [primary, duplicate] = profiles.filter(profile => profile.id === profileId);
     if (!primary || duplicate || !primary.summarizerProfileId) return;
     const [summary, repeated] = profiles.filter(profile => profile.id === primary.summarizerProfileId);
-    if (!summary || repeated || !resolveSecondaryModel({ ...settings, summarizerProfileId: summary.id }, "summarizer")) return;
+    if (!summary || repeated || !resolveSecondaryModel({ ...settings, summarizerProfileId: summary.id })) return;
     return { id: summary.id, fingerprint: digest(JSON.stringify([primary, summary, settings.contextWindowTokens, options.getSession(id)?.mode])) };
   }
   function usable(id: string, proof: readonly string[], profileId: string) {
@@ -261,6 +263,7 @@ export function createDesktopConversationCompaction(options: Options) {
           });
         });
         outcome = "success"; afterTokens = after;
+        try { options.onPublished?.(id); } catch { /* Observers never change checkpoint success. */ }
         changed(id);
         return published;
       } catch {

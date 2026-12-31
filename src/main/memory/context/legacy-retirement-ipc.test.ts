@@ -9,7 +9,7 @@ import type { IpcScope } from "../../base/ipc/ipc-scope";
 const mocks = vi.hoisted(() => ({
   path: "", memory: { getL0: vi.fn(), getL1: vi.fn(), getAllL2: vi.fn(), getReflectionLogs: vi.fn(), updateL0: vi.fn(), updateL1: vi.fn() },
   open: vi.fn(), exportVault: vi.fn(), syncVault: vi.fn(), loadVault: vi.fn(), saveVault: vi.fn(), unbindVault: vi.fn(),
-  deleteDoc: vi.fn(), stickers: vi.fn(), skills: vi.fn(), mcp: vi.fn(), settingsWindow: null as unknown,
+  deleteDoc: vi.fn(), stickers: vi.fn(), mcp: vi.fn(), settingsWindow: null as unknown,
 }));
 vi.mock("electron", () => ({ app: { getAppPath: () => process.cwd() }, dialog: { showOpenDialog: mocks.open } }));
 vi.mock("../../base/identity/env", () => ({ isDev: false }));
@@ -21,7 +21,6 @@ vi.mock("../../knowledge/rag", () => ({ deleteImportedDoc: mocks.deleteDoc }));
 vi.mock("../../agent/mcp/mcp-manager", () => ({ addMcpServer: vi.fn(), removeMcpServer: vi.fn(), listMcpServers: mocks.mcp }));
 vi.mock("../../tooling/registry/tool-registry", () => ({ toolRegistry: {} }));
 vi.mock("../../platform/settings/settings-facade", () => ({ loadGeneralSettings: vi.fn(), saveGeneralSettings: vi.fn() }));
-vi.mock("../../knowledge/skills", () => ({ listSkillsForUi: mocks.skills, setSkillEnabled: vi.fn(), skillRegistry: {}, rescanSkills: vi.fn() }));
 vi.mock("../../platform/windows/window-state", () => ({ reactChatWindow: null, sidebarWindow: null, get settingsWindow() { return mocks.settingsWindow; }, stickerManagerWindow: null }));
 vi.mock("../legacy/obsidian-exporter", () => ({ exportMemoryToObsidianVault: mocks.exportVault, syncToBoundVault: mocks.syncVault }));
 vi.mock("../legacy/obsidian-vault-config", () => ({ loadObsidianVaultConfig: mocks.loadVault, saveObsidianVaultConfig: mocks.saveVault, unbindVault: mocks.unbindVault }));

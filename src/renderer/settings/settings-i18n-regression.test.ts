@@ -53,7 +53,7 @@ test.each([
   { key: "settings.api.endpointPreview.full", values: { url: "https://relay.invalid/v1/responses" }, copy: "已填写完整接口地址，不再追加后缀；最终请求地址：https://relay.invalid/v1/responses" },
   { key: "settings.api.testOk", values: { sample: "READY", latency: 73 }, copy: "连接成功 73ms · READY" },
   { key: "settings.api.testFailed", values: { error: "连接中断" }, copy: "连接失败：连接中断" },
-  { key: "settings.importDoc.deleteMessage", values: { fileName: "手册.txt" }, copy: "确定删除导入知识？\n\n文件：\n《手册.txt》\n\n删除后不可恢复，如需使用请重新导入。" },
+  { key: "settings.importDoc.deleteMessage", values: { fileName: "手册.txt" }, copy: "确定删除文档索引？\n\n文件：\n《手册.txt》\n\n原文件不会被删除。如需再次索引，请重新导入。" },
 ])("dynamic translation $key retains the full interpolated copy", ({ key, values, copy }) => {
   expect(translate(key, values)).toEqual(copy);
 });

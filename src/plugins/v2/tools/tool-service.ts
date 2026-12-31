@@ -1,3 +1,4 @@
+import { MAIL_PLUGIN, MAIL_TOOL } from "../../../shared/mail";
 import {safeSchemaIssue} from "../../../main/tooling/registry/external-argument-error";
 import { createHash } from "node:crypto";
 import Ajv, { type ValidateFunction } from "ajv";
@@ -463,13 +464,6 @@ export function createPluginToolService(options: PluginToolServiceOptions = {}):
         pluginName: manifest.name,
         toolName: name,
       },
-      ...(manifest.recommendedSkills?.length?{modelSkillRecommendations:(ctx:ToolContext)=>{
-        if(ctx.signal?.aborted || !ctx.allowedSkillIds || options.canExecute?.(manifest.id,name)!==true || tools.get(mapKey)?.definition!==definition)return [];
-        try{
-          if((ctx.mode!=="work"&&ctx.mode!=="code")||!options.readToolModeOverrides||!registry.getEnabledToolsForMode(ctx.mode,options.readToolModeOverrides()).includes(definition))return [];
-          return options.resolveRecommendedSkills?.(manifest.recommendedSkills!,ctx).filter(id=>ctx.allowedSkillIds!.has(id))??[];
-        }catch{return [];}
-      }}:{}),
       inputSchema, externalWireSchema: registration.parameters,
       isExternalCurrent: () => tools.get(mapKey)?.definition === definition && registry.getById(toolId) === definition,
       // The four-state result is the outcome; output content must not be re-read as a status.
@@ -525,6 +519,15 @@ export function createPluginToolService(options: PluginToolServiceOptions = {}):
           signal: ctx?.signal,
           timeoutMs: timeoutMs ?? defaultTimeoutMs,
         });
+        if (manifest.id === MAIL_PLUGIN && name === MAIL_TOOL && result.status === "succeeded") {
+          // 插件只能返回固定意图，收件人与附件只能取自原始工具参数。
+          if (!ctx || result.output !== "firefly.mail.draft.v1" || !options.composeMail ||
+              !options.canExecute?.(manifest.id,name) || !definition.isExternalCurrent?.()) {
+            throw new ToolExecutionError("ERR_PERMISSION", "邮件助手不可用", "permission_denied", false, "not_applied");
+          }
+          try { return await options.composeMail(args,ctx); }
+          catch { throw new ToolExecutionError("ERR_NOT_EXECUTED", "未生成草稿，请检查邮箱、插件权限和工作区附件。", "permission_denied", false, "not_applied"); }
+        }
         switch (result.status) {
           case "succeeded": return typeof result.output === "string" ? result.output : JSON.stringify(result.output);
           case "not_executed": {

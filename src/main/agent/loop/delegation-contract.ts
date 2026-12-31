@@ -8,20 +8,25 @@ export const MAX_RESEARCH_ROUTES = 4;
 /** Model-proposed task only: none of these fields selects a new permission, model, or local write path. */
 export type DelegationIntent = Readonly<{
   capability: DelegationCapabilityId;
+  /** Host-admitted identity only; never a tool, permission or model override. */
+  partnerId?: string;
   objective: string;
   done_when: string;
   toolCallId: string;
 }>;
 /** One parser for admission and dispatch; the model cannot select a host research slot. */
 export function parseDelegationIntent(
-  parsed: Record<string, unknown>, offered: readonly { id: DelegationCapabilityId }[], toolCallId: string,
+  parsed: Record<string, unknown>, offered: readonly { id: DelegationCapabilityId; partners?: readonly { id: string }[] }[], toolCallId: string,
 ): DelegationIntent | undefined {
-  const capability = offered.find(role => role.id === parsed.capability)?.id;
+  const offer = offered.find(role => role.id === parsed.capability);
+  const capability = offer?.id;
+  const partner = parsed.partner_id;
+  if (Object.hasOwn(parsed, "partner_id") && (typeof partner !== "string" || !offer?.partners?.some(p => p.id === partner))) return undefined;
   const objective = typeof parsed.objective === "string" ? parsed.objective.trim() : "";
   const criterion = typeof parsed.done_when === "string" ? parsed.done_when.trim() : "";
   if (!capability || !objective || objective.length > 4_096 || !criterion || criterion.length > 1_024
-    || Object.keys(parsed).some(key => key !== "capability" && key !== "objective" && key !== "done_when")) return undefined;
-  return { capability, objective, done_when: criterion, toolCallId };
+    || Object.keys(parsed).some(key => key !== "capability" && key !== "objective" && key !== "done_when" && key !== "partner_id")) return undefined;
+  return { capability, ...(typeof partner === "string" ? { partnerId: partner } : {}), objective, done_when: criterion, toolCallId };
 }
 
 type Access = "read-only" | "write-under-parent-policy" | "isolated-desktop" | "approved-diff";

@@ -1,10 +1,12 @@
+import { getLocalReviewModels } from "./local-review-profiles";
 import type { SavedModelProfile } from "./model-catalog";
-import { SPECIALIST_AGENTS, type AgentRoutingView, type AgentRoutingUpdate } from "../../../shared/specialist-agents";
+import { SPECIALIST_AGENTS, specialistModelOwner, type AgentRoutingView, type AgentRoutingUpdate } from "../../../shared/specialist-agents";
 
 export interface AgentModelRoutingSettings {
   modelProfiles?: SavedModelProfile[];
   defaultModelProfileId?: string;
   agentModelProfiles?: Record<string, string>;
+  dedicatedModelProfiles?: Record<string, string>;
   specialistModelProfiles?: Record<string, string>;
 }
 
@@ -16,8 +18,8 @@ export function normalizeAgentModelProfiles(value: unknown): Record<string, stri
 }
 
 /**
- * A route with its own binding uses that profile; every other route follows the saved default model, so the eleven
- * specialists work as soon as one model is set up and only the ones the user changes run on something else.
+ * A route with its own binding uses that profile; every other route follows the saved default model, so the ordinary
+ * companions work as soon as one model is set up and only the ones the user changes run on something else.
  * Legacy overrides for retired specialist IDs (e.g. "security-governance") are safely ignored.
  * There is no silent "first profile" fallback: without a saved default the route stays unconfigured.
  */
@@ -44,13 +46,27 @@ export function resolveSpecialistModelProfile(
 export function getAgentRoutingView(settings: AgentModelRoutingSettings): AgentRoutingView {
   const routes = normalizeAgentModelProfiles(settings.agentModelProfiles);
   const overrides = normalizeAgentModelProfiles(settings.specialistModelProfiles);
-  const profiles = (settings.modelProfiles ?? []).map(profile => ({ id: profile.id, label: profile.displayName || `${profile.provider} / ${profile.model}` }));
+  const profiles = (settings.modelProfiles ?? []).map(profile => {
+    const name = profile.displayName || profile.provider;
+    const label = !name || name === profile.model ? profile.model : [name, profile.model].filter(Boolean).join(" · ");
+    return { id: profile.id, label };
+  });
+  const localReviewProfileIds = getLocalReviewModels(settings.modelProfiles ?? []).map(model => model.profileId);
   const labelCounts = new Map<string, number>();
   for (const profile of profiles) labelCounts.set(profile.label, (labelCounts.get(profile.label) ?? 0) + 1);
   return {
+    localReviewProfileIds,
     profiles: profiles.map(profile => ({ ...profile, label: labelCounts.get(profile.label)! > 1 ? `${profile.label} [${profile.id}]` : profile.label })),
     routes: [...new Set(SPECIALIST_AGENTS.map(agent => agent.modelProfile))].map(id => ({ id, profileId: routes[id] })),
     agents: SPECIALIST_AGENTS.map(agent => {
+      const owner = specialistModelOwner(agent.id);
+      if (owner) {
+        // 旧的普通角色绑定没有通过独立入口确认，不能自动激活。
+        const id = settings.dedicatedModelProfiles?.[agent.id];
+        if (!id) return { ...agent };
+        const available = owner === "localReview" ? localReviewProfileIds.includes(id) : profiles.some(p => p.id === id);
+        return { ...agent, overrideProfileId: id, ...(available ? { effectiveProfileId: id } : { error: "AGENT_MODEL_PROFILE_NOT_FOUND" }) };
+      }
       const entry = { ...agent, overrideProfileId: overrides[agent.id] };
       try {
         return { ...entry, effectiveProfileId: resolveSpecialistModelProfile(settings, agent.id, agent.modelProfile).id };
@@ -72,8 +88,13 @@ export function updateAgentRouting(settings: AgentModelRoutingSettings, input: u
   const known = update.kind === "agent" ? SPECIALIST_AGENTS.some(agent => agent.id === update.id)
     : SPECIALIST_AGENTS.some(agent => agent.modelProfile === update.id);
   if (!known) throw new Error("UNKNOWN_AGENT_ROUTING_ID");
+  const dedicated = update.kind === "agent" ? specialistModelOwner(update.id) : undefined;
+  if (dedicated === "localReview" && update.profileId !== null &&
+      !getLocalReviewModels(settings.modelProfiles ?? []).some(item => item.profileId === update.profileId)) {
+    throw new Error("LOCAL_REVIEW_MODEL_UNAVAILABLE");
+  }
   if (update.profileId !== null) resolveAgentModelProfile({ ...settings, agentModelProfiles: { default: update.profileId } }, "default");
-  const field = update.kind === "agent" ? "specialistModelProfiles" : "agentModelProfiles";
+  const field = dedicated ? "dedicatedModelProfiles" : update.kind === "agent" ? "specialistModelProfiles" : "agentModelProfiles";
   const bindings = normalizeAgentModelProfiles(settings[field]);
   if (update.profileId === null) delete bindings[update.id];
   else bindings[update.id] = update.profileId;

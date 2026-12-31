@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ binding: undefined as { workspaceRoot: string;
 vi.mock("./chats-store", () => ({ getWorkspaceBinding: () => mocks.binding, captureWorkspaceBindingForAccess:()=>undefined }));
 vi.mock("electron", () => ({ ipcMain: {}, BrowserWindow: { fromWebContents: () => mocks.window }, dialog: { showMessageBox: mocks.confirm, showMessageBoxSync: mocks.discard } }));
 import { registerWorkspaceFilesIpc, readFile } from "./workspace-files-ipc";
+import { createWorkspaceFilesApi } from "../../../preload/workspace";
 import { IPC } from "../../../shared/ipc-channels";
 class Contents extends EventEmitter { id = 99; mainFrame = {}; isDestroyed() { return false; } }
 let registration: ReturnType<typeof registerWorkspaceFilesIpc>;
@@ -25,6 +26,28 @@ it("read yields a complete editable snapshot and save requires the current ChatW
  expect(mocks.confirm).not.toHaveBeenCalled(); expect(fs.readFileSync(path.join(root, "text.txt"), "utf8")).toBe("before");
  expect(await handler({ sender: owner, senderFrame: owner.mainFrame }, payload)).toMatchObject({ ok: true, content: "after" });
  expect(mocks.confirm.mock.calls[0][1]).toMatchObject({ cancelId: 0, defaultId: 0 });
+});
+it("carries page revisions from preload through the authorized read IPC; a cursor is not a save grant", async () => {
+  const file = "large.txt", payload = "x".repeat(2 * 1024 * 1024) + "TAIL";
+  fs.writeFileSync(path.join(root, file), payload);
+  const event = { sender:owner, senderFrame:owner.mainFrame };
+  const api = createWorkspaceFilesApi({
+    invoke: (channel, input) => handlers.get(channel)!(event, input), on:vi.fn(), removeListener:vi.fn(),
+  });
+  const first = await api.read("s", file, { index:0 });
+  expect(first.ok && first.page?.count).toBe(9);
+  if (!first.ok || !first.page) throw Error("missing page");
+  const next = {index:8, version:first.page.version};
+  expect(await api.read("s", file, next)).toMatchObject({ok:true,content:"TAIL",page:{index:8}});
+  expect(await api.save("s",file,"x",next.version)).toMatchObject({ok:false,code:"TOO_LARGE"});
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  const pending = api.read("s",file,next);
+  mocks.binding = { workspaceRoot:root, boundAt:2 };
+  expect(await pending).toEqual({ok:false,code:"WORKSPACE_CHANGED"});
+  expect(await api.read("s",file,next)).toEqual({ok:false,code:"CONFLICT"});
+  expect(await api.read("s",file,{index:0})).toMatchObject({ok:true,page:{index:0}});
+  mocks.binding = undefined;
+  expect(await api.read("s",file,next)).toEqual({ok:false,code:"NO_WORKSPACE"});
 });
 it("lists and reads only for the ChatWindow main frame, not for other windows, guest pages or subframes", async () => {
  const list = handlers.get(IPC.WORKSPACE_FILES_LIST)!, read = handlers.get(IPC.WORKSPACE_FILES_READ)!;

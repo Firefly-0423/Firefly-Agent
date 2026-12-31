@@ -34,6 +34,7 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         listModelProfiles: () => {
             return ipcRenderer.invoke(IPC.SETTINGS_MODEL_PROFILES_LIST);
         },
+        mail: (input: import("../../shared/mail").MailCommand) => ipcRenderer.invoke(IPC.SETTINGS_MAIL, input),
         getAgentRouting: () => {
             return ipcRenderer.invoke(IPC.SETTINGS_AGENT_ROUTING_GET);
         },
@@ -68,7 +69,6 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
         },
         testConnection: (settings: {
             profileId?: string;
-            classifierProbeProfileId?: string;
             provider: string;
             baseUrl: string;
             model: string;
@@ -89,6 +89,9 @@ export function createSettingsCoreMethods(ipcRenderer: Electron.IpcRenderer) {
                 return ipcRenderer.removeListener(IPC.SETTINGS_SWITCH_SECTION, forwardEvent);
             };
         },
+        listAsrLanguages: () => ipcRenderer.invoke(IPC.DESKTOP_ASR_LANGUAGES),
+        getAsrLanguageStatus: (language: string) => ipcRenderer.invoke(IPC.DESKTOP_ASR_LANGUAGE_STATUS, language),
+        installAsrLanguage: (language: string) => ipcRenderer.invoke(IPC.DESKTOP_ASR_LANGUAGE_INSTALL, language),
         getGeneral: () => {
             return ipcRenderer.invoke(IPC.SETTINGS_GET_GENERAL);
         },

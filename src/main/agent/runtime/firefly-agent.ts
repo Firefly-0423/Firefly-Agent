@@ -1,6 +1,8 @@
 import type { RunEvent, RunModelSettings } from "../loop/run-ports";
 export type { RunEvent, RunModelSettings };
 import type { BackgroundMemoryHost } from "../memory-runtime/background-memory-ingress";
+import { randomUUID } from "node:crypto";
+import { createPrivateSideTranscriptSection } from "../loop/transcript-sink";
 import { AbstractAgent, type RunAgentInput } from "@ag-ui/client";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentRuntimeError } from "../../model/errors/agent-runtime-error";
@@ -8,6 +10,7 @@ import { AgentExecutionError, type RunPhase } from "./run-execution-status";
 import { Observable } from "rxjs";
 import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
+import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { getAdapterForConfig, type ChatMessage } from "../../model/providers";
 import { runChatLoop } from "./chat-loop";
 import type { RunCapabilities } from "./run-capabilities";
@@ -29,13 +32,8 @@ import { createLive2dWorkRunTracker } from "./live2d-work-signal";
 import { recordMessage, recordPluginCall } from "../../base/storage/token-usage-store";
 import { runWithUsageAttribution, usageFeatureForMode } from "../../base/storage/usage-attribution";
 import { withSpan, withTelemetrySuppressed } from "../../base/telemetry";
+import { isSideWorkspaceTool } from "./side-workspace-tools";
 import { isLiveSideChatLease, isPrivateSideSession, type SideChatLease } from "../../platform/interaction/side-chat-owner";
-
-export type SkillRouteInfo = {
-  defaultExecutionMode?: "direct" | "plan";
-  description: string;
-  id: string;
-};
 
 export type RunResult = {
   terminal?: FireflyRunTerminalResult;
@@ -46,8 +44,12 @@ export type RunResult = {
 };
 
 export type FireflyRunOptions = {
+  foregroundPublicQuery?: true;
   /** Main-only private F0 admission. A structured clone cannot represent the original lease. */
   privateSide?: SideChatLease;
+  // Main-only ordinary side options. Never serializable, and only applied at the shared round boundary.
+  loadPrivateSideModelSettings?: () => Promise<FireflyRunOptions["settings"]>;
+  prepareSessionModelChange?: import("../loop/types").AgentLoopInput["prepareSessionModelChange"];
   prepareRunEvidence?:import("../memory-runtime/run-evidence-source").PrepareRunEvidence;
   /** Host-only soft compaction override, never a physical provider cap. */
   targetCompactWindowTokens?: number;
@@ -70,7 +72,6 @@ export type FireflyRunOptions = {
   resolvedWorkspaceRoot?: string;
   workspaceAuthority?: import("../../tooling/registry/tool-context").WorkspaceRunAuthority|null;
   executionLedger?: ExecutionLedger;
-  availableSkills?: SkillRouteInfo[];
   socialContext?: { enabled: true; conversationId: string; userTurnId: string; assistantTurnId: string; retrievedAtoms: SocialAtom[]; now: number; };
   requestUserClarification?: ( card: import("../../../shared/ask-clarification").AskClarificationCard, signal?: AbortSignal, ) => Promise<import("../../../shared/ask-clarification").AskUserAnswer>;
   /** Host only; never derived from renderer instructions or model messages. */
@@ -78,10 +79,9 @@ export type FireflyRunOptions = {
   recoveryContext?: string;
   runtimeEnvironmentContext?: string;
   cleanMessages?: ChatMessage[];
-  planSkillContext?: string;
+  planWorkflowContext?: string;
   soulRuntimeContext?: string;
   soulSystemBaseContent: string;
-  skillLayerContent?: string;
   toolSystemContent: string;
   collectTurnPluginContext?: (input: { round: number; signal?: AbortSignal }) => Promise<string | undefined>;
   imageCaptionFallback?: () => Promise<ChatMessage[]>;
@@ -121,6 +121,7 @@ export type FireflyRunOptions = {
   messages: ChatMessage[];
   resumeFromRunId?: string;
   runId?: string;
+  modelRequestTimeoutMs?: number;
   runTimeoutMs?: number;
   maxToolRounds?: number;
   maxParallelToolCalls?: number;
@@ -134,6 +135,7 @@ export type FireflyRunOptions = {
 
 export type FireflyRunResult = {
   terminal?: FireflyRunTerminalResult;
+  localSettlement?: "memory-forget";
   socialContext?: FireflyRunOptions["socialContext"];
   executionMode?: AgentExecutionMode;
   soulPhaseReason?: "no_tool" | "max_rounds" | "timeout" | "tool_error";
@@ -205,12 +207,17 @@ export class FireflyAgent extends AbstractAgent {
     const side = options.privateSide;
     if ((side !== undefined || isPrivateSideSession(options.conversationId)) &&
         (!isLiveSideChatLease(side) || options.conversationId !== side.sessionId
-          || options.conversationMode !== "chat" || options.executionMode !== "chat"
+          || options.conversationMode !== side.mode || options.executionMode !== (side.mode==="chat"?"chat":"work")
+          || (side.mode==="chat" ? !!options.workspaceAuthority || !!options.resolvedWorkspaceRoot || !!options.localRetrieval
+            || !!options.tools?.length || !!options.allowedBuiltinToolIds?.size
+            : !side.workspaceCurrent() || options.resolvedWorkspaceRoot!==side.workspaceRoot
+              || options.workspaceAuthority?.binding.bindingId!==side.workspaceBindingId || !options.workspaceAuthority?.directoryCurrent()
+              || options.tools?.some(tool=>!isSideWorkspaceTool(tool)) || [...(options.allowedBuiltinToolIds??[])].some(id=>id!=="update_todo"&&id!=="read_tool_result"))
           || !options.runId?.startsWith("side-run-") || !options.openMemoryRun || !options.transcriptSink
-          || options.memoryRun || options.controlledResponses || options.backgroundMemory || options.workspaceAuthority
-          || options.resolvedWorkspaceRoot || options.prepareRunEvidence || options.imageCaptionFallback
-          || options.socialContext || options.collectTurnPluginContext || options.localRetrieval
-          || !Array.isArray(options.tools) || options.tools.length || options.allowedBuiltinToolIds?.size))
+          || options.memoryRun || options.controlledResponses || options.backgroundMemory
+          || options.prepareRunEvidence || options.imageCaptionFallback
+          || options.socialContext || options.collectTurnPluginContext || side.mode!=="chat" && options.allowDelegation !== false
+          || !Array.isArray(options.tools)))
       return new Observable<BaseEvent>(observer => observer.error(Error("SIDE_CHAT_UNAVAILABLE")));
     const thread = this.threadId;
     const run = options.runId ?? createRunId();
@@ -267,10 +274,48 @@ export class FireflyAgent extends AbstractAgent {
             current.memoryRun = owned;
             if (cancellation.signal.aborted) throw new Error("MEMORY_CONTEXT_CANCELLED");
           }
-          if (current.memoryRun && current.transcriptSink) current.transcriptSink = current.memoryRun.bindSink(current.transcriptSink);
+          const baseSink=current.transcriptSink;
+          if (current.memoryRun && baseSink) current.transcriptSink = current.memoryRun.bindSink(baseSink);
+          if(side && side.mode !== "chat" && current.loadPrivateSideModelSettings && current.openMemoryRun && baseSink){
+            current.prepareSessionModelChange=()=>{
+              const patch=side.pending;
+              if(!patch)return undefined;
+              // A permission-only change uses the existing dynamic dispatcher. No provider reopen.
+              if(!patch.modelProfileId||patch.modelProfileId===side.modelProfileId){side.applyPending();return undefined;}
+              return (async()=>{
+                const original=owned;
+                await current.transcriptSink?.checkpoint();
+                await original?.close();
+                owned=undefined;current.memoryRun=undefined;
+                side.applyPending();
+                const settings=await current.loadPrivateSideModelSettings!();
+                const profileId=settings.profileId;
+                let activated=false,notified=false;
+                const validateCurrent=()=>{
+                  if(!isLiveSideChatLease(side)||cancellation.signal.aborted||!side.workspaceCurrent()
+                      ||!profileId||profileId!==side.modelProfileId)throw Error("SIDE_CHAT_UNAVAILABLE");
+                  // Called again by the shared runner after committing the new section.
+                  // Do not report the saved selection while its provider is still opening.
+                  if(activated&&!notified){notified=true;side.notifyModelActivated(run,profileId);}
+                };
+                validateCurrent();
+                // The temporary capture owner projects the old provider history at its
+                // canonical cutoff, then establishes a fresh grant for this exact profile.
+                const section="side-run-"+randomUUID(),sectionSink=createPrivateSideTranscriptSection(baseSink,side,section);
+                owned=await current.openMemoryRun!({...current,runId:section,settings,signal:cancellation.signal,transcriptSink:sectionSink});
+                if(!owned)throw Error("SIDE_CHAT_UNAVAILABLE");
+                current.settings=settings;current.memoryRun=owned;
+                return {vendorConfig:vendorConfigFromSettings(settings),contextWindowTokens:settings.contextWindowTokens!,messages:[],
+                  memoryRun:owned,transcriptSink:sectionSink,validateCurrent,activate:()=>{
+                    validateCurrent();current.transcriptSink=owned!.bindSink(sectionSink);activated=true;
+                  }};
+              })();
+            };
+          }
           observer.next({ type: EventType.RUN_STARTED, threadId: thread, runId: run });
+          const localReply=await current.memoryRun?.settleExplicitForget?.();
           const timing = perf.begin("get_adapter");
-          const vendor = getAdapterForConfig(options.settings);
+          const vendor = localReply===undefined?getAdapterForConfig(options.settings):undefined;
           timing.end();
           const notify = (event: RunEvent) => {
             if (event.type === "tool_call_start") work.markToolStarted();
@@ -286,11 +331,19 @@ export class FireflyAgent extends AbstractAgent {
           flowLog(`1. 准备上下文：${mode === "chat" ? "Chat" : "Work"} 模式，模型 ${options.settings.model}，${toolCount} 个工具可用`);
           flowLog(`2. 理解用户请求：${mode === "chat" ? "Chat 模式无需工具上下文" : `完成`}`);
           let completed: RunResult;
-          if (current.controlledResponses) completed = await current.controlledResponses(current, cancellation.signal, notify);
+          if (localReply!==undefined) {
+            if(cancellation.signal.aborted)throw Error("MEMORY_CONTEXT_CANCELLED");
+            const messageId="local-memory-"+run;
+            notify({type:"text_message_start",messageId,role:"assistant"});
+            notify({type:"text_message_content",messageId,delta:localReply});
+            notify({type:"text_message_end",messageId});
+            completed={reply:localReply,toolResults:[],completionReason:"no_tool"};
+          }
+          else if (current.controlledResponses) completed = await current.controlledResponses(current, cancellation.signal, notify);
           else if (mode === "chat" && !toolChat) {
             flowLog("3. Chat 模式：生成回复");
             completed = await perf.track("chat_loop", () => runChatLoop({
-              settings: options.settings, adapter: vendor, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
+              settings: options.settings, adapter: vendor!, messages: options.messages, soulSystemBaseContent: options.soulSystemBaseContent,
               runtimeContext: options.soulRuntimeContext ?? "", runtimeEnvironmentContext: options.runtimeEnvironmentContext,
               timeoutMs: options.timeoutMs, imageCaptionFallback: options.imageCaptionFallback,
               runId: run, targetCompactWindowTokens: current.targetCompactWindowTokens, lifecycleHooks: current.lifecycleHooks,
@@ -306,11 +359,12 @@ export class FireflyAgent extends AbstractAgent {
           this.lastResult = {
             reply: completed.reply, toolResults: completed.toolResults, totalUsage: completed.totalUsage, soulPhaseReason: completed.completionReason,
             executionMode: mode, socialContext: options.socialContext, terminal: completed.terminal ?? terminalFromCompletionReason(completed.completionReason),
+            ...(localReply!==undefined?{localSettlement:"memory-forget" as const}:{}),
           };
           stopStatus = this.lastResult.terminal?.status ?? "runtime_error";
           flowLog("── 本轮完成 ────────────────────────");
           if (unsubscribed) return;
-          if (mode === "chat" && !toolChat && this.lastResult.terminal?.status === "success") {
+          if ((localReply!==undefined||mode === "chat" && !toolChat) && this.lastResult.terminal?.status === "success") {
             await current.transcriptSink?.checkpoint();
             if (unsubscribed) return;
           }

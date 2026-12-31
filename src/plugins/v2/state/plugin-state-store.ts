@@ -230,6 +230,10 @@ export function createPluginStateStore(options: PluginStateStoreOptions = {}) {
   let document: PluginStateDocument;
   try {
     document = atomicStore.read(emptyDocument());
+    // Older snapshots predate manifest normalization. Never rewrite a snapshot on read.
+    for (const { manifest } of Object.values(document.plugins)) {
+      if ("recommendedSkills" in manifest) delete manifest.recommendedSkills;
+    }
   } catch (error) {
     readStatus = "corrupted";
     document = emptyDocument();

@@ -31,6 +31,25 @@ async function consent(f: ReturnType<typeof fixture>, enabled: boolean) {
   op(f, "configure", { expectedRevision: revision, language: enabled, responseStyle: false, sourceText, sourceRef: await f.registry.capture(f.access, adapter, id) });
 }
 
+it("leaves a temporarily unavailable job recoverable while continuing other admitted jobs",async()=>{
+  const f=fixture(),first=await f.source(text),second=await f.source(text),r=runner(f),m=model({});
+  const a=op(f,"enqueue",{sourceRef:first.ref,sourceText:text,profile}),b=op(f,"enqueue",{sourceRef:second.ref,sourceText:text,profile});
+  const failing=[a.id!,b.id!].sort()[0],working=failing===a.id?b.id:a.id;
+  await r.recover(f.actor,(_profile,job)=>{if(job.id===failing)throw Error("synthetic engine unavailable");return m.value});
+  expect(op(f,"get",{jobId:failing}).phase).toBe("unsent");
+  expect(op(f,"get",{jobId:working}).phase).toBe("applied");
+  expect(m.send).toHaveBeenCalledOnce();expect(op(f,"state").budget.requests).toBe(1);await r.close();
+});
+it("a durable existing reference cannot spend its budget twice under simultaneous hints",async()=>{
+  const f=fixture(),source=await f.source(text),m=model({}),r=runner(f);
+  const body={sourceRef:source.ref,sourceText:text,profile},first=op(f,"enqueue",body),again=op(f,"enqueue",body);
+  expect(first.id).toBeTruthy();expect(again.id).toBe(first.id);
+  expect(op(f,"get",{jobId:first.id}).phase).toBe("unsent");
+  expect(m.prepare).not.toHaveBeenCalled();expect(m.send).not.toHaveBeenCalled();expect(op(f,"state").budget.requests).toBe(0);
+  await Promise.all([r.run(f.actor,source.ref,m.value),r.recover(f.actor,()=>m.value),r.recover(f.actor,()=>m.value)]);
+  expect(m.send).toHaveBeenCalledTimes(1);expect(op(f,"state").budget.requests).toBe(1);await r.close();
+});
+
 it.each(["enqueue", "dispatch", "save", "apply"] as const)("rechecks live project scope at %s dispatch after an awaited source/job read", async operation => {
   const f = fixture(); await consent(f, true); const source = await f.source(text); let project: string | undefined;
   const actor = f.actorAuthority.bindActor(f.access, f.adapter, f.identity, { project: () => project });

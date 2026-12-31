@@ -9,6 +9,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24'
+      - name: Provision TinyASR compiler on the build runner (not on user PCs)
+        run: rustup toolchain install 1.98.1 --profile minimal --target x86_64-pc-windows-msvc
       - name: Verify Rust toolchain
         run: cargo --version
       - if: startsWith(github.ref, 'refs/tags/v')

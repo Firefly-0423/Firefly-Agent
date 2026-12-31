@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatPage } from "./ChatPage";
 import { FeedbackProvider } from "../../../components/feedback/FeedbackProvider";
-import { BROWSER_PUBLIC_SCOPE, type BrowserPageDto, type ManualBrowserCommand } from "../../../../../shared/manual-browser";
+import { type BrowserWorkspacePageDto, type ManualBrowserCommand } from "../../../../../shared/manual-browser";
+const workspaceId = "shared-workspace", tabId = "shared-tab";
+const manualPermission = { conversationId: null, workspaceId, tabId, scope: { mode: "manual", web: true, hosts: [], actions: ["navigate"] } as const, requestId: null };
 import type { ChatStoreApi } from "./chat-page-bridge";
 
 // Keep the actual panel library, ChatPage, inspector and browser components.
@@ -12,10 +14,10 @@ import type { ChatStoreApi } from "./chat-page-bridge";
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let dockWidth: number;
-let browserPage: BrowserPageDto | null;
+let browserPage: BrowserWorkspacePageDto | null;
 let commands: ManualBrowserCommand[];
 let revoked: number;
-const browserListeners = new Set<(page: BrowserPageDto) => void>();
+const browserListeners = new Set<(page: BrowserWorkspacePageDto) => void>();
 const observers = new Set<MeasuredResizeObserver>();
 class MeasuredResizeObserver {
   targets = new Set<Element>();
@@ -84,16 +86,18 @@ beforeEach(async () => {
     onChanged: () => () => {}, onReactSwitchSession: () => () => {}, notifyReactReady() {},
     setActiveSession: async () => {}, pendingList: async () => [], pendingClaim: async () => ({ ok: true, claimed: false }), getRendererTargetId: () => "inspector-renderer",
   } as unknown as ChatStoreApi;
-  window.manualBrowser = {
+  window.manualBrowserWorkspace = {
+    getTabs: async () => ({ ok: true, value: { workspaceId, activeTabId: tabId, agentTabId: null, tabs: [{ tabId, page: browserPage }] } }),
+    newTab: vi.fn(), selectTab: vi.fn(), closeTab: vi.fn(),
     getAvailability: async () => ({ available: true }), onChanged: listener => { browserListeners.add(listener); return () => { browserListeners.delete(listener); }; },
     execute: async command => {
       commands.push(command);
       if (!["get", "layout", "close"].includes(command.kind)) throw new Error(`Unexpected browser command: ${command.kind}`);
       return { ok: true, value: command.kind === "get" ? browserPage : null };
     },
-    getPermission: async () => ({ ok: true, value: { conversationId: session.id, status: "granted", scope: BROWSER_PUBLIC_SCOPE, requestId: null } }),
+    getPermission: async () => ({ ok: true, value: { ...manualPermission, status: "granted" } }),
     requestPermission: async () => { throw new Error("Unexpected permission request"); },
-    revokePermission: async () => { revoked++; return { ok: true, value: { conversationId: session.id, status: "required", scope: BROWSER_PUBLIC_SCOPE, requestId: null } }; },
+    revokePermission: async () => { revoked++; browserPage = null; return { ok: true, value: { ...manualPermission, status: "required" } }; },
   };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(React.createElement(FeedbackProvider, null, React.createElement(ChatPage))));
@@ -102,7 +106,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await act(async () => root?.unmount()); host?.remove();
-  delete window.chatStore; delete window.manualBrowser;
+  delete window.chatStore; delete window.manualBrowserWorkspace;
   observers.clear(); browserListeners.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
@@ -117,7 +121,7 @@ it("registers the first inspector before imperative expansion with the real pane
 it("preserves browser, composer and resized width over hide/show and close/reopen", async () => {
   const composer = host.querySelector<HTMLTextAreaElement>("textarea.ant-sender-input")!;
   await act(async () => input(composer, "unsent fixture draft"));
-  browserPage = { browserId: "browser-fixture", conversationId: "inspector-fixture", requestId: 1, closed: false, loading: false, url: "https://example.invalid/fixture", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
+  browserPage = { browserId: "browser-fixture", conversationId: null, workspaceId, tabId, requestId: 1, closed: false, loading: false, url: "https://example.invalid/fixture", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
   await click(button("打开浏览器"));
   const address = inspector()!.querySelector<HTMLInputElement>("input")!;
   expect(address.value).toBe(browserPage.url);
@@ -203,7 +207,7 @@ it("does not expand a user-collapsed panel merely because the numeric layout cha
 });
 
 it("reopens a browser panel collapsed with the separator on the first click of its toggle", async () => {
-  browserPage = { browserId: "collapsed-browser-fixture", conversationId: "inspector-fixture", requestId: 1, closed: false, loading: false, url: "https://example.invalid/collapsed", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
+  browserPage = { browserId: "collapsed-browser-fixture", conversationId: null, workspaceId, tabId, requestId: 1, closed: false, loading: false, url: "https://example.invalid/collapsed", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
   await click(button("打开浏览器"));
   expect(panelWidth()).toBeGreaterThan(0);
   const separator = host.querySelector<HTMLElement>(".ff-dock-separator")!;
@@ -220,19 +224,21 @@ it("reopens a browser panel collapsed with the separator on the first click of i
 });
 
 
-it("mounts an initially hidden browser inspector collapsed and reveals the same page afterward", async () => {
+it("does not activate the shared browser from an unsolicited page notice; explicit open restores that page", async () => {
   await click(button("插件"));
-  browserPage = { browserId: "hidden-browser-fixture", conversationId: "inspector-fixture", requestId: 1, closed: false, loading: false, url: "https://example.invalid/hidden", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
+  browserPage = { browserId: "hidden-browser-fixture", conversationId: null, workspaceId, tabId, requestId: 1, closed: false, loading: false, url: "https://example.invalid/hidden", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
   await act(async () => { for (const listener of [...browserListeners]) listener(browserPage!); });
   await measuredUpdate();
-  const hidden = inspector();
-  expect(hidden).not.toBeNull(); expect(hidden?.hidden).toBe(true); expect(panelWidth()).toBe(0);
-  const address = hidden!.querySelector<HTMLInputElement>("input")!;
-  expect(address.value).toBe(browserPage.url);
+  expect(inspector()).toBeNull();
   // Clicking the active panel row again leaves the panel and returns to the workbench.
   await click(button("插件"));
-  expect(inspector()).toBe(hidden); expect(inspector()?.hidden).toBe(false); expect(panelWidth()).toBeGreaterThan(0);
-  expect(inspector()?.querySelector("input")).toBe(address);
+  await click(button("打开浏览器"));
+  const visible = inspector();
+  expect(visible).not.toBeNull(); expect(visible?.hidden).toBe(false); expect(panelWidth()).toBeGreaterThan(0);
+  const address = visible!.querySelector<HTMLInputElement>("input")!;
+  expect(address.value).toBe(browserPage.url);
+  await click(button("插件")); await click(button("插件"));
+  expect(inspector()).toBe(visible); expect(inspector()?.querySelector("input")).toBe(address);
   expect(commands.some(command => command.kind === "close")).toBe(false);
 });
 
@@ -296,7 +302,7 @@ it("keeps the overview cards when a right panel opens and keeps the conversation
 });
 
 it("closes the browser from the header switch through its own cleanup", async () => {
-  browserPage = { browserId: "switch-browser-fixture", conversationId: "inspector-fixture", requestId: 1, closed: false, loading: false, url: "https://example.invalid/switch", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
+  browserPage = { browserId: "switch-browser-fixture", conversationId: null, workspaceId, tabId, requestId: 1, closed: false, loading: false, url: "https://example.invalid/switch", pendingUrl: null, canGoBack: false, canGoForward: false, error: null };
   await click(button("打开浏览器"));
   expect(host.querySelector('[data-inspector-pane="browser"]')).not.toBeNull();
   const revokedBefore = revoked;
@@ -337,6 +343,31 @@ it("keeps user terminal and side-chat pane instances over hide/tab changes, but 
   await click(host.querySelector<HTMLElement>('.ff-mode-switch [data-mode="chat"]')!);
   expect(host.querySelector("[data-side-chat]")).toBeNull();
   expect(host.querySelector("[data-terminal-workspace]")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("opens the exact live child from a real task row without confusing a repeated task id with its earlier run", async () => {
+  await act(async()=>root.unmount());
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const first={id:"inspector-fixture",mode:"work",title:"Work fixtures",identityId:null,createdAt:1,updatedAt:2,messageCount:2,
+    messages:[["old","completed"],["new","running"]].map(([id,status],i)=>({
+      role:"model",id:"turn-"+id,content:"done",createdAt:i+1,timestamp:i+1,
+      runSnapshot:{runId:"parent-"+id,updatedAt:2,status:status==="running"?"running":"terminal"},
+      taskDelegations:[{invocationId:"child-"+id,taskId:"task-repeat",description:"Visible "+id,nickname:"流萤",assetFileName:"流萤.png",roundId:"round-"+id,status}]
+    }))};
+  window.chatStore={...window.chatStore,list:async o=>o?.mode==="work"?[first]:[],get:async()=>first} as unknown as ChatStoreApi;
+  const controls={modelProfileId:"p1",fileAccessLevel:"read-only",parentFileAccessLevel:"per-action",workspaceBound:true};
+  const status={sideId:"side-issued",generation:3,seq:0,messages:[],phase:"idle",controls};
+  const taskStatus=vi.fn(async()=>({taskId:"task-repeat",childRunId:"child-new",description:"Confirmed live",agentId:"worker",status:"running",progress:{rounds:2,tools:1,completedTodos:0,totalTodos:1},controls}));
+  vi.stubGlobal("sideChat",{open:async()=>status,close:async()=>({ok:true}),onEvent:()=>()=>{},taskStatus});
+  root=createRoot(host);
+  await act(async()=>root.render(React.createElement(FeedbackProvider,null,React.createElement(ChatPage))));
+  await click(host.querySelector<HTMLElement>('.ff-mode-switch [data-mode="work"]')!);
+  const row=host.querySelector<HTMLButtonElement>('[data-inspector-pane="tasks"] button.ff-task-delegation__summary');expect(row).not.toBeNull();await click(row!);
+  expect(taskStatus).toHaveBeenCalledWith({sideId:"side-issued",generation:3,taskId:"task-repeat",childRunId:"child-new"});
+  expect(host.querySelector("[data-live-task]")?.textContent).toContain("Confirmed live");
+  expect(host.querySelector('[data-inspector-pane="sidechat"]')?.hasAttribute("hidden")).toBe(false);
+  expect(taskStatus).not.toHaveBeenCalledWith(expect.objectContaining({childRunId:"child-old"}));
   expect(fetch).not.toHaveBeenCalled();
 });
 

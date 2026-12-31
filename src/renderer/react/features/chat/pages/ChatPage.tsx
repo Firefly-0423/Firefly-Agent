@@ -6,7 +6,6 @@ import { useCompactDock, useElementWidth } from "./useCompactDock";
 import { useInspectorPanelVisibility } from "./useInspectorPanelVisibility";
 import { CHANGES_TAB_PREFIX, changesTabId, collectWorkspaceOutputs, createWorkspaceResultRevealer, workspaceFileRevision, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { WorkspaceResultsIndex } from "../workspace/WorkspaceRunResults";
-import { useBrowserWorkspaceActivation } from "../workspace/useBrowserWorkspaceActivation";
 import { advanceAgentBrowserActivity, type AgentBrowserActivity } from "../workspace/agent-browser-activity";
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
 import { ComposerSlot } from "../components/ComposerSlot";
@@ -19,6 +18,7 @@ import type { PlanReviewPhase } from "../components/PlanReviewPanel";
 import { ChatPageInspector, type ChatPageInspectorDiffTab } from "../components/ChatPageInspector";
 import { SessionOverviewPanel } from "../components/SessionOverviewPanel";
 import { summarizeOutputFiles } from "../components/session-overview-model";
+import type { SideTaskIdentity } from "../../../../../shared/side-chat";
 import { ChatInspectorActionsContext, type ChatInspectorActions } from "../components/inspector-actions";
 import {
   normalizeDeferredPlanChoice,
@@ -174,7 +174,7 @@ export function ChatPage() {
   /** 工作区文件树标签是否打开（ID 固定为 files） */
   const [filesTabOpen, setFilesTabOpen] = useState(false);
   const [pageTabOpen, setPageTabOpen] = useState(false);
-  const [sideChatTabScope, setSideChatTabScope] = useState<{sessionId?: string; mode: ConversationMode}>();
+  const [sideChatTabScope, setSideChatTabScope] = useState<{sessionId?: string; mode: ConversationMode; task?: SideTaskIdentity}>();
   const [terminalTabScope, setTerminalTabScope] = useState<{sessionId?: string; mode: ConversationMode}>();
   const [browserTabOpen, setBrowserTabOpen] = useState(false);
   const [browserActivityBySession, setBrowserActivityBySession] = useState<Record<string, AgentBrowserActivity>>({});
@@ -1359,11 +1359,6 @@ export function ChatPage() {
   // A cached conversation may be visible before Main acknowledges the mode/session switch.
   const browserOwnerStatus = browserOwner && browserOwner.sessionId === activeSessionId && browserOwner.mode === mode
     ? (browserOwner.accepted ? "ready" : "unavailable") : "pending";
-  useBrowserWorkspaceActivation(browserOwnerStatus === "ready" ? activeSessionId : undefined, () => {
-    // The explicit tool owns activation for this view; a recovered/late page must not reclaim focus.
-    if (sessionBrowserActivity) return;
-    setBrowserTabOpen(true); setActiveTabId("browser"); setInspectorHidden(false);
-  });
   const workspaceOutputs = useMemo(() => collectWorkspaceOutputs(activeSessionId ?? "", messages), [activeSessionId, messages]);
   const refreshRevision = `${workspaceRevisionBySession[activeSessionId ?? ""] ?? 0}:${workspaceFileRevision(activeSessionId ?? "", messages)}`;
   const resultTabs = workspaceOutputs.filter(output => resultTabIds.includes(output.id));
@@ -1386,20 +1381,24 @@ export function ChatPage() {
   };
   const [focusTask, setFocusTask] = useState<{ taskId: string; seq: number }>();
   // A stable object, so the message list does not re-render when the outputs change; the handler always reads the latest outputs.
-  const openDelegationRef = useRef<(taskId: string) => void>(() => undefined);
-  openDelegationRef.current = (taskId: string) => {
+  const openTaskInRun = (output: WorkspaceRunOutput, taskId: string, childRunId: string) => {
+    if (!activeSessionId || output.sessionId !== activeSessionId) return;
+    const task = output.tasks.find(item => item.taskId === taskId && item.invocationId === childRunId);
+    if (!task) return;
+    if (task.status === "running") {
+      setSideChatTabScope({sessionId:activeSessionId,mode,task:{taskId,childRunId}});
+      setInspectorHidden(false); setActiveTabId("sidechat"); return;
+    }
+    openResultTab(output.id);
+    setFocusTask(current => ({ taskId, seq: (current?.seq ?? 0) + 1 }));
+  };
+  const openDelegationRef = useRef<NonNullable<ChatInspectorActions["openDelegation"]>>(() => undefined);
+  openDelegationRef.current = (taskId, childRunId) => {
     const output = workspaceOutputs.find(item => item.sessionId === activeSessionId
-      && (item.tasks.some(task => task.taskId === taskId) || item.tools.some(tool => tool.taskResult?.sessionId === taskId)));
-    if (!output) return;
-    openResultTab(output.id);
-    setFocusTask(current => ({ taskId, seq: (current?.seq ?? 0) + 1 }));
+      && item.tasks.some(task => task.taskId === taskId && task.invocationId === childRunId));
+    if (output) openTaskInRun(output,taskId,childRunId);
   };
-  // The overview already knows which run a task belongs to; a resumed agent keeps its taskId across runs.
-  const openTaskInRun = (output: WorkspaceRunOutput, taskId: string) => {
-    openResultTab(output.id);
-    setFocusTask(current => ({ taskId, seq: (current?.seq ?? 0) + 1 }));
-  };
-  const inspectorActions = useMemo<ChatInspectorActions>(() => ({ openDelegation: (taskId: string) => openDelegationRef.current(taskId) }), []);
+  const inspectorActions = useMemo<ChatInspectorActions>(() => ({ openDelegation: (taskId,childRunId) => openDelegationRef.current(taskId,childRunId) }), []);
   const openResultDiff = (output: WorkspaceRunOutput, file: WorkspaceChangedFile) => {
     if (output.sessionId !== activeSessionId) return;
     const id = `diff:${output.runId}:${file.toolId}:${file.change.file}`;
@@ -1963,6 +1962,7 @@ export function ChatPage() {
               if (layout && Object.hasOwn(layout, "inspector")) onLayoutChanged(layout, { isUserInteraction: true });
             }} />}
             <Panel id="inspector" panelRef={inspectorPanelRef} collapsible collapsedSize={0} defaultSize={compactDock ? "30%" : "40%"} minSize={compactDock ? "15%" : INSPECTOR_MIN_WIDTH} maxSize={compactDock ? "40%" : "70%"} className="ff-dock-body">
+              <ChatInspectorActionsContext.Provider value={{openLiveTask:inspectorActions.openDelegation}}>
               <ChatPageInspector
                 sessionId={activeSessionId}
                 mode={mode}
@@ -1993,6 +1993,7 @@ export function ChatPage() {
                 onOpenTerminalTab={() => { setTerminalTabScope({sessionId:activeSessionId,mode}); setInspectorHidden(false); setActiveTabId("terminal"); }}
                 pageTabOpen={pageTabOpen}
                 sideChatTabOpen={sideChatTabOpen}
+                sideTask={sideChatTabOpen ? sideChatTabScope?.task : undefined}
                 terminalTabOpen={terminalTabOpen}
                 overviewOpen={overviewTabOpen}
                 workspaceOutputs={workspaceOutputs}
@@ -2021,6 +2022,7 @@ export function ChatPage() {
                 onCloseTab={closeInspectorTab}
                 onOpenFile={openFileTab}
               />
+              </ChatInspectorActionsContext.Provider>
             </Panel>
           </>
         )}

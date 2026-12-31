@@ -468,6 +468,19 @@ export function createWorkspaceHandleBridge(options: {
         return seal(after);
       });
     },
+    async readAttachment(file:string, context:ToolContext, maxBytes:number) {
+      const workspace=context.workspaceAuthority;
+      if (!support.supported || !workspace?.directoryCurrent() || context.strictWorkspacePolicy ||
+          !Number.isSafeInteger(maxBytes) || maxBytes<1 || maxBytes>MAX_BYTES) throw boundary();
+      assertWorkspaceBoundary(file,"read",context);
+      const scoped=target(workspace.binding.workspaceRoot,file);
+      return using(scoped.root,context,undefined,async s=>{
+        const result = await s.request({ type:"read", version:1, components:scoped.components, maxBytes }, "snapshot");
+        const view = snapshot(result.snapshot, maxBytes);
+        if(!workspace.directoryCurrent())throw boundary();
+        return view;
+      });
+    },
     async readFile(file: string, context?: ToolContext, maxBytes = MAX_BYTES, access: "read" | "write" = "read"): Promise<WorkspaceSnapshot | undefined> {
       const scoped = scope(file, access, context); if (!scoped) return undefined;
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BYTES) throw boundary();
@@ -615,6 +628,7 @@ export function createWorkspaceHandleBridge(options: {
 }
 const bridge = createWorkspaceHandleBridge();
 export const workspaceHandleSupport = bridge.support;
+export const readWorkspaceAttachment = bridge.readAttachment;
 export const readWorkspaceFile = bridge.readFile;
 export const readLessonWorkspaceFile = bridge.readLessonFile;
 export const writeLessonWorkspaceRules = bridge.writeLessonRules;

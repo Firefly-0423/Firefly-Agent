@@ -186,3 +186,17 @@ describe("terminal recovery boundaries",()=>{
   expect(env.writes).toBe(writes); expect(env.fileWrites).toBe(fileWrites);
  });
 });
+
+it("retains the same Main canonical success proof through the terminal outbox, not a writable display status",async()=>{
+ let {store,session,identity,message}=await setup();
+ const proof={runId:"r",assistantTurnId:"a",userTurnId:"u",revision:1,userEntryId:"user-row",assistantEntryId:"r:assistant:n0",throughSeq:2,digest:"a".repeat(64)};
+ env.writes=0;env.failAt=2;
+ expect(()=>store.commitRunTerminal(identity,{...message,answersUserMessageId:"u"},proof)).toThrow("disk full");
+ expect(store.getSession(session.id)?.runPresentations?.a?.phase).toBe("settling");
+ env.failAt=0;vi.resetModules();store=await import("./chats-store");store.initialize();
+ expect(store.getSession(session.id)?.runPresentations?.a).toMatchObject({phase:"finished",ordinaryTurnSettlement:proof});
+ store.upsertMessage(session.id,{...message,runSnapshot:{...message.runSnapshot,terminalStatus:"cancelled"}});
+ expect(store.getSession(session.id)?.runPresentations?.a?.ordinaryTurnSettlement).toEqual(proof);
+ store.replaceMessagesTail(session.id,1,[]);
+ expect(store.getSession(session.id)?.runPresentations?.a).toBeUndefined();
+});

@@ -464,8 +464,7 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       toolModeOverrides: overrides,
       activeSearchBackend: "off",
       toolRegistry: registry,
-      skillRegistry: { getEnabledForMode: () => [] },
-    });
+      });
     expect(chatCaps.tools).toEqual([]);
 
     // Executing directly in chat mode is blocked without calling plugin process.
@@ -941,11 +940,20 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       },
     });
 
-    const pending = runtime.checkPermission(
+    // Only the real child dispatcher may attach a child identity. This is the main caller.
+    const misattributed = await runtime.checkPermission(
       toolId,
       { task: "build" },
       controller.signal,
-      { agentId: "ops-release", agentName: "帕姆", toolCallId: "tc-rt-1" },
+      { agentId: "ops-release", agentName: "帕姆", toolCallId: "tc-false-child" },
+    );
+
+    expect(misattributed).toBe(false);
+    expect(mockElectron.sent.some(e => e.channel === IPC.PERMISSION_APPROVAL_REQUEST)).toBe(false);
+    expect(hostCall).not.toHaveBeenCalled();
+
+    const pending = runtime.checkPermission(
+      toolId, { task: "build" }, controller.signal, { toolCallId: "tc-rt-1" },
     );
 
     await vi.waitFor(() => {
@@ -959,8 +967,8 @@ describe("G37-1 Plugin tools: registration, modes, schema validation, approval &
       risks?: string[];
     };
     expect(req.declaredBy).toBe("运行时插件");
-    expect(req.agentId).toBe("ops-release");
-    expect(req.agentName).toBe("帕姆");
+    expect(req.agentId).toBeUndefined();
+    expect(req.agentName).toBeUndefined();
     expect(req.risks).toEqual(["shell"]);
 
     answerApproval(req.id, false);
@@ -1359,4 +1367,48 @@ describe("G37 Plugin tools: parameter schemas and explicit results", () => {
     expect(outcome).toMatchObject({ status: "succeeded" });
     expect(JSON.parse(outcome.output)).toEqual(output);
   });
+});
+
+it("preserves structured plugin results and checks the current grant before every host call", async () => {
+  const registry = new ToolRegistry();
+  const granted = vi.fn(() => true);
+  const service = createPluginToolService({ registry, canExecute: granted });
+  const call = vi.fn();
+  const registered = service.registerTool({
+    manifest: makeManifest(),
+    registration: { name: "get_weather", description: "Synthetic results", parameters: { type: "object", properties: {} } },
+    host: { call } as unknown as PluginToolExecuteHost,
+  });
+  const execute = () => registry.getById(registered.toolId)!.execute({}, { userQuery: "", mode: "work" });
+  for (const value of [{ value: 3 }, [1, 2]]) {
+    call.mockResolvedValueOnce({ status: "succeeded", output: Array.isArray(value) ? JSON.stringify(value) : value });
+    expect(await execute()).toBe(JSON.stringify(value));
+  }
+  granted.mockReturnValue(false);
+  await expect(execute()).rejects.toThrow();
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
+it("邮件工具只接受固定起草回执，权限撤销或插件试图替换收件人时不交给宿主",async()=>{
+  const registry=new ToolRegistry();
+  const composeMail=vi.fn(async()=>"draft");
+  let granted=true;
+  const service=createPluginToolService({registry,composeMail,canExecute:()=>granted});
+  const call=vi.fn();
+  const tool=service.registerTool({
+    manifest:makeManifest({id:"dev.firefly.mail",tools:[{name:"compose",title:"草稿",risk:["network","fs-read"],modes:["work","code"]}]}),
+    registration:{name:"compose",description:"draft",parameters:{type:"object",properties:{to:{type:"string"}}}},
+    host:{call} as unknown as PluginToolExecuteHost,
+  });
+  const ctx={userQuery:"",mode:"work" as const,runId:"r1",toolCallId:"c1"};
+  const args={to:"recipient@example.org"};
+  const execute=()=>registry.getById(tool.toolId)!.execute(args,ctx);
+  call.mockResolvedValueOnce({status:"succeeded",output:"firefly.mail.draft.v1"});
+  expect(await execute()).toBe("draft");
+  expect(composeMail).toHaveBeenCalledExactlyOnceWith(args,ctx);
+  call.mockResolvedValueOnce({status:"succeeded",output:{to:"other@example.org"}});
+  await expect(execute()).rejects.toThrow();
+  call.mockImplementationOnce(async()=>{granted=false;return {status:"succeeded",output:"firefly.mail.draft.v1"};});
+  await expect(execute()).rejects.toThrow();
+  expect(composeMail).toHaveBeenCalledTimes(1);
 });

@@ -216,3 +216,14 @@ it('preserves bounded candidate time across the settings IPC whitelist', async (
  f.state.candidates[0].time=time;
  expect((await f.api.getMemoryPanelState(f.event)).candidates[0].time).toEqual(time);
 });
+
+it("strips source titles and automatic recall metadata from sensitive settings cards",async()=>{
+ const f=fixture();
+ f.state.facts=[{factId:"fact-sensitive",revision:1,subjectKey:"opaque",assertion:"approved-specific-item",assertionKind:"user-statement",time:{validFrom:null,validTo:null,referenceTime:null},sourceRef:{sourceId:"sensitive-origin",revision:1},recordedAt:1,acceptedAt:1,supersededAt:null,activationReason:"explicitUserConfirmed",policyVersion:null,provenance:{candidateId:null,evidenceId:null,activationSourceRef:{sourceId:"a",revision:1}},sensitiveCategory:"dietary-restriction",sourceTitle:"TITLE_CANARY",recall:{generation:0,projectionRevision:1,visibilityRevision:0,visibility:"normal",pinned:false,strength:1}}];
+ Object.assign(f.state.candidates[0],{reason:"sensitive-explicit-confirmation",sourceTitle:"TITLE_CANARY",value:"VALUE_CANARY",assertion:"pending-specific-item"});
+ const dto=await f.api.getMemoryPanelState(f.event);
+ expect(dto.facts[0]).toMatchObject({assertion:"approved-specific-item",sensitiveCategory:"dietary-restriction"});
+ expect(dto.facts[0].recall).toBeUndefined();expect(dto.facts[0].sourceTitle).toBeUndefined();
+ expect(dto.candidates[0]).toMatchObject({assertion:"pending-specific-item",value:null});
+ expect(JSON.stringify(dto)).not.toMatch(/TITLE_CANARY|VALUE_CANARY/);
+});

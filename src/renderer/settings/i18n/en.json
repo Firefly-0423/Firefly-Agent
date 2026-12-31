@@ -1,4 +1,6 @@
 {
+  "settings.api.catalogTitle": "Available models",
+  "settings.api.catalogHint": "One model ID per line. Edit the fetched list and save to use it for chat, agents and summaries.",
   "settings.api.googleCache.label": "Allow explicit Gemini caching",
   "settings.api.googleCache.hint": "Off by default. Only static instructions and tool definitions are cached for about 5 minutes. Google may charge for writes and storage. Chats are not cached.",
   "settings": {
@@ -43,7 +45,6 @@
       "oauthFailedMessage": "OAuth authorization or connection did not finish. Refresh the status and retry.",
       "oauthFailedWhy": "Authorization failed: {{reason}}.",
       "credentialQuarantined": "This old endpoint is no longer accepted. Add it again with a supported address.",
-      "addWithCredential": "Add with credentials",
       "credentialTitle": "MCP credentials",
       "remoteCredentialPrompt": "Enter your HTTPS server's bearer token. Firefly keeps it in the local system vault.",
       "stdioCredentialPrompt": "Enter a JSON object containing this server's credential environment variables. Each launch requires separate approval.",
@@ -59,7 +60,7 @@
       "disconnected": "Disconnected · {{count}} tools",
       "remove": "Delete",
       "removeNamed": "Delete {{name}}",
-      "empty": "No MCP servers added. Use the ＋ button above to add one.",
+      "empty": "No MCP servers added.",
       "commandPrompt": "Enter a startup command (e.g. node path/to/server.js) or a remote server address (e.g. https://example.com/mcp). Shell pipes and redirection are not supported.",
       "invalidCommand": "Enter a valid startup command.",
       "nameTitle": "MCP server name",
@@ -109,39 +110,46 @@
         "exited": "The program exited right after starting",
         "unreachable": "Could not reach the service address",
         "failed": "Connection failed for an unknown reason"
-      }
+      },
+      "requiresCredential": "Requires credentials"
     },
     "desktopAsr": {
-      "projectLanguage": "Recognition language follows your Aliyun project configuration.",
-      "title": "ASR settings",
-      "hint": "The microphone starts only when you click Dictate. Audio goes to your selected provider; transcription only fills the draft and is never sent automatically. Each recording lasts up to about 110 seconds.",
-      "provider": "ASR provider",
+      "title": "Speech recognition",
+      "hint": "Your microphone is used only after you choose dictation in the input field. Audio stays on this device; text fills the draft and is never sent automatically. Up to about 110 seconds per recording.",
+      "provider": "Recognition mode",
       "off": "Off",
-      "aliyun": "Aliyun",
-      "localUnavailable": "Local recognition is not implemented. Choose another provider.",
-      "mosslandHint": "Audio is uploaded after stopping, then returned as complete text. Cancelling before Stop does not upload it.",
-      "aliyunHint": "Audio streams to Aliyun during recording. Cancellation stops sending but cannot retract audio already sent.",
       "language": "Recognition language",
-      "zh": "Chinese",
+      "zh": "Mandarin",
       "en": "English",
-      "auto": "Auto",
-      "shared": "Enabled channels also use this configuration for audio transcription. Turning it off preserves saved credentials.",
+      "auto": "Auto (Mandarin / Cantonese / English)",
+      "shared": "Enabled channels also use local recognition. Turning it off preserves old configuration.",
       "save": "Save ASR settings",
       "saving": "Saving…",
       "saved": "ASR settings saved",
       "saveFailed": "Saving failed. Please retry.",
-      "loadFailed": "Loading failed. Reopen settings and retry."
+      "loadFailed": "Loading failed. Reopen settings and retry.",
+      "local": "Local recognition",
+      "yue": "Cantonese",
+      "localHint": "Mandarin and English are bundled. Cantonese and other languages download on demand. Recognition stays on this device.",
+      "download": "Download language pack",
+      "downloading": "Downloading language pack…",
+      "downloadFailed": "Language pack download failed. Try again.",
+      "modelReady": "Language pack ready for offline recognition.",
+      "modelMissing": "Download this language pack first.",
+      "modelUnavailable": "Language pack or local recognition unavailable.",
+      "autoReady": "Auto detects only Mandarin, Cantonese and English; missing Cantonese needs a download."
     },
     "layout": {
       "basic": "Basics",
-      "agent": "Agent capabilities",
-      "model": "Models",
-      "connect": "Connections & voice",
-      "about": "Data & notices"
+      "agent": "Agents",
+      "model": "Models & runtime",
+      "connect": "Extensions & connections",
+      "about": "Data & about",
+      "voice": "Speech & interaction"
     },
     "usage": {
       "title": "Usage",
-      "hint": "See where tokens go by model and feature, which conversations cost the most, and how often messages, skills and plugins are used. Data stays on this device.",
+      "hint": "See where tokens go by model and feature, which conversations cost the most, and how often messages and plugins are used. Data stays on this device.",
       "rangeLabel": "Time range",
       "days7": "7 days",
       "days30": "30 days",
@@ -159,7 +167,6 @@
       "rankEmpty": "No per-conversation usage yet.",
       "sessionGone": "Deleted or temporary conversation",
       "messages": "Messages",
-      "skills": "Skill uses",
       "plugins": "Plugin calls",
       "clear": "Clear records",
       "clearTitle": "Clear usage records",
@@ -192,7 +199,9 @@
     },
     "agentRouting": {
       "loading": "Loading role configuration…",
-      "notice": "Every role follows the default model; pick another model in a role's list when that role should use something else. Changing the bound profile ID does not migrate existing Agent sessions; editing a profile affects sessions using it.",
+      "notice": "Ordinary companions follow the default model unless you choose another. Changing a profile binding starts a fresh task session on the next dispatch after the preceding task is complete; existing records are retained. Dedicated owners use their own entry points.",
+      "desktopOperator": "Desktop control (development only)",
+      "localReview": "Code review · Local rules or model",
       "saved": "Role configuration saved",
       "saving": "Saving…",
       "independent": "Own model",
@@ -211,7 +220,12 @@
       "loadUnavailable": "Role configuration read interface unavailable",
       "saveFailed": "Saving failed: {{error}}",
       "loadFailed": "Loading role configuration failed: {{error}}",
-      "group": "Specialist sub-agents"
+      "group": "Specialist sub-agents",
+      "rulesDefault": "Local rules",
+      "sessionDefault": "Current conversation",
+      "localReviewHint": "Only compatible local models are listed. Review still requires confirmation",
+      "desktopOperatorHint": "Only for direct requests in Work or Code. Desktop approval is required",
+      "unavailable": "Model unavailable"
     },
     "providerUi": {
       "tagNative": "Native",
@@ -266,7 +280,10 @@
         "sourceUnknown": "not recognized (set Image manually if it accepts images)"
       }
     },
-    "responsesNativeCompaction": {"title":"OpenAI native context compaction","hint":"Off by default. When enabled, compaction uses a separate request to this OpenAI profile."},
+    "responsesNativeCompaction": {
+      "title": "OpenAI native context compaction",
+      "hint": "Off by default. When enabled, compaction uses a separate request to this OpenAI profile."
+    },
     "ollamaNative": {
       "enterModel": "Enter the name of an installed local model, then save the profile before testing",
       "choice": "Ollama native",
@@ -279,15 +296,10 @@
       "invalidOptions": "Enter an integer context size of 512–1000000 or leave it empty. Keep-alive must be 0–1800 integer seconds or empty"
     },
     "secondaryModels": {
-      "probeHint": "Test connection will also send one fixed sample to the saved classifier and may incur usage",
-      "probePassed": "Classifier probe passed",
-      "probeUnavailable": "Classifier probe did not pass",
       "summary": "Summary model",
-      "classifier": "Advisory classifier",
       "primary": "Unbound (use primary model)",
-      "none": "Unbound (no advisory classification)",
       "unavailable": "Bound profile unavailable",
-      "hint": "A bound task only uses that profile; failures do not switch models"
+      "hint": "Compresses long conversations. A bound summary uses only the selected model, with no fallback."
     },
     "profile": {
       "badge": {
@@ -316,11 +328,12 @@
         "thirdPartyTitle": "Other channels",
         "overviewStatus": "Connection status",
         "wechatConnect": "Sign-in and connection",
-        "logTitle": "Message log"
+        "logTitle": "Message log",
+        "heading": "Messaging channels"
       },
       "knowledge": {
-        "heading": "Knowledge Base",
-        "subheading": "Documents uploaded in the chat window are indexed, and Firefly refers to them when answering."
+        "heading": "Document index & cache",
+        "subheading": "View and delete document indexes."
       },
       "memory": {
         "heading": "Firefly Memory",
@@ -358,6 +371,21 @@
           "scopeProjectNamed": "Project “{{name}}” only",
           "effectiveFrom": "Effective from {{time}}",
           "effectiveUntil": "Until {{time}}",
+          "pendingReason": {
+            "conflict": "Conflicts with an existing memory. Review and edit the existing one if needed, or reject this candidate.",
+            "confirmation": "This item requires your confirmation before it can be saved.",
+            "proposed": "Firefly proposed this memory from a conversation; you have not confirmed it yet.",
+            "unknownTime": "The time of this source or the previous memory is unknown, so no automatic update was made.",
+            "future": "The source is dated in the future and cannot yet be treated as a current fact.",
+            "outOfOrder": "The source cannot be reliably ordered after the existing record, so no automatic update was made.",
+            "priorReview": "The existing record changed or requires review, so it was not overwritten automatically.",
+            "unmatched": "The memory to change could not be uniquely matched.",
+            "untrusted": "The source identity has not been verified.",
+            "tentative": "The statement is tentative, rather than an established fact.",
+            "sensitive": "You explicitly requested this sensitive item. Confirm it separately; saving it does not send it to a model.",
+            "unknown": "No specific reason for pending confirmation is recorded."
+          },
+          "sensitiveLocal": "Kept only in memory management, not automatically sent to a model.",
           "pendingTag": "Pending",
           "pendingNeedsConfirm": "Remembered only after you confirm",
           "pendingUntitled": "Untitled pending item",
@@ -369,6 +397,19 @@
           "forget": "Forget",
           "viewSource": "Source",
           "source": {
+            "conversation": "Source conversation: {{title}}",
+            "unknownConversation": "Source conversation title unknown",
+            "validity": {
+              "valid": "Valid source",
+              "recorded": "Review recorded",
+              "pending": "Source pending verification",
+              "stale": "Source revision changed",
+              "deleted": "Source deleted",
+              "suppressed": "Source suppressed",
+              "untrusted": "Source unverified",
+              "future": "Source dated in the future",
+              "unknown": "Source validity unknown"
+            },
             "loading": "Loading source…",
             "failed": "Failed to load the source. Please retry.",
             "none": "No source details to show.",
@@ -384,7 +425,12 @@
           "reject": "Reject",
           "editLabel": "Write the correct version",
           "recallStrength": "Recall strength: {{strength}}%",
-          "recall": {"pin":"Pin","unpin":"Unpin","archive":"Archive","restore":"Restore"},
+          "recall": {
+            "pin": "Pin",
+            "unpin": "Unpin",
+            "archive": "Archive",
+            "restore": "Restore"
+          },
           "saveEdit": "Save changes",
           "cancel": "Cancel",
           "emptyAll": "Nothing has been remembered yet. Firefly picks out long-term details from your chats.",
@@ -404,6 +450,8 @@
             "forget": "Forgotten."
           },
           "reason": {
+            "factConflict": "Conflicts with an existing memory; nothing was saved. Edit the existing memory in the list if it is incorrect, or reject this candidate.",
+            "editConflict": "Conflicts with another existing memory; your edit was not saved. Review the existing memories first.",
             "revision": "This item was just updated. The list has been refreshed, please try again.",
             "notFound": "This item no longer exists. The list has been refreshed.",
             "secret": "This text contains sensitive information and cannot be saved.",
@@ -416,12 +464,12 @@
           "viewGraph": "Graph"
         },
         "imported": {
-          "title": "Imported knowledge",
-          "desc": "Documents uploaded in the chat window are indexed, and Firefly refers to them when answering.",
+          "title": "Indexed documents",
+          "desc": "Deleting an index does not delete the original file.",
           "empty": "No imported documents",
-          "emptyHint": "Upload a file in the chat window and it is indexed automatically",
-          "unavailable": "The imported knowledge interface is unavailable",
-          "loadFailed": "Failed to read imported knowledge. Please retry",
+          "emptyHint": "Long documents appear here once indexed",
+          "unavailable": "The document index interface is unavailable",
+          "loadFailed": "Failed to read document index. Please retry",
           "indexed": "{{n}} segments indexed",
           "importedAt": "Last imported: {{time}}",
           "deleteTitle": "Delete this document",
@@ -534,12 +582,18 @@
       },
       "general": {
         "heading": "General",
-        "subheading": "Choose Firefly's interface language. Changes are saved immediately.",
+        "subheading": "Manage language and desktop behavior.",
         "language": {
           "title": "Language",
           "desc": "Display language for Firefly. The chat interface applies it after Firefly restarts."
         },
+        "tunCompat": {
+          "title": "Local Proxy / TUN Fake-IP Compatibility",
+          "desc": "Only for desktop local proxy or TUN Fake-IP (e.g. Clash Fake-IP) compatibility. Treats the local proxy as part of the desktop trust boundary and performs a public DoH secondary check before dialing; the command sandbox remains offline.",
+          "descWarn": "Off by default."
+        },
         "groups": {
+          "network": "Network",
           "desktop": "Desktop & system"
         },
         "toastSound": {
@@ -560,6 +614,12 @@
             "title": "Sticker library",
             "desc": "Browse or delete existing stickers, or add new ones."
           }
+        },
+        "saveButton": "Save sticker settings",
+        "embedding": {
+          "title": "Document retrieval models",
+          "dimPlaceholder": "Auto-detect if blank",
+          "desc": "Download a model to search documents locally by meaning."
         }
       },
       "user": {
@@ -600,37 +660,65 @@
         "fieldHint": "The call preference takes priority over the nickname; if both are empty, Firefly calls you Pioneer. The default city is used by location-based tools such as weather; the time zone is only used for time calculations and does not indicate your city."
       },
       "plugins": {
-        "heading": "Connections and network",
+        "heading": "Plugins & services",
         "mapConnections": "Weather and directions",
         "sharedMapKey": "AMap key (weather and directions)",
         "routeSource": "Directions provider",
         "musicConnected": "Allow Firefly to connect to the running QQ Music client",
         "disconnected": "Not connected",
-        "subheading": "Configure connected services, shared credentials, and local networking.",
-        "tunCompat": {
-          "title": "Local Proxy / TUN Fake-IP Compatibility",
-          "desc": "Only for desktop local proxy or TUN Fake-IP (e.g. Clash Fake-IP) compatibility. Treats the local proxy as part of the desktop trust boundary and performs a public DoH secondary check before dialing; the command sandbox remains offline.",
-          "descWarn": "Off by default."
+        "subheading": "Manage web lookup, vision, email and plugins.",
+        "search": {
+          "title": "Public web lookup",
+          "desc": "Search and read public webpages without a search API key.",
+          "engineLabel": "Web lookup",
+          "disabled": "Disabled",
+          "public": "Public web lookup",
+          "hint": "Only in the current Chat, Work or Code session. Existing refusals still apply. The search service receives the query terms.",
+          "visionTitle": "MiniMax image understanding",
+          "visionDesc": "Independent of public web lookup; existing tool permissions apply.",
+          "visionEnabled": "Enable image understanding",
+          "minimaxKey": "MiniMax Key"
         }
+      },
+      "api": {
+        "heading": "Models"
       }
     },
     "nav": {
-      "plugins": "Connections and network",
-      "pluginsHint": "Configure connected services, shared credentials, and local networking",
+      "apiHint": "Configure providers and available models.",
+      "plugins": "Plugins & services",
+      "pluginsHint": "Manage web lookup, vision, email and plugins.",
       "usage": "Usage",
       "subagents": "Sub-agents",
-      "apiAdvanced": "Runtime",
+      "apiAdvanced": "Runtime policy",
       "api": "Models",
       "appearance": "Appearance",
       "memory": "Memory",
       "memoryHint": "Manage long-term memory and profile",
-      "knowledge": "Knowledge Base",
-      "knowledgeHint": "Manage imported reference documents",
+      "knowledge": "Document index & cache",
+      "knowledgeHint": "View and delete document indexes",
       "general": "General",
-      "generalHint": "Choose Firefly's interface language. Changes are saved immediately."
+      "generalHint": "Manage language and desktop behavior.",
+      "network": "Network & proxy",
+      "permissions": "Permissions & safety",
+      "channels": "Messaging channels",
+      "firefly": "Firefly & preferences",
+      "asr": "Speech recognition",
+      "tts": "Speech synthesis",
+      "networkHint": "Configure local proxy compatibility.",
+      "permissionsHint": "Control access to local files.",
+      "channelsHint": "Connect WeChat, Feishu and QQ.",
+      "fireflyHint": "Save chat preferences and stickers separately.",
+      "apiAdvancedHint": "Configure request, reply and tool limits.",
+      "preferences": "Chat preferences",
+      "saveRetrieval": "Save retrieval settings"
     },
     "modal": {
       "cancel": "Cancel"
+    },
+    "api": {
+      "chooseModel": "Choose a model or type one below",
+      "localWindows": "Context windows for other local models (tokens). Leave blank for detection. Local review requires an explicit capacity."
     }
   }
 }

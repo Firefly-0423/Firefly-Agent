@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { executeReadToolResult } from "./read-tool-result";
 import { FileToolOutputStore, ToolOutputCorruptError, ToolOutputInvalidInputError, toolOutputRecordId } from "./file-tool-output-store";
 
 const temporaryRoots: string[] = [];
@@ -20,6 +21,32 @@ const recordPath = (root: string, recordId: string, file: string) => path.join(r
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(temporaryRoots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
 describe("Opaque durable tool output", () => {
+  it("gives the new model its own tool results and artifact pages, even if a provider reuses a call ID",async()=>{
+    const {store}=await openStore(), old=await store.put({...invocation("old model only"),toolName:"fixture_read"});
+    const next=store.forNextModel();
+    const fresh=await next.put({...invocation("new model result"),toolName:"fixture_read"});
+    expect(fresh.recordId).not.toBe(old.recordId);
+    expect(fresh.runId).toBe(next.modelSectionRunId);
+    expect(await next.read({...range(old.resultRef),forModel:true})).toBeNull();
+    expect(await next.find({...range(old.resultRef),query:"old",forModel:true})).toBeNull();
+    expect(await next.read({...range(fresh.resultRef),forModel:true})).toMatchObject({content:"new model result"});
+    const viaId=await executeReadToolResult({id:"read",name:"read_tool_result",arguments:JSON.stringify({tool_call_id:"lookup-silver"})},next,
+      {conversationId:"dialog-silver",runId:"run-silver",userQuery:"sample"});
+    expect(viaId.outcome).toBe("success");expect(viaId.output).toContain("new model result");
+    const large=await next.put({...invocation("fresh plain material. ".repeat(32_000)),toolName:"fixture_read",toolCallId:"large"});
+    expect(large.artifactRef).toBeTruthy();
+    expect(await next.readArtifact({conversationId:"dialog-silver",artifactRef:large.artifactRef!,byteOffset:0,length:32})).not.toBeNull();
+    const third=next.forNextModel();
+    expect(await third.readArtifact({conversationId:"dialog-silver",artifactRef:large.artifactRef!,byteOffset:0,length:32})).toBeNull();
+    await expect(third.findArtifactRef({conversationId:"dialog-silver",resultRef:large.resultRef})).resolves.toBeNull();
+  });
+  it.each(["invoke_skill","read_skill_reference"])("keeps stored %s history intact but excludes it from model readback", async toolName=>{
+    const {store}=await openStore();
+    const {resultRef}=await store.put({...invocation("archived instructions"),toolName});
+    await expect(store.read(range(resultRef))).resolves.toMatchObject({content:"archived instructions"});
+    await expect(store.read({...range(resultRef),forModel:true})).resolves.toBeNull();
+    await expect(store.find({...range(resultRef),query:"archived",forModel:true})).resolves.toBeNull();
+  });
   it("hashes the complete invocation identity with zero-byte separators", () => {
     const id = toolOutputRecordId("dialog-silver", "run-silver", "lookup-silver");
     expect(id).toEqual(digest("dialog-silver\0run-silver\0lookup-silver"));

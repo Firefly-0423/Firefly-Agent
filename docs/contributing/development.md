@@ -1,6 +1,6 @@
 # Firefly 开发说明
 
-自有 Skills 使用 `firefly-*` 名称；旧 ID 只用于兼容已有设置和命令，不再作为内置目录名。
+插件是流萤的一方扩展入口；开发者工作流工具不属于产品扩展。
 
 项目以 Electron、TypeScript、React 和既有 Agent 运行架构为基础。当前功能边界见 [README](../../README.md)；历史阶段结论从归档索引查阅，不作为当前操作指南。远程旧版 Firefly 的 Python 入口和测试脚本不再属于当前运行链。
 

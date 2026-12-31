@@ -9,7 +9,7 @@ function snapshot(overrides: Partial<ContextUsageSnapshot> = {}): ContextUsageSn
     categories: [
       { key: "systemPrompt", tokens: 100 },
       { key: "tools", tokens: 200 },
-      { key: "skills", tokens: 300 },
+      { key: "retrieved", tokens: 300 },
       { key: "runtimeAndToolLogs", tokens: 400 },
       { key: "conversation", tokens: 234 },
       { key: "other", tokens: 0 },
@@ -82,6 +82,7 @@ describe("isContextUsageSnapshot", () => {
     ["category null", { categories: [null] }],
     ["category string", { categories: ["tools"] }],
     ["unknown category key", { categories: [{ key: "unknown", tokens: 1 }] }],
+    ["retired skill category key", { categories: [{ key: "skills", tokens: 1 }] }],
     ["missing category key", { categories: [{ tokens: 1 }] }],
     ["missing category tokens", { categories: [{ key: "tools" }] }],
     ["category tokens string", { categories: [{ key: "tools", tokens: "1" }] }],

@@ -38,7 +38,11 @@ export function CodeLocalReviewControl({ api, files, sessionId }: {
     const current = active.current;
     setOpen(true);
     if (api.listReadOnlyReviewLocalModels) void api.listReadOnlyReviewLocalModels(sessionId).then(
-      models => { if (active.current === current && Array.isArray(models)) setLocalModels(models); },
+      models => {
+        if (active.current !== current || !Array.isArray(models) || current.busy || current.ticket) return;
+        setLocalModels(models);
+        setChoice(models.find(model => model.preferred)?.profileId ?? "");
+      },
       () => { if (active.current === current) setLocalModels([]); },
     );
   }

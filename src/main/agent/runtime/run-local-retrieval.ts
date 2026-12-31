@@ -5,7 +5,7 @@ import {retrievalFileVersion} from "./retrieval-file-version";
 import fs from "node:fs";
 import { captureProtectedRootObservation, protectedFilePolicy } from "../tools/protected-file-targets";
 import type { ConversationMode, PendingChatAttachment } from "../../../shared/chat-types";
-import { createNarrowedRetrievalSearchView, installRetrievalSearchView, installHistoricalReadObserver, installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
+import { createNarrowedRetrievalSearchView, installRetrievalSearchView, recordOriginalRetrievalSelection, installHistoricalReadObserver, installWorkspaceReadIssuer, type LocalRetrievalAccess, type SearchDisclosureBudget, type WorkspaceReadAuthority, type WorkspaceRunAuthority } from "../../tooling/registry/tool-context";
 import { toolModeRevocation } from "../../platform/settings/tool-mode-revocations";
 import { ToolExecutionError } from "../../tooling/registry/tool-execution-error";
 
@@ -29,11 +29,13 @@ interface Inputs {
  workspaceAuthority?:WorkspaceRunAuthority;
  /** The interactive run owns the original grants used by this read; never inherited from a receipt. */
  observeLocalReads?:boolean;
+ /** A private side may use its own live selection for this operation, never for history. */
+ ordinarySideWorkspaceRead?:true;
  attachmentGrant?:MainAttachmentGrant;
  materialize?: (doc:PendingChatAttachment,query:string)=>Promise<string>;
  available(id:string):boolean;
 }
-import { LOCAL_RETRIEVAL_IDS as governedIds,isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { LOCAL_RETRIEVAL_IDS as governedIds,isLocalRetrievalId,isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 const deny=():never=>{throw new ToolExecutionError("RETRIEVAL_SCOPE_UNAVAILABLE","此会话的检索来源未获授权，或原授权已失效。","permission_denied",false,"not_applied",false)};
 /** Issued by desktop run preparation; model/renderer input cannot supply this object.
  * A mode override can only narrow this lease. The original binding and revoked clocks never rebind. */
@@ -110,11 +112,12 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
    const active=workspace();if(!active||!nested(active,actual))return false;
    const observed=fs.lstatSync(actual,{bigint:true});return observed.isDirectory()?"workspace-directory":observed.isFile()&&observed.nlink===1n?"workspace-file":false;
   }catch{return false}};
+ const ordinaryKind=(id:string,kind:ReturnType<typeof candidateKind>)=>id==="read_file"?kind==="workspace-file":id==="list_dir"?kind==="workspace-directory":id==="search_text"&&(kind==="workspace-directory"||kind==="workspace-file");
  const assertCandidate=(id:string,filename:string):boolean=>candidateKind(id,filename)!==false;
  const current=(id:string)=>{if(!valid(id))return false;try{return id==="imported_docs"?!!input.materialize&&documents().length>0:!!workspace()||((id==="read_file"||id==="search_text")&&documents().length>0);}catch{return false}};
  function captureWorkspaceReadAuthority(id:string,workspaceOnly=false):WorkspaceReadAuthority|undefined {
   const original=input.workspaceAuthority;
-  if(!input.observeLocalReads||(id!=="read_file"&&id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
+  if(!(input.observeLocalReads||input.ordinarySideWorkspaceRead&&id==="search_text")||(id!=="read_file"&&id!=="search_text"&&!(id==="search_code"&&mode==="code"))||
     (!original?.binding.bindingId&&!input.attachmentGrant))return undefined;
   const policyCurrent=captureProtectedRootObservation();
   let retired=false;
@@ -145,8 +148,15 @@ export function createRunLocalRetrieval(input:Inputs):LocalRetrievalAccess {
     if(!current("imported_docs")||!documents().some(d=>docKey(d)===docKey(doc)))return deny();if(value)out.push(value.slice(0,16000));}
    return out.join("\n\n");}
  });
- if(input.observeLocalReads&&(input.workspaceAuthority||input.attachmentGrant))
-  installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority);
+ if(input.attachmentGrant)recordOriginalRetrievalSelection(access,withdrawnPath);
+ if((input.observeLocalReads||input.ordinarySideWorkspaceRead)&&(input.workspaceAuthority||input.attachmentGrant))
+  installWorkspaceReadIssuer(access,captureWorkspaceReadAuthority,
+   initiallyUnselected&&input.workspaceAuthority?.binding.bindingId&&(mode==="work"||mode==="code")
+    ? request=>request.workspace===input.workspaceAuthority&&request.session===input.session&&request.mode===mode
+      &&input.workspaceCurrent?.()!==false&&input.workspaceAuthority!.directoryCurrent()
+      &&isOrdinaryWorkspaceReadId(request.toolId??"read_file")
+      &&ordinaryKind(request.toolId??"read_file",candidateKind(request.toolId??"read_file",request.file,true))
+    : undefined);
  // Only a subsequent independent invocation may narrow to the original
  // workspace, after the original complete selection has already retired.
  // The old lease and every old receipt retain their exact denial.

@@ -3,7 +3,7 @@
 // 检查的目录是 electron-builder.yml 里 directories.output 指定的输出目录（默认 release/）：
 //   1. Firefly-Agent-Setup-<version>.exe 存在，并且体积不会小得离谱
 //   2. latest.yml 的 version 与 package.json 一致，path 指向同一个安装器，并带有 sha512
-//   3. win-unpacked/resources 里有截图程序、QQ Music 桥接脚本、MinGit，且不混入旧预设扩展
+//   3. win-unpacked/resources 里有截图程序、MinGit，且不混入旧预设扩展
 // 用法：node scripts/verify/installer-artifacts.mjs [--expect-version x.y.z]
 //   --expect-version：打标签构建时传入标签版本，用来核对"产物版本与标签一致"
 import { lstat, readFile, stat } from "node:fs/promises";
@@ -32,6 +32,7 @@ export async function verifyNoBundledExtensions(unpackedDir) {
   const resources = path.join(unpackedDir, "resources");
   const retiredAsarPaths = ["skills", "vendor/firefly-skills", "dist/main/plugin-marketplace"];
   const externalPaths = [
+    path.join(resources, "music", "qqmusic_gsmtc.ps1"),
     path.join(unpackedDir, "skills"),
     path.join(resources, "firefly-skills"),
     path.join(resources, "plugin-marketplace"),
@@ -42,6 +43,16 @@ export async function verifyNoBundledExtensions(unpackedDir) {
     catch (error) { if (error.code === "ENOENT") continue; throw error; }
     throw new Error("Retired bundled extension directory remains in the installer");
   }
+  const retiredCommandPaths = [
+    "bin/command-sandbox", "bin/firefly-command-host.exe", "bin/mxc_ffi.dll",
+    "app.asar.unpacked/bin/command-sandbox",
+    "app.asar.unpacked/dist/main/main/platform/command-sandbox",
+  ];
+  for (const relative of retiredCommandPaths) {
+    try { await lstat(path.join(resources, relative)); }
+    catch (error) { if (error.code === "ENOENT") continue; throw error; }
+    throw new Error("Retired command sandbox remains in the installer");
+  }
   const archive = path.join(resources, "app.asar");
   uncache(archive);
   const shipsRetired = listPackage(archive).some(entry => {
@@ -49,6 +60,14 @@ export async function verifyNoBundledExtensions(unpackedDir) {
     return retiredAsarPaths.some(prefix => relative === prefix || relative.startsWith(prefix + "/"));
   });
   if (shipsRetired) throw new Error("Retired bundled extension directory remains in app.asar");
+  const shipsRetiredCommand = listPackage(archive).some(entry => {
+    const relative = entry.replaceAll(path.win32.sep, "/").split("/").filter(Boolean).join("/").toLowerCase();
+    const name = path.posix.basename(relative);
+    return name === "firefly-command-host.exe" || name === "mxc_ffi.dll"
+      || ["bin/command-sandbox", "dist/main/main/platform/command-sandbox"]
+        .some(prefix => relative === prefix || relative.startsWith(prefix + "/"));
+  });
+  if (shipsRetiredCommand) throw new Error("Retired command sandbox remains in app.asar");
 }
 
 export async function verifyInstallerArtifacts(options = {}) {
@@ -90,7 +109,6 @@ export async function verifyInstallerArtifacts(options = {}) {
   const resourcesDir = path.join(unpackedDir, "resources");
   const screenshotHelper = await verifyScreenshotHelper(path.join(resourcesDir, "bin", "firefly-screenshot.exe"));
   await verifyCuaSupervisor(path.join(resourcesDir, "bin"));
-  await stat(path.join(resourcesDir, "music", "qqmusic_gsmtc.ps1"));
 
   // MinGit 的 cmd/git.exe 只是个几十 KB 的启动器，真正的程序在 mingw64/bin/，
   // 所以不按体积判断，而是实际运行 --version（与 prepare-mingit 的判定方式一致）
@@ -122,7 +140,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(
       `[installer] verified ${summary.installerPath} (${summary.installerSize} bytes) — v${summary.version}`,
     );
-    console.log("[installer] QQ Music bridge: present");
     console.log(`[installer] mingit: ${summary.gitVersion}`);
     console.log(`[installer] screenshot helper: ${summary.screenshotSize} bytes`);
   } catch (error) {

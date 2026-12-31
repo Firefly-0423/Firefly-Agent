@@ -10,6 +10,7 @@ export interface SpecialistDefinition {
 }
 
 export interface AgentRoutingView {
+  localReviewProfileIds?: string[];
   profiles: Array<{ id: string; label: string }>;
   routes: Array<{ id: string; profileId?: string }>;
   agents: Array<SpecialistDefinition & { overrideProfileId?: string; effectiveProfileId?: string; error?: string }>;
@@ -19,6 +20,13 @@ export interface AgentRoutingUpdate {
   kind: "agent" | "route";
   id: string;
   profileId: string | null;
+}
+
+/** These dedicated execution owners do not consume the ordinary global companion model binding. */
+export function specialistModelOwner(id: string): "desktopOperator" | "localReview" | undefined {
+  if (id === "ui-visual") return "desktopOperator";
+  if (id === "review") return "localReview";
+  return undefined;
 }
 
 export const GOVERNANCE_GUARDIAN = {
@@ -37,7 +45,7 @@ export const SPECIALIST_AGENTS: readonly SpecialistDefinition[] = [
   { id: "review", nickname: "瓦尔特", role: "质量审查", intro: "曾任逆熵盟主，沉稳审慎，负责独立复核与把关质量。", description: "Code Review、回归质量、可靠性和完成证据核验；独立复核实现结果", modelProfile: "reasoning", supportedModes: ["work", "code"] },
   { id: "ui-visual", nickname: "三月七", role: "界面与视觉", intro: "爱拍照的开拓者，对画面敏感，负责界面与视觉。", description: "React、UI/UX、图表、视觉与办公主题；与知更鸟协作统一文档表现", modelProfile: "vision", supportedModes: ["work", "code"] },
   { id: "documents-data", nickname: "知更鸟", role: "文档与数据", intro: "匹诺康尼的歌手，把报告、表格与文档整理得清楚动听。", description: "DOCX/PDF/PPTX/XLSX、报告、表格与数据产物", modelProfile: "document", supportedModes: ["work"] },
-  { id: "tooling-skills", nickname: "银狼", role: "工具、Skills 与技术排障", intro: "星核猎手里的黑客，擅长工具链，也擅长顺藤摸瓜找到问题的根因。", description: "Skills、插件、工具链、自动化与系统化技术根因调查；不绕过授权和安全边界", modelProfile: "coding", supportedModes: ["work", "code"] },
+  { id: "tooling-skills", nickname: "银狼", role: "工具链与技术排障", intro: "星核猎手里的黑客，擅长工具链，也擅长顺藤摸瓜找到问题的根因。", description: "插件、工具链、自动化与系统化技术根因调查；不绕过授权和安全边界", modelProfile: "coding", supportedModes: ["work", "code"] },
   { id: "ops-release", nickname: "帕姆", role: "工程运维", intro: "星穹列车的列车长，把构建、发布与日常运维打理得稳稳当当。", description: "Git、worktree、CI、构建、打包、发布检查与费用报表事务；只处理已授权资源", modelProfile: "fast", supportedModes: ["work", "code"] },
   { id: "coordination-debug", nickname: "卡芙卡", role: "执行协调", intro: "星核猎手成员，从容安排分工与节奏，最终委派交由主代理决定。", description: "并行分工、依赖排序、故障复现安排与升级交接建议；技术根因交银狼、实际委派交主代理", modelProfile: "reasoning", supportedModes: ["work", "code"] },
 ];

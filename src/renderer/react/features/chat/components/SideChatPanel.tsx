@@ -1,9 +1,14 @@
 // User-designed sidebar: host-owned private F0 conversation and streaming lifecycle.
 
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { InspectorPaneVisible } from "./RightInspector";
 import { ArrowUp, MessageSquarePlus, RotateCcw, Square } from "lucide-react";
 import { useTranslation } from "../../../i18n";
-import type { SideChatApi } from "../../../../../shared/side-chat";
+import { SideSessionSettings } from "./SideSessionSettings";
+import { PermissionPanel } from "./InteractionPanel";
+import { permissionInteraction } from "../pages/chat-page-normalizers";
+import { LiveChildTaskPanel } from "./LiveChildTaskPanel";
+import type { SideChatApi, SideTaskIdentity } from "../../../../../shared/side-chat";
 import { useSideChat } from "./useSideChat";
 import "./SideChatPanel.css";
 
@@ -16,21 +21,37 @@ export interface SideChatPanelProps {
   /** Display-only: a selected main conversation can exist before host acknowledgement. */
   hasMainSession?: boolean;
   mainSessionPending?: boolean;
+  workspaceBindingKey?: string;
+  task?: SideTaskIdentity;
+  onBackToChat?: () => void;
 }
-export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSessionPending = false }: SideChatPanelProps) {
+export function SideChatPanel(props: SideChatPanelProps) {
+  const { workspaceBindingKey } = props;
+  // The parent keeps this component keyed to its own conversation/mode. An explicit new
+  // binding gets a fresh view; losing its last grant does not silently fall back to a new Chat.
+  const [hadBinding, setHadBinding] = useState(Boolean(workspaceBindingKey));
+  if (workspaceBindingKey && !hadBinding) setHadBinding(true);
+  const withdrawn = hadBinding && !workspaceBindingKey;
+  return <SideChatContents key={workspaceBindingKey ?? ""} {...props} withdrawn={withdrawn}
+    sessionId={withdrawn ? undefined : props.sessionId}/>;
+}
+function SideChatContents({ sessionId, hasMainSession = !!sessionId, mainSessionPending = false, task, onBackToChat, workspaceBindingKey, withdrawn }: SideChatPanelProps & {withdrawn:boolean}) {
   const { t } = useTranslation();
+  const visible = useContext(InspectorPaneVisible);
   const [draftState, setDraftState] = useState({ sessionId, text: "" });
   const draft = draftState.sessionId === sessionId ? draftState.text : "";
   const setDraft = (text: string) => setDraftState({ sessionId, text });
   const bridge = sideChatBridge();
-  const { view, send, cancel, clear } = useSideChat(sessionId, bridge);
+  const { view, send, cancel, clear, configure, resolveApproval } = useSideChat(sessionId, bridge, workspaceBindingKey);
   useEffect(() => setDraftState({ sessionId, text: "" }), [sessionId]);
   const snapshot = view.snapshot;
+  const approval = snapshot?.phase === "running" ? snapshot.pendingApprovals?.find(card=>card.runId===snapshot.runId) : undefined;
+  const approvalCard = approval ? permissionInteraction(approval) : undefined;
   const messages = snapshot?.messages ?? [];
   const connected = view.connection === "ready";
   const sending = Boolean(view.pendingIntent || snapshot?.phase === "running");
   const canSend = connected && !!snapshot?.nextIntentId && !sending && !!draft.trim();
-  const emptyHint = !bridge ? "sideChat.backendPending"
+  const emptyHint = withdrawn ? "sideChat.unavailable" : !bridge ? "sideChat.backendPending"
     : !hasMainSession ? "sideChat.selectParent"
     : !sessionId ? mainSessionPending ? "sideChat.connecting" : "sideChat.openFailed"
     : view.connection === "connecting" ? "sideChat.connecting"
@@ -47,6 +68,14 @@ export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSes
     if (canSend && send(draft.trim())) setDraft("");
   };
 
+  if (task) return <div className="ff-side-chat" data-side-chat>
+    <header className="ff-side-chat__head"><span className="ff-side-chat__title">{t("sideChat.child")}</span>
+      {onBackToChat && <button type="button" onClick={onBackToChat}>{t("sideChat.back")}</button>}</header>
+    <div className="ff-side-chat__body">{connected && snapshot && bridge && snapshot.phase !== "unavailable"
+      ? <LiveChildTaskPanel key={JSON.stringify([snapshot.sideId,snapshot.generation,task.taskId,task.childRunId])} api={bridge}
+          request={{sideId:snapshot.sideId,generation:snapshot.generation,...task}} visible={visible}/>
+      : <p role="status">{t(emptyHint === "sideChat.emptyHint" ? "sideChat.taskUnavailable" : emptyHint)}</p>}</div>
+  </div>;
   return (
     <div className="ff-side-chat" data-side-chat>
       <header className="ff-side-chat__head">
@@ -65,6 +94,7 @@ export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSes
         )}
       </header>
 
+      {connected && snapshot?.controls && <SideSessionSettings key={snapshot.sideId + ":" + snapshot.generation} controls={snapshot.controls} configure={configure}/>}
       <div className="ff-side-chat__body">
         {messages.length === 0 ? (
           <div className="ff-side-chat__empty">
@@ -87,6 +117,10 @@ export function SideChatPanel({ sessionId, hasMainSession = !!sessionId, mainSes
         )}
       </div>
 
+      {approvalCard?.kind==="permission" && <div data-side-approval>
+        <PermissionPanel interaction={approvalCard} disabled={!!view.approvalPending || !!view.stopping}
+          onDecision={allowed=>{if(typeof allowed==="boolean") void resolveApproval(approvalCard.id,allowed);}}/>
+      </div>}
       {notice && <p className="ff-side-chat__notice" role="status">{notice}</p>}
 
       <form

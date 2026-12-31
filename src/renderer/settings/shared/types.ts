@@ -1,6 +1,5 @@
 import type { ApiTransport, AnthropicNativeOptions } from "../../../shared/api-endpoint";
 import type { ChatAppearanceSettings } from "../../../shared/chat-appearance";
-import type { ExternalSkillsApi } from "../../../shared/external-skills";
 import type { InputModality, InputModalityResolution, InputModalitySource } from "../../../shared/input-modalities";
 import type { MemoryPolicyPanelApi } from "../../../shared/memory-panel-contracts";
 import type { ProactiveChatMode, ProactiveDeliveryTarget } from "../../../shared/preferences";
@@ -24,7 +23,6 @@ import type { UiColors } from "../../../shared/ui-colors";
 import type { UiFont } from "../../../shared/ui-font";
 import type { UiIcon } from "../../../shared/ui-icon";
 import type { UiTheme } from "../../../shared/ui-theme";
-import type { CustomEndpointMode } from "../custom-endpoint-state";
 
 // 档案、界面配置与桥接接口各自描述，公共结果在文件内复用。
 type Acknowledgement = { ok: boolean; error?: string };
@@ -39,11 +37,12 @@ type ProfileDetails = {
 };
 
 type ModelProfileDraft = {
+  availableModels?: string[];
   ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions;
   googleContextCaching?: boolean;
   responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;
-  summarizerProfileId?: string; classifierProfileId?: string;
+  summarizerProfileId?: string;
   id?: string; provider: string; displayName?: string; baseUrl: string; model: string;
   apiKey: string; clearApiKey?: boolean; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;
   reasoningLevels?: ReasoningLevelsConfig; contextWindowTokens?: number;
@@ -56,11 +55,6 @@ type ProfileCatalog = { profiles: ModelProfileRecord[]; defaultModelProfileId?: 
 type ToolCatalogEntry = {
   id: string; name: string; description: string; enabled: boolean;
   modes: Array<WindowMode> | null; deprecated: string | null;
-};
-type SkillCatalogEntry = {
-  id: string; name: string; description: string; descriptionZh?: string;
-  enabled: boolean; source: string; modes: TaskMode[] | null;
-  version?: string; references: string[];
 };
 type McpServerEntry = {
   id: string; name: string; connected: boolean; toolCount: number;
@@ -102,14 +96,7 @@ export type ModelSettings = {
   stickerEnabled: boolean; stickerSimilarityThreshold: number;
 };
 
-export type ModelPreset = {
-  mainModels: string[]; transport: ApiTransport;
-  providerName: string; shortName: string;
-  baseUrl: string; anthropicBaseUrl?: string;
-  iconUrl: string; websiteUrl?: string;
-  disabled?: boolean; hiddenInPresetList?: boolean;
-  customEndpointMode?: CustomEndpointMode;
-};
+export type { ModelPreset } from "../../../shared/model-presets";
 
 export type GeneralSettings = ChatAppearanceSettings & {
   maxParallelToolCalls: number; maxToolRounds: number; runTimeoutMinutes: number;
@@ -126,10 +113,11 @@ export type GeneralSettings = ChatAppearanceSettings & {
   asrEngine?: "off" | "mossland" | "aliyun" | "local";
   asrMosslandKey?: string; asrAliyunAppKey?: string;
   asrAliyunAccessKeyId?: string; asrAliyunAccessKeySecret?: string;
-  asrLanguage?: "zh" | "en" | "auto";
+  asrLanguage?: string;
   weatherSource: "open-meteo" | "amap"; weatherEnabled: boolean;
   amapKey: string; travelEnabled: boolean; musicEnabled: boolean;
   tunFakeIpCompatEnabled: boolean;
+  publicWebQueryEnabled: boolean;
   searchEngine: "off" | "bocha" | "tavily" | "minimax" | "anySearch";
   searchBochaKey: string; searchTavilyKey: string;
   searchMinimaxKey: string; searchAnySearchKey: string;
@@ -158,7 +146,8 @@ export type MemoryPanelApi = MemoryPolicyPanelApi & {
   getData: () => Promise<MemoryPanelPayload>;
 };
 
-export type SettingsApi = {
+export type SettingsApi = import("../../../shared/desktop-asr").DesktopAsrLanguageApi & {
+  mail?: (input:import("../../../shared/mail").MailCommand)=>Promise<import("../../../shared/mail").MailView>;
   // 窗口及通用配置。
   close: () => void; minimize: () => void;
   getGeneral: () => Promise<GeneralSettings>;
@@ -181,7 +170,7 @@ export type SettingsApi = {
   setDefaultModelProfile?: (id: string) => Promise<unknown>;
   fetchModels?: (input: { profileId?: string; provider: string; baseUrl: string; apiKey: string; explicitTransport?: ApiTransport }) => Promise<{ ok: true; models: FetchedModel[] } | { ok: false; error: string }>;
   resolveInputModalities?: (input: { provider: string; model: string; inputModalities?: InputModality[]; inputModalitiesSource?: InputModalitySource }) => Promise<InputModalityResolution>;
-  testConnection?: (config: { profileId?: string; classifierProbeProfileId?: string; ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference; anthropicNative?: AnthropicNativeOptions }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number; classifierProbe?: "passed" | "unavailable" }>;
+  testConnection?: (config: { profileId?: string; ollamaNative?: import("../../../shared/api-endpoint").OllamaNativeOptions; provider: string; baseUrl: string; model: string; apiKey: string; explicitTransport?: ApiTransport; reasoning?: ReasoningPreference; anthropicNative?: AnthropicNativeOptions }) => Promise<{ ok: boolean; latency: number; sample?: string; error?: string; suggestedContextWindowTokens?: number }>;
 
   // 外观与桌面能力。
   pickUiFont: () => Promise<string | null>;
@@ -199,17 +188,10 @@ export type SettingsApi = {
   rerankerSetMode?: (mode: string) => Promise<boolean>;
   getRerankerStatus?: () => Promise<{ light: boolean; standard: boolean }>;
 
-  // 工具、技能和 MCP。
-  externalSkills?: ExternalSkillsApi;
-  setSkillEnabled?: (id: string, enabled: boolean) => Promise<Acknowledgement>;
+  // 工具和 MCP。
   getToolCatalog?: () => Promise<ToolCatalogEntry[]>;
   getToolModeOverrides?: () => Promise<Record<string, Partial<Record<WindowMode, boolean>>>>;
   setToolModeOverride?: (toolId: string, mode: WindowMode, enabled: boolean) => Promise<Acknowledgement>;
-  getSkillCatalog?: () => Promise<SkillCatalogEntry[]>;
-  rescanSkills?: () => Promise<{ ok: boolean; count: number; error?: string }>;
-  translateSkillDescriptions?: () => Promise<{ ok: boolean; translated?: Record<string, string>; error?: string }>;
-  getSkillModeOverrides?: () => Promise<Record<string, Partial<Record<TaskMode, boolean>>>>;
-  setSkillModeOverride?: (skillId: string, mode: TaskMode, enabled: boolean) => Promise<Acknowledgement>;
   addMcpServer?: (config: unknown) => Promise<McpChangeResult>;
   authorizeMcpServer?: (serverId: string) => Promise<McpChangeResult>;
   removeMcpServer?: (serverId: string) => Promise<Acknowledgement>;

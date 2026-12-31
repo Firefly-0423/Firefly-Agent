@@ -1,0 +1,10 @@
+Firefly native speech recognition includes TinyASR and TinyLID (Apache-2.0) by the TinyASR contributors.
+The linked upstream recognizer is unmodified; Firefly supplies its own command-line adapter.
+Source: https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+Language models: https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+TinyASR credits YODAS v3 (ESPnet, CC BY 3.0) as its main training corpus; see its dataset card for per-source attribution:
+https://huggingface.co/datasets/espnet/yodas3
+Upstream credits kotib.ai for Uzbek training data and benchmarking.
+Silero VAD is copyright 2020-present Silero Team, used under the MIT License.
+https://github.com/snakers4/silero-vad/blob/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/LICENSE
+Full license texts are provided alongside this notice.

@@ -21,7 +21,6 @@ const mocks = vi.hoisted(() => ({
     setEnabled: vi.fn(),
     setPersonalMemoryMode: vi.fn(),
   },
-  MUSIC_TOOL_IDS: ["music_get_playback_status", "music_control"],
 }));
 
 vi.mock("./browser-workspace-tool", () => ({
@@ -60,9 +59,8 @@ vi.mock("./git-tools", () => ({ registerCodeGitTools: mocks.registerCodeGitTools
 vi.mock("./lsp-tool", () => ({ registerLspTool: mocks.registerLspTool }));
 vi.mock("./legacy-memory-tools", () => ({}));
 vi.mock("./built-in-tools", () => ({}));
-vi.mock("./music-tools", () => ({ MUSIC_TOOL_IDS: mocks.MUSIC_TOOL_IDS }));
 
-import { registerAllTools, syncBuiltInToolToggles } from "./tool-registration";
+import { registerAllTools } from "./tool-registration";
 
 const generalSettings = {
   weatherEnabled: true,
@@ -81,28 +79,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.loadGeneralSettings.mockReturnValue(generalSettings);
   mocks.loadModelSettings.mockReturnValue(modelSettings);
-});
-
-describe("syncBuiltInToolToggles", () => {
-  it("maps the three user-facing toggles onto their tool ids", () => {
-    syncBuiltInToolToggles(generalSettings);
-
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledTimes(4);
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith("weather", true);
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith("plan_trip", false);
-    for (const id of mocks.MUSIC_TOOL_IDS) {
-      expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith(id, true);
-    }
-  });
-
-  it("propagates disabled values", () => {
-    syncBuiltInToolToggles({ weatherEnabled: false, travelEnabled: false, musicEnabled: false });
-
-    for (const [id, enabled] of mocks.toolRegistry.setEnabled.mock.calls) {
-      expect(["weather", "plan_trip", ...mocks.MUSIC_TOOL_IDS]).toContain(id);
-      expect(enabled).toBe(false);
-    }
-  });
 });
 
 describe("registerAllTools", () => {
@@ -135,10 +111,9 @@ describe("registerAllTools", () => {
     });
     expect(mocks.registerDocumentTools).toHaveBeenCalledTimes(1);
     expect(mocks.registerLifeTools).toHaveBeenCalledTimes(1);
-    expect(mocks.registerTravelTools).toHaveBeenCalledTimes(1);
-    expect(mocks.registerEmailTools).toHaveBeenCalledTimes(1);
-    expect(mocks.loadGeneralSettings).toHaveBeenCalledTimes(1);
-    expect(mocks.toolRegistry.setEnabled).toHaveBeenCalledWith("weather", true);
+    expect(mocks.registerTravelTools).not.toHaveBeenCalled();
+    expect(mocks.registerEmailTools).not.toHaveBeenCalled();
+    expect(mocks.toolRegistry.setEnabled).not.toHaveBeenCalledWith("weather", expect.anything());
   });
 
   it("passes the personal memory mode through and defaults to legacy", () => {

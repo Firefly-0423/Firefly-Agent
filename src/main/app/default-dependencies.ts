@@ -1,3 +1,4 @@
+import {createMailHost} from "../features/mail/mail-host";
 import {registerProjectRepairHost} from "../agent/tools/project-repair-observer";
 import { availableDesktopControlModes } from "../platform/computer-use/desktop-control-availability";
 import { DesktopControlGrant } from "../platform/computer-use/desktop-control-grant";
@@ -57,7 +58,7 @@ import { getStorageContext } from "../base/storage/storage-context";
 import { app, BrowserWindow, dialog, globalShortcut, powerMonitor, screen, shell, type IpcMainInvokeEvent } from "electron";
 import * as path from "path";
 import * as fs from "node:fs";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { autoUpdater } from "electron-updater";
 import { ensureGpuSandboxAcl } from "../base/identity/gpu-sandbox-acl";
 import { getExternalContentPaths } from "../base/storage/external-content-paths";
@@ -67,7 +68,6 @@ import { renderBanner } from "../../shared/banner";
 import { IPC } from "../../shared/ipc-channels";
 import { isDev } from "../base/identity/env";
 import {
-  assertGeneralSettingsReadable,
   loadGeneralSettings,
   saveGeneralSettings,
   onGeneralSettingsChanged,
@@ -78,6 +78,7 @@ import {
 } from "../platform/settings/settings-facade";
 import { getCurrentAppIconPath, markStartupPhaseReady, reactChatWindow, setGetCurrentAppIconPath, sidebarWindow, settingsWindow, } from "../platform/windows/window-state";
 import { acquireSavedModelProfileLease, getDefaultModelProfile, getCachedSavedModelProfile, listCachedSavedModelProfileIds, loadModelSettings, saveModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
+import { registerTinyAsrSettingsIpc } from "../features/settings/tinyasr-settings-ipc";
 import { registerSettingsIpc } from "../features/settings/settings-ipc";
 import { applyGeneralSettings, handleGeneralSettingsChanged, syncVolcanoSearchMcp, } from "../features/settings/general-settings-lifecycle";
 import { registerMemoryUserToolIpc } from "../features/memory/memory-user-ipc";
@@ -105,15 +106,14 @@ import { memoryStore } from "../memory/legacy/memory-store";
 import { backupMemoryRagFiles, reconcileMemoryRag } from "../memory/legacy/memory-rag-reconciliation";
 import { broadcastChatsChanged, projectSettledMessages, registerChatsIpc } from "../features/sessions/chats-ipc";
 import { registerWorkspaceFilesIpc } from "../features/sessions/workspace-files-ipc";
-import { createElectronBrowserService } from "../platform/browser/electron-browser-service";
 import { createManualBrowserWorkspace } from "../platform/browser/manual-browser-workspace";
 import { createBrowserDownloads } from "../platform/browser/browser-downloads";
 import { createBrowserToolsHub } from "../platform/browser/browser-tools-hub";
 import { createBrowserToolSettingsStore } from "../platform/browser/browser-tools-settings";
 import { MANUAL_BROWSER_WORKSPACE_IPC } from "../../shared/manual-browser";
 import { createStartupBrowserService } from "../platform/browser/browser-startup-config";
-import { registerBrowserHostOwner, registerManualBrowserHostOwner } from "../platform/browser/browser-host-owner";
-import { registerBrowserServiceIpc, registerManualBrowserWorkspaceIpc, installBrowserServiceLifecycle } from "../platform/browser/browser-service-ipc";
+import { registerManualBrowserHostOwner } from "../platform/browser/browser-host-owner";
+import { registerManualBrowserWorkspaceIpc, installBrowserServiceLifecycle } from "../platform/browser/browser-service-ipc";
 import { activeChatTargetRegistry } from "../platform/interaction/active-chat-target";
 import { registerOpenInAppIpc } from "../features/sessions/open-in-app";
 import { registerChatUiIpc, getActiveChatSessionId } from "../features/sessions/chat-ui-ipc";
@@ -140,13 +140,6 @@ import { loadUserProfile } from "../base/storage/settings-store";
 import { getAppIconPath } from "../platform/windows/app-icon";
 import { findActiveConversationForRun, hasActiveConversationRun, isActiveConversationRun, registerAgUiIpc, type AguiTtsAutoReadHook } from "../features/chat/agui-bridge";
 import { updateLocaleContext } from "../base/identity/locale-context";
-import { initSkills, readExplicitlyEnabledSkills, rescanSkills, shippedSkillIds, skillRegistry } from "../knowledge/skills";
-import { createExternalSkillService } from "../knowledge/skills/external-service";
-import { registerExternalSkillsIpc } from "../knowledge/skills/external-ipc";
-import { recoverExternalSkills } from "../knowledge/skills/external-install";
-import { ExternalSkillStateStore } from "../knowledge/skills/external-state";
-import { EXTERNAL_SKILL_REVIEWS } from "../knowledge/skills/external-reviews";
-import type { ExternalHostSession } from "../knowledge/skills/external-types";
 import { isPluginTaskRunnable } from "./plugin-task-runnable";
 import { createSchedulerSubsystem } from "../features/scheduler/bootstrap";
 import type { SchedulerSubsystem } from "../features/scheduler/bootstrap";
@@ -176,7 +169,6 @@ import { createMainProbeEntry } from "../features/diagnostics/memory-online-once
 import { diagnosticSwitchesAllowed } from "../base/identity/startup-entry";
 import { createSplashWindow } from "../base/identity/create-splash-window";
 import { revealStartupWindows } from "../base/identity/startup-window-reveal";
-import { bootstrapMusicService } from "../features/music/bootstrap";
 import { initializeScreenshotService } from "../platform/screenshot/screenshot-lifecycle";
 import { bootstrapConfigGetters } from "./bootstrap-config";
 import { bootstrapPermission } from "../platform/permission/bootstrap";
@@ -349,12 +341,11 @@ function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory |
     ipc: shell.ipc,
   });
 
-  const music = bootstrapMusicService({ enabled: settingsForShell.musicEnabled });
 
   // 更新服务：检查和下载按需触发，安装必须走受控退出
   const update = createGitHubAppUpdateService({ currentVersion: app.getVersion(), isPackaged: app.isPackaged });
 
-  return { llm, social, embedding, proactive, git, resolveCodeGit, lsp, screenshot, music, update };
+  return { llm, social, embedding, proactive, git, resolveCodeGit, lsp, screenshot, update };
 }
 
 // ---- 提醒中心 ----
@@ -469,23 +460,17 @@ function withOwnerLifecycle(
   };
 }
 
-function readSkillModeOverrides() {
-  assertGeneralSettingsReadable();
-  return loadGeneralSettings().skillModeOverrides;
-}
-
 export function createDefaultApplicationDependencies(options?:{finishMigrationCredentialReview:()=>{cleared:number}}): ApplicationDependencies {
   const interactiveExecution = createInteractiveExecutionExclusion();
   // 只有真正拿到单实例锁之后才记为主进程
   let primaryProcess = false;
   let workspaceBindingOwner: WorkspaceBindingOwner | undefined;
   let workspaceRestart:ReturnType<typeof createWorkspaceRestartLifecycle>|undefined;
-  const externalHost: ExternalHostSession = { runId: randomUUID(), isPrimaryProcess: () => primaryProcess };
-  let externalSkillsIpc: ReturnType<typeof registerExternalSkillsIpc> | undefined;
   let workspaceFiles: ReturnType<typeof registerWorkspaceFilesIpc> | undefined;
   let desktopAsr: ReturnType<typeof registerDesktopAsrIpc> | undefined;
   // Agent Runtime 比插件管理器先构造，这里用一个可后填的引用在运行期转发宿主事件
   let pluginV2: PluginV2HostController | undefined;
+  let mailHost: ReturnType<typeof createMailHost> | undefined;
 
   const hasSwitch = (name: string): boolean => app.commandLine?.hasSwitch(name) === true;
 
@@ -529,6 +514,27 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     beforeShutdown: () => workspaceFiles?.confirmBeforeShutdown() ?? Promise.resolve(true),
     prepareCleanShutdown: reason=>workspaceRestart?.prepareCleanQuit(reason),
   });
+  // Plugins start before Settings IPC. Both consumers must use the same host-owned draft state.
+  let mailHostClosed = false;
+  const closeMailHost = (): void => {
+    if (!mailHost || mailHostClosed) return;
+    mailHostClosed = true;
+    mailHost.close();
+  };
+  const ensureMailHost = (llm: Parameters<typeof createMailHost>[1]) => {
+    if (mailHostClosed) throw Error("MAIL_HOST_CLOSED");
+    if (!mailHost) {
+      mailHost = createMailHost(() => pluginV2, llm);
+      try {
+        shutdown.register({ id: "mail-host", phase: "quiesce", dispose: closeMailHost });
+      } catch (error) {
+        closeMailHost();
+        throw error;
+      }
+    }
+    return mailHost;
+  };
+
   // Confirmed quit closes grants before any later quiesce resource can run.
   shutdown.register({ id: "workspace-binding-owner", phase: "quiesce", dispose: () => {if(workspaceRestart)workspaceRestart.freeze();else workspaceBindingOwner?.dispose();} });
 
@@ -896,11 +902,9 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
   }
 
   // ---- 浏览器宿主 ----
-  let browserService: ReturnType<typeof createElectronBrowserService> | undefined;
   let manualBrowserService: ReturnType<typeof createManualBrowserWorkspace> | undefined;
   type BrowserHost = {
     window: BrowserWindow;
-    binding: ReturnType<typeof registerBrowserHostOwner>;
     manualBinding: ReturnType<typeof registerManualBrowserHostOwner>;
   };
   const browserHosts = new Map<BrowserWindow, BrowserHost>();
@@ -920,34 +924,6 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
   // 当前宿主窗口仍然存活，且满足筛选条件时返回
   const liveHostFor = (accept: (win: BrowserWindow) => boolean = () => true) =>
     liveBrowserHosts().find((host) => accept(host.window));
-
-  // 统一裁决聊天主窗关闭时受影响的浏览器租约：只收回租约与页面，不中止智能体运行本身
-  const collectHostCloseDecision = (closingHost: unknown): { revokeAllLeases?: boolean; affectedConversations?: readonly string[] } => {
-    const closing = [...browserHosts.values()].find((entry) => entry.window === closingHost);
-    const remaining = liveBrowserHosts().filter((entry) => entry.window !== closingHost);
-    if (remaining.length === 0) return { revokeAllLeases: true };
-    return { affectedConversations: closing?.binding.listLeasedConversations?.() ?? [] };
-  };
-
-  const getBrowserService = () => {
-    if (browserService) return browserService;
-    const created = createStartupBrowserService({
-      profile: getStorageContext().profile,
-      onChanged: (owner, page) => {
-        const host = liveHostFor((win) => win === owner.host);
-        if (!host) return;
-        const currentOwner = host.binding.getCurrentOwner?.();
-        if (!currentOwner || currentOwner.conversationId !== page.conversationId || currentOwner.generation !== owner.generation) {
-          return;
-        }
-        host.window.webContents.send(IPC.BROWSER_CHANGED, page);
-      },
-    });
-    created?.setHostClosePolicy?.(collectHostCloseDecision);
-    browserService = created;
-    app.once("will-quit", installBrowserServiceLifecycle(app, created, shutdown, "browser-service"));
-    return created;
-  };
 
   const getManualBrowserWorkspace = () => {
     if (manualBrowserService) return manualBrowserService;
@@ -1001,6 +977,12 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     const created = createManualBrowserWorkspace({
       tools: toolsHub,
       isRunActive: isActiveConversationRun,
+      captureTaskForeground: (owner,run) => {
+        const target=activeChatTargetRegistry.getActive();
+        if (!target || target.mode==="chat" || target.sessionId!==run.conversationId || target.webContentsId!==owner.host.webContents.id || !isActiveConversationRun(run.conversationId,run.runId)) return;
+        return activeChatTargetRegistry.captureActiveSignal();
+      },
+      onTaskEntryChanged: owner => sendToBrowserWindow(MANUAL_BROWSER_WORKSPACE_IPC.taskEntryChanged, null, owner.host),
       createService: (onChanged) =>
         createStartupBrowserService({
           profile: getStorageContext().profile,
@@ -1024,37 +1006,20 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
   };
 
   const bindBrowserHost = (window: BrowserWindow): void => {
-    externalSkillsIpc?.refreshHost();
     const existing = browserHosts.get(window);
     if (existing) {
-      existing.binding.dispose();
       existing.manualBinding.dispose();
       browserHosts.delete(window);
     }
-    const binding = registerBrowserHostOwner({
-      host: window,
-      profile: getStorageContext().profile,
-      targets: activeChatTargetRegistry,
-      service: getBrowserService(),
-      readSession: readOrdinarySession,
-      validateSession: (id) => readOrdinarySession(id) !== null,
-      isRunActive: isActiveConversationRun,
-    });
     const manualBinding = registerManualBrowserHostOwner({
       host: window,
       profile: getStorageContext().profile,
       service: getManualBrowserWorkspace(),
     });
-    const current: BrowserHost = { window, binding, manualBinding };
+    const current: BrowserHost = { window, manualBinding };
     browserHosts.set(window, current);
     window.once("closed", () => {
-      externalSkillsIpc?.refreshHost();
-      const decision = collectHostCloseDecision(window);
       browserHosts.delete(window);
-      if (decision.revokeAllLeases) {
-        browserService?.revokeAllLeases?.();
-      }
-      binding.dispose();
       manualBinding.dispose();
     });
   };
@@ -1074,27 +1039,9 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
 
   // ---- core 阶段的 IPC 注册，按分组拆开，调用顺序保持不变 ----
 
-  const registerSkillAndInputIpc = (ipc: IpcScope): void => {
-    const externalService = createExternalSkillService({
-      storage: getStorageContext(),
-      host: externalHost,
-      fetch: (...args) => globalThis.fetch(...args),
-      now: Date.now,
-      diagnose: (diagnostic) => logger.warn(LogTag.Skills, "external-marketplace", diagnostic),
-      randomToken: () => randomBytes(32).toString("hex"),
-      reviews: EXTERNAL_SKILL_REVIEWS,
-      rescan: rescanSkills,
-      builtInSkillIds: shippedSkillIds,
-    });
-    externalSkillsIpc = registerExternalSkillsIpc({
-      ipc,
-      getHostWebContents: () => (reactChatWindow && !reactChatWindow.isDestroyed() ? reactChatWindow.webContents : null),
-      service: externalService,
-    });
-    shutdown.register({ id: "external-skills", phase: "quiesce", dispose: () => externalSkillsIpc!.dispose() });
+  const registerInputIpc = (ipc: IpcScope): void => {
     desktopAsr = registerDesktopAsrIpc({ ipc, getChatContents: () => reactChatWindow?.webContents });
     shutdown.register({ id: "desktop-asr", phase: "quiesce", dispose: () => desktopAsr?.dispose() });
-    registerBrowserServiceIpc(ipc, getBrowserService());
     registerManualBrowserWorkspaceIpc(ipc, getManualBrowserWorkspace());
   };
 
@@ -1122,6 +1069,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     });
 
     const releaseSettingsConnections = registerSettingsIpc({
+      mail:ensureMailHost(services.llm).command,
       desktopControl,
       getDesktopControlAvailableModes,
       ipc,
@@ -1142,6 +1090,8 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
     shutdown.register({ id: "model-connection-listener", phase: "quiesce", dispose: releaseSettingsConnections });
 
     const settingsContents = () => (settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow.webContents : null);
+    const tinyAsrSettingsIpc = registerTinyAsrSettingsIpc({ ipc, getSettingsContents: settingsContents });
+    shutdown.register({ id: "tinyasr-settings", phase: "quiesce", dispose: () => tinyAsrSettingsIpc.dispose() });
     const ttsEngines: Record<TtsEngineId, TtsEngine> = {
       mossland: new MosslandTtsEngine({
         getApiKey: () => loadTtsSettings().mossland.apiKey,
@@ -1247,6 +1197,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
       git: services.git,
       currentRun: id => sessionRunOwners.get(id)?.localCodeReview,
       getLocalModelProfiles: () => loadModelSettings().modelProfiles ?? [],
+      preferredLocalModelId: () => loadModelSettings().dedicatedModelProfiles?.review,
       acquireLocalModelLease: id => acquireSavedModelProfileLease(id),
       binding: id => {
         const session = readOrdinaryWorkspaceSession(id);
@@ -1318,9 +1269,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
         onConversationEnded(){try{services.proactive.proactiveConversationLifecycle.onConversationEnded()}finally{defaultMemory?.onForegroundEnded()}},
         onConversationRunEnded: (conversationId, runId) => {
           defaultMemory?.projectLessons.endRun(runId);
-          for (const host of liveBrowserHosts()) {
-            host.binding.releaseRunLease(conversationId, runId);
-          }
+          manualBrowserService?.endRun(conversationId, runId);
         },
       },
       ipc,
@@ -1445,7 +1394,6 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             windowManager,
             onActiveTargetChanged: (event, sessionId) => {
               desktopAsr?.cancelAll();
-              for (const host of liveBrowserHosts()) host.binding.refresh();
               desktopMemory?.refresh();
               defaultMemory?.cancelInactiveCompaction();
               if (sessionId) void defaultMemory?.checkIdleConversation(event, sessionId);
@@ -1475,7 +1423,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
         readiness,
 
         // NSIS 暂存的安装目录用户内容要合并进 userData，
-        // 必须早于任何 prompts/skills 读取（initSkills、prompt 加载）
+        // 必须早于提示词加载
         migrateStagedExternalContent: () => {
           const storage = getStorageContext();
           const production = storage.profile.kind === "production";
@@ -1483,18 +1431,9 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             manifestFile: storage.files.contentManifest,
             allowStagedMigration: production,
             isPackaged: app.isPackaged,
-            explicitlyEnabledSkills: production && app.isPackaged ? readExplicitlyEnabledSkills(storage, readSkillModeOverrides) : undefined,
             ...getExternalContentPaths(),
           });
         },
-        // 技能系统：扫描现有 skills 并注册 meta-tool，不再安装预设
-        initSkills: async () => {
-          if (!externalHost.isPrimaryProcess()) throw new Error("STATE_INVALID");
-          const storage = getStorageContext();
-          recoverExternalSkills(storage, new ExternalSkillStateStore(storage, externalHost));
-          await initSkills(storage, externalHost, readSkillModeOverrides, app.getVersion());
-        },
-
         createLowCostServices: () => buildLowCostServices(shell, defaultMemory),
 
         // SRT 沙箱：检测安装状态但不弹 UAC。要早于 registerAllTools，
@@ -1518,15 +1457,10 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             codeGitService: services.git,
             lspManager: services.lsp,
             browserWorkspace: createBrowserWorkspaceExecutor({
-              currentOwner: (conversationId) => {
+              currentOwner: () => {
                 for (const host of liveBrowserHosts()) {
                   const owner = host.manualBinding.getCurrentOwner?.();
                   if (owner) return owner;
-                }
-                for (const host of liveBrowserHosts()) {
-                  const owner = host.binding.getCurrentOwner?.();
-                  if (!owner) continue;
-                  if (conversationId === undefined || owner.conversationId === conversationId) return owner;
                 }
                 return null;
               },
@@ -1572,7 +1506,6 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             socialContextScheduler: services.social.scheduler,
             getEmbeddingProvider:()=>createLocalEmbeddingProvider("bgem3"),
             getStickerEmbeddingIndex: () => services.embedding.ensureChatStickerIndex(),
-            skillRegistry,
             toolRegistry,
             loadUserProfile,
             loadGeneralSettings,
@@ -1590,23 +1523,31 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
           }),
 
         startPlugins: async (services, scheduler: SchedulerSubsystem, runtime) => {
-          pluginV2 = await startPluginV2Bootstrap({
-            ipc: shell.ipc,
-            llmClient: services.llm,
-            buildRunOptions: runtime.buildOptions,
-            schedulerStore: scheduler.store,
-            runAgentTask: scheduler.runAgentTask,
-            getChatWebContents: () => reactChatWindow?.webContents ?? null,
-            getPanelWebContents: () => settingsWindow?.webContents ?? null,
-            focusMainWindow: () => {
-              const chat = reactChatWindow;
-              if (!chat || chat.isDestroyed()) return;
-              if (chat.isMinimized()) chat.restore();
-              chat.show();
-              chat.focus();
-            },
-            onRunningStateChange: () => scheduler.engine.refreshPluginTasks(),
-          });
+          const host = ensureMailHost(services.llm);
+          try {
+            pluginV2 = await startPluginV2Bootstrap({
+              mailHost: host,
+              ipc: shell.ipc,
+              llmClient: services.llm,
+              buildRunOptions: runtime.buildOptions,
+              schedulerStore: scheduler.store,
+              runAgentTask: scheduler.runAgentTask,
+              getChatWebContents: () => reactChatWindow?.webContents ?? null,
+              getPanelWebContents: () => settingsWindow?.webContents ?? null,
+              focusMainWindow: () => {
+                const chat = reactChatWindow;
+                if (!chat || chat.isDestroyed()) return;
+                if (chat.isMinimized()) chat.restore();
+                chat.show();
+                chat.focus();
+              },
+              onRunningStateChange: () => scheduler.engine.refreshPluginTasks(),
+            });
+            host.changed();
+          } catch (error) {
+            closeMailHost();
+            throw error;
+          }
           return {
             stop: async () => {
               await pluginV2?.stopAll("quit");
@@ -1641,7 +1582,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
           }),
 
         registerCoreIpc: (input) => {
-          registerSkillAndInputIpc(input.ipc);
+          registerInputIpc(input.ipc);
           // Windows/Linux 的 safeStorage 要等 Electron ready，不能在装配依赖时提前缓存读取失败的设置。
           const settings = loadGeneralSettings();
           restoredDesktopControl ??= new DesktopControlGrant(

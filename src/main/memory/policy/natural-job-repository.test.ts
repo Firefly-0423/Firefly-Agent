@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { MemoryRepository } from "../database/repository";
-import { initializeSchema } from "../core/schema";
+import { initializeSchema } from "../database/schema";
 import { canonicalJson } from "../core/repository-types";
 import { RecordCodec } from "../core/record-codec";
 import { createMainSourceProvider, type SourceSnapshot } from "../core/main-source-provider";
@@ -45,6 +45,43 @@ function save(f: ReturnType<typeof fixture>, q: Awaited<ReturnType<typeof queued
   return f.op("save", { jobId: q.job.id, profile, token, sourceText: q.text, result }, commandId);
 }
 
+it("legacy profile proof can be checked offline without changing its revision on a mismatch",()=>{
+  const f=fixture(),definition={provider:"synthetic",model:"model",baseUrl:"http://127.0.0.1",apiKey:"fixture-only",window:8192};
+  const profileId="old-profile",profile=f.op("profile",{profileId,definition});
+  expect(f.op("profileCheck",{profileId,definition,expectedRevision:profile.revision})).toEqual(profile);
+  expect(()=>f.op("profileCheck",{profileId,definition:{...definition,window:4096},expectedRevision:profile.revision}))
+    .toThrow(exactly("MEMORY_NATURAL_LEGACY_PROFILE_UNPROVEN"));
+  expect(f.op("profileCheck",{profileId,definition,expectedRevision:profile.revision})).toEqual(profile);
+});
+it("an authenticated capture cannot dispatch until the same natural row receives its settlement proof",async()=>{
+  const f=fixture(),source=await f.source(text),intake={runId:"run-1",incarnation:"canonical-1"};
+  const body={sourceRef:source.ref,sourceText:source.text,profile};
+  const job=f.op("capture",{...body,capture:intake});
+  expect(job).toMatchObject({phase:"unsent",capture:intake});
+  expect(f.op("enqueue",body).id).toBe(job.id); // A legacy caller cannot bypass the gate.
+  const q={...source,job};expect(()=>dispatch(f,q)).toThrow(exactly("MEMORY_NATURAL_JOB_STATE"));
+  expect(f.op("state").budget.requests).toBe(0);
+  const proof={assistantEntryId:"run-1:assistant:s-response",settlementSeq:2};
+  const settle=(c:object)=>f.op("settle",{jobId:job.id,profile,capture:c});
+  expect(()=>settle({...intake,runId:"wrong-run",proof})).toThrow(exactly("MEMORY_NATURAL_JOB_STATE"));
+  expect(()=>settle({...intake,incarnation:"other",proof})).toThrow(exactly("MEMORY_NATURAL_JOB_STATE"));
+  expect(settle({...intake,proof})).toMatchObject({id:job.id,phase:"unsent",capture:{...intake,proof}});
+  expect(settle({...intake,proof}).id).toBe(job.id);
+  expect(dispatch(f,q).result.phase).toBe("result-unknown");expect(f.op("state").budget.requests).toBe(1);
+});
+it("a blocked or revised intake cannot be resurrected by a later proof",async()=>{
+  const f=fixture(),source=await f.source(text),capture={runId:"run-1",incarnation:"canonical-1"},proof={assistantEntryId:"run-1:assistant:s-response",settlementSeq:2};
+  const job=f.op("capture",{sourceRef:source.ref,sourceText:source.text,profile,capture});
+  f.op("block",{jobId:job.id,reason:"cancelled"});
+  expect(f.op("settle",{jobId:job.id,profile,capture:{...capture,proof}})).toMatchObject({phase:"blocked",reason:"cancelled"});
+  expect(f.op("capture",{sourceRef:source.ref,sourceText:source.text,profile,capture:{runId:"new-run",incarnation:"canonical-1"}}).id).toBe(job.id);
+  expect(()=>dispatch(f,{...source,job})).toThrow(exactly("MEMORY_NATURAL_JOB_STATE"));
+  const second=await f.source(text),next=f.op("capture",{sourceRef:second.ref,sourceText:second.text,profile,capture});
+  const key=canonicalJson(second.id);f.entries.set(key,{...f.entries.get(key)!,contentRevision:2,text:"I now prefer Chinese"});
+  await f.registry.capture(f.access,f.adapter,second.id);
+  expect(f.op("settle",{jobId:next.id,profile,capture:{...capture,proof}})).toMatchObject({phase:"blocked",reason:"source-changed"});
+  expect(f.op("state").budget.requests).toBe(0);
+});
 it("reads default-off controls without creating a job, then changes consent only from an exact settings source and CAS", async () => {
   const f = fixture(); expect(f.op("state")).toMatchObject({ config: { revision: 0, language: false, responseStyle: false }, budget: { requests: 0, units: 0, closed: false } }); expect(f.repo.readRows("jobs", "scope-a")).toEqual([]);
   const sourceText = "Natural memory consent revision 0; language=true; responseStyle=false", chat = await f.source(sourceText);

@@ -21,7 +21,7 @@ describe("Adapter facade prompt contracts", () => {
     const work = buildAgentLoopSystemPrompt({ ...base, conversationMode: "work" } as never);
     const code = buildAgentLoopSystemPrompt({ ...base, conversationMode: "code" } as never);
     expect(code).toBe(work);
-    for (const token of ["审查助手角色核心", "[TODO_WORKING_NOTEBOOK_POLICY]", "至少 2 个 execution step", "不得作为后续行动的强约束", "# 执行与工具约定", "主动按需查、做、核验", "invoke_skill", "复杂独立分工且实际有 delegate_agent", "不绕过审批、权限或Plan", "单步成功不等于目标达成"]) expect(work).toContain(token);
+    for (const token of ["审查助手角色核心", "[TODO_WORKING_NOTEBOOK_POLICY]", "至少 2 个 execution step", "不得作为后续行动的强约束", "# 执行与工具约定", "主动按需查、做、核验", "复杂独立分工且实际有 delegate_agent", "不绕过审批、权限或Plan", "单步成功不等于目标达成"]) expect(work).toContain(token);
     expect(work).not.toContain("Work / Learn / Code");
     expect(code).not.toContain("Work / Learn / Code");
   });

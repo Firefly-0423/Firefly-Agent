@@ -1,8 +1,10 @@
+import {readTranscriptSinkBinding,type TranscriptSink} from "./transcript-sink";
+import {retrievalDenialOrigin,type ToolDispatchResult} from "./tool-dispatcher";
 import {createHash} from "node:crypto";
 import {historicalReadOutputDigest,isHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
 import type {ContextMessage} from "../../model/context/context-contracts";
 import type { AgentLoopRun } from "./agent-loop";
-import type {SearchDisclosureBudget} from "../../tooling/registry/tool-context";
+import {delegatedFileReadFor,type SearchDisclosureBudget} from "../../tooling/registry/tool-context";
 import { searchSource, searchTool, type SearchSendFrame } from "./search-observation";
 import { canonicalJson } from "../../base/utils/canonical-json";
 import { maskContextSecrets } from "../../memory/core/source-secret-screen";
@@ -10,13 +12,14 @@ import type { ConversationTranscriptStore } from "../../conversation/transcript/
 import type { TranscriptEntry } from "../../conversation/transcript/conversation-transcript-types";
 import type { ChatMessage } from "../../model/providers/types";
 import { contextFail } from "../../model/context/context-contracts";
-import { isLocalRetrievalId } from "../../tooling/registry/local-retrieval-ids";
+import { isLocalRetrievalId, isOrdinaryWorkspaceReadId } from "../../tooling/registry/local-retrieval-ids";
 
 export const RETRIEVAL_RESULT_UNAVAILABLE = "[RETRIEVAL_RESULT_UNAVAILABLE: Re-run the source tool under current authorization.]";
 
 type Current=(budget?:SearchDisclosureBudget)=>boolean;
 export type StoredRetrievalCheck=(budget?:SearchDisclosureBudget)=>void;
-type Witness = { current: Current; original:Current; parent?:string; expected: string;historicalRead?:HistoricalReadProof };
+export const RETRIEVAL_DENIED = "[PERMISSION_DENIED: Tool was not executed. Do not retry this request.]";
+type Witness = { deniedArgs?:string; current: Current; original:Current; parent?:string; expected: string;historicalRead?:HistoricalReadProof };
 const searchOwners=new WeakMap<StoredRetrievalCheck,Current>();
 const historyReadKey=Symbol("historical read receipt");
 export function hasStoredFileObservation(check:StoredRetrievalCheck|undefined):boolean{
@@ -43,7 +46,7 @@ function projectSearch(owner:Current|undefined,frame:SearchSendFrame|undefined,c
   return frame.project(call,body,current,source);
 }
 type DirectBinding={run:AgentLoopRun; lease:object; round:number; session:string; runId:string; parent:ChatMessage; name:string; call:string; args:string; body:string};
-const liveMessages = new WeakMap<ChatMessage,{current:Current;original:Current;binding?:DirectBinding}>();
+const liveMessages = new WeakMap<ChatMessage,{denied?:{run:AgentLoopRun;parent:ChatMessage;sink?:TranscriptSink;runId:string;args:string};current:Current;original:Current;binding?:DirectBinding}>();
 const byStore = new WeakMap<ConversationTranscriptStore, Map<string, Map<string, Map<string, Witness>>>>();
 
 function lastNonTool(messages:readonly ChatMessage[]):ChatMessage|undefined {
@@ -62,16 +65,51 @@ function bind(current: Current): Current {
 export function bindLiveRetrievalMessage(message: ChatMessage, current: Current, run?:AgentLoopRun): void {
   let binding: DirectBinding|undefined;
   const name=message.name,call=message.toolCallId,scope=run?.input.toolContext;
-  if(run && scope?.localRetrieval && scope.conversationId && run.input.runId && call && name && (searchTool(name)||name==="read_file"&&searchSource(current)?.fileRead) && typeof message.content==="string"){
+  const lease=scope?.localRetrieval??(name&&isOrdinaryWorkspaceReadId(name)?delegatedFileReadFor(scope):undefined);
+  if(run && lease && scope?.conversationId && run.input.runId && call && name && (searchTool(name)||name==="read_file"&&searchSource(current)?.fileRead) && typeof message.content==="string"){
     const parent=lastNonTool(run.messages);
     const declared=parent?.role==="assistant" ? parent.toolCalls?.filter(c=>c.id===call) : undefined;
-    if(parent && declared?.length===1 && declared[0]!.name===name)binding={run,lease:scope.localRetrieval,round:run.rounds,
+    if(parent && declared?.length===1 && declared[0]!.name===name)binding={run,lease,round:run.rounds,
       session:scope.conversationId,runId:run.input.runId,parent,name,call,args:declared[0]!.arguments,body:message.content};
   }
   liveMessages.set(message,{current:bind(current),original:current,binding});
 }
+/** Binds the actual denial to exactly its original tool pair in the current run. No source payload
+ * or read authority is carried. It expires on cancellation, a lease/model change or compaction. */
+export function bindRetrievalDenial(run:AgentLoopRun,message:ChatMessage,
+    result:ToolDispatchResult):Current|undefined {
+  const origin=retrievalDenialOrigin(result);if(!origin)return;
+  const {name,call,args,runId,session,lease}=origin, round=run.rounds, input=run.input;
+  const epoch=run.cache.cacheEpoch, generation=input.memoryRun?.getAcceptedCompactionGeneration?.(), sink=input.transcriptSink;
+  const parent=lastNonTool(run.messages), expected=receiptBody(message);
+  if(!parent || parent.role!=="assistant" || !expected || message.name!==name || message.toolCallId!==call)return;
+  const parentIndex=run.messages.lastIndexOf(parent), resultIndex=run.messages.lastIndexOf(message);
+  const current=()=>{
+    const ctx=run.input.toolContext, declared=parent.toolCalls?.filter(c=>c.id===call);
+    return run.input===input && input.transcriptSink===sink && !input.signal?.aborted && !ctx?.signal?.aborted && input.runId===runId &&
+      run.cache.cacheEpoch===epoch && input.memoryRun?.getAcceptedCompactionGeneration?.()===generation &&
+      ctx?.conversationId===session && ctx.runId===runId && (ctx.localRetrieval??delegatedFileReadFor(ctx))===lease &&
+      run.rounds>round && parentIndex>=0 && resultIndex>parentIndex &&
+      run.messages[parentIndex]===parent && run.messages[resultIndex]===message && declared?.length===1 &&
+      declared[0]!.name===name && declared[0]!.arguments===args && receiptBody(message)===expected;
+  };
+  liveMessages.set(message,{denied:{run,parent,sink,runId,args},current,original:current});
+  return current;
+}
 export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, message: ChatMessage, current: () => boolean, parent?:string,historicalRead?:HistoricalReadProof): void {
   if (!message.toolCallId || !isLocalRetrievalId(message.name ?? "")) return;
+  const bound=liveMessages.get(message),denied=bound?.denied;
+  if(denied){
+    const host=denied.run.input;
+    if(!parent || bound?.original!==current || !denied.sink || host.transcriptSink!==denied.sink ||
+        host.runId!==denied.runId || host.toolContext?.runId!==denied.runId)return;
+    // The tool's logical run and parent workspace stay fixed. The current provider writes through
+    // its own host-created transcript sink, which can own a separate child or model section.
+    try {
+      const owner=readTranscriptSinkBinding(denied.sink,store);
+      if(owner.conversationId!==conversation || owner.runId!==run)return;
+    } catch { return; }
+  }
   const expected = receiptBody(message);
   if (expected === undefined) return;
   const conversations = byStore.get(store) ?? new Map();
@@ -82,17 +120,28 @@ export function bindStoredRetrievalMessage(store: ConversationTranscriptStore, c
   runs.set(run, calls);
   // A repeated call ID must never exchange the original result for another authorization.
   if (!calls.has(message.toolCallId) && calls.size < 2048)
-    calls.set(message.toolCallId, { expected, current: bind(current), original: current, parent,...(parent&&isHistoricalReadProof(historicalRead,current)&&historicalRead?.sessionId===conversation&&historicalRead.runId===run&&historicalRead.callId===message.toolCallId&&message.name==="read_file"?{historicalRead}:{}) });
+    calls.set(message.toolCallId, { ...(denied?{deniedArgs:denied.args}:{}), expected, current: bind(current), original: current, parent,...(parent&&isHistoricalReadProof(historicalRead,current)&&historicalRead?.sessionId===conversation&&historicalRead.runId===run&&historicalRead.callId===message.toolCallId&&message.name==="read_file"?{historicalRead}:{}) });
 }
 export function retireStoredRetrievalMessages(store: ConversationTranscriptStore, conversation: string, run: string): void {
   const conversations=byStore.get(store), runs=conversations?.get(conversation);
   runs?.delete(run);
   if(runs && !runs.size)conversations?.delete(conversation);
 }
+export function currentStoredRetrievalDenial(store:ConversationTranscriptStore,conversation:string,run:string,entry:TranscriptEntry,parent:TranscriptEntry):StoredRetrievalCheck|undefined {
+  if(entry.kind!=="tool_result" || entry.runId!==run || (entry.payload.outcome!=="failure" && entry.payload.outcome!=="not_executed") || entry.payload.fullRef)return;
+  const current=()=>byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId);
+  const witness=current();
+  const decl=parent.kind==="assistant"?parent.payload.toolCalls?.filter(c=>c.id===entry.payload.toolCallId):undefined;
+  if(!witness || witness.deniedArgs===undefined || witness.parent!==entry.payload.assistantEntryId ||
+     parent.id!==witness.parent || parent.runId!==run || decl?.length!==1 || decl[0]!.name!==entry.payload.message.name ||
+     decl[0]!.arguments!==witness.deniedArgs ||
+     witness.expected!==receiptBody(entry.payload.message) || !live(witness.current))return;
+  return ()=>{if(current()!==witness || !live(witness.current))contextFail("MEMORY_CONTEXT_TRANSCRIPT_STALE");};
+}
 export function currentStoredRetrievalMessage(store: ConversationTranscriptStore, conversation: string, run: string, entry: TranscriptEntry, modelSearchProjection=false): StoredRetrievalCheck | undefined {
   if (entry.kind !== "tool_result" || entry.runId !== run || entry.payload.outcome !== "success") return undefined;
   const witness = byStore.get(store)?.get(conversation)?.get(run)?.get(entry.payload.toolCallId);
-  if (!witness || (witness.parent!==undefined && witness.parent!==entry.payload.assistantEntryId) || witness.expected !== receiptBody(entry.payload.message)) return undefined;
+  if (!witness || witness.deniedArgs!==undefined || (witness.parent!==undefined && witness.parent!==entry.payload.assistantEntryId) || witness.expected !== receiptBody(entry.payload.message)) return undefined;
   // Only the explicitly typed persistent sender can use a row proof. Audit/whole-result callers
   // retain the original all-admitted-object predicate; neither is a failure fallback for the other.
   const source=modelSearchProjection && witness.parent===entry.payload.assistantEntryId ? searchSource(witness.original) : undefined;
@@ -124,13 +173,19 @@ export function historicalReadOriginDigest(check:StoredRetrievalCheck,entry:Tran
  }catch{return undefined;}
 }
 
-export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true, direct?:{run:AgentLoopRun;frame:SearchSendFrame}): { messages: ChatMessage[]; checks: Current[] } {
+export function projectRetrievalMessages(messages: ChatMessage[], retainLive = true, direct?:{run:AgentLoopRun;frame:SearchSendFrame},workspaceFilesOnly=false): { messages: ChatMessage[]; checks: Current[] } {
   const checks: Current[] = [];
   const parent=direct ? lastNonTool(messages) : undefined;
+  let declaration:ChatMessage|undefined;
   const projected=messages.map(message=>{
-    if (message.role !== "tool" || !isLocalRetrievalId(message.name ?? "")) return message;
+    if(message.role!=="tool")declaration=message;
+    if (message.role !== "tool" || (workspaceFilesOnly?!isOrdinaryWorkspaceReadId(message.name??""):!isLocalRetrievalId(message.name ?? ""))) return message;
     const witness = liveMessages.get(message);
-    if(searchTool(message.name)||message.name==="read_file"&&witness&&searchSource(witness.original)?.fileRead){
+    if(witness?.denied){
+      if(retainLive && direct?.run===witness.denied.run && declaration===witness.denied.parent && witness.current()){
+        checks.push(witness.current);return {role:"tool" as const,toolCallId:message.toolCallId,name:message.name,content:RETRIEVAL_DENIED};
+      }
+    }else if(searchTool(message.name)||message.name==="read_file"&&witness&&searchSource(witness.original)?.fileRead){
       const bound=witness?.binding;
       // The direct path has no SQLite owner. Only this actual run, its same lease and the
       // original adjacent declaration/result objects may originate the first continuation.
@@ -140,7 +195,7 @@ export function projectRetrievalMessages(messages: ChatMessage[], retainLive = t
         const current:Current=b=>{
           const {input,rounds}=direct.run,declared=bound.parent.toolCalls?.filter(c=>c.id===bound.call);
           return !input.signal?.aborted && input.runId===bound.runId && rounds===bound.round+1 &&
-            input.toolContext?.conversationId===bound.session && input.toolContext?.localRetrieval===bound.lease &&
+            input.toolContext?.conversationId===bound.session && (input.toolContext?.localRetrieval??delegatedFileReadFor(input.toolContext))===bound.lease &&
             message.role==="tool" && message.name===bound.name && message.toolCallId===bound.call && message.content===bound.body &&
             declared?.length===1 && declared[0]!.name===bound.name && declared[0]!.arguments===bound.args && selected(b);
         };

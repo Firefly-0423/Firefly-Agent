@@ -1,6 +1,8 @@
+import { ordinaryCompanions, researchPool } from "./companion-capability";
 import path from "node:path";
 import type { AgentProfile } from "../../../shared/agent-profile";
 import type { ChatMessage, ToolCall } from "../../model/providers/types";
+import { isNativeSearchTextSource } from "../tools/search-code-tools";
 import type { ToolDefinition } from "../../tooling/registry/tool-registry";
 import type { DelegationCapability, DelegationRouting } from "../loop/run-ports";
 import { tryParseToolCallArgs } from "../loop/types";
@@ -13,25 +15,41 @@ const capabilityBindings = [
 const localReadTools: ReadonlySet<string> = new Set(["read_file", "list_dir", "search_code", "search_text", "ast_grep_search"]);
 const localWriteTools: ReadonlySet<string> = new Set(["write_file", "apply_patch", "str_replace"]);
 export function selectCapabilityProfiles(
-  profiles: readonly AgentProfile[], tools: readonly ToolDefinition[],
-): { capabilities: DelegationCapability[]; profiles: AgentProfile[]; representativeByCapability: ReadonlyMap<string, string> } {
+  profiles: readonly AgentProfile[], tools: readonly ToolDefinition[], selectedDesktopWorkspace=false, namedPartners=true,
+): { capabilities: DelegationCapability[]; profiles: AgentProfile[]; resolvePartner(capability: string, requested?: string, researchSlot?: number, busy?: (nickname: string) => boolean): string | undefined } {
   const capabilities: DelegationCapability[] = [], selected: AgentProfile[] = [];
-  const representativeByCapability = new Map<string, string>();
   const write = tools.filter(tool => !tool.pluginMeta && tool.risk === "fs-write" && localWriteTools.has(tool.id));
   const read = tools.filter(tool => !tool.pluginMeta && tool.effectKind === "read"
-    && tool.risk === "fs-read" && localReadTools.has(tool.id));
+    && localReadTools.has(tool.id) && (tool.risk === "fs-read" || selectedDesktopWorkspace&&tool.id==="search_text"&&tool.risk==="safe"&&isNativeSearchTextSource(tool)));
   for (const { id, representative, description } of capabilityBindings) {
-    const profile = profiles.find(item => item.id === representative);
-    if (!profile || id === "coder" && write.length === 0) continue;
+    if (id === "coder" && write.length === 0) continue;
     const eligible = id === "coder" ? [...read, ...write] : read;
-    const allowedToolIds = eligible.map(tool => tool.id).filter(toolId => profile.allowedToolIds.includes(toolId));
-    if (allowedToolIds.length === 0) continue;
-    capabilities.push({ id, description });
-    representativeByCapability.set(id, representative);
-    selected.push({ ...profile, description, allowedToolIds,
-      systemPrompt: profile.systemPrompt + "\n" + description + "不得扩大主代理的任务范围或权限。只按本次目标和完成条件返回证据。" });
+    const partners: {id: string; label: string}[] = [];
+    for (const partnerId of namedPartners ? ordinaryCompanions[id] : [representative]) {
+      const profile = profiles.find(item => item.id === partnerId);
+      if (!profile) continue;
+      const allowedToolIds = eligible.map(tool => tool.id).filter(toolId => profile.allowedToolIds.includes(toolId));
+      if (!allowedToolIds.length) continue;
+      partners.push({id: profile.id, label: profile.nickname});
+      selected.push({ ...profile, allowedToolIds,
+        systemPrompt: profile.systemPrompt + "\n" + description + "不得扩大主代理的任务范围或权限。只按本次目标和完成条件返回证据。" });
+    }
+    if (partners.length) capabilities.push({ id, description, ...(namedPartners ? { partners } : {}) });
   }
-  return { capabilities, profiles: selected, representativeByCapability };
+  return { capabilities, profiles: selected, resolvePartner(capability, requested, researchSlot, busy) {
+    const offer = capabilities.find(c => c.id === capability);
+    if (!offer) return undefined;
+    if (requested !== undefined) return offer.partners?.find(p => p.id === requested)?.id;
+    if (researchSlot !== undefined && offer.id === "researcher" && offer.partners) {
+      const researchers = offer.partners.filter(p => researchPool.some(id => id === p.id));
+      for (let i = 0; i < researchers.length; i++) {
+        const next = researchers[(researchSlot + i) % researchers.length]!;
+        if (!busy?.(next.label)) return next.id;
+      }
+      return undefined;
+    }
+    return offer.partners?.[0]?.id ?? capabilityBindings.find(c => c.id === offer.id)?.representative;
+  } };
 }
 
 const editPrefix = /^(?:change|edit|update|replace|adjust|fix|set|modify)\b|^(?:请)?(?:只?修改|只?改|只?调整|只?更新|把|将|在)/iu;
@@ -67,6 +85,7 @@ export function createDelegationRouting(input: {
   workspaceRoot?: string;
   needsFullPlan: boolean;
   localResearchBatch?: true;
+  researchConcurrency?: number;
   tools: readonly ToolDefinition[];
   capabilities: readonly DelegationCapability[];
 }): DelegationRouting {
@@ -77,7 +96,7 @@ export function createDelegationRouting(input: {
   let direct = directTarget !== undefined;
   return {
     capabilities: input.capabilities,
-    ...(input.localResearchBatch ? { localResearchBatch: true as const } : {}),
+    ...(input.localResearchBatch ? { localResearchBatch: true as const, researchConcurrency: input.researchConcurrency } : {}),
     available: () => !direct && input.capabilities.length > 0,
     userScopeChanged: () => { direct = false; },
     observeTools: (calls: readonly ToolCall[]) => {

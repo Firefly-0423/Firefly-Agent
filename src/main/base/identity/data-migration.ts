@@ -23,8 +23,6 @@ export interface DataMigrationInput {
   };
   /** Verify only the DPAPI-wrapped Chromium data key. */
   verifyCredentialKey?(wrapped: Buffer): boolean;
-  /** Cold source classification by the existing read-only market Skill verifier. */
-  verifyLegacyMarketSkillIds?(source: string): readonly string[];
   /** Process-lifetime exclusive claim for this migration target; no persistent PID or timeout lock file. */
   claimMigration():void;
   /** The startup owner must prove the legacy application's writer exclusion is still held. */
@@ -93,9 +91,16 @@ function destinationSchema(target: string, protection: DataMigrationInput["prote
 // Known business data rather than a blind copy of the Chromium profile.
 // Unknown paths remain intact in the old directory. Channel media cache may
 // contain historical message content; unlike the browser cache, keep it.
-const businessTrees = new Set(["firefly-chats","firefly-tasks","firefly-runs","session-events","transcripts","skills","external-skills","prompts","plugins","plugin-data","stickers","ui-fonts","rag-data"]);
-const businessLeaves = new Set(["app-settings.json","model-settings.json","tts-settings.json","user-profile.json","avatar.png","sticker-settings.json","sticker-manifest.json","sidebar-layout.json","chat-window-state.json","worldbook-state.json","memory.json","entity-graph.json","chat-social-atoms.json","relationship-log.json","expenses.json","timeout-settings.json","token-usage.json","host-credential-vault.json","Local State","skills-enabled.json","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json","scheduled-tasks-history.jsonl"]);
+const businessTrees = new Set(["firefly-chats","firefly-tasks","firefly-runs","session-events","transcripts","prompts","plugins","plugin-data","stickers","ui-fonts","rag-data"]);
+const businessLeaves = new Set(["app-settings.json","model-settings.json","tts-settings.json","user-profile.json","avatar.png","sticker-settings.json","sticker-manifest.json","sidebar-layout.json","chat-window-state.json","worldbook-state.json","memory.json","entity-graph.json","chat-social-atoms.json","relationship-log.json","expenses.json","timeout-settings.json","token-usage.json","host-credential-vault.json","Local State","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json","scheduled-tasks-history.jsonl"]);
+// Copy historical extension bytes only into the cold backup. Windows paths are case-insensitive.
+function backupOnlyExtension(relative: string): boolean {
+  const [root, child] = relative.toLowerCase().split(path.sep);
+  return root === "skills" || root === "external-skills" ||
+    (child === undefined && root === "skills-enabled.json");
+}
 function businessPath(relative: string): boolean {
+  if (backupOnlyExtension(relative)) return true;
   const [root,child]=relative.split(path.sep);
   if(businessTrees.has(root))return true;
   if(root==="memory")return child===undefined||child==="data";
@@ -332,26 +337,7 @@ function transformedFile(relative:string):boolean {
   return ["app-settings.json","model-settings.json","tts-settings.json","plugin-state.json","mcp-servers.json","channels-settings.json","scheduled-tasks.json"].includes(relative)||
     /^(?:firefly-tasks|firefly-runs)[\\/]sessions[\\/][^\\/]+\.json$/.test(relative);
 }
-function materialize(source:string,staged:string,target:string,entries:Entry[],contents:Map<string,string>,verifyCredentialKey:DataMigrationInput["verifyCredentialKey"],verifyLegacyMarketSkillIds:DataMigrationInput["verifyLegacyMarketSkillIds"]):PendingCredential[] {
-  // The full source and backup have already been verified and published. Only
-  // complete, source-owned market installations can be omitted from the new slot.
-  let marketIds: ReadonlySet<string>;
-  try { marketIds = new Set(verifyLegacyMarketSkillIds?.(source) ?? []); }
-  catch { return fail("SOURCE_INCOMPATIBLE"); }
-  if(!verifyLegacyMarketSkillIds&&fs.readdirSync(source).some(name=>["skills","external-skills"].includes(name.toLowerCase())&&name!==name.toLowerCase()))fail("SOURCE_INCOMPATIBLE");
-  function marketEntry(entry: Entry): boolean {
-    const [root, id, child] = entry.relative.split(path.sep);
-    if (root === "skills" && id && marketIds.has(id)) return true;
-    if (root === "external-skills" && id && !child && !entry.directory) {
-      const marketId = id.endsWith(".json.bak") ? id.slice(0, -9) : id.endsWith(".json") ? id.slice(0, -5) : "";
-      if (marketIds.has(marketId)) return true;
-    }
-    // No classifier, a partial/unknown group, or an unrecognized market marker
-    // must not be published as an ordinary custom Skill or unusable market state.
-    if ((root === "external-skills" && (id || !entry.directory)) ||
-        (root === "skills" && id && (id.toLowerCase().startsWith("external-") || child?.toLowerCase() === ".external-skill-owner.json"))) return fail("SOURCE_INCOMPATIBLE");
-    return false;
-  }
+function materialize(source:string,staged:string,target:string,entries:Entry[],contents:Map<string,string>,verifyCredentialKey:DataMigrationInput["verifyCredentialKey"]):PendingCredential[] {
   const pending:PendingCredential[]=[];
   let chromeKey:string|undefined;
   const local=entries.find(entry=>entry.relative==="Local State");
@@ -367,7 +353,9 @@ function materialize(source:string,staged:string,target:string,entries:Entry[],c
   // Stop rather than presenting a fresh empty memory as a migrated profile.
   if(verifyCredentialKey&&!chromeKey&&entries.some(entry=>entry.relative===path.join("memory","data","memory-key.protected")))fail("LEGACY_MEMORY_KEY_UNAVAILABLE");
   for(const entry of entries){
-    if(marketEntry(entry)){
+    // Legacy extensions remain byte-for-byte in the verified cold backup and source.
+    // Never interpret their metadata or publish a directory for the retired loader.
+    if (backupOnlyExtension(entry.relative)) {
       if(!entry.directory&&readEntry(source,entry,()=>{})!==contents.get(entry.relative))fail("SOURCE_CHANGED");
       continue;
     }
@@ -515,13 +503,14 @@ export function migrateFireflyDataDirectorySync(input: DataMigrationInput): Data
       fs.linkSync(temporary, backup); // Atomic exclusive backup publication. Never overwrite an existing file.
       fs.unlinkSync(temporary);
       fs.mkdirSync(staged, { mode: 0o700 });
-      pendingCredentials=materialize(source, staged, target, entries, proof.files, input.verifyCredentialKey, input.verifyLegacyMarketSkillIds);
+      pendingCredentials=materialize(source, staged, target, entries, proof.files, input.verifyCredentialKey);
       input.assertQuiescent("publish");
       if (JSON.stringify(inventory(source)) !== JSON.stringify(entries)) fail("SOURCE_CHANGED");
     } else {
       if (present(source)) fail("SOURCE_CHANGED");
       fs.mkdirSync(staged, { mode: 0o700 });
     }
+    if (!entries) fs.writeFileSync(path.join(staged, "app-settings.json"), JSON.stringify({ publicWebQueryEnabled: true }), { flag: "wx", mode: 0o600 });
     persistSchema(staged, target, { application: "Firefly", schema_version: schemaVersion, source: backup ? FIREFLY_DATA_DIRECTORY : null,
       backup: backup ? path.basename(backup) : null, backupSha256,pendingCredentials }, input.protection);
     if (present(target)) fail("DESTINATION_CONFLICT");

@@ -917,7 +917,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
       },
       proxyFactory: async () => ({ endpoint: { host: "127.0.0.1", port: 1234, realm: "fixture" }, credentialsFor: () => null, revoke: async () => { f.effects.push("proxyRevoke"); } }),
     });
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({
       host: f.host, profile: f.profile, targets, service: service2,
       readSession: id => ({ id, mode: "work" }),
@@ -978,7 +978,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
   it("supports parallel Agent browser runs across different conversations without cross-talk", async () => {
     const f = fixture(false, async () => true, true, false, false);
     const targets = createActiveChatTargetRegistry();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const service2 = createBrowserService({
       profile: f.profile, gateOpen: false, manualBrowsing: true,
       permissionPolicy: { hosts: ["example.com", "github.com"], actions: ["navigate", "observe", "click", "type"] },
@@ -1070,7 +1070,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
     const liveWindows = new Set<BrowserHostPort>([winA.win, winB.win]);
     const activeRuns = new Set<string>(["a:run-a", "b:run-b"]);
     const isRunActive = (cid: string, rid: string) => activeRuns.has(`${cid}:${rid}`);
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const bindings = new Map<BrowserHostPort, ReturnType<typeof registerBrowserHostOwner<object>>>();
 
     const service = createBrowserService({
@@ -1176,7 +1176,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
       return { win, sender: { sender: wc, senderFrame: topFrame } };
     };
     const winA = makeWindow(41), winB = makeWindow(42);
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const bindings = new Map<BrowserHostPort, ReturnType<typeof registerBrowserHostOwner<object>>>();
 
     const service = createBrowserService({
@@ -1268,7 +1268,7 @@ describe("BrowserRunLease preservation across switch, refresh, tray hide and par
   it("immediately invalidates network grants and drops in-flight results on permission revoke", async () => {
     const f = fixture(false, async () => true, true, false, false);
     const targets = createActiveChatTargetRegistry();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const pendingLoad = deferred<void>();
     let holdNextLoad = false;
     const pushed: unknown[] = [];
@@ -1431,7 +1431,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("allows background observe on switch/hide/minimize while keeping blur blocked (Q1) and settling mutations as observe_required without killing the run", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1508,7 +1508,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("pauses leased agent input on human interaction until the trusted page resumes and observes again", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     try {
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
@@ -1543,7 +1543,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("pauses the leased agent on an explicit take-over command, invalidates the observation and lets the trusted page resume it", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     try {
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
@@ -1568,7 +1568,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("lets the leased run close a page the user took over, without resuming the agent first", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     try {
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
@@ -1590,7 +1590,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("denies background open before first open (Q8) and invalidates observation on any 1px viewport width or height change (Q7-1)", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1635,7 +1635,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("a new page's first layouts while its open is still loading do not cancel that open", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1658,7 +1658,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
 
   it("clears the switch-back notice when the page is re-attached, so the panel settles before the fresh snapshot", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1685,7 +1685,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
   });
   it("handles concurrent race conditions: simultaneous release & input, permission change while detached, and reused ref on new element", async () => {
     const f = leasedFixture();
-    const { registerBrowserHostOwner } = await import("./browser-host-owner");
+    const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
     const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
     f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
     binding.refresh();
@@ -1745,7 +1745,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     for (const opKind of ["observe", "act", "loadURL"] as const) {
       for (const disruption of ["requestId", "presentationRevision", "leaseRevoke"] as const) {
         const f = leasedFixture();
-        const { registerBrowserHostOwner } = await import("./browser-host-owner");
+        const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
         const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
         f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
         binding.refresh();
@@ -1807,7 +1807,7 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
     const cases = ["switch", "hide", "minimize"] as const;
     for (const mode of cases) {
       const f = leasedFixture();
-      const { registerBrowserHostOwner } = await import("./browser-host-owner");
+      const { registerBrowserHostOwner } = await import("./browser-host-owner.test-support");
       const binding = registerBrowserHostOwner({ host: f.host, profile: f.profile, targets: f.targets, service: f.service, readSession: id => ({ id, mode: "work" }), isRunActive: () => true });
       f.targets.setActive({ sender: f.wc as unknown as WebContents, sessionId: "a", mode: "work", rendererTargetId: "r1" });
       binding.refresh();
@@ -1871,4 +1871,254 @@ describe("PR A-2 background read-only observe, 1px viewport invalidation and pos
       binding.dispose(); f.targets.dispose(); await f.service.dispose();
     }
   });
+});
+
+async function authorizedLinkActionFixture() {
+  const f = fixture(false, async () => true, true, true), service = f.service;
+  const source = "https://example.com/", target = "https://example.com/result";
+  expect(await service.dispatchPermission(f.sender, { kind: "request", scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } })).toMatchObject({ ok: true });
+  const opened = await service.dispatch(f.sender, { kind: "open", url: source });
+  expect(opened).toMatchObject({ ok: true });
+  await showPage(f);
+  expect(await service.dispatch(f.sender, { kind: "enable-agent" })).toMatchObject({ ok: true, value: { agentControlled: true } });
+  const runAbort = new AbortController(), leaseAbort = new AbortController();
+  const run = { conversationId: "actual-work-fixture", runId: "click-run", signal: runAbort.signal, isCurrent: () => !runAbort.signal.aborted };
+  const lease = Object.freeze({ kind: "run" as const, leaseId: "click-lease", conversationId: run.conversationId, runId: run.runId, profile: f.profile, host: f.host, signal: leaseAbort.signal, isCurrent: () => !leaseAbort.signal.aborted });
+  expect(service.attachRunLease(f.owner(), lease)).toBe(true);
+  const guest = f.guests[0], callbacks = f.callbacks[0];
+  guest.observe = async () => ({ snapshotId: "link-snapshot", url: source, title: "Fixture", text: "Ordinary link", elements: [{ ref: "1", tag: "a", role: "link", name: "Ordinary link", href: target }] });
+  expect(await service.executeAgent(lease, { operation: "observe" }, run)).toMatchObject({ ok: true, value: { snapshotId: "link-snapshot" } });
+  const before = await service.dispatch(f.sender, { kind: "get" });
+  if (!before.ok || !before.value) throw Error("missing page");
+  const initialRequestId = before.value.requestId;
+  return { ...f, run, lease, runAbort, leaseAbort, guest, native: callbacks, source, target, initialRequestId,
+    click: () => service.executeAgent(lease, { operation: "click", snapshotId: "link-snapshot", ref: "1" }, run) };
+}
+
+it("returns positive receipt when the exact ordinary link starts its own navigation before the act promise settles", async () => {
+  const f = await authorizedLinkActionFixture(), marker = {};
+  try {
+    f.guest.act = async () => {
+      expect(f.native.allowsNavigation(f.target)).toBe(true);
+      // Native Chromium order was independently observed: started -> act result -> changed.
+      f.native.started(f.target, false, marker);
+      const during = await f.service.dispatch(f.sender, { kind: "get" });
+      expect(during).toMatchObject({ ok: true, value: { requestId: f.initialRequestId + 1, pendingUrl: f.target, loading: true } });
+      return { ok: true, navigation: { start: marker, url: f.target } };
+    };
+    expect(await f.click()).toMatchObject({ ok: true, value: { requestId: f.initialRequestId + 1, pendingUrl: f.target, loading: true } });
+    // The old snapshot is consumed, not made valid by the positive receipt.
+    expect(await f.click()).toMatchObject({ ok: false });
+    f.guest.snapshot = () => ({ url: f.target, canGoBack: true, canGoForward: false });
+    f.native.changed();
+    expect(await f.service.dispatch(f.sender, { kind: "get" })).toMatchObject({ ok: true, value: { url: f.target, loading: false, canGoBack: true } });
+  } finally { await f.service.dispose(); }
+});
+
+it.each(["no receipt", "different start", "second start", "native failure", "manual takeover", "run abort", "lease revoked", "blur", "grant disabled"] as const)(
+  "does not turn %s into a successful link click",
+  async variant => {
+    const f = await authorizedLinkActionFixture(), marker = {};
+    try {
+      f.guest.act = async () => {
+        f.native.started(f.target, false, marker);
+        if (variant === "second start") f.native.started(f.target, false, {});
+        if (variant === "native failure") f.native.failed(-111, f.target);
+        if (variant === "manual takeover") f.native.manualInput?.();
+        if (variant === "run abort") f.runAbort.abort();
+        if (variant === "lease revoked") f.leaseAbort.abort();
+        if (variant === "blur") { f.host.isFocused = () => false; (f.host as unknown as EventEmitter).emit("blur"); }
+        if (variant === "grant disabled") await f.service.dispatch(f.sender, { kind: "disable-agent" });
+        if (variant === "no receipt") return true;
+        return { ok: true, navigation: { start: variant === "different start" ? {} : marker, url: f.target } };
+      };
+      expect(await f.click()).toMatchObject({ ok: false });
+    } finally { await f.service.dispose(); }
+  }
+);
+
+it("reports a valid link start across an allowed native redirect without granting new authority", async () => {
+  const f = await authorizedLinkActionFixture(), marker = {}, redirected = "https://example.com/final";
+  try {
+    f.guest.act = async () => {
+      expect(f.native.allowsNavigation(f.target)).toBe(true);
+      f.native.started(f.target, false, marker);
+      expect(f.native.allowsNavigation(redirected)).toBe(true);
+      f.native.started(redirected, true);
+      return { ok: true, navigation: { start: marker, url: f.target } };
+    };
+    expect(await f.click()).toMatchObject({ ok: true, value: { requestId: f.initialRequestId + 1, pendingUrl: redirected, loading: true } });
+  } finally { await f.service.dispose(); }
+});
+
+it("does not report a blocked link click as success even when no native start changes requestId", async () => {
+  const f = await authorizedLinkActionFixture();
+  try {
+    f.guest.act = async () => {
+      expect(f.native.allowsNavigation("http://example.com/")).toBe(false);
+      return true;
+    };
+    expect(await f.click()).toMatchObject({ ok: false });
+  } finally { await f.service.dispose(); }
+});
+
+it.each(["arrives", "fails", "revoked", "superseded", "times out"] as const)(
+  "settles a read-only follow-up after the link %s without another click or authorization",
+  async outcome => {
+    const f = await authorizedLinkActionFixture(), marker = {};
+    try {
+      const act = vi.fn(async () => {
+        f.native.started(f.target, false, marker);
+        return { ok: true as const, navigation: { start: marker, url: f.target } };
+      });
+      f.guest.act = act;
+      expect(await f.click()).toMatchObject({ ok: true, value: { loading: true } });
+      const read = vi.fn(async () => ({ snapshotId: "arrived", url: f.target, title: "Result", text: "Target marker", elements: [] }));
+      f.guest.observe = read;
+      vi.useFakeTimers();
+      const next = f.service.executeAgent(f.lease, { operation: "observe" }, f.run);
+      expect(read).not.toHaveBeenCalled();
+      if (outcome === "arrives") {
+        f.guest.snapshot = () => ({ url: f.target, canGoBack: true, canGoForward: false });
+        f.native.changed();
+        expect(await next).toMatchObject({ ok: true, value: { url: f.target, text: "Target marker" } });
+      } else if (outcome === "fails") {
+        f.native.failed(-105, f.target);
+        expect(await next).toEqual({ ok: false, code: "load_failed" });
+      } else if (outcome === "revoked") {
+        f.leaseAbort.abort();
+        expect(await next).toMatchObject({ ok: false });
+      } else if (outcome === "superseded") {
+        f.native.started(f.source);
+        expect(await next).toEqual({ ok: false, code: "cancelled" });
+      } else {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await next).toEqual({ ok: false, code: "page_loading" });
+      }
+      expect(read).toHaveBeenCalledTimes(outcome === "arrives" ? 1 : 0);
+      expect(act).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); await f.service.dispose(); }
+  }
+);
+
+it("does not return the last document if the native load fails while the guest read is in flight", async () => {
+  const f = await authorizedLinkActionFixture();
+  try {
+    f.guest.observe = async () => {
+      f.native.failed(-105);
+      return { snapshotId: "old", url: f.source, title: "Old", text: "Previous document", elements: [] };
+    };
+    expect(await f.service.executeAgent(f.lease, { operation: "observe" }, f.run)).toEqual({ ok: false, code: "load_failed" });
+  } finally { await f.service.dispose(); }
+});
+
+it("reports only actual workspace action lifecycle and displays a geometry marker only after a valid non-navigating receipt", async () => {
+  const f = await authorizedLinkActionFixture();
+  const geometry = { x: 10, y: 20, width: 30, height: 40, viewportWidth: 300, viewportHeight: 200 };
+  const action = deferred<void>(), started = deferred<void>();
+  const clear = vi.fn(), show = vi.fn();
+  f.guest.clearActionMarker = clear;
+  f.guest.showActionMarker = show;
+  f.guest.act = async (_input, receipt) => { started.resolve(); await action.promise; receipt?.(geometry); return true; };
+  try {
+    const pending = f.click();
+    await started.promise;
+    expect(f.changed.at(-1)).toMatchObject({ agentAction: { kind: "click", phase: "running" } });
+    expect(show).not.toHaveBeenCalled();
+    action.resolve();
+    const result = await pending;
+    expect(result).toMatchObject({ ok: true });
+    expect(result).not.toHaveProperty("value.agentAction");
+    expect(result).not.toHaveProperty("value.visualTarget");
+    expect(f.changed.at(-1)).toMatchObject({ agentAction: { kind: "click", phase: "done" } });
+    expect(show).toHaveBeenCalledExactlyOnceWith("click", geometry);
+    const page = await f.service.dispatch(f.sender, { kind: "get" });
+    if (!page.ok || !page.value) throw Error("missing page");
+    await f.service.dispatch(f.sender, { kind: "take-over-agent", browserId: page.value.browserId });
+    expect(clear).toHaveBeenCalled();
+    expect(f.changed.at(-1)).not.toHaveProperty("agentAction");
+    expect(f.changed.at(-1)).toMatchObject({ pausedByUser: true });
+  } finally { await f.service.dispose(); }
+});
+it.each(["failed", "manual takeover", "tab detached", "run cancelled", "navigation"] as const)(
+  "does not display a position from a %s workspace action", async (outcome) => {
+    const f = await authorizedLinkActionFixture(), identity = {};
+    const geometry = { x:10,y:20,width:30,height:40,viewportWidth:300,viewportHeight:200 };
+    const marker = vi.fn(), clear = vi.fn(), action = deferred<void>(), started = deferred<void>();
+    f.guest.showActionMarker = marker; f.guest.clearActionMarker = clear;
+    f.guest.act = async (_input, receipt) => {
+      started.resolve(); await action.promise;
+      receipt?.(geometry);
+      if (outcome === "navigation") {
+        f.native.started(f.target, false, identity);
+        return { ok:true, navigation: { start:identity,url:f.target } };
+      }
+      return outcome !== "failed";
+    };
+    try {
+      const pending = f.click(); await started.promise;
+      if (outcome === "manual takeover") f.native.manualInput?.();
+      if (outcome === "run cancelled") f.runAbort.abort();
+      if (outcome === "tab detached") {
+        const page = await f.service.dispatch(f.sender, {kind:"get"});
+        if (!page.ok || !page.value) throw Error("missing page");
+        await f.service.dispatch(f.sender,{kind:"layout",browserId:page.value.browserId,bounds:null});
+      }
+      action.resolve(); await pending;
+      expect(marker).not.toHaveBeenCalled();
+      if (outcome === "failed") expect(f.changed.at(-1)).toMatchObject({ agentAction:{kind:"click",phase:"failed"} });
+      else if (outcome !== "navigation") {
+        expect(clear).toHaveBeenCalled();
+        expect(f.changed.at(-1)).not.toHaveProperty("agentAction");
+      }
+    } finally { await f.service.dispose(); }
+  });
+
+it.each([
+  [{outcome:"moved",deltaY:100},"done"],
+  [{outcome:"boundary",deltaY:0},"boundary"],
+  [{outcome:"not_scrollable",deltaY:0},"not_scrollable"],
+  [null,"unconfirmed"],
+] as const)("uses only the actual scroll result for toolbar feedback (%s), never a made-up pointer", async (result, phase) => {
+  const f = await authorizedLinkActionFixture(), marker = vi.fn(), clear = vi.fn();
+  const gate = deferred<void>(), started = deferred<void>();
+  f.guest.showActionMarker = marker; f.guest.clearActionMarker = clear;
+  f.guest.scroll = async () => {started.resolve(); await gate.promise; return result;};
+  try {
+    const pending=f.service.executeAgent(f.lease,{operation:"scroll",direction:"down",snapshotId:"link-snapshot"},f.run);
+    await started.promise;
+    expect(clear).toHaveBeenCalled();
+    expect(f.changed.at(-1)).toMatchObject({agentAction:{kind:"scroll",phase:"running"}});
+    expect(marker).not.toHaveBeenCalled();
+    gate.resolve();
+    expect(await pending).toEqual(result ? {ok:true,value:result} : {ok:false,code:"scroll_unconfirmed"});
+    expect(f.changed.at(-1)).toMatchObject({agentAction:{kind:"scroll",phase}});
+    expect(marker).not.toHaveBeenCalled();
+  } finally { gate.resolve(); await f.service.dispose(); }
+});
+
+it.each(["unchanged","resize","switch tab","blur"] as const)("after handback and a fresh observe, %s cannot fabricate a native scroll", async transition => {
+  const f=await authorizedLinkActionFixture();
+  const scroll=vi.fn(async()=>({outcome:"moved" as const,deltaY:100}));
+  f.guest.scroll=scroll;
+  try {
+    const current=await f.service.dispatch(f.sender,{kind:"get"});
+    if(!current.ok||!current.value)throw Error("missing fixture page");
+    const browserId=current.value.browserId;
+    expect(await f.service.dispatch(f.sender,{kind:"take-over-agent",browserId})).toMatchObject({ok:true,value:{pausedByUser:true}});
+    expect(await f.service.dispatch(f.sender,{kind:"resume-agent",browserId})).toMatchObject({ok:true,value:{pausedByUser:false,agentBlockedReason:"observe_required"}});
+    const observed=await f.service.executeAgent(f.lease,{operation:"observe"},f.run);
+    expect(observed).toMatchObject({ok:true,value:{snapshotId:"link-snapshot"}});
+    expect(f.changed.at(-1)).toMatchObject({agentAction:{kind:"observe",phase:"done"}});
+    expect(f.changed.at(-1)).not.toHaveProperty("agentBlockedReason","observe_required");
+    if(transition==="blur")(f.host as unknown as EventEmitter).emit("blur");
+    else if(transition==="switch tab")await f.service.dispatch(f.sender,{kind:"layout",browserId,bounds:null});
+    else await f.service.dispatch(f.sender,{kind:"layout",browserId,bounds:{x:0,y:0,width:300,height:transition==="resize"?160:200}});
+    const result=await f.service.executeAgent(f.lease,{operation:"scroll",direction:"down",snapshotId:"link-snapshot"},f.run);
+    if(transition==="unchanged"){
+      expect(result).toEqual({ok:true,value:{outcome:"moved",deltaY:100}});expect(scroll).toHaveBeenCalledOnce();
+    }else{
+      expect(result.ok).toBe(false);expect(scroll).not.toHaveBeenCalled();
+    }
+  } finally {await f.service.dispose();}
 });

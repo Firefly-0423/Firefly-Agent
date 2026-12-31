@@ -187,7 +187,9 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const active = profiles.find((item) => item.id === activeProfileId)
     ?? profiles.find((item) => item.id === defaultProfileId)
     ?? profiles[0];
-  const modelName = active?.displayName || active?.model || t("modelSelector.chooseModel");
+  const sharedName = active?.displayName && profiles.some(item =>
+    item.id !== active.id && item.displayName === active.displayName && item.model !== active.model);
+  const modelName = (sharedName ? active?.model : active?.displayName) || active?.model || t("modelSelector.chooseModel");
 
   const items = view?.items ?? [];
   const activeKey = view ? preferenceKey(view.activePreference) : "";

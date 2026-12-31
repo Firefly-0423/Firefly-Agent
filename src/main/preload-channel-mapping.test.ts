@@ -129,12 +129,13 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "fireflyFont.get", op: "invoke", channel: IPC.UI_FONT_GET, callArgs: [], expectedArgs: [] },
   { path: "fireflyAppearance.get", op: "invoke", channel: IPC.SETTINGS_GET_GENERAL, callArgs: [], expectedArgs: [] },
 
-  // settings (65 top-level + 5 externalSkills = 70)
+  // settings (59 top-level methods)
   { path: "settings.minimize", op: "send", channel: IPC.SETTINGS_MINIMIZE, callArgs: [], expectedArgs: [] },
   { path: "settings.close", op: "send", channel: IPC.SETTINGS_CLOSE, callArgs: [], expectedArgs: [] },
   { path: "settings.getConfig", op: "invoke", channel: IPC.SETTINGS_GET_CONFIG, callArgs: [], expectedArgs: [] },
   { path: "settings.saveConfig", op: "invoke", channel: IPC.SETTINGS_SAVE_CONFIG, callArgs: [{ provider: "openai" }], expectedArgs: [{ provider: "openai" }] },
   { path: "settings.listModelProfiles", op: "invoke", channel: IPC.SETTINGS_MODEL_PROFILES_LIST, callArgs: [], expectedArgs: [] },
+  { path: "settings.mail", op: "invoke", channel: IPC.SETTINGS_MAIL, callArgs: [{op:"list"}], expectedArgs: [{op:"list"}] },
   { path: "settings.getAgentRouting", op: "invoke", channel: IPC.SETTINGS_AGENT_ROUTING_GET, callArgs: [], expectedArgs: [] },
   { path: "settings.updateAgentRouting", op: "invoke", channel: IPC.SETTINGS_AGENT_ROUTING_UPDATE, callArgs: [{ defaultProfileId: "p-1" }], expectedArgs: [{ defaultProfileId: "p-1" }] },
   { path: "settings.saveModelProfile", op: "invoke", channel: IPC.SETTINGS_MODEL_PROFILE_SAVE, callArgs: [{ id: "p-1" }], expectedArgs: [{ id: "p-1" }] },
@@ -144,6 +145,9 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.resolveInputModalities", op: "invoke", channel: IPC.SETTINGS_RESOLVE_INPUT_MODALITIES, callArgs: [{ provider: "openai", model: "gpt-4o", inputModalities: ["text", "image"], inputModalitiesSource: "user" }], expectedArgs: [{ provider: "openai", model: "gpt-4o", inputModalities: ["text", "image"], inputModalitiesSource: "user" }] },
   { path: "settings.testConnection", op: "invoke", channel: IPC.SETTINGS_TEST_CONNECTION, callArgs: [{ provider: "anthropic", baseUrl: "https://api.example.com", model: "claude", apiKey: "sk-test" }], expectedArgs: [{ provider: "anthropic", baseUrl: "https://api.example.com", model: "claude", apiKey: "sk-test" }] },
   { path: "settings.getGeneral", op: "invoke", channel: IPC.SETTINGS_GET_GENERAL, callArgs: [], expectedArgs: [] },
+  { path: "settings.listAsrLanguages", op: "invoke", channel: IPC.DESKTOP_ASR_LANGUAGES, callArgs: [], expectedArgs: [] },
+  { path: "settings.getAsrLanguageStatus", op: "invoke", channel: IPC.DESKTOP_ASR_LANGUAGE_STATUS, callArgs: ["yue"], expectedArgs: ["yue"] },
+  { path: "settings.installAsrLanguage", op: "invoke", channel: IPC.DESKTOP_ASR_LANGUAGE_INSTALL, callArgs: ["yue"], expectedArgs: ["yue"] },
   { path: "settings.getDesktopGrant", op: "invoke", channel: IPC.DESKTOP_CONTROL_GET, callArgs: [], expectedArgs: [] },
   { path: "settings.selectDesktopControlMode", op: "invoke", channel: IPC.DESKTOP_CONTROL_SELECT_MODE, callArgs: ["background"], expectedArgs: ["background"] },
   { path: "settings.revokeDesktopControl", op: "invoke", channel: IPC.DESKTOP_CONTROL_REVOKE, callArgs: [], expectedArgs: [] },
@@ -165,17 +169,6 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "settings.getToolCatalog", op: "invoke", channel: IPC.TOOL_GET_CATALOG, callArgs: [], expectedArgs: [] },
   { path: "settings.getToolModeOverrides", op: "invoke", channel: IPC.TOOL_GET_MODE_OVERRIDES, callArgs: [], expectedArgs: [] },
   { path: "settings.setToolModeOverride", op: "invoke", channel: IPC.TOOL_SET_MODE_OVERRIDE, callArgs: ["bash", "work", true], expectedArgs: [{ toolId: "bash", mode: "work", enabled: true }] },
-  { path: "settings.externalSkills.list", op: "invoke", channel: IPC.EXTERNAL_SKILLS_LIST, callArgs: ["openai", true], expectedArgs: [{ sourceId: "openai", refresh: true }] },
-  { path: "settings.externalSkills.detail", op: "invoke", channel: IPC.EXTERNAL_SKILLS_DETAIL, callArgs: ["openai", "sk-1", { kind: "reviewed", commit: "abc" }], expectedArgs: [{ sourceId: "openai", id: "sk-1", selection: { kind: "reviewed", commit: "abc" } }] },
-  { path: "settings.externalSkills.prepare", op: "invoke", channel: IPC.EXTERNAL_SKILLS_PREPARE, callArgs: ["anthropic", "sk-2"], expectedArgs: [{ sourceId: "anthropic", id: "sk-2" }] },
-  { path: "settings.externalSkills.commit", op: "invoke", channel: IPC.EXTERNAL_SKILLS_COMMIT, callArgs: ["tok-1"], expectedArgs: [{ token: "tok-1" }] },
-  { path: "settings.externalSkills.cancel", op: "invoke", channel: IPC.EXTERNAL_SKILLS_CANCEL, callArgs: [], expectedArgs: [{}] },
-  { path: "settings.setSkillEnabled", op: "invoke", channel: IPC.SKILL_SET_ENABLED, callArgs: ["sk-1", true], expectedArgs: [{ id: "sk-1", enabled: true }] },
-  { path: "settings.getSkillCatalog", op: "invoke", channel: IPC.SKILL_GET_CATALOG, callArgs: [], expectedArgs: [] },
-  { path: "settings.rescanSkills", op: "invoke", channel: IPC.SKILL_RESCAN, callArgs: [], expectedArgs: [] },
-  { path: "settings.translateSkillDescriptions", op: "invoke", channel: IPC.SKILL_TRANSLATE_DESCRIPTIONS, callArgs: [], expectedArgs: [] },
-  { path: "settings.getSkillModeOverrides", op: "invoke", channel: IPC.SKILL_GET_MODE_OVERRIDES, callArgs: [], expectedArgs: [] },
-  { path: "settings.setSkillModeOverride", op: "invoke", channel: IPC.SKILL_SET_MODE_OVERRIDE, callArgs: ["sk-1", "code", false], expectedArgs: [{ skillId: "sk-1", mode: "code", enabled: false }] },
   { path: "settings.addMcpServer", op: "invoke", channel: IPC.MCP_ADD_SERVER, callArgs: [{ id: "mcp-1" }], expectedArgs: [{ id: "mcp-1" }] },
   { path: "settings.authorizeMcpServer", op: "invoke", channel: IPC.MCP_AUTHORIZE_SERVER, callArgs: ["mcp-1"], expectedArgs: ["mcp-1"] },
   { path: "settings.removeMcpServer", op: "invoke", channel: IPC.MCP_REMOVE_SERVER, callArgs: ["mcp-1"], expectedArgs: ["mcp-1"] },
@@ -257,12 +250,8 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "modelConfig.get", op: "invoke", channel: IPC.MODEL_CONFIG_GET, callArgs: [], expectedArgs: [] },
   { path: "modelConfig.getModelInstallStatus", op: "invoke", channel: IPC.MODEL_GET_INSTALL_STATUS, callArgs: [], expectedArgs: [] },
 
-  // manualBrowser & manualBrowserWorkspace (15)
-  { path: "manualBrowser.getPermission", op: "invoke", channel: IPC.BROWSER_PERMISSION, callArgs: [], expectedArgs: [{ kind: "get" }] },
-  { path: "manualBrowser.requestPermission", op: "invoke", channel: IPC.BROWSER_PERMISSION, callArgs: [{ hosts: ["example.com"], actions: ["navigate"] }], expectedArgs: [{ kind: "request", scope: { hosts: ["example.com"], actions: ["navigate"] } }] },
-  { path: "manualBrowser.revokePermission", op: "invoke", channel: IPC.BROWSER_PERMISSION, callArgs: ["c-1"], expectedArgs: [{ kind: "revoke", conversationId: "c-1" }] },
-  { path: "manualBrowser.getAvailability", op: "invoke", channel: IPC.BROWSER_AVAILABILITY, callArgs: [], expectedArgs: [] },
-  { path: "manualBrowser.execute", op: "invoke", channel: IPC.BROWSER_COMMAND, callArgs: [{ kind: "get" }], expectedArgs: [{ kind: "get" }] },
+  // Sole shared browser bridge.
+  { path: "manualBrowserWorkspace.respondTaskEntry", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.command, callArgs: ["request-1", "tab-1", false], expectedArgs: [{ kind: "task-entry", id: "request-1", tabId: "tab-1", allow: false }] },
   { path: "manualBrowserWorkspace.getAvailability", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.availability, callArgs: [], expectedArgs: [] },
   { path: "manualBrowserWorkspace.getPermission", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.permission, callArgs: ["tab-1"], expectedArgs: [{ kind: "get", tabId: "tab-1" }] },
   { path: "manualBrowserWorkspace.requestPermission", op: "invoke", channel: MANUAL_BROWSER_WORKSPACE_IPC.permission, callArgs: [{ hosts: ["example.com"], actions: ["navigate"] }, "tab-1"], expectedArgs: [{ kind: "request", scope: { hosts: ["example.com"], actions: ["navigate"] }, tabId: "tab-1" }] },
@@ -319,7 +308,7 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "chatStore.openInReactChatWindow", op: "invoke", channel: IPC.CHATS_OPEN_IN_REACT_WINDOW, callArgs: ["s-1"], expectedArgs: ["s-1"] },
   { path: "chatStore.notifyReactReady", op: "send", channel: IPC.CHATS_REACT_READY, callArgs: [], expectedArgs: [] },
 
-  // review, workspaceFiles, openInApp, codeGit, tokenUsage, music (19)
+  // review, workspaceFiles, openInApp, codeGit, tokenUsage (17)
   { path: "review.get", op: "invoke", channel: IPC.REVIEW_GET, callArgs: ["run-1"], expectedArgs: ["run-1"] },
   { path: "review.restore", op: "invoke", channel: IPC.REVIEW_RESTORE, callArgs: ["run-1"], expectedArgs: ["run-1"] },
   { path: "workspaceFiles.list", op: "invoke", channel: IPC.WORKSPACE_FILES_LIST, callArgs: ["s-1", "src"], expectedArgs: [{ sessionId: "s-1", relPath: "src" }] },
@@ -356,8 +345,6 @@ const CHANNEL_MAPPING_CASES: readonly MappingCase[] = [
   { path: "telemetry.setEnabled", op: "invoke", channel: IPC.TELEMETRY_SET_ENABLED, callArgs: [false], expectedArgs: [{ enabled: false }] },
   { path: "telemetry.exportOtlp", op: "invoke", channel: IPC.TELEMETRY_EXPORT_OTLP, callArgs: ["0123456789abcdef0123456789abcdef"], expectedArgs: [{ traceId: "0123456789abcdef0123456789abcdef" }] },
   { path: "telemetry.clear", op: "invoke", channel: IPC.TELEMETRY_CLEAR, callArgs: [true], expectedArgs: [{ confirmed: true }] },
-  { path: "music.getStatus", op: "invoke", channel: IPC.MUSIC_QQ_GET_STATUS, callArgs: [], expectedArgs: [] },
-  { path: "music.control", op: "invoke", channel: IPC.MUSIC_QQ_CONTROL, callArgs: [{ action: "pause" }], expectedArgs: [{ action: "pause" }] },
 ];
 
 function resolveCallable(methodPath: string): (...args: unknown[]) => unknown {
@@ -409,10 +396,10 @@ describe("preload IPC channel and argument mapping", () => {
   it("accounts for every non-listener invoke/send method across all exposed APIs", () => {
     const mapped = CHANNEL_MAPPING_CASES.map((entry) => entry.path);
     expect(new Set(mapped).size).toBe(mapped.length);
-    expect(mapped).toHaveLength(256); // Combines P1-3, P1-4, P2-1, P2-2, P3-1/2, and P3-3 methods.
+    expect(mapped).toHaveLength(243); // Mail and three explicit ASR pack actions; obsolete entrypoints stay retired.
 
     const allExposedFunctions = collectLeafFunctionPaths(harness.exposed);
-    expect(allExposedFunctions).toHaveLength(301);
+    expect(allExposedFunctions).toHaveLength(288);
 
     const nonTableFunctions = allExposedFunctions.filter(
       (methodPath) => methodPath === "chat.ingestDroppedFiles" || /\.on[A-Z]/.test(methodPath),

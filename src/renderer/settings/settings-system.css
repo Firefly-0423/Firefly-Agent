@@ -1139,3 +1139,40 @@ body { font-size: var(--ff-ui-font-size, 16px); }
 .settings-shell .channels-credential-editor > .form-input { flex: 1 1 160px; min-width: 0; }
 .channels-credential-row [hidden] { display: none !important; }
 .channels-credential-feedback { color: var(--st-dot-bad); font-size: var(--ff-fs-caption, 11px); }
+
+.settings-shell button.settings-nav__group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.settings-shell button.settings-nav__group:hover { color: var(--rb-text-strong); }
+.settings-shell button.settings-nav__group::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+  margin: 0 4px 3px 8px;
+}
+.settings-shell button.settings-nav__group[aria-expanded="false"]::after { transform: rotate(-45deg); }
+.settings-shell .settings-nav__list .nav-item[hidden] { display: none; }
+#retrieval-form, #firefly-page #firefly-panel { margin-top: 28px; }
+
+.mail-host { padding: 18px 20px; color: var(--rb-text-strong); overflow-wrap: anywhere; }
+.mail-host:empty, .mail-host [hidden] { display: none; }
+.mail-host h2, .mail-host h3 { font-size: var(--ff-fs-body); margin: 12px 0; }
+.mail-host p { color: var(--rb-text-muted); line-height: 1.65; margin: 8px 0 14px; }
+.mail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.mail-actions > :first-child { margin-right: auto; }
+.mail-editor { border-top: 1px solid var(--st-divider); margin-top: 14px; padding: 12px 0; }
+.mail-editor label { display: block; margin: 12px 0; }
+.mail-editor input[type=checkbox] { margin-right: 8px; }
+.mail-editor .ff-input, .mail-editor textarea { display: block; width: 100%; margin: 6px 0; }
+.mail-editor textarea { color: inherit; font: inherit; background: transparent; padding: 10px; border: 1px solid var(--st-divider); border-radius: 8px; }
+.mail-editor button { margin-right: 8px; }

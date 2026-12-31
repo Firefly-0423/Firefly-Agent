@@ -366,7 +366,7 @@ describe("B2 actual first consumer authority after physical exchange",()=>{
     const {createAgentRuntime}=await import("../../agent/runtime/agent-runtime");const {toolRegistry}=await import("../../tooling/registry/tool-registry");
     const {registerSearchTextTool}=await import("../../agent/tools/search-code-tools");if(!toolRegistry.getById("search_text"))registerSearchTextTool({native:"off"});
     const settings=consumerSettings();const runtime=createAgentRuntime({chatsStore:h.store,toolRegistry,loadModelSettings:()=>settings,loadGeneralSettings:()=>({}),loadUserProfile:()=>({}),
-      skillRegistry:{getEnabled:()=>[],getEnabledForMode:()=>[],getBody:()=>null},socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
+      socialAtomStore:{listActive:()=>[]},socialContextScheduler:{schedule:vi.fn()},
       getEmbeddingProvider:()=>undefined,getStickerEmbeddingIndex:()=>undefined,publishPluginHostEvent:async()=>{},buildPluginPromptContext:async()=>"",
       defaultMemory:{openRun:()=>{throw Error("no model run in B2 fixture");}}} as unknown as import("../../agent/runtime/agent-runtime").AgentRuntimeDeps);
     const open=async()=>{const built=await runtime.buildOptions({sessionId:id,mode:"work",executionMode:"work",userTurnId:"b2-user",messages:[{role:"user",content:"Find cobalt"}]});expect(built.options.localRetrieval).toBeDefined();return built.options.localRetrieval!;};

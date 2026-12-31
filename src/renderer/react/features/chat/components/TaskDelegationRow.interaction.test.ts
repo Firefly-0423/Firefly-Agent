@@ -83,7 +83,7 @@ describe("public delegated-task disclosure", () => {
     const trigger = host.querySelector<HTMLButtonElement>("button.ff-task-delegation__summary")!;
     expect(trigger.hasAttribute("aria-expanded")).toBe(false);
     act(() => trigger.click());
-    expect(open).toHaveBeenCalledExactlyOnceWith("task-1");
+    expect(open).toHaveBeenCalledExactlyOnceWith("task-1", "child-1");
     expect(host.querySelector(".ff-task-delegation__details")).toBeNull();
   });
 });

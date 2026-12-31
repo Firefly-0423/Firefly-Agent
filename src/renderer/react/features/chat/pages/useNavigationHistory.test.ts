@@ -61,7 +61,7 @@ describe("navigation history", () => {
   it("walks through panels as well as conversations", () => {
     show(session("a"));
     show(panel("plugin", "chat", "a"));
-    show(panel("skill", "chat", "a"));
+    show(panel("model", "chat", "a"));
     act(() => api.back());
     expect(go).toHaveBeenLastCalledWith(panel("plugin", "chat", "a"));
     show(panel("plugin", "chat", "a"));

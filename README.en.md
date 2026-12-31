@@ -32,7 +32,7 @@ This is an unofficial fan project. What we want to build is a companion you woul
 - <img src="./readme-assets/icons/brain.svg" width="16" height="16" alt=""> **Kept on your own machine**: conversations and long-term memory stay local, and you can review it, edit it, or ask her to forget.
 - <img src="./readme-assets/icons/scale.svg" width="16" height="16" alt=""> **Ask first, then act**: file access has three levels (read-only, ask for approval, full access), and risky actions go through an approval prompt first.
 - <img src="./readme-assets/icons/compass.svg" width="16" height="16" alt=""> **Online**: a built-in browser that you can use yourself or authorize Firefly to operate.
-- <img src="./readme-assets/icons/plug.svg" width="16" height="16" alt=""> **Extensible**: connect several compatible model services, plus local plugins, Skills, MCP tools and scheduled tasks.
+- <img src="./readme-assets/icons/plug.svg" width="16" height="16" alt=""> **Extensible**: connect several compatible model services, plus local plugins, MCP tools and scheduled tasks.
 
 ## <img src="./readme-assets/icons/rocket.svg" width="20" height="20" alt=""> Quick start
 
@@ -92,7 +92,6 @@ Two sample plugins, weather lookup and a daily reminder, live in [plugin-sdk/exa
 ## <img src="./readme-assets/icons/mail.svg" width="20" height="20" alt=""> Feedback and contact
 
 - Bug reports and feature requests: [GitHub Issues](https://github.com/Firefly-0423/Firefly-Agent/issues). Please remove API keys, private chats and local paths first.
-- Skills: [firefly-skills](https://github.com/Firefly-0423/firefly-skills).
 - Plugin catalog: [firefly-plugins](https://github.com/Firefly-0423/firefly-plugins).
 - Email: <hotarufirefly0217@gmail.com>.
 
@@ -106,7 +105,7 @@ This is an **unofficial, non-commercial fan project** with no affiliation to HoY
 ## <img src="./readme-assets/icons/scale.svg" width="20" height="20" alt=""> License
 
 - Source code is licensed under the [MIT License](./LICENSE).
-- Third-party dependencies, bundled Skills and historical provenance notices are in [THIRD_PARTY_NOTICES.md](./legal/THIRD_PARTY_NOTICES.md); the Live2D model permission and source are in [MODEL_LICENSE.md](./legal/MODEL_LICENSE.md).
+- Third-party dependencies and historical provenance notices are in [THIRD_PARTY_NOTICES.md](./legal/THIRD_PARTY_NOTICES.md); the Live2D model permission and source are in [MODEL_LICENSE.md](./legal/MODEL_LICENSE.md).
 - Please read the [disclaimer](./legal/disclaimer.en.md) before use.
 
 ## <img src="./readme-assets/icons/star.svg" width="20" height="20" alt=""> Support

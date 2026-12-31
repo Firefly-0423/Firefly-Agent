@@ -3,7 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import type { TranscriptEntry, TranscriptSnapshot } from "../../conversation/transcript/conversation-transcript-types";
 import { userRevisionKey } from "../../conversation/transcript/conversation-transcript-types";
 import type { MemoryBatchWorkerCommand, MemoryBatchWorkerResult } from "../../memory/core/memory-batch-worker-contract";
-import { initializeSchema } from "../../memory/core/schema";
+import { initializeSchema } from "../../memory/database/schema";
 import { initializeBatchWorkerJournal } from "../../memory/core/memory-batch-schema";
 import { MemoryBatchRepository } from "../../memory/policy/memory-batch-repository";
 import { createMainBatchIntake } from "./main-batch-intake";
@@ -45,9 +45,9 @@ function fixture() {
   eligibleTurnIds:()=>new Set(entries.flatMap(e=>e.kind==="user" && !ineligible.has(e.turnId!) ? [e.turnId!] : [])),
  });
  let n=0;
- function user(){
+ function user(text="synthetic user text"){
   const id="turn-"+ ++n,runId="run-"+n;
-  entries.push({kind:"user",id:"entry-"+id,seq:entries.length+1,at:n,turnId:id,revision:1,payload:{text:"synthetic user text"}});
+  entries.push({kind:"user",id:"entry-"+id,seq:entries.length+1,at:n,turnId:id,revision:1,payload:{text}});
   return{id,runId};
  }
  function successful(t:ReturnType<typeof user>){
@@ -108,4 +108,23 @@ it("rejects false success and skips ineligible user sources",async()=>{
   await next.settle({runId:t.runId,userTurnId:t.id,userRevision:1});
  }
  expect(f.repo.recoverable(queue)).toEqual([]);
+});
+
+it("reconciliation cannot count canonical management text through an otherwise eligible display ID",async()=>{
+ const f=fixture();f.repo.setConsent(queue,0,true);
+ const texts=["Remember that I like tea","Correct my preferred language to English","Remember my medical diagnosis is a synthetic fixture",
+   "Good morning","Thanks for the help","How does this work?","See you later"];
+ for(const [i,text] of texts.entries()){
+  const t=f.user(text),route=await f.intake.prepare(queue);
+  if(route.kind!=="batch")throw Error("batch required");
+  f.successful(t);
+  // Real management does not send a settle event; the next prepare would replay
+  // it if full-snapshot reconciliation trusted eligible ids alone.
+  if(i>=3)await route.settle({runId:t.runId,userTurnId:t.id,userRevision:1});
+  expect(f.repo.recoverable(queue)).toHaveLength(i===6?1:0);
+ }
+ await f.intake.withCurrentQueue(queue,1,async batches=>{
+  expect(batches).toHaveLength(1);
+  expect(batches[0].turns.map(t=>t.userTurnId)).toEqual(["turn-4","turn-5","turn-6","turn-7"]);
+ });
 });

@@ -6,7 +6,7 @@ import { createBrowserWorkspaceExecutor } from "../../agent/tools/browser-worksp
 import type { BrowserSessionPort } from "./browser-network-binding";
 
 const instances: ReturnType<typeof createManualBrowserWorkspace>[] = [];
-function fixture(confirm = vi.fn(async () => true), options: { clearStorageData?: () => Promise<void> } = {}) {
+function fixture(confirm = vi.fn(async () => true), options: { clearStorageData?: () => Promise<void>; taskForeground?: AbortSignal; onTaskEntryChanged?: () => void; scroll?: () => Promise<void> } = {}) {
   const profile = {}, cancel = new AbortController(), frame = {}, effects: string[] = [];
   const contents = Object.assign(new EventEmitter(), { id: 10, mainFrame: frame, isDestroyed: () => false });
   const host: BrowserHostPort = Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false,
@@ -16,12 +16,14 @@ function fixture(confirm = vi.fn(async () => true), options: { clearStorageData?
     createSession: () => ({ session: {}, persistent: false, installRequestHandler() {}, denyPermissions() {}, setProxy: async () => {}, closeAllConnections: async () => {},
       clearStorageData: async () => { effects.push("storage"); await options.clearStorageData?.(); }, clearCache: async () => {}, clearAuthCache: async () => {}, clearHostResolverCache: async () => {}, runningWorkerCount: () => 0 } satisfies BrowserSessionPort<object>),
     createView: session => { let url = "", destroyed = false; return {
-      contents: { id: 20, session, isDestroyed: () => destroyed }, loadURL: async target => { url = target; }, history: async () => {}, snapshot: () => ({ url, canGoBack: true, canGoForward: false }),
+      observe: async () => ({ snapshotId: "view", url, title: "", text: "", elements: [] }),
+      scroll: async () => { effects.push("scroll"); await options.scroll?.(); return { outcome: "moved" as const, deltaY: 100 }; },
+      contents: { id: 20, session, isDestroyed: () => destroyed }, loadURL: async target => { effects.push("load"); url = target; }, history: async () => {}, snapshot: () => ({ url, canGoBack: true, canGoForward: false }),
       stop() {}, attach: () => { effects.push("attach"); }, detach: () => { effects.push("detach"); }, setBounds() {}, installCallbacks() {}, destroy: () => { destroyed = true; },
     } satisfies BrowserGuestPort<object>; },
     proxyFactory: async () => ({ endpoint: { host: "127.0.0.1", port: 1234, realm: "fixture" }, credentialsFor: () => null, revoke: async () => {} }),
   }));
-  const changed = vi.fn(), service = createManualBrowserWorkspace({ createService: factory, onChanged: changed }); instances.push(service);
+  const changed = vi.fn(), service = createManualBrowserWorkspace({ createService: factory, onChanged: changed, captureTaskForeground: () => options.taskForeground, onTaskEntryChanged: options.onTaskEntryChanged }); instances.push(service);
   service.registerHost(host, () => owner);
   const event = { sender: contents, senderFrame: frame };
   const command = (input: unknown) => service.dispatchWorkspace(event, input);
@@ -56,6 +58,82 @@ it("keeps per-tab grants and page identities isolated and closing one preserves 
   expect(await f.command({ kind: "close-tab", tabId: a })).toMatchObject({ ok: true });
   expect(await f.permission({ kind: "get", tabId: b })).toMatchObject({ ok: true, value: { status: "granted", scope: { hosts: ["github.com"] } } });
   expect(f.effects).toContain("storage");
+});
+
+it("an active visible open asks for this tab and applies its original navigation only after the user confirms", async () => {
+  const target=new AbortController(), changed=vi.fn();
+  const f=fixture(undefined,{taskForeground:target.signal,onTaskEntryChanged:changed});
+  const tabId=await firstTab(f);
+  const run={conversationId:"chat-1",runId:"run-1",signal:new AbortController().signal,isCurrent:()=>true};
+  const task=f.service.executeAgent(f.currentOwner(),{operation:"open",url:"https://example.com/path"},run);
+  await vi.waitFor(()=>expect(changed).toHaveBeenCalled());
+  const tabs=await f.command({kind:"tabs"});
+  const entry=(tabs as {value: {taskEntry: {id:string}}}).value.taskEntry;
+  expect(tabs).toMatchObject({value:{agentTabId:null,taskEntry:{tabId,sessionId:"chat-1",runId:"run-1",origin:"https://example.com"}}});
+  expect(f.confirm).not.toHaveBeenCalled();
+  expect(f.effects).not.toContain("load");
+  await f.command({kind:"task-entry",id:entry.id,tabId,allow:true});
+  expect(await task).toMatchObject({ok:true,value:{tabId,url:"https://example.com/path",agentControlled:true}});
+  expect(f.effects.filter(e=>e==="load")).toEqual(["load"]);
+});
+it("a cancelled browser task cannot reopen consent or act on a late answer",async()=>{
+  const change=vi.fn(), foreground=new AbortController(), controller=new AbortController();
+  const f=fixture(undefined,{taskForeground:foreground.signal,onTaskEntryChanged:change}), tabId=await firstTab(f);
+  const run={conversationId:"chat-1",runId:"run-1",signal:controller.signal,isCurrent:()=>!controller.signal.aborted};
+  const task=f.service.executeAgent(f.currentOwner(),{operation:"open",url:"https://example.com/"},run);
+  await vi.waitFor(()=>expect(change).toHaveBeenCalled());
+  const state=await f.command({kind:"tabs"}), id=(state as any).value.taskEntry.id;
+  controller.abort();
+  expect(await task).toEqual({ok:false,code:"entry_not_started"});
+  expect(await f.command({kind:"task-entry",id,tabId,allow:true})).toEqual({ok:false,code:"cancelled"});
+  expect(f.confirm).not.toHaveBeenCalled();
+  expect((await f.command({kind:"tabs"}) as any).value.agentTabId).toBeNull();
+});
+
+it("does not prompt for an unrelated lookup, an unbound run, or an action on a private/previously refused tab",async()=>{
+  const notify=vi.fn(), f=fixture(undefined,{onTaskEntryChanged:notify}), tab=await firstTab(f);
+  const run={conversationId:"s",runId:"first",signal:new AbortController().signal,isCurrent:()=>true};
+  expect(await f.service.executeAgent(f.currentOwner(),{operation:"open",url:"https://example.com/"},run)).toEqual({ok:false,code:"permission_denied"});
+  expect(notify).not.toHaveBeenCalled();
+  const foreground=new AbortController(), g=fixture(undefined,{taskForeground:foreground.signal,onTaskEntryChanged:notify});
+  const b=await firstTab(g);
+  expect(await g.permission({kind:"request",tabId:b,scope:{mode:"manual",hosts:["localhost:3000"],resourceHosts:[],actions:["navigate"]}})).toMatchObject({ok:true,value:{status:"granted"}});
+  const task=g.service.executeAgent(g.currentOwner(),{operation:"open",url:"https://example.com/"},run);
+  await vi.waitFor(()=>expect(notify).toHaveBeenCalled());
+  expect((await g.command({kind:"tabs"}) as any).value.taskEntry).toBeUndefined();
+  expect(await task).toEqual({ok:false,code:"entry_not_started"});
+  expect(await g.service.executeAgent(g.currentOwner(),{operation:"open",url:"https://example.com/"},run)).toEqual({ok:false,code:"permission_denied"});
+  expect((await g.command({kind:"tabs"}) as any).value.agentTabId).toBeNull();
+  for(const candidate of [{operation:"web_search"},{operation:"open",url:"https://localhost/"},{operation:"open",url:"https://example.com/login"},{operation:"click",ref:"item"}]){
+    expect(await g.service.executeAgent(g.currentOwner(),candidate,{...run,runId:JSON.stringify(candidate)})).toMatchObject({ok:false});
+  }
+  expect(tab).toBeTruthy();
+});
+it("opens a cold task pane without an existing tab; switching tabs abandons the original request",async()=>{
+  const f=fixture(undefined,{taskForeground:new AbortController().signal});
+  const run={conversationId:"s",runId:"r",signal:new AbortController().signal,isCurrent:()=>true};
+  const task=f.service.executeAgent(f.currentOwner(),{operation:"open",url:"https://example.com/"},run);
+  const first=await f.command({kind:"tabs"}), shown=(first as any).value;
+  expect(shown.taskEntry).toMatchObject({tabId:shown.activeTabId,runId:"r"});
+  await f.command({kind:"new-tab"});
+  expect(await task).toEqual({ok:false,code:"entry_not_started"});
+  expect(await f.command({kind:"task-entry",id:shown.taskEntry.id,tabId:shown.activeTabId,allow:true})).toEqual({ok:false,code:"cancelled"});
+  expect(f.confirm).not.toHaveBeenCalled();
+});
+it("a stale prompt's approval settling after the foreground changes never grants control or opens the page",async()=>{
+  let settle!:(ok:boolean)=>void;
+  const confirm=vi.fn(()=>new Promise<boolean>(resolve=>{settle=resolve;}));
+  const foreground=new AbortController(), f=fixture(confirm,{taskForeground:foreground.signal});
+  const tabId=await firstTab(f), run={conversationId:"s",runId:"r",signal:new AbortController().signal,isCurrent:()=>true};
+  const task=f.service.executeAgent(f.currentOwner(),{operation:"open",url:"https://example.com/"},run);
+  const state=await f.command({kind:"tabs"});
+  const reply=f.command({kind:"task-entry",id:(state as any).value.taskEntry.id,tabId,allow:true});
+  await vi.waitFor(()=>expect(confirm).toHaveBeenCalled());
+  foreground.abort(); settle(true);
+  expect(await task).toEqual({ok:false,code:"entry_not_started"});
+  expect(await reply).toEqual({ok:false,code:"cancelled"});
+  expect((await f.command({kind:"tabs"}) as any).value).toMatchObject({agentTabId:null,tabs:[{tabId,page:null}]});
+  expect((await f.permission({kind:"get",tabId}) as any).value.agentControlled).toBe(false);
 });
 it("caps native tabs at eight without allocating a ninth service", async () => {
   const f = fixture(); await firstTab(f);
@@ -138,6 +216,22 @@ it("runs executeAgent against the single granted public tab and blocks account p
   void run;
 });
 
+it("retires only the finished shared browser run lease, preserving the user's tab and takeover", async () => {
+  const f = fixture(), tabId = await firstTab(f);
+  await f.permission({ kind: "request", tabId, scope: { mode: "manual", web: true, hosts: [], actions: ["navigate"] } });
+  expect(await f.command({ kind: "enable-agent", tabId })).toMatchObject({ ok: true });
+  const run = { conversationId: "work", runId: "finished", signal: new AbortController().signal, isCurrent: () => true };
+  expect(await f.service.executeAgent(f.currentOwner(), { operation: "open", url: "https://example.com/" }, run)).toMatchObject({ ok: true });
+  const lease = f.service.getRunLease(run.conversationId, run.runId)!;
+  expect(lease).toBeTruthy();
+  f.service.endRun(run.conversationId, "different-run");
+  expect(lease.signal.aborted).toBe(false);
+  f.service.endRun(run.conversationId, run.runId);
+  expect(lease.signal.aborted).toBe(true);
+  expect(f.service.getRunLease(run.conversationId, run.runId)).toBeNull();
+  expect(await f.command({ kind: "get", tabId })).toMatchObject({ ok: true, value: { url: "https://example.com/", closed: false, agentControlled: true } });
+});
+
 it("returns ok with closed page when browser_workspace close succeeds and clears agentTabId", async () => {
   const f = fixture(), a = await firstTab(f);
   await f.permission({ kind: "request", tabId: a, scope: { mode: "manual", web: true, hosts: [], resourceHosts: [], actions: ["navigate"] } });
@@ -184,4 +278,71 @@ it("still reports cancelled if an external abort arrives while browser_workspace
   await expect(pending).resolves.toEqual({ ok: false, code: "cancelled" });
   expect(await f.command({ kind: "tabs" })).toMatchObject({ ok: true, value: { agentTabId: null } });
   expect(f.service.getRunLease("chat-1", "run-1")).toBeNull();
+});
+
+it("scrolls the visible controlled tab once per foreground observation, never after manual takeover", async () => {
+  const f = fixture(), tabId = await firstTab(f);
+  await f.permission({ kind: "request", tabId, scope: { mode: "manual", web: true, hosts: [], actions: ["navigate"] } });
+  const page = await f.command({kind:"open",tabId,url:"https://example.com/"});
+  const browserId = (page as any).value.browserId;
+  await f.command({kind:"layout",tabId,browserId,bounds:{x:0,y:0,width:400,height:200}});
+  const run = {conversationId:"s",runId:"r",signal:new AbortController().signal,isCurrent:()=>true};
+  const exec = (command: Record<string,unknown>) => f.service.executeAgent(f.currentOwner(),command,run);
+  const scroll = {operation:"scroll",snapshotId:"view",direction:"down"};
+  expect((await exec(scroll)).ok).toBe(false);
+  expect(await f.command({kind:"enable-agent",tabId})).toMatchObject({ok:true});
+  expect((await exec(scroll)).ok).toBe(false);
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  expect((await exec({...scroll,text:"unexpected"})).ok).toBe(false);
+  expect((await exec({...scroll,direction:"right"})).ok).toBe(false);
+  expect((await exec({...scroll,distance:"forever"})).ok).toBe(false);
+  expect(await exec(scroll)).toEqual({ok:true,value:{outcome:"moved",deltaY:100}});
+  expect((await exec(scroll)).ok).toBe(false);
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  await f.command({kind:"take-over-agent",tabId,browserId});
+  expect((await exec(scroll)).ok).toBe(false);
+  expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
+});
+
+it("reports a native scroll exception as an unconfirmed action and consumes its observation", async () => {
+  const f = fixture(undefined,{scroll:async()=>{throw new Error("browser page changed");}}), tabId = await firstTab(f);
+  await f.permission({kind:"request",tabId,scope:{mode:"manual",web:true,hosts:[],actions:["navigate"]}});
+  const page = await f.command({kind:"open",tabId,url:"https://example.com/"});
+  const browserId = (page as any).value.browserId;
+  await f.command({kind:"layout",tabId,browserId,bounds:{x:0,y:0,width:400,height:200}});
+  await f.command({kind:"enable-agent",tabId});
+  const run = {conversationId:"s",runId:"r",signal:new AbortController().signal,isCurrent:()=>true};
+  const exec = (command: Record<string,unknown>) => f.service.executeAgent(f.currentOwner(),command,run);
+  const action={operation:"scroll",direction:"down",snapshotId:"view"};
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  expect(await exec(action)).toEqual({ok:false,code:"scroll_unconfirmed"});
+  expect(await exec(action)).toEqual({ok:false,code:"observe_required"});
+  expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
+});
+
+it.each([
+  ["switch tab",false], ["stop run",false], ["switch tab",true], ["stop run",true],
+] as const)("discards an in-flight scroll receipt after %s (native exception: %s)", async (transition, nativeException) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve,reject) => {
+    release = () => nativeException ? reject(new Error("browser page unavailable")) : resolve();
+  });
+  const f = fixture(undefined,{scroll:()=>gate}), tabId = await firstTab(f);
+  await f.permission({kind:"request",tabId,scope:{mode:"manual",web:true,hosts:[],actions:["navigate"]}});
+  const page = await f.command({kind:"open",tabId,url:"https://example.com/"});
+  const browserId = (page as any).value.browserId;
+  await f.command({kind:"layout",tabId,browserId,bounds:{x:0,y:0,width:400,height:200}});
+  await f.command({kind:"enable-agent",tabId});
+  const cancel = new AbortController(), run = {conversationId:"s",runId:"r",signal:cancel.signal,isCurrent:()=>!cancel.signal.aborted};
+  const exec = (command: Record<string,unknown>) => f.service.executeAgent(f.currentOwner(),command,run);
+  expect((await exec({operation:"observe"})).ok).toBe(true);
+  const action={operation:"scroll",direction:"up",snapshotId:"view"};
+  const pending=exec(action);
+  try {
+    await vi.waitFor(()=>expect(f.effects).toContain("scroll"));
+    if(transition==="switch tab") await f.command({kind:"new-tab"}); else cancel.abort();
+  } finally { release(); }
+  expect(await pending).toEqual({ok:false,code:"cancelled"});
+  expect((await exec(action)).ok).toBe(false);
+  expect(f.effects.filter(x=>x==="scroll")).toHaveLength(1);
 });

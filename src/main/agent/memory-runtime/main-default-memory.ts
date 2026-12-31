@@ -1,3 +1,4 @@
+import {resolveChildModelSection} from "../loop/child-model-section";
 import {desktopEvidenceEpoch} from "./desktop-evidence-epoch";
 import {chatLocalReranker,localChatEmbedding} from "./chat-local-reranker";
 import {combineRunEvidenceSources} from "./run-evidence-source";
@@ -14,6 +15,12 @@ import type {WorkspaceRunAuthority} from "../../tooling/registry/tool-context";
 import type { MemoryPanelAction, MemoryPanelState, MemoryPanelSourceAudit } from "../../../shared/memory-panel-contracts";
 import type { MemorySettingsHost } from "../../memory/policy/memory-settings-ipc";
 import { parseMemoryAutomationConfigure, type MemoryAutomationSettingsHost } from "../../memory/policy/memory-automation-settings-ipc";
+import { projectBatchTurnSnapshot, classifySAssistantSettlement, type ReadOrdinaryBatchRunProof } from "../../conversation/transcript/conversation-transcript-settlement";
+import {classifyExplicitMemoryCommand,type ExplicitCommandResult} from "../../memory/policy/explicit-command";
+import {sensitiveConfirmationStatement,SENSITIVE_PENDING_REASON} from "../../memory/policy/sensitive-directive";
+import {extractMaintenance} from "../../memory/policy/maintenance-extractor";
+import {workspacePersonalAttribute} from "../../memory/policy/workspace-personal-preference";
+import { eligibleNaturalSource, requireNaturalLoopback } from "../../memory/policy/natural-event-intake";
 import { naturalConsentStatement } from "../../memory/policy/natural-job-repository";
 import { objectFields, parseInternalId, positiveRevision, textField } from "../../memory/core/command-validation";
 import { canonicalJson } from "../../memory/core/repository-types";
@@ -37,7 +44,7 @@ import { createMainHistory } from "../../memory/history/main-history";
 import { createHistoryBudgetStatsRecorder } from "../../memory/history/history-budget-stats";
 import { getStorageContext } from "../../base/storage/storage-context";
 import { recordLlmSpan } from "../../base/telemetry";
-import { createMainUserFactCoordinator } from "../../memory/policy/main-user-fact-coordinator";
+import { createMainUserFactCoordinator, requireCommittedUserSource } from "../../memory/policy/main-user-fact-coordinator";
 import { createMainFactSelector } from "../../memory/recall/main-fact-selector";
 import { projectKeyForWorkspaceRoot } from "../../memory/policy/project-scope";
 import { resolveProjectNames } from "../../memory/context/project-names";
@@ -71,7 +78,7 @@ import { createTemporaryRunCapture } from "./temporary-run-capture";
 import { createExtractionModel, type ExtractionModel } from "../../memory/core/extraction-model-call";
 import {createNaturalExtractionRunner} from "../../memory/policy/natural-extraction-runner";
 import {NATURAL_JOB_LIMITS} from "../../memory/policy/natural-automation";
-import type {NaturalModelProfile, MemoryAutomationState} from "../../../shared/memory-automation-contracts";
+import type {NaturalJobView, NaturalModelProfile, MemoryAutomationState} from "../../../shared/memory-automation-contracts";
 import { recordRequest, recordUsage } from "../../base/storage/token-usage-store";
 import { queryScopedHistory } from "../../memory/context/scoped-history-query";
 import { parseHistoryTimeIntent } from "../../memory/core/history-time-intent";
@@ -92,6 +99,11 @@ import { openProductionMemoryBackend, type ProductionMemoryBackend } from "../..
 const SCOPE = "desktop-local-profile-v1", ACTOR = "desktop-local-user-v1", PROVIDER = "desktop-chat-user-v1";
 const SETTINGS_SESSION = "memory-settings-user-events-v1";
 type Event = Pick<IpcMainInvokeEvent, "sender" | "senderFrame">;
+/** Main-only evidence minted after the live task edit journal and display both committed; never a renderer DTO. */
+export interface CommittedWorkspacePreferenceEdit {
+  event:Event; sessionId:string; turnId:string; revision:number; text:string; bindingId:string;
+  current():boolean;
+}
 type AuthorityOptions = Parameters<typeof createMainDesktopSessionAuthority>[0];
 export interface DefaultMemoryHistoryCoverage {
   readonly status: "not-checked" | "complete" | "insufficient";
@@ -189,6 +201,22 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     }
     return valid;
   }
+  /** A finished Main outbox record is the existing durable success source, not
+   * a renderer's runSnapshot. Harness additionally needs its actual run ledger;
+   * a no-tool Chat reply has no ledger and is recognized only by canonical n0. */
+  function readOrdinary(sessionId:string):ReadOrdinaryBatchRunProof {
+    const session=options.getSession(sessionId), reader=options.runReader;
+    return (runId,assistantTurnId)=>{
+      if(!session || session.id!==sessionId || session.temporary || session.purpose || !reader)return;
+      const record=session.runPresentations?.[assistantTurnId],proof=record?.ordinaryTurnSettlement;
+      if(!record||record.version!==1||record.phase!=="finished"||record.profileId!==SCOPE
+        ||record.sessionId!==sessionId||record.runId!==runId||record.assistantTurnId!==assistantTurnId
+        ||!proof||proof.runId!==runId||proof.assistantTurnId!==assistantTurnId)return;
+      const evidence=reader.get(runId);
+      if(evidence&&(evidence.runId!==runId||evidence.conversationId!==sessionId||evidence.status!=="completed"))return;
+      return {...proof,...(evidence?{toolCalls:evidence.toolCalls}:{})};
+    };
+  }
   const authority = createMainDesktopSessionAuthority({ ...options, enabled: true, allowedModes: ["chat", "work", "code"],
     scopeKey: SCOPE, actorKey: ACTOR, isControlledSession: session => owned(session.id) })!;
   const source = createDesktopUserSourceProvider({ authority, providerId: PROVIDER, scopeKey: SCOPE, clock,
@@ -232,15 +260,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
   type SessionRecord = { actor: object; access: object; entry: "desktop" | "channel" | "scheduler" | "proactive" | "child"; native: ReturnType<typeof createNativeHistoryProvider>; eventEpochs: Map<string, number>; compaction?: { key: string; fuse: AutoCompactionFuse }; releaseObserver?: () => void; active: boolean };
   const records = new Map<string, SessionRecord>();
   /** Temporary sessions hold only an in-memory actor: no native history provider, no stored state. */
-  const temporaryRecords = new Map<string, { actor: object; active: boolean }>();
+  const temporaryRecords = new Map<string, { actor: object; active: boolean; sideProfile?:string; priorProviderThroughSeq?:number }>();
   const coverage = new Map<string, DefaultMemoryHistoryCoverage>();
   const opening = new Set<Promise<MainMemoryRun>>();
   const captureTargets = new Map<object, { conversationId: string; runId: string; assistantTurnId: string }>();
   const runCaptures = new Map<object, ReturnType<typeof createDefaultRunCapture>>();
   const adjustmentReleases = new Map<object, () => void>();
-  // Verified user sources wait here until their run succeeds before natural extraction.
-  interface NaturalPending { sourceRef: BoundSourceRef; profile: { id: string; revision: number } }
+  // The preview batch route alone retains its process-local handoff; ordinary intake is journaled.
+  interface NaturalPending { sourceRef: BoundSourceRef }
   const naturalPending = new Map<string, NaturalPending>();
+  let naturalIdleDirty=false;
   // Journal recovery and new calls remain owned until their actual transport settles.
   const learningRoutes = new Map<string, MainBatchLearningRoute | "blocked">();
   const naturalTasks = new Set<Promise<unknown>>();
@@ -280,6 +309,65 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     const mode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
     if(!mode)return undefined;
     return historyClaim(id,mode,mode==="chat"?undefined:options.captureWorkspaceBindingForRun?.(id,mode));
+  }
+  function explicitNotice(result:ExplicitCommandResult):string|undefined {
+    const receipt:Record<ExplicitCommandResult["status"],string|undefined>={
+      "not-command":undefined,recorded:"MEMORY_COMMAND_RECORDED: saved.",
+      corrected:"MEMORY_COMMAND_CORRECTED: corrected.",forgotten:"MEMORY_COMMAND_FORGOTTEN: forgotten.",
+      "already-current":"MEMORY_COMMAND_ALREADY_CURRENT: already current.",
+      "needs-clarification":result.reason==="sensitive-source-stale"?"MEMORY_COMMAND_NEEDS_CLARIFICATION: the previous sensitive item's original source or independent support is no longer current. Nothing changed and no review card was created. Explain this and ask for a fresh explicit request; if needed forget the exact obsolete item first.": "MEMORY_COMMAND_NEEDS_CLARIFICATION: ask the user which exact fact they mean. No change.",
+      "needs-confirmation":result.reason===SENSITIVE_PENDING_REASON
+        ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: a specific sensitive item is awaiting your independent confirmation in memory settings. Not saved yet; do not treat a chat reply as approval."
+        :result.reason==="conflict"
+        ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: nothing changed. Request the exact replacement as a full correction, or use the memory settings if listed; a bare yes cannot confirm it."
+        :result.reason==="fact-under-review"
+          ?"MEMORY_COMMAND_NEEDS_CONFIRMATION: an existing candidate is awaiting review; if listed, review that candidate in memory settings. No change."
+          :"MEMORY_COMMAND_NEEDS_CONFIRMATION: nothing changed. No confirmation is bound to this request; do not interpret a bare yes as consent or promise it was saved.",
+      "not-stored":"MEMORY_COMMAND_NOT_STORED: nothing was saved."
+    };
+    return receipt[result.status];
+  }
+  type PreferenceOrigin={key?:string;check:()=>boolean};
+  const preferenceSources=new Map<string,{ref:string;origin:PreferenceOrigin;notice?:string}>();
+  function preferenceOrigin(id:string):PreferenceOrigin|undefined {
+    if(!owned(id)||isTemporary(id))return undefined;
+    const mode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
+    const unchanged=()=>!closing&&owned(id)&&!isTemporary(id)&&(options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode)===mode;
+    if(mode==="chat")return projectOf(id)===undefined?{check:()=>unchanged()&&projectOf(id)===undefined}:undefined;
+    if(mode!=="work"&&mode!=="code")return undefined;
+    const claim=currentHistoryClaim(id);
+    if(projectOf(id)!==undefined&&(!claim||claim.audience.kind!=="project"||!claim.bindingId))return undefined;
+    const key=mode+"-"+createHash("sha256").update(canonicalJson(claim?{mode,binding:claim.bindingId,audience:claim.audience}:{mode,unbound:true})).digest("hex");
+    return {key,check:()=>unchanged()&&(claim?claim.check():projectOf(id)===undefined)};
+  }
+  function verifiedPreference(id:string,ref:BoundSourceRef):PreferenceOrigin|undefined {
+    const known=preferenceSources.get(id),live=preferenceOrigin(id);
+    return known&&known.ref===canonicalJson(ref)&&known.origin.check()&&live?.check()&&known.origin.key===live.key?live:undefined;
+  }
+  const pendingPreferenceEdits=new Map<string,{bodyDigest:string;origin:PreferenceOrigin}>();
+  const userBodyDigest=(text:string)=>createHash("sha256").update(text).digest("hex");
+  /** Only the authenticated caption is read via its current source receipt; projected attachment contents never enter this route. */
+  async function acceptPreferenceSource(id:string,ref:BoundSourceRef,message:ChatMessage,origin:PreferenceOrigin|undefined,grant:object,validCaption:boolean,currentEdit?:()=>boolean){
+    preferenceSources.delete(id);
+    if(!validCaption||currentEdit&&!currentEdit()||!origin?.check()||message.role!=="user"||message.modelContext||typeof message.content!=="string"||
+       preferenceOrigin(id)?.key!==origin.key)return;
+    authority.require(grant,id);
+    if(ref.binding.contentRevision===1){
+      if(!source.hasUserReceipt(grant,id,ref.binding.messageId,message.content))return;
+    }else{
+      // commitUserEdit already required a canonical replace_user, not merely metadata.
+      const core=await resources();
+      if(await core.registry.readEvidence(core.access,core.router.token,ref)!==message.content)return;
+      authority.require(grant,id);if(currentEdit&&!currentEdit()||!origin.check()||preferenceOrigin(id)?.key!==origin.key)return;
+    }
+    const item:{ref:string;origin:PreferenceOrigin;notice?:string}={ref:canonicalJson(ref),origin};
+    preferenceSources.set(id,item);
+    while(preferenceSources.size>256)preferenceSources.delete(preferenceSources.keys().next().value!);
+    if(!classifyExplicitMemoryCommand(message.content))return;
+    item.notice=explicitNotice({status:"not-stored"});
+    const assertCurrent=()=>{authority.require(grant,id);if(currentEdit&&!currentEdit()||!verifiedPreference(id,ref))throw Error("MEMORY_PROJECT_INVALID")};
+    try{assertCurrent();const core=await resources();item.notice=explicitNotice(await core.policy.applyExplicitCommand(records.get(id)!.actor,ref,ownerLifetime.signal,assertCurrent))??item.notice;}
+    catch{/* The chat is already committed; a failed memory transaction is not a success or another automatic save. */}
   }
   function sameHistoryClaim(a:OriginClaim,b:OriginClaim):boolean{
     return a.mode===b.mode&&a.bindingId===b.bindingId&&canonicalJson(a.audience)===canonicalJson(b.audience);
@@ -361,7 +449,15 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const actorAuthority = createMainActorAuthority({ resolveActor });
       const registry = createMainSourceRegistry(backend.transport, { coordinate: actorAuthority.coordinate }), access = registry.authority.access(SCOPE);
       const settingsActor = actorAuthority.bindActor(access, router.token, { providerId: PROVIDER, sessionId: SETTINGS_SESSION, messageId: "main-actor-binding" });
-      const policy = createMainPolicy({ registry, transport: backend.transport, actorAuthority, resolveActor });
+      const policy = createMainPolicy({ registry, transport: backend.transport, actorAuthority, resolveActor,
+        workspaceNaturalContext:token=>{
+          const id=actorAuthority.requireActor(token).sessionId;
+          if(id===SETTINGS_SESSION||records.get(id)?.actor!==token)return undefined;
+          const origin=preferenceOrigin(id);
+          if(!origin?.check())throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+          return origin.key;
+        } });
+      const capturePolicy=policy;
       const recall = createMainRecall({ actorAuthority, transport: backend.transport });
       const history = createMainHistory({ actorAuthority, registry, transport: backend.transport, localRetrieval: backend.localRetrieval, onBudgetStats: createHistoryBudgetStatsRecorder(() => getStorageContext().files.historyBudgetStats).record });
       const coordinator = createMainUserFactCoordinator({ actorAuthority, registry, policy });
@@ -407,6 +503,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const id = run.identity.sessionId, state = temporaryRecords.get(id), target = captureTargets.get(run);
           if (!state || !target || !state.active) return fail("MEMORY_CONTEXT_CAPTURE_UNSUPPORTED");
           return createTemporaryRunCapture({ ...target, scopedRetrieval:true, store: options.store, runReader: options.runReader,
+            ...(state.priorProviderThroughSeq!==undefined?{priorProviderThroughSeq:state.priorProviderThroughSeq}:{}),
             onClose: () => { state.active = false; captureTargets.delete(run); grantsByContext.delete(run); } });
         },
         createCapture: ({ context, run, modelBudget, policy, runOptions, verifyContinuation }) => {
@@ -521,14 +618,30 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           try {
             const capture = createDefaultRunCapture({ ...target, context, store: options.store, runReader: options.runReader, actorAuthority, actorToken: state.actor, registry,
               beforeMutation: (kind, entry, ticket) => beforeCanonicalMutation(id, state, kind, entry, ticket), observedEventEpochs: state.eventEpochs,
-              attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop",
-              ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
+              attachmentProjection: attachments.token, scopedRetrieval:run.identity.entry==="desktop" ? true : run.identity.entry==="child"&&runOptions.guardWorkspaceFileResults ? "workspace-files" : false,
+              ...(run.identity.entry === "desktop" && run.identity.sessionMode === "persistent" ? { onUserSource: async (item: { sourceRef: BoundSourceRef; userTurnId: string; userText: string }) => {
                 const message = options.getSession(id)?.messages.find(current => current.id === item.userTurnId);
-                if (options.getSession(id)?.mode !== "chat" || !message || message.attachments?.length) return;
+                if (!message || message.role !== "user" || message.attachments?.length || message.modelContext) return;
+                 const origin=verifiedPreference(id,item.sourceRef);
+                 if(!origin||classifyExplicitMemoryCommand(item.userText))return;
                 const key = naturalKey(id, run.identity.runId);
-                naturalPending.delete(key); naturalPending.set(key, { sourceRef: item.sourceRef, profile: { id: run.identity.modelProfileId, revision: run.profileRevision } });
-                // Runs that never succeed leave their entry behind; keep only the newest few.
-                while (naturalPending.size > 32) naturalPending.delete(naturalPending.keys().next().value!);
+                // The opt-in smoke journal still proves all settled turns; it is not production natural intake.
+                const route=learningRoutes.get(key);
+                if(route==="blocked" || (!origin.key && backend.batchJournal && !route))return;
+                if(route?.kind==="batch"){
+                  naturalPending.delete(key);naturalPending.set(key,{sourceRef:item.sourceRef});
+                  while(naturalPending.size>32)naturalPending.delete(naturalPending.keys().next().value!);
+                  return;
+                }
+                if(extractMaintenance(item.userText).kind==="claims"||!eligibleNaturalSource(item.userText)||origin.key&&!workspacePersonalAttribute(item.userText))return;
+                const incarnation=options.store.historyOriginIncarnation(id);if(!incarnation)return;
+                // Only a currently authenticated direct-user reference is persisted; no model probe.
+                // Await the writer receipt before the provider can settle the foreground turn.
+                const profile=await configuredNaturalProfile({models,policy:capturePolicy},state.actor,id,run.identity.modelProfileId,run.profileRevision);
+                const current=()=>{profile.assertCurrent();runAuthority.require(grantsByContext.get(run)!);if(!origin.check())throw Error("MEMORY_POLICY_NATURAL_SCOPE_DENIED");
+                  if(options.store.historyOriginIncarnation(id)!==incarnation)throw Error("MEMORY_SOURCE_STALE")};
+                await capturePolicy.naturalCommand(state.actor,"capture",{sourceRef:item.sourceRef,profile:profile.profile,capture:{runId:run.identity.runId,incarnation,...(origin.key?{workspaceContext:origin.key}:{})}},ownerLifetime.signal,current);
+                naturalIdleDirty=true;
               } } : {}),
               ...(run.identity.entry === "desktop" ? { checkpointProjection: (proofs: readonly string[], eligible: number) =>
                 compaction.projection(id, run.identity.modelProfileId, proofs, eligible) } : {}),
@@ -536,7 +649,13 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               ...(useFacts ? { facts: { currentUserSource: async (current: { userTurnId: string; userRevision: number }) => {
                 runAuthority.require(grantsByContext.get(run)!);
                 return registry.capture(state.access, router.token, { providerId: PROVIDER, sessionId: id, messageId: current.userTurnId });
-              }, coordinator, selector, limits: { maxFacts: 8 } } } : {}),
+              }, sourceNotice:ref=>verifiedPreference(id,ref)?preferenceSources.get(id)?.notice:undefined,
+                coordinator:run.identity.entry!=="desktop"?coordinator:{onCommittedUserSource:async(token,ref,signal)=>{
+                 const origin=verifiedPreference(id,ref);if(!origin||preferenceSources.get(id)?.notice)return {items:[]};
+                 return capturePolicy.integrate(token,ref,signal,{desktopPreference:true,assertCurrent:()=>{
+                   runAuthority.require(grantsByContext.get(run)!);if(!origin.check())throw Error("MEMORY_PROJECT_INVALID");
+                 }});
+               }}, selector, limits: { maxFacts: 8 } } } : {}),
               history: { query: async (current, signal) => {
                 const assertCurrent = () => { runAuthority.require(grantsByContext.get(run)!); };
                 assertCurrent();
@@ -595,7 +714,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       liveRunAuthority = runAuthority;
       const natural=createNaturalExtractionRunner({policy,signal:ownerLifetime.signal});
       const batchIntake=backend.batchJournal && createMainBatchIntake({
-        store:options.store,port:backend.batchJournal,
+        store:options.store,port:backend.batchJournal,readOrdinary,
         isEligible:id=>!closing && owned(id) && !isTemporary(id) && options.getSession(id)?.mode==="chat" && projectOf(id)===undefined,
         eligibleTurnIds:id=>{
           const seen=new Set<string>(),eligible=new Set<string>();
@@ -603,7 +722,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             // Duplicate display IDs cannot confer evidence authority.
             if(seen.has(message.id)){eligible.delete(message.id);continue;}
             seen.add(message.id);
-            if(message.role==="user" && typeof message.content==="string" && !message.attachments?.length && !message.modelContext)
+            if(message.role==="user" && typeof message.content==="string" && !message.attachments?.length && !message.modelContext && !classifyExplicitMemoryCommand(message.content))
               eligible.add(message.id);
           }
           return eligible;
@@ -620,10 +739,12 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 const state=recordOwned(core,queue.sessionId);
                 return Promise.all(turns.map(async turn=>{
                   const ref=await registry.capture(state.access,router.token,{providerId:PROVIDER,sessionId:queue.sessionId,messageId:turn.userTurnId});
-                  return policy.naturalSource(state.actor,ref as BoundSourceRef,ownerLifetime.signal);
+                  const source=await policy.naturalSource(state.actor,ref as BoundSourceRef,ownerLifetime.signal);
+                  if(source.ref.binding.contentRevision!==turn.userRevision||classifyExplicitMemoryCommand(source.text))throw Error("MEMORY_BATCH_SOURCE_CHANGED");
+                  return source;
                 }));
               },
-              model:queue=>naturalModel(core,recordOwned(core,queue.sessionId).actor,selectedProfile(queue.sessionId),undefined,options.batchPreviewRestrictLoopback),
+              model:queue=>naturalModel(core,recordOwned(core,queue.sessionId).actor,selectedProfile(queue.sessionId),undefined,options.batchPreviewRestrictLoopback ? "preview-local" : "preview"),
             }} : {}),
           }) : undefined;
       return {...core,batchRecovery};
@@ -668,34 +789,132 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     return state;
   }
   async function record(id: string) {return recordOwned(await resources(),id)}
-  async function naturalModel(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,liveRevision?:number,loopbackOnly=false):Promise<ExtractionModel> {
+  function assertNaturalSession(id:string,profileId:string) {
+    if(closing || !preferenceOrigin(id)?.check() || selectedProfile(id)!==profileId)
+      throw Error("MEMORY_RUN_PROFILE_CHANGED");
+  }
+  async function configuredNaturalProfile(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,profileId:string,liveRevision?:number){
+    const origin=preferenceOrigin(id);assertNaturalSession(id,profileId);
+    if(!origin?.check())throw Error("MEMORY_PROJECT_INVALID");
+    const binding=core.models.extractionDefinition(profileId,liveRevision);
+    requireNaturalLoopback(binding.definition.baseUrl);
+    const assertCurrent=()=>{ownerLifetime.signal.throwIfAborted();assertNaturalSession(id,profileId);if(!origin.check()||preferenceOrigin(id)?.key!==origin.key)throw Error("MEMORY_PROJECT_INVALID");binding.assertCurrent()};
+    const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId,definition:binding.definition},ownerLifetime.signal,assertCurrent);
+    assertCurrent();return {profile,assertCurrent};
+  }
+  async function naturalModel(core:{models:ReturnType<typeof createProductionModelRegistry>;policy:ReturnType<typeof createMainPolicy>},actor:object,id:string,liveRevision?:number,mode:"natural"|"saved"|"preview-local"|"preview"="natural",sessionId?:string,captured?:NaturalJobView):Promise<ExtractionModel> {
+    const checkSession=()=>{
+      if(sessionId){assertNaturalSession(sessionId,id);if(captured?.capture&&captured.capture.workspaceContext!==preferenceOrigin(sessionId)?.key)throw Error("MEMORY_PROJECT_INVALID");}
+    };
+    checkSession();
     const requireLoopbackTrial=(address:string)=>{
       const url=new URL(address);
       if(url.protocol!=="http:"||!["127.0.0.1","[::1]"].includes(url.hostname)||url.username||url.password)throw Error("MEMORY_BATCH_PROVIDER_UNAVAILABLE");
     };
-    const binding=await core.models.bindForExtraction(id,liveRevision,loopbackOnly?requireLoopbackTrial:undefined);
-    ownerLifetime.signal.throwIfAborted(); binding.assertCurrent();
-    const profile=await core.policy.naturalCommand<NaturalModelProfile>(actor,"profile",{profileId:id,definition:{...binding.config,window:binding.budget.maxContextTokens,timeout:options.settings().chatRequestTimeoutSec??0}},ownerLifetime.signal);
-    binding.assertCurrent();
-    return createExtractionModel({profile,config:binding.config,adapter:binding.adapter,assertCurrent:()=>binding.assertCurrent(),
-      ...(loopbackOnly?{fetchImpl: (async(input,init)=>{
-        requireLoopbackTrial(input instanceof Request?input.url:String(input));
+    // A cloud profile or preference-category checkbox is not permission to send an extra request.
+    let naturalOrigin:string|undefined;
+    const configured=captured?.capture&&sessionId?await configuredNaturalProfile(core,actor,sessionId,id,liveRevision):undefined;
+    if(configured&&canonicalJson(configured.profile)!==canonicalJson(captured!.profile))throw Error("MEMORY_RUN_PROFILE_CHANGED");
+    // Persisted, validated results are pure local work, independent of an online model.
+    if(mode==="saved"&&configured)return {...configured,prepare:()=>{throw Error("MEMORY_NATURAL_REPLAY_ONLY")}};
+    const binding=mode==="saved"?(()=>{try{return core.models.bind(id)}catch{throw Error("MEMORY_NATURAL_LEGACY_PROFILE_UNPROVEN")}})():
+      await core.models.bindForExtraction(id,liveRevision,mode==="preview-local"?requireLoopbackTrial:
+        mode==="natural"?address=>{naturalOrigin=requireNaturalLoopback(address)}:undefined);
+    const checkCurrent=()=>{ownerLifetime.signal.throwIfAborted();checkSession();binding.assertCurrent();configured?.assertCurrent()}; checkCurrent();
+    const definition={...binding.config,window:binding.budget.maxContextTokens,timeout:options.settings().chatRequestTimeoutSec??0};
+    const profile=configured?.profile??await core.policy.naturalCommand<NaturalModelProfile>(actor,mode==="saved"?"profileCheck":"profile",
+      {profileId:id,definition,...(mode==="saved"?{expectedRevision:captured!.profile.revision}:{})},ownerLifetime.signal,checkCurrent);
+    checkCurrent();
+    if(mode==="saved") return {profile,assertCurrent:checkCurrent,prepare:()=>{throw Error("MEMORY_NATURAL_REPLAY_ONLY")}};
+    return createExtractionModel({profile,config:binding.config,adapter:binding.adapter,assertCurrent:checkCurrent,
+      ...(mode==="preview-local"||mode==="natural"?{fetchImpl: (async(input,init)=>{
+        checkCurrent();const address=input instanceof Request?input.url:String(input);
+        if (mode==="preview-local") requireLoopbackTrial(address);
+        else if (requireNaturalLoopback(address)!==naturalOrigin) throw Error("MEMORY_NATURAL_DESTINATION_DENIED");
         return fetch(input,{...init,redirect:"error"});
       }) as typeof fetch}:{}),
       verifiedLimits:{requestBytes:NATURAL_JOB_LIMITS.requestBytes,outputTokens:NATURAL_JOB_LIMITS.outputTokens,responseBytes:NATURAL_JOB_LIMITS.resultBytes},
       onDispatch:name=>recordRequest(name),onUsage:(name,usage)=>recordUsage(usage.input,usage.output,1,usage.cachedInput,name,usage.cacheCreation)});
   }
-  async function recoverNatural(core:Core,savedOnly:boolean):Promise<boolean> {
+  /** Only journaled direct-user references may acquire the exact successful SQLite receipt.
+   * Persist the proof under the same lease. No assistant text, history backfill or inference. */
+  async function settleProvedCaptures(core:Core,id:string,jobs:readonly NaturalJobView[]):Promise<Set<string>>{
+    const state=recordOwned(core,id),proved=new Set<string>();
+    for(const job of jobs){
+      if(closing)return proved;
+      if(!job.capture){proved.add(job.id);continue;}
+      const intake=job.capture;
+      try{
+        if(intake.workspaceContext!==preferenceOrigin(id)?.key)continue;
+        await core.policy.naturalSource(state.actor,job.sourceRef,ownerLifetime.signal);
+        // Resolve the coordinated source and job before the transcript lease. Only
+        // the final proof comparison and its single-writer acknowledgement run inside.
+        const commit=intake.proof?undefined:await core.policy.prepareNaturalSettlement(state.actor,job,ownerLifetime.signal);
+        const receipt=await options.store.withDurableBatchReadLease(id,async(snapshot,incarnation)=>{
+          if(incarnation!==intake.incarnation)return "source-changed" as const;
+          if(snapshot.entries.length>10000)throw Error("MEMORY_NATURAL_PROOF_UNAVAILABLE");
+          const turns=projectBatchTurnSnapshot(snapshot,incarnation,readOrdinary(id)).turns,
+            runs=new Map(snapshot.entries.filter(e=>e.kind==="assistant").map(e=>[e.id,e.runId]));
+          const turn=turns.find(t=>t.userTurnId===job.sourceRef.binding.messageId&&t.userRevision===job.sourceRef.binding.contentRevision&&runs.get(t.assistantEntryId)===intake.runId);
+          if(!turn){
+            if(intake.proof)return "source-changed" as const;
+            const assistant=snapshot.entries.find(e=>e.kind==="assistant"&&e.runId===intake.runId);
+            if(assistant&&classifySAssistantSettlement(snapshot.entries,assistant.id)==="interrupted")return "cancelled" as const;
+            const evidence=options.runReader?.get(intake.runId);
+            if(evidence?.runId===intake.runId&&evidence.conversationId===id&&(evidence.status==="cancelled"||evidence.status==="failed"))return "cancelled" as const;
+            return null;
+          }
+          const proof={assistantEntryId:turn.assistantEntryId,settlementSeq:turn.settlementSeq};
+          if(intake.proof&&canonicalJson(intake.proof)!==canonicalJson(proof))return "source-changed" as const;
+          if(intake.proof)return true;
+          const updated=await commit!(proof,()=>{
+            assertNaturalSession(id,job.profile.id);
+            if(options.store.historyOriginIncarnation(id)!==incarnation)throw Error("MEMORY_SOURCE_STALE");
+          });
+          return updated.capture?.proof&&canonicalJson(updated.capture.proof)===canonicalJson(proof)&&updated.phase==="unsent"?true:null;
+        });
+        if(receipt===true)proved.add(job.id);
+        else if(receipt)await core.policy.naturalCommand(state.actor,"block",{jobId:job.id,reason:receipt});
+      }catch(error){
+        const code=error instanceof Error?error.message:"";
+        const reason=code==="MEMORY_POLICY_SUPPRESSED"?"suppressed":code==="MEMORY_RUN_PROFILE_CHANGED"?"profile-changed":
+          ["MEMORY_SOURCE_INVALID","MEMORY_SOURCE_STALE","MEMORY_SOURCE_PENDING","MEMORY_SOURCE_DELETED","MEMORY_USER_SOURCE_DENIED"].includes(code)?"source-changed":null;
+        if(reason&&!closing)await core.policy.naturalCommand(state.actor,"block",{jobId:job.id,reason}).catch(()=>undefined);
+      }
+    }
+    return proved;
+  }
+  // No second queue and no new timer. Coalesce wakes; writer claims remain authoritative across owners.
+  const naturalWakes = new Map<string,Promise<void>>();
+  function wakeNatural(id?:string):Promise<void> {
+    if(!boot||closing)return Promise.resolve();
+    const key=id??"*",pending=naturalWakes.get(key);if(pending)return pending;
+    const p=boot.then(async core=>{
+      if(await recoverNatural(core,true,id))await recoverNatural(core,false,id);
+    }).catch(()=>undefined);
+    naturalWakes.set(key,p);naturalTasks.add(p);
+    void p.finally(()=>{naturalWakes.delete(key);naturalTasks.delete(p)});return p;
+  }
+  async function recoverNatural(core:Core,savedOnly:boolean,onlySession?:string):Promise<boolean> {
     try{
       if(closing)return false;const phase=savedOnly?"result-saved":"unsent",jobs=await core.policy.naturalJobs(core.settingsActor,true);
-      const sessions=new Set(jobs.filter(job=>job.phase===phase&&job.sourceRef.binding.providerId===PROVIDER).map(job=>job.sourceRef.binding.sessionId));
+      const sessions=new Set(jobs.filter(job=>job.phase===phase&&(!onlySession||job.sourceRef.binding.sessionId===onlySession)&&job.sourceRef.binding.providerId===PROVIDER).map(job=>job.sourceRef.binding.sessionId));
       for(const id of sessions){
         if(closing)return false;const session=options.getSession(id);
-        if(!session||session.mode!=="chat"||!owned(id)||isTemporary(id)||projectOf(id)!==undefined)continue;
-        const state=recordOwned(core,id);
-        await core.natural.recover(state.actor,profile=>naturalModel(core,state.actor,profile.id),ownerLifetime.signal,[phase]);
+        const origin=preferenceOrigin(id);
+        if(!session||!origin?.check())continue;
+        try{
+          const candidates=jobs.filter(job=>job.phase===phase&&job.capture?.workspaceContext===origin.key&&job.sourceRef.binding.sessionId===id&&job.sourceRef.binding.providerId===PROVIDER);
+          const state=recordOwned(core,id),proved=await settleProvedCaptures(core,id,candidates);
+          await core.natural.recover(state.actor,async(profile,job)=>{
+            if(selectedProfile(id)!==profile.id)throw Error("MEMORY_RUN_PROFILE_CHANGED");
+            const model=await naturalModel(core,state.actor,profile.id,undefined,savedOnly?"saved":"natural",id,job);
+            if(job.capture&&!(await settleProvedCaptures(core,id,[job])).has(job.id))throw Error("MEMORY_NATURAL_PROOF_UNAVAILABLE");
+            return model;
+          },ownerLifetime.signal,[phase],proved);
+        }catch{if(closing)return false;/* An unavailable session must not starve others. */}
       }
-      return jobs.some(job=>job.phase==="unsent");
+      return jobs.some(job=>job.phase==="unsent" && (!onlySession || job.sourceRef.binding.sessionId===onlySession));
     }catch(error){console.warn("[memory-natural] recovery unavailable",error instanceof Error&&/^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message)?error.message:"unexpected");return false}
   }
   function serialized<T>(operation: () => Promise<T>): Promise<T> { const pending = mutations.then(operation); mutations = pending.catch(() => undefined); return pending; }
@@ -721,6 +940,18 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     state.active = true;
     let grant: ReturnType<typeof core.runAuthority.issue> | undefined, run: ReturnType<typeof core.runAuthority.require> | undefined;
     try {
+      if(input.privateSide){
+        // Same volatile session, distinct destination. No existing capture/adapter token
+        // or old model's tool continuation is reused after the owner chooses a new profile.
+        if(!isLiveSideChatLease(input.privateSide)||input.privateSide.modelProfileId!==profileId) return fail("MEMORY_RUN_PROFILE_DENIED");
+        if(state.sideProfile!==undefined&&state.sideProfile!==profileId){
+          const cutoff=await options.store.withReadLease(id,async read=>(await read()).throughSeq);
+          requireAdmission(id);
+          if(!isLiveSideChatLease(input.privateSide)||input.privateSide.modelProfileId!==profileId)return fail("MEMORY_RUN_PROFILE_DENIED");
+          state.priorProviderThroughSeq=Math.max(state.priorProviderThroughSeq??0,cutoff);
+        }
+        state.sideProfile=profileId;
+      }
       grant = core.runAuthority.issue({ identity: { entry: "desktop", sessionId: id, runId: input.runId!, modelProfileId: profileId, sessionMode: "temporary" },
         actorToken: state.actor, sourceProvider: core.router.token, readActorTokens: [], signal: input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal });
       run = core.runAuthority.require(grant); captureTargets.set(run, target); grantsByContext.set(run, grant);
@@ -866,7 +1097,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       try {
         memoryRun.bindSink(input.transcriptSink);
         if (input.pollRunAdjustments) {
-          const runGrant = grant, runContext = run;
+          const runGrant = grant, runContext = run, originalPreference=preferenceOrigin(id);
           const release = bindRunAdjustmentPoller(input.pollRunAdjustments, { sessionId: id, runId: input.runId }, (permit, commitHistory) => serialized(async () => {
             core.runAuthority.require(runGrant);
             const allowed = requireRunAdjustmentPermit(permit, { sessionId: id, runId: target.runId });
@@ -874,14 +1105,24 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             if (!capture) return fail("MEMORY_RUN_ADJUSTMENT_DENIED");
             // Already committed to history (#96): finish its transcript entry only. Its source receipt
             // must already exist; it is never prepared again or minted from history.
+            const acceptCommittedAdjustment=async()=>{
+              if(!originalPreference?.check()||!source.hasUserReceipt(admission.grant,id,allowed.turnId,allowed.text))return;
+              const users=options.getSession(id)?.messages.filter(m=>m.id===allowed.turnId);
+              if(users?.length!==1||users[0].content!==allowed.text||users[0].attachments?.length||users[0].modelContext)return;
+              core.runAuthority.require(runGrant);
+              const ref=await core.registry.capture(core.access,core.router.token,{providerId:PROVIDER,sessionId:id,messageId:allowed.turnId});
+              if(!verifiedPreference(id,ref))await acceptPreferenceSource(id,ref,users[0],originalPreference,admission.grant,true);
+            };
             if (allowed.committed) {
               if (!source.hasUserReceipt(admission.grant, id, allowed.turnId, allowed.text)) return fail("MEMORY_RUN_ADJUSTMENT_DENIED");
-              return capture.commitRunAdjustment(permit, () => fail("MEMORY_RUN_ADJUSTMENT_DENIED"));
+              const committed=await capture.commitRunAdjustment(permit, () => fail("MEMORY_RUN_ADJUSTMENT_DENIED"));
+              try{await acceptCommittedAdjustment()}catch{/* Admission changes cannot undo a completed user insertion. */}
+              return committed;
             }
             // Do not hold the source queue while validating the old S/M/H boundary:
             // validation itself acquires source leases. The adapter owns the canonical
             // queue here, and the owner serializes this against desktop edits.
-            return capture.commitRunAdjustment(permit, () => source.mutate(() => {
+            const committed=await capture.commitRunAdjustment(permit, () => source.mutate(() => {
               core.runAuthority.require(runGrant);
               const ticket = source.prepareUserCommit(admission.grant, id, allowed.turnId);
               let message;
@@ -894,12 +1135,61 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
               source.finishUserCommit(ticket);
               return message;
             }));
+            try{await acceptCommittedAdjustment()}catch{/* No fallback receipt or resubmission after an unverified memory update. */}
+            return committed;
           }));
           adjustmentReleases.set(run, release);
         }
       } catch (error) { await memoryRun.close(); throw error; }
-      liveRuns.set(memoryRun, { grant });
-      return memoryRun;
+      // The ordinary model path must not admit a suppressed current source. Only
+      // the live receipt from a completed explicit forget transaction may settle
+      // this exact canonical turn locally, with a fixed response and no recall.
+      const item=preferenceSources.get(id);
+      if(input.controlledResponses||input.resumeFromRunId||input.codeWritePilot||input.usagePluginId||
+        !item||item.notice!==explicitNotice({status:"forgotten"})){
+        liveRuns.set(memoryRun,{grant});
+        return memoryRun;
+      }
+      const baseSink=input.transcriptSink;
+      let localForgetAttempted=false;
+      const settleExplicitForget=()=>serialized(async()=>{
+        if(localForgetAttempted)throw Error("MEMORY_CONTEXT_STREAM_RUN_REUSED");
+        const checkRun=()=>{
+          if(core.runAuthority.require(originalGrant)!==originalRun||admissions.get(id)!==admission||
+             !state.active||pendingUserWrites.has(id)||preferenceSources.get(id)!==item||!item.origin.check())
+            throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+        };
+        checkRun();
+        const snapshot=await options.store.read(id),entry=snapshot.entries.at(-1);
+        checkRun();
+        const payload=entry?.kind==="user"?entry.payload:entry?.kind==="turn_rewind"&&entry.payload.disposition==="replace_user"?entry.payload.replacementUser:undefined;
+        if(!entry?.turnId||!entry.revision||!payload||payload.attachments?.length||
+          entry.runId&&entry.runId!==target.runId)return undefined;
+        const candidate=await core.registry.capture(state.access,core.router.token,{providerId:PROVIDER,sessionId:id,messageId:entry.turnId});
+        checkRun();
+        if(!verifiedPreference(id,candidate)||candidate.binding.contentRevision!==entry.revision)return undefined;
+        const {sourceRef}=requireCommittedUserSource(core.actorAuthority,state.actor,candidate,"MEMORY_CONTEXT_TEMPORARY_UNSUPPORTED");
+        const checkCurrent=()=>{
+          checkRun();
+          if(!verifiedPreference(id,sourceRef))throw Error("MEMORY_CONTEXT_SOURCE_UNAVAILABLE");
+        };
+        if(await core.registry.readEvidence(state.access,core.router.token,sourceRef)!==payload.text)throw Error("MEMORY_CONTEXT_STREAM_TURN_STALE");
+        checkCurrent();
+        localForgetAttempted=true;
+        const reply=/\p{Script=Han}/u.test(payload.text)?"已忘记这项长期记忆。":"I've forgotten that long-term memory.";
+        // Use the genuine sink originally bound to this Main run. This one
+        // constant local response is not a model response or a general write permit.
+        await baseSink.appendAssistant({message:{role:"assistant",content:reply},roundId:"explicit-forget",guard:{
+          throughSeq:snapshot.throughSeq,checkCurrent,
+          validate:async()=>checkCurrent(),
+          commit:async write=>{checkCurrent();return write();},
+        }});
+        checkCurrent();
+        return reply;
+      });
+      const desktopRun=Object.freeze({...memoryRun,settleExplicitForget});
+      liveRuns.set(desktopRun, { grant });
+      return desktopRun;
     } catch (error) {
       if (grant) core.runAuthority.revoke(grant);
       if (run) { captureTargets.delete(run); grantsByContext.delete(run); }
@@ -997,14 +1287,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     };
     assertRecoveryCurrent();
     if (context.entry !== "child" || previousRunId === currentRunId) return fail("MEMORY_CHILD_RECOVERY_DENIED");
-    const requirePrevious = () => {
+    const requireOwner = () => {
       const previous = options.runReader?.session?.(previousRunId);
       if (!previous) return fail("MEMORY_CHILD_RECOVERY_EVIDENCE_UNAVAILABLE");
       if (previous.runId !== previousRunId || previous.conversationId !== context.sessionId) return fail("MEMORY_CHILD_RECOVERY_IDENTITY_MISMATCH");
       if (previous.status !== "running" && previous.status !== "interrupted") return fail("MEMORY_CHILD_RECOVERY_NOT_INTERRUPTED");
       return previous;
     };
-    const previous = requirePrevious(), snapshot = await options.store.read(context.sessionId);
+    const getSection=()=>resolveChildModelSection(requireOwner(),id=>options.runReader?.session?.(id));
+    const closeSection=async(requirePrevious:typeof requireOwner) => {
+    const previous = requirePrevious(), snapshot = await options.store.read(previous.conversationId);
+    const previousRunId=previous.runId;
     assertRecoveryCurrent(); requirePrevious();
     const assistants = snapshot.entries.filter(entry => entry.kind === "assistant" && entry.runId === previousRunId);
     if (!assistants.length && previous.toolCalls.length) return fail("MEMORY_CHILD_RECOVERY_BINDING_MISMATCH");
@@ -1018,7 +1311,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if (!instruction || instruction.kind !== "user" || instruction.payload.text !== previous.messages.find(message => message.role === "user")?.content) return fail("MEMORY_CHILD_RECOVERY_BINDING_MISMATCH");
     // Use the accepted canonical closer. The fresh ingress/owner fence applies to
     // each append; no former source capability or history snapshot is restored.
-    const sink = createTranscriptSink({ store: options.store, conversationId: context.sessionId, runId: previousRunId, assistantTurnId: `${previousRunId}-assistant` });
+    const sink = createTranscriptSink({ store: options.store, conversationId: previous.conversationId, runId: previousRunId, assistantTurnId: `${previousRunId}-assistant` });
     await sink.closeInterruption({ reason: "user_cancel", runSession: previous, assertCurrent: () => { assertRecoveryCurrent(); requirePrevious(); }, createGuard: throughSeq => ({
       throughSeq,
       checkCurrent: () => { assertRecoveryCurrent(); requirePrevious(); },
@@ -1026,6 +1319,17 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       commit: async write => { assertRecoveryCurrent(); requirePrevious(); return write(); },
     }) });
     assertRecoveryCurrent();
+    };
+    const section=getSection();
+    if(section && (section.status==="running" || section.status==="interrupted")){
+      await closeSection(()=>{
+        const current=getSection();
+        if(!current || current.runId!==section.runId || (current.status!=="running" && current.status!=="interrupted"))
+          return fail("MEMORY_CHILD_RECOVERY_IDENTITY_MISMATCH");
+        return current;
+      });
+    }
+    await closeSection(requireOwner);
   }
   const backgroundHost: BackgroundMemoryHost = Object.freeze({
     prepareBackgroundRun(input: Parameters<BackgroundMemoryHost["prepareBackgroundRun"]>[0]): Promise<BackgroundMemoryPreparedRun> {
@@ -1111,7 +1415,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
                 sourceProvider: core.router.token, readActorTokens, signal: current.signal ? AbortSignal.any([signal, current.signal]) : signal });
               const runContext = core.runAuthority.require(grant); captureTargets.set(runContext, target); grantsByContext.set(runContext, grant);
               try {
-                run = await core.runtime.openRun(grant, { prepareRunEvidence:context.entry==="child"?undefined:input.prepareRunEvidence,createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
+                run = await core.runtime.openRun(grant, { guardWorkspaceFileResults:context.entry==="child"&&input.guardWorkspaceFileResults,prepareRunEvidence:context.entry==="child"?undefined:input.prepareRunEvidence,createModelExecutionObserver: input.createModelExecutionObserver, localRunWindow: current.settings.contextWindowTokens, ollamaRunCapacity: current.settings.ollamaRunCapacity }); run.bindSink(current.transcriptSink); liveRuns.set(run, { grant }); return run;
               } catch (error) {
                 core.runAuthority.revoke(grant); if (run) await run.close();
                 captureTargets.delete(runContext); grantsByContext.delete(runContext); throw error;
@@ -1124,10 +1428,16 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
     },
   });
+  function prepareSensitiveReviewSource(core:Core,ref:import("../../../shared/memory-contracts").BoundSourceRef) {
+    // Register only the already-authorized original desktop source. A stale,
+    // deleted, temporary or inaccessible origin cannot supply review content.
+    if(ref.binding.providerId!==PROVIDER||ref.binding.sessionId===SETTINGS_SESSION||!owned(ref.binding.sessionId))return fail("MEMORY_ACTOR_DENIED");
+    recordOwned(core,ref.binding.sessionId);
+  }
   async function allCandidates(core: Awaited<ReturnType<typeof initialize>>) {
     const items: Awaited<ReturnType<typeof core.policy.candidates>>["items"] = [];
     let cursor: object | null = null;
-    do { const page = await core.policy.candidates(core.settingsActor, { limit: 100, ...(cursor ? { cursor } : {}) }); items.push(...page.items); cursor = page.cursor; } while (cursor);
+    do { const page = await core.policy.candidates(core.settingsActor, { limit: 100, ...(cursor ? { cursor } : {}) },ref=>prepareSensitiveReviewSource(core,ref)); items.push(...page.items); cursor = page.cursor; } while (cursor);
     if (options.batchPreviewUseModel && core.backend.batchSimulation) items.push(...await core.policy.batchCandidates(core.settingsActor));
     return items;
   }
@@ -1175,7 +1485,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       const grant = settingsGrant(event);
       try { return await serialized(async () => {
         settingsSource.require(grant); const core = await resources(); settingsSource.require(grant);
-        const recalled = await core.policy.manage(core.settingsActor), pending = await allCandidates(core); settingsSource.require(grant);
+        const recalled = await core.policy.manage(core.settingsActor,ref=>prepareSensitiveReviewSource(core,ref)), pending = await allCandidates(core); settingsSource.require(grant);
         const needed = new Set([...recalled, ...pending].flatMap(item => item.projectKey === undefined ? [] : [item.projectKey]));
         // Names are decoration: resolved only for the projects shown, best effort, never able to fail the panel.
         const names = resolveProjectNames(needed, { listSessionIds: () => options.listSessionIds(), getSession: id => options.getSession(id), ...(options.listProjectBindings ? { listProjectBindings: () => options.listProjectBindings!() } : {}) });
@@ -1186,7 +1496,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         };
         const place = <T extends { projectKey?: string; sourceRef: { binding?: { sessionId?: string } } }>(item: T): Omit<T, "projectKey"> & { projectRef?: string; projectName?: string; sourceTitle?: string } => {
           const { projectKey, ...rest } = item;
-          const projectName = projectKey === undefined ? undefined : names.get(projectKey), sourceTitle = titleOf(item.sourceRef);
+          const sensitive=("sensitiveCategory" in item&&!!item.sensitiveCategory)||("reason" in item&&item.reason===SENSITIVE_PENDING_REASON);
+          const projectName = projectKey === undefined ? undefined : names.get(projectKey), sourceTitle = sensitive?undefined:titleOf(item.sourceRef);
           return { ...rest, ...(projectKey === undefined ? {} : { projectRef: projectRefOf(projectKey) }), ...(projectName ? { projectName } : {}), ...(sourceTitle ? { sourceTitle } : {}) };
         };
         const facts = recalled.map(place) as MemoryPanelState["facts"];
@@ -1215,7 +1526,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           settingsSource.require(grant);await core.recall.apply(core.settingsActor,cap);
           panelInvalidated();return {status:"active" as const,factId:id,factRevision:expectedRevision};
         }
-        let assertion = "",batchSession:string|undefined;
+        let assertion = "",batchSession:string|undefined,sensitiveConfirmation=false;
         if (action.kind === "confirm" || action.kind === "reject") {
           const selected = (await allCandidates(core)).find(candidate => candidate.candidateId === action.id);
           if (!selected) return fail("MEMORY_CANDIDATE_NOT_FOUND");
@@ -1224,7 +1535,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             if (selected.reviewState !== "ready" || !selected.assertion.trim()) return fail("MEMORY_POLICY_UNRESOLVED");
             if (!action.contentHash || action.contentHash !== selected.contentHash) return fail("MEMORY_CONFIRMATION_STALE");
           }
-          assertion = selected.assertion;
+          sensitiveConfirmation=selected.reason===SENSITIVE_PENDING_REASON;
+          assertion = sensitiveConfirmation?"":selected.assertion;
           if(selected.candidateId.startsWith("bp-"))batchSession=selected.sourceRef.binding?.sessionId;
         } else {
           const selected = await core.policy.audit(core.settingsActor, action.id);
@@ -1234,7 +1546,8 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         settingsSource.require(grant);
         const nonce = randomUUID(); let sourceRef: import("../../../shared/memory-contracts").BoundSourceRef | undefined;
         if (action.kind === "confirm" || action.kind === "correct") {
-          const text = action.kind === "correct" ? action.text! : `I confirm the selected memory (${action.id}, revision ${action.expectedRevision}): ${assertion}${action.text ? "\n" + action.text : ""}`;
+          if(sensitiveConfirmation&&action.text!==undefined)return fail("MEMORY_CONFIRMATION_STALE");
+          const text = action.kind === "correct" ? action.text! : sensitiveConfirmation?sensitiveConfirmationStatement(action.id,action.expectedRevision,action.contentHash!):`I confirm the selected memory (${action.id}, revision ${action.expectedRevision}): ${assertion}${action.text ? "\n" + action.text : ""}`;
           const extraction = extractPreference(text);
           if (extraction.kind === "rejected") return fail("MEMORY_POLICY_SECRET");
           if (action.kind === "correct") await core.policy.validateCorrection(core.settingsActor, action.id, action.expectedRevision, text);
@@ -1254,11 +1567,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           if(!consent.enabled)return fail("MEMORY_CANDIDATE_NOT_FOUND");
           const confirmed=await batchIntake.withCurrentQueue(queue,consent.epoch,async()=>{
             settingsSource.require(grant);
-            return core.policy.act(core.settingsActor,policyEvent);
+            return core.policy.act(core.settingsActor,policyEvent,()=>settingsSource.require(grant));
           });
           return confirmed??fail("MEMORY_CANDIDATE_NOT_FOUND");
         }
-        return core.policy.act(core.settingsActor, policyEvent);
+        return core.policy.act(core.settingsActor, policyEvent,()=>settingsSource.require(grant));
       });
       settingsActions.set(key, pending);
       try { return await pending; } finally { if (settingsActions.get(key) === pending) settingsActions.delete(key); settingsSource.release(grant); }
@@ -1269,15 +1582,15 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         settingsSource.require(grant); const id = parseInternalId(factId), core = await resources(); settingsSource.require(grant);
         const audit = await core.policy.audit(core.settingsActor, id); settingsSource.require(grant);
         return { factId: audit.factId, revision: audit.revision, status: audit.status, reason: audit.reason,
-          sources: [...audit.supports.map(support => ({ sourceId: support.sourceRef.sourceId, revision: support.sourceRef.revision, kind: support.kind, validity: support.validity, occurredAt: null })),
-            ...audit.reviews.map(review => ({ sourceId: review.sourceRef.sourceId, revision: review.sourceRef.revision, kind: "review" as const, validity: "recorded", occurredAt: null }))] };
+          sources: [...audit.supports.map(support => ({ sourceId: support.sourceRef.sourceId, revision: support.sourceRef.revision, kind: support.kind, validity: support.validity, occurredAt: support.occurredAt ?? null })),
+            ...audit.reviews.map(review => ({ sourceId: review.sourceRef.sourceId, revision: review.sourceRef.revision, kind: "review" as const, validity: review.validity ?? "unknown", occurredAt: review.occurredAt ?? null }))] };
       }); } finally { settingsSource.release(grant); }
     },
   });
   const compaction = createDesktopConversationCompaction({
     store: options.store, runReader: options.runReader, clock, lifetime: ownerLifetime.signal,
     settings: options.settings, getSession: options.getSession,
-    lifecycleHooks: options.lifecycleHooks, onChanged: options.onCheckpointChanged,
+    lifecycleHooks: options.lifecycleHooks, onChanged: options.onCheckpointChanged, onPublished:id=>{void wakeNatural(id)},
     isRunning: id => pendingUserWrites.has(id) || admissions.has(id) || records.get(id)?.active === true,
     selectedProfile,
     modelFor: id => {
@@ -1331,6 +1644,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     if(!boot||closing||signal.aborted)return false;
     const core=await boot;if(closing||signal.aborted)return false;
     if(projectLessons.hasQueued()){await projectLessons.drainOne(signal);return !signal.aborted}
+    if(naturalIdleDirty){naturalIdleDirty=false;await wakeNatural();if(closing || signal.aborted)return false;}
     const page=await core.recall.dreamPage(core.settingsActor,signal);if(page.archived||page.consolidated)panelInvalidated();return page.more;
   }});
   const releaseForeground:(()=>void)[]=[];
@@ -1509,7 +1823,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         runHandles.set(handle, state); return handle;
       } catch (error) { authority.releaseRun(grant); throw error; }
     },
-    afterTranscript(id: string, input: { userTurnId?: string; transcriptRewind?: { disposition: string } }) {
+    afterTranscript(id: string, input: { userTurnId?: string; transcriptRewind?: { disposition: string } }, committedEdit?:CommittedWorkspacePreferenceEdit) {
       return serialized(async () => {
       if (!owned(id) || isTemporary(id)) return;
       const admission = requireAdmission(id);
@@ -1523,6 +1837,23 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           const current = users?.length === 1 ? attachmentClaim(id, users[0]) : undefined;
           if (!current || current.text !== pending.text || current.fingerprint !== pending.fingerprint) return fail("MEMORY_ATTACHMENT_DENIED");
           attachmentProofs.set(key, { ...pending, revision: ref.binding.contentRevision }); pendingAttachmentEdits.delete(key);
+        }
+        let edit=pendingPreferenceEdits.get(key);pendingPreferenceEdits.delete(key);
+        if(committedEdit){
+          edit=undefined;
+          const mode=options.getSessionKind?.(id)?.mode??options.getSession(id)?.mode;
+          if((mode==="work"||mode==="code")&&committedEdit.sessionId===id&&committedEdit.turnId===input.userTurnId&&
+             committedEdit.revision===ref.binding.contentRevision&&committedEdit.current()){
+            authority.bind(committedEdit.event,id);
+            const workspace=options.captureWorkspaceBindingForRun?.(id,mode),origin=preferenceOrigin(id);
+            if(origin?.check()&&workspace?.directoryCurrent()&&workspace.binding.bindingId===committedEdit.bindingId)
+              edit={origin,bodyDigest:userBodyDigest(committedEdit.text)};
+          }
+        }
+        if(edit){
+          const users=options.getSession(id)?.messages.filter(m=>m.id===input.userTurnId),message=users?.length===1?users[0]:undefined;
+          if(message&&typeof message.content==="string"&&userBodyDigest(message.content)===edit.bodyDigest)
+            await acceptPreferenceSource(id,ref,message,edit.origin,admission.grant,!message.attachments?.length||!!pending,committedEdit?.current);
         }
       }
       if (input.transcriptRewind) {
@@ -1540,7 +1871,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
     appendUser<T>(event: Event, id: string, message: ChatMessage, commit: () => T): Promise<T> {
       // Prove the sender before cancelling. Input takes precedence before any queued work.
       try { authority.bind(event, id); } catch (error) { return Promise.reject(error); }
-      const originalHistory=currentHistoryClaim(id);
+      const originalHistory=currentHistoryClaim(id),originalPreference=preferenceOrigin(id);
       compaction.cancel(id);
       pendingUserWrites.set(id, (pendingUserWrites.get(id) ?? 0) + 1);
       return serialized(async () => {
@@ -1577,7 +1908,10 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           }
           return value;
         });
-        if (result !== false) {await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,textDigest:createHash("sha256").update(message.content).digest("hex"),origin:originalHistory});else originalHistoryUsers.delete(id);}
+        if (result !== false) {
+          const ref=await core.registry.capture(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId: message.id });
+          await acceptPreferenceSource(id,ref,message,originalPreference,grant,!message.attachments?.length||!!approvedAttachment);
+          if(originalHistory?.check())originalHistoryUsers.set(id,{turnId:message.id,textDigest:createHash("sha256").update(message.content).digest("hex"),origin:originalHistory});else originalHistoryUsers.delete(id);}
         return result;
       }).finally(() => {
         const remaining = (pendingUserWrites.get(id) ?? 1) - 1;
@@ -1589,6 +1923,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         if (!owned(id) && !knownSessions.has(id)) return fail();
         const active = options.targets.getActive(); if (!active) return fail();
         const grant = bind(event, active.sessionId);
+        const editOrigin=active.sessionId===id?preferenceOrigin(id):undefined;
         compaction.cancel(id);
         if (isTemporary(id)) {
           // Nothing of a temporary conversation is in the source ledger, so there is nothing to retire there.
@@ -1599,7 +1934,7 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
         const core = await resources();
         if (owned(id)) await record(id);
         for (const messageId of new Set(changedUsers)) {
-          attachments.revokeTurn(id, messageId); attachmentProofs.delete(attachmentKey(id, messageId)); pendingAttachmentEdits.delete(attachmentKey(id, messageId));
+          attachments.revokeTurn(id, messageId); attachmentProofs.delete(attachmentKey(id, messageId)); pendingAttachmentEdits.delete(attachmentKey(id, messageId));pendingPreferenceEdits.delete(attachmentKey(id,messageId));
         }
         for (const messageId of new Set(changedUsers)) await core.registry.prepareIdentityChange(core.access, core.router.token, { providerId: PROVIDER, sessionId: id, messageId });
         if (changedUsers.length) { revokeAdmission(id); await records.get(id)?.native.invalidate("history-remove"); }
@@ -1610,6 +1945,11 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
             const users = options.getSession(id)?.messages.filter(message => message.id === messageId);
             const proof = users?.length === 1 ? attachmentClaim(id, users[0]) : undefined;
             if (proof) pendingAttachmentEdits.set(attachmentKey(id, messageId), proof);
+            const message=users?.length===1?users[0]:undefined;
+            if(editOrigin?.check()&&message?.role==="user"&&!message.modelContext&&typeof message.content==="string"&&(!message.attachments?.length||proof)){
+              pendingPreferenceEdits.set(attachmentKey(id,messageId),{origin:editOrigin,bodyDigest:userBodyDigest(message.content)});
+              while(pendingPreferenceEdits.size>256)pendingPreferenceEdits.delete(pendingPreferenceEdits.keys().next().value!);
+            }
           }
           return value;
         });
@@ -1617,16 +1957,18 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
       });
     },
     /** A successful desktop Chat turn may enqueue natural extraction. Never throws into chat. */
-    async onTurnSucceeded(input: { sessionId: string; runId: string }): Promise<void> {
+    async onTurnSucceeded(input: { sessionId: string; runId: string; localSettlement?: "memory-forget" }): Promise<void> {
       const key = naturalKey(input.sessionId, input.runId), item = naturalPending.get(key); naturalPending.delete(key);
       const route=learningRoutes.get(key); learningRoutes.delete(key);
-      if (!item || closing) return;
+      // Retire only this run's bookkeeping; a local memory receipt must not wake the natural queue.
+      if (closing || input.localSettlement==="memory-forget") return;
       try {
         const session = options.getSession(input.sessionId);
-        if (!session || session.mode !== "chat" || !owned(input.sessionId) || isTemporary(input.sessionId)) return;
+        if (!session || !preferenceOrigin(input.sessionId)?.check()) return;
         const core = await resources();
-        if (route === "blocked" || (core.batchIntake && projectOf(input.sessionId) === undefined && !route)) return;
+        if (route === "blocked") return;
         if (route?.kind === "batch") {
+          if(!item)return;
           const binding = item.sourceRef.binding;
           if (binding.sessionId === input.sessionId && binding.providerId === PROVIDER) {
             await route.settle({runId:input.runId,userTurnId:binding.messageId,userRevision:binding.contentRevision});
@@ -1634,21 +1976,15 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           }
           return;
         }
-        const state = records.get(input.sessionId);
-        if (state) {
-          const task = naturalModel(core,state.actor,item.profile.id,item.profile.revision).then(current=>core.natural.run(state.actor,item.sourceRef,current,ownerLifetime.signal));
-          naturalTasks.add(task);
-          try { await task; } catch (error) {
-            console.warn("[memory-natural] extraction unavailable", error instanceof Error && /^MEMORY_[A-Z0-9_]{1,100}$/.test(error.message) ? error.message : "unexpected");
-          } finally { naturalTasks.delete(task); }
-        }
+        // Success notifications are wakes, not evidence; the writer consumes the actual settlement.
+        await wakeNatural(input.sessionId);
       } catch { /* Natural extraction is optional and must not affect the chat. */ }
     },
     openRun(input: FireflyRunOptions): Promise<MainMemoryRun> {
       const pending = open(input); opening.add(pending); void pending.then(() => opening.delete(pending), () => opening.delete(pending)); return pending;
     },
     quiesce() {
-      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();projectGrantOffers.clear();releaseForeground.length=0; naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
+      if (closing) return; closing = true; if(idleTimer)clearInterval(idleTimer);dreaming.close();projectLessons.close();projectGrantOffers.clear();releaseForeground.length=0; preferenceSources.clear();pendingPreferenceEdits.clear();naturalPending.clear(); learningRoutes.clear(); ownerLifetime.abort(Error("MEMORY_CONTEXT_RUNTIME_CLOSED")); compaction.cancelAll(); attachments.quiesce(); attachmentProofs.clear(); pendingAttachmentEdits.clear(); authority.dispose(); releaseDeleted();
       for (const id of admissions.keys()) revokeAdmission(id);
       for (const prepared of channelPrepared) prepared.quiesce();
       for (const prepared of backgroundPrepared) prepared.quiesce();

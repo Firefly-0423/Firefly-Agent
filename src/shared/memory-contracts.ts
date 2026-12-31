@@ -12,6 +12,8 @@ export interface TypedUserFact {
 export type ActivationReason="policyAccepted"|"explicitUserConfirmed";
 export interface FactView extends FactDraft {
  typed?:TypedUserFact;
+ /** Sensitive approved facts are exposed only to the owner's management view. */
+ sensitiveCategory?:"dietary-restriction"|"communication-need";
  factId:string;revision:number;sourceRef:SourceRef;recordedAt:number;acceptedAt:number;
  supersededAt:number|null;activationReason:ActivationReason;policyVersion:string|null;
  provenance:{candidateId:string|null;evidenceId:string|null;activationSourceRef:SourceRef};

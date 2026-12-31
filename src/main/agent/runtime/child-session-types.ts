@@ -31,6 +31,15 @@ interface ParentRunContext {
 }
 
 interface ParentAccessContext {
+  /** Host-provided child policy routes use the same governance engine and cannot raise the parent's ceiling. */
+  liveChild?: {
+    workspace: import("../../tooling/registry/tool-context").WorkspaceRunAuthority;
+    knowsModel(id:string): boolean;
+    parentLevel?:()=>import("../../../shared/side-session-controls").SideFileAccessLevel;
+    resolveModel?(id:string): {vendorConfig:VendorConfig;contextWindowTokens?:number};
+    check: (level: import("../../../shared/side-session-controls").SideFileAccessLevel, ...args: Parameters<NonNullable<AgentLoopInput["checkPermission"]>>) => ReturnType<NonNullable<AgentLoopInput["checkPermission"]>>;
+    revalidate: (level: import("../../../shared/side-session-controls").SideFileAccessLevel,...args: Parameters<NonNullable<import("../../tooling/registry/tool-context").ToolContext["revalidateToolPermission"]>>) => boolean;
+  };
   capabilities?: RunCapabilities;
   resolvedWorkspaceRoot?: string;
   signal?: AbortSignal;
@@ -40,6 +49,8 @@ interface ParentAccessContext {
   fileAccessLevel?: import("../../platform/permission/permission-policy").AgentFileAccessLevel;
   toolOutputStore?: ToolOutputStore;
   revalidateToolPermission?: import("../../tooling/registry/tool-context").ToolContext["revalidateToolPermission"];
+  bindChildPermissions?: (context: import("../../tooling/registry/tool-context").ToolContext, tools: readonly ToolDefinition[], alive:()=>boolean, requested?:()=>import("../../../shared/side-session-controls").SideFileAccessLevel|undefined) =>
+    Pick<ParentAccessContext,"checkPermission"|"revalidateToolPermission"> & Pick<import("../../tooling/registry/tool-context").ToolContext,"workspaceAuthority"|"delegatedFileRead"|"ownerWorkspaceWriteEligible"> & {guardWorkspaceFileResults?:boolean};
   workReadScopes?: import("../../../shared/chat-types").WorkReadScope[];
 }
 

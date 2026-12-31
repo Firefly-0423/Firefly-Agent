@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
-import { initializeSchema } from "../core/schema";
+import { initializeSchema } from "../database/schema";
 import { initializeBatchWorkerJournal } from "../core/memory-batch-schema";
 import { MemoryBatchRepository } from "./memory-batch-repository";
 

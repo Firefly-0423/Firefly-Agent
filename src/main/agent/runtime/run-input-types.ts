@@ -33,6 +33,9 @@ export interface AguiRunInput {
 }
 
 export interface MainBuildOptionsContext {
+  /** 仅来自主进程已落盘的本轮用户点名。 */
+  desktopOperator?: true;
+  foregroundPublicQuery?: true;
   /** Authentic Main-only temporary side lease, not a renderer field. */
   sideChat?: import("../../platform/interaction/side-chat-owner").SideChatLease;
   attachmentGrant?: MainAttachmentGrant;

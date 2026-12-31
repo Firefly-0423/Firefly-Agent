@@ -1,16 +1,15 @@
 import {stageCodeResult,confirmCodeResult} from "./observed-code-runtime";
 import {afterDurableRepairPair,isRepairEditTool,noteOtherRepairMutation,reserveRepairEdit} from "../tools/project-repair-observer";
 import type {DurableToolResultReceipt} from "../../conversation/transcript/conversation-transcript-store";
-import { bindSkillHintReceipt } from "../../model/prompt/skill-result-hints";
 import type { ToolCall, ChatMessage } from "../../model/providers/types";
 import type { ToolCallResult } from "../../tooling/registry/tool-call-types";
 import {readHistoricalReadProof,type HistoricalReadProof} from "./observe-retrieval";
 import { bindScopedRetrievalReceipt, TranscriptWriteError } from "./transcript-sink";
-import { bindLiveRetrievalMessage } from "./scoped-retrieval-evidence";
+import { bindLiveRetrievalMessage, bindRetrievalDenial } from "./scoped-retrieval-evidence";
 import type { ToolObservation, ToolCallOutcome, SideEffectKind, AgentLoopToolLifecycleEvent, AgentLoopToolFinishedEvent } from "./types";
 import type { ToolRiskLevel } from "../../platform/permission/permission-policy";
 import { parseToolCallArgs, tryParseToolCallArgs, toolCallFingerprint } from "./types";
-import { dispatchToolCall, persistToolDispatchResult, type ToolDispatchResult } from "./tool-dispatcher";
+import { dispatchToolCall, retrievalDenialOrigin, persistToolDispatchResult, type ToolDispatchResult } from "./tool-dispatcher";
 import { classifyToolExecutionMode, scheduleToolCalls, type ToolScheduleCommitDecision,
   type ToolCallScheduleResult, type ToolCallExecution } from "./tool-call-scheduler";
 import { resolveSideEffect } from "./side-effect-resolver";
@@ -188,17 +187,14 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
   const buffered = run.streamController.flushProgressBufferAsProgress();
   if (buffered) host.onEvent?.({ type: "progress_text", content: buffered });
   const readBudget = workReadBudget(run, ordinary);
-  // Bind the actual target and its original admission before approval/dispatch, not a
-  // same-named tool (or a new grant) found after awaiting persistence.
-  const hintReaders = new Map<ToolCall, () => readonly string[]>();
-  const scope = run.toolDispatchContext.toolContext;
-  if (catalog && scope) for (const call of ordinary) {
-    const target = run.toolDispatchContext.tools.find(t => t.id === call.name);
-    const read = target?.modelSkillRecommendations;
-    if (target?.pluginMeta && read && !guarded.has(call) && catalog.available(target.id) === target) {
-      hintReaders.set(call, () => catalog.available(target.id) === target ? read(scope) : []);
-    }
-  }
+  // Named jobs keep their identity. If named and automatic workers could compete
+  // for the same lease, queue them; never substitute a different requested role.
+  const namedReads = researchSlots ? ordinary.flatMap(call => {
+    const args = tryParseToolCallArgs(call);
+    return typeof args?.partner_id === "string" ? [args.partner_id] : [];
+  }) : [];
+  const sharedIdentity = namedReads.length > 0 && (namedReads.length !== ordinary.length || new Set(namedReads).size !== namedReads.length);
+  const researchLimit = sharedIdentity ? 1 : namedReads.length || host.delegationRouting?.researchConcurrency || run.config.maxParallelToolCalls;
   let scheduled: ToolCallScheduleResult;
   try {
     scheduled = await scheduleToolCalls({
@@ -206,7 +202,7 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
       // Only a verified, pure read batch can use the existing delegation pool.
       // Mixed rounds and writers retain the serial coordinator path.
       maxParallel: !researchSlots && host.delegationRouting && ordinary.some(call => call.name === DELEGATE_AGENT_TOOL_ID)
-        ? 1 : run.config.maxParallelToolCalls,
+        ? 1 : researchSlots ? Math.min(run.config.maxParallelToolCalls, researchLimit) : run.config.maxParallelToolCalls,
       ...(researchSlots ? { deferGroupCommit: true } : {}),
       onFailure: (cause) => { run.toolExecutionFailure ??= { error: cause }; host.quiesceExecution?.(); },
       classify: (call) => {
@@ -230,7 +226,7 @@ export async function runToolRound(run: AgentLoopRun, toolCalls: ToolCall[]): Pr
         }, readBudget);
       },
       closeGroup: (group) => host.toolContext?.execution?.coordinator.closeGroup(group) ?? Promise.resolve(),
-      commit: ({ call }, result) => commitToolResult(run, call, researchSlots ? { ...result, toolSideEffect: "read_only" } : result, readBudget, hintReaders.get(call)),
+      commit: ({ call }, result) => commitToolResult(run, call, researchSlots ? { ...result, toolSideEffect: "read_only" } : result, readBudget),
       notExecuted: async ({ call }, reason): Promise<ToolDispatchResult> => reason === "execution_error"
         ? { outcome: "failure", category: "fatal", tool: call.name, message: "工具执行异常，结果不可用（execution error）" }
         : { outcome: "not_executed", category: "runtime_safety", tool: call.name, message: reason },
@@ -261,7 +257,7 @@ function preserveUncertainEffectIfNeeded(run: AgentLoopRun, call: ToolCall, tool
 }
 async function commitToolResultMessage(run: AgentLoopRun, input: {
   call: ToolCall; message: ChatMessage; outcome: ToolCallOutcome; fullRef?: string; fileRead?: FileReadEvidence;
-  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;historicalRead?:HistoricalReadProof;
+  roundId: string; toolSideEffect?: SideEffectKind; retrievalCurrent?:()=>boolean;historicalRead?:HistoricalReadProof; denied?:ToolDispatchResult;
 }): Promise<DurableToolResultReceipt|void> {
   const advertised = run.disclosureRefs?.has(input.call) ? CALL : run.routedToolDeclarations?.get(input.call)?.name;
   const message = advertised ? { ...input.message, name: advertised } : input.message;
@@ -274,6 +270,11 @@ async function commitToolResultMessage(run: AgentLoopRun, input: {
     if(input.retrievalCurrent){
       bindLiveRetrievalMessage(message,input.retrievalCurrent,input.outcome==="success"&&!run.input.memoryRun?run:undefined);
       if(run.input.transcriptSink)bindScopedRetrievalReceipt(run.input.transcriptSink,message,input.retrievalCurrent,parent,input.historicalRead);
+    }
+    if(input.denied && input.outcome!=="success"){
+      const current=bindRetrievalDenial(run,message,input.denied);
+      if(current && run.input.transcriptSink)
+        bindScopedRetrievalReceipt(run.input.transcriptSink,message,current,parent);
     }
     run.checkpoint();
     if (run.checkpointFailure) throw new Error(`执行状态保存失败：${run.checkpointFailure}`);
@@ -391,7 +392,7 @@ function limitWorkRead(run: AgentLoopRun, call: ToolCall, result: ToolDispatchRe
   const context = run.toolDispatchContext.toolContext;
   if (budget === undefined || call.name !== "read_file" || result.outcome !== "success" || !context?.conversationId || !context.runId
       || result.output === undefined || result.preview === undefined || result.message !== result.preview || result.toolOutputRef) return result;
-  const fullOutputRef = result.retrievalCurrent ? undefined : toolOutputResultRef(toolOutputRecordId(context.conversationId, context.runId, call.id));
+  const fullOutputRef = result.retrievalCurrent ? undefined : toolOutputResultRef(toolOutputRecordId(context.conversationId, run.input.toolOutputStore?.modelSectionRunId ?? context.runId, call.id));
   const fits = (candidate: ToolDispatchResult) =>
     estimateMessageTokens([toolResultMessage(call, { ...candidate, fullOutputRef })]) <= budget;
   if (fits(result)) return result;
@@ -506,7 +507,7 @@ function readFileEvidence(call: ToolCall, result: ToolDispatchResult): FileReadE
   } catch { return undefined; }
   return undefined;
 }
-async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult, readBudget?: number, readHints?: () => readonly string[]): Promise<ToolScheduleCommitDecision> {
+async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolDispatchResult, readBudget?: number): Promise<ToolScheduleCommitDecision> {
   const host = run.input;
   const effect = result.toolSideEffect ?? resolveCallSideEffect(run, call);
   const counters = (run.state.toolFailureStreaks ??= {});
@@ -551,15 +552,11 @@ async function commitToolResult(run: AgentLoopRun, call: ToolCall, result: ToolD
   const fileRead = readFileEvidence(call, commitResult);
   if (commitResult.artifactPage && call.name === LOAD_ARTIFACT_TOOL_ID) run.toolDispatchContext.artifactWindow?.attach(paired, commitResult.artifactPage);
   const durable=await commitToolResultMessage(run, { call, message: paired, outcome: commitResult.outcome,
-    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent,historicalRead:readHistoricalReadProof(commitResult) });
+    ...(commitResult.fullOutputRef ? { fullRef: commitResult.fullOutputRef } : {}), ...(fileRead ? { fileRead } : {}), roundId: `round-${run.rounds}`, toolSideEffect: effect, retrievalCurrent:commitResult.retrievalCurrent,historicalRead:readHistoricalReadProof(commitResult),denied:retrievalDenialOrigin(result)?result:undefined });
   if(run.input.transcriptSink&&(call.name==="run_verification"||isRepairEditTool(call.name))){
     const settled=commitResult.outcome==="success"&&paired.toolCallId===call.id&&
       commitResult.rawResult?.toolExecuted!==false&&!commitResult.rawResult?.deduplicated;
     afterDurableRepairPair(run.toolDispatchContext.toolContext,call.id,call.name,settled,run.input.transcriptSink,durable);
-  }
-  if (commitResult.outcome === "success" && readHints) {
-    const saved = run.messages.at(-1);
-    if (saved?.toolCallId === call.id) bindSkillHintReceipt(saved, readHints);
   }
   host.onToolLifecycle?.({ toolCallId: call.id, toolName: call.name, toolSideEffect: effect, ...externalReceipt(run, call),
     status: commitResult.outcome === "unknown" ? "unknown" : commitResult.outcome === "not_executed" ? "not_executed" : "committed" });

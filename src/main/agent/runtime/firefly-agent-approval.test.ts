@@ -33,9 +33,10 @@ import { toolRegistry, type ToolDefinition } from "../../tooling/registry/tool-r
 import { cancelPendingApprovalsForRun, registerPermissionIpc, setCurrentLevel } from "../../platform/permission/permission";
 import { prepareAgentLoopRun } from "./adapter/run-preparation";
 import { prepareToolRuntime } from "./adapter/tool-runtime";
-import { runChildSession } from "./child-session-runtime";
-import { AgentSessionRegistry } from "../tasks/agent-session-registry";
-import { TaskSessionStore } from "../tasks/task-session-store";
+import { getTaskSessionStore } from "../tasks/task-session-store";
+import { openTaskModelBudget } from "./task-model-budget-owner";
+import { runInTaskModelBudget } from "../../model/context/task-model-budget";
+import { SPECIALIST_AGENTS } from "../../../shared/specialist-agents";
 import { answerApproval, getPendingApproval } from "../../platform/permission/permission";
 import { createApprovalReview } from "../../platform/toast/approval-review";
 import { getConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
@@ -375,24 +376,36 @@ describe("approval requests carry the run id (ChatPage G2)", () => {
 
   it("child approval uses the parent run id and child origin and is cancelled with the parent run", async () => {
     const parentRunId = "g2-parent";
-    const config = options("code", parentRunId);
+    // The production Coder route accepts registered file tools, not a supplied child label on Main.
+    const writer = { ...tool, id: "write_file" }, previous = toolRegistry.getById(writer.id);
+    const profile = { id: "g2-model", provider: "custom", baseUrl: "https://fixture.invalid/v1", model: "fixture", apiKey: "", contextWindowTokens: 96_000 };
+    const models = await import("../../model/config/model-settings");
+    const routing = vi.spyOn(models, "loadModelSettings").mockReturnValue({ ...models.loadModelSettings(),
+      modelProfiles: [profile], defaultModelProfileId: profile.id, agentModelProfiles: { coding: profile.id } });
     const controller = new AbortController();
-    const signal = controller.signal;
-    const prepared = await prepareAgentLoopRun(config, signal);
-    const runtime = prepareToolRuntime({ options: config, signal, prepared, sendBaseEvent: vi.fn() });
-    const store = new TaskSessionStore(host.root);
-    const session = new AgentSessionRegistry(store).acquire({ agentId: "g2-agent", modelProfile: "coding",
-      savedModelProfileId: "g2-model", parentConversationId: config.conversationId!, parentRunId,
-      mode: "code", resolvedWorkspaceRoot: host.root, description: "G2 child", prompt: "Save synthetic note" });
-    const pending = runChildSession({ session, store, prompt: "Save synthetic note", description: "G2 child",
-      systemPrompt: "Synthetic", tools: [tool], lease: null, config: { totalTimeoutMs: 0, maxRounds: 3 },
-      parent: { parentConversationId: config.conversationId!, parentRunId, mode: "code", systemPrompt: "Synthetic",
-        vendorConfig: prepared.vendorConfig, tools: [tool], signal: runtime.signal,
-        fileAccessLevel: "per-action", checkPermission: runtime.checkPermission } });
+    let pending: ReturnType<NonNullable<ReturnType<typeof prepareToolRuntime>["agentExecutor"]>> | undefined;
     try {
-      await vi.waitFor(() => expect(cards()).toEqual([expectedCard(parentRunId, {
-        agentId: session.agent.id, childRunId: session.childRunId,
-      })]));
+      toolRegistry.register(writer);
+      host.llm.mockReset().mockResolvedValueOnce({ text: "", toolCalls: [{ ...call, name: writer.id }], finishReason: "tool_calls", raw: {},
+        assistantMessage: { role: "assistant", content: "", toolCalls: [{ ...call, name: writer.id }] } })
+        .mockResolvedValue({ text: "Saved", toolCalls: [], finishReason: "stop", raw: {}, assistantMessage: { role: "assistant", content: "Saved" } });
+      const config = { ...options("code", parentRunId), tools: [writer], resolvedWorkspaceRoot: host.root };
+      const signal = controller.signal;
+      const prepared = await prepareAgentLoopRun(config, signal);
+      const runtime = prepareToolRuntime({ options: config, signal, prepared, sendBaseEvent: vi.fn() });
+      const store = getTaskSessionStore(host.root);
+      const role = SPECIALIST_AGENTS.find(agent => agent.id === "implementation")!;
+      expect(runtime.agentExecutor).toBeTypeOf("function");
+      const budget = openTaskModelBudget(prepared.runStore, parentRunId, config.conversationId!, profile.contextWindowTokens);
+      pending = runInTaskModelBudget(budget, () => runtime.agentExecutor!({ agentId: "coder", prompt: "Save synthetic note",
+        intent: { capability: "coder", objective: "Save synthetic note", done_when: "Saved", toolCallId: "parent-delegate" } }));
+      await vi.waitFor(() => {
+        const [session] = store.listForParent(config.conversationId!);
+        expect(session.agent.id).toBe(role.id);
+        expect(cards()).toEqual([expectedCard(parentRunId, {
+          toolId: writer.id, agentId: role.id, agentName: role.nickname, childRunId: session.childRunId,
+        })]);
+      });
       expect(execute).not.toHaveBeenCalled();
       cancelPendingApprovalsForRun(parentRunId);
       expect(host.send.mock.calls.filter(([channel]) => channel === IPC.PERMISSION_APPROVAL_SETTLED).map(([, payload]) => payload))
@@ -404,7 +417,11 @@ describe("approval requests carry the run id (ChatPage G2)", () => {
     } finally {
       controller.abort();
       for (const card of cards()) if (card.runId) cancelPendingApprovalsForRun(card.runId);
-      await pending;
+      try { await pending; } finally {
+        routing.mockRestore();
+        toolRegistry.unregister(writer.id);
+        if (previous) toolRegistry.register(previous);
+      }
     }
   });
 });

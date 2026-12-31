@@ -88,9 +88,25 @@ const activeOwners = new Set<string>();
 const legacyOperations = new Map<string, number>();
 
 const durableToolResult=Symbol("durable SQLite tool result");
-export type DurableToolResultReceipt=Readonly<{runId:string;callId:string;at:number;[durableToolResult]:true}>;
+export type DurableToolResultReceipt=Readonly<{runId:string;callId:string;at:number;firstVerificationSession?:string;[durableToolResult]:true}>;
 export function isDurableToolResultReceipt(value:unknown):value is DurableToolResultReceipt {
   return !!value&&typeof value==="object"&&(value as Partial<DurableToolResultReceipt>)[durableToolResult]===true;
+}
+/** Attest ordinal, not outcome. Observe only call metadata during the existing
+ * idempotency scan; no second history read, SQLite query or message-body inspection. */
+function firstVerificationWitness(row:TranscriptAppendInput) {
+  if(row.kind!=="tool_result"||!row.runId||row.payload.message.name!=="run_verification"||row.payload.outcome!=="success")return;
+  let matched=false,ambiguous=false;
+  return {observe(old:TranscriptEntry){
+    if(ambiguous||old.runId!==row.runId)return;
+    if(old.kind==="tool_result"&&old.payload.message.name==="run_verification"){ambiguous=true;return}
+    if(old.kind!=="assistant")return;
+    for(const call of old.payload.toolCalls??[]){
+      if(call.name!=="run_verification")continue;
+      if(matched||old.id!==row.payload.assistantEntryId||call.id!==row.payload.toolCallId){ambiguous=true;return}
+      matched=true;
+    }
+  },first:()=>matched&&!ambiguous};
 }
 export class ConversationTranscriptStore {
   private readonly now: () => number;
@@ -176,7 +192,11 @@ export class ConversationTranscriptStore {
         }
       }
       // 幂等主键：entryId 已存在，first-write-wins，返回原条目
-      const existingById = state.entries.find((entry) => entry.id === input.id);
+      const verification=observeDurableToolResult&&this.sqlite?firstVerificationWitness(input):undefined;
+      const existingById = state.entries.find((entry) => {
+        verification?.observe(entry);
+        return entry.id === input.id;
+      });
       if (existingById) {
         if (guard)
           throw Error("MEMORY_CONTEXT_STREAM_RUN_REUSED");
@@ -233,7 +253,7 @@ export class ConversationTranscriptStore {
           // Only a new committed canonical SQLite row can attest this time. An
           // idempotent existing row, legacy JSONL or ephemeral append never does.
           if(observeDurableToolResult&&entry.kind==="tool_result"&&entry.runId&&entry.payload.toolCallId&&Number.isSafeInteger(entry.at)&&entry.at>=0){
-            try{observeDurableToolResult(Object.freeze({runId:entry.runId,callId:entry.payload.toolCallId,at:entry.at,[durableToolResult]:true as const}))}
+            try{observeDurableToolResult(Object.freeze({runId:entry.runId,callId:entry.payload.toolCallId,at:entry.at,...(verification?.first()?{firstVerificationSession:conversationId}:{}),[durableToolResult]:true as const}))}
             catch{/* Diagnostic receipt must not affect the committed write. */}
           }
           if(this.codeWitnesses.watches(conversationId) && (entry.kind==="assistant" || entry.kind==="turn_rewind" || entry.kind==="tool_result" && entry.payload.codeCommand)) {

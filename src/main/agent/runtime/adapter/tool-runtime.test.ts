@@ -330,16 +330,13 @@ describe("harness tool runtime", () => {
     expect(getCurrentLevel).toHaveBeenCalledTimes(1);
   });
 
-  it("forwards the tool call and sub-agent origin into the approval request", async () => {
+  it("rejects a supplied partner label on the unbound main permission path", async () => {
     getCurrentLevel.mockReturnValue("per-action");
     const runtime = prepareRuntime();
     getById.mockReturnValue({ id: "write_file", risk: "fs-write", name: "Write", description: "fixture" });
 
-    await runtime.checkPermission("write_file", {}, undefined, { toolCallId: "call-1", agentId: "reviewer", childRunId: "child-1" });
-
-    expect(checkPermission).toHaveBeenCalledWith(expect.objectContaining({
-      origin: { toolCallId: "call-1", agentId: "reviewer", childRunId: "child-1" },
-    }));
+    expect(await runtime.checkPermission("write_file", {}, undefined, { toolCallId: "call-1", agentId: "reviewer", childRunId: "child-1" })).toBe(false);
+    expect(checkPermission).not.toHaveBeenCalled();
   });
 
   it("passes the session snapshot into normal permission checks after global permission changes", async () => {
@@ -358,6 +355,22 @@ describe("harness tool runtime", () => {
     getById.mockReturnValue({ id: "write_file", risk: "fs-write", name: "Write", description: "fixture" });
     expect(await runtime.checkPermission("write_file", {})).toBe(false);
     expect(checkPermission).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original parent prompt on reads while a live read-only child cannot write or grant access to other tools", async () => {
+    getCurrentLevel.mockReturnValue("per-action");
+    const options = {conversationId:"side-actual",conversationMode:"work",permissionMode:"normal",messages:[{role:"user",content:"Read note"}],
+      workspaceAuthority:{binding:{bindingId:"A",workspaceRoot:"A",displayName:"A",boundAt:1},directoryCurrent:()=>true,observedDirectoryKey:()=>true},
+      isDesktopApprovalCurrent:()=>true,settings:{}};
+    const runtime=prepareToolRuntime({options:options as never,prepared:{threadId:options.conversationId,runId:"run-A",systemPrompt:"",vendorConfig:{},tools:[testRead,testWrite],runStore:{}} as never,signal:new AbortController().signal,sendBaseEvent:vi.fn()});
+    const child=createAgentExecutor.mock.calls[0][0].parent.liveChild!;
+    getCurrentLevel.mockReturnValue("full");
+    expect(await child.check("read-only","read_file",{})).toBe(true);
+    expect(checkPermission).toHaveBeenCalledWith(expect.objectContaining({level:"per-action"}));
+    expect(await child.check("read-only","write_file",{})).toBe(false);
+    expect(await child.check("read-only","write_file",{path:"B"})).toBe(false);
+    expect(checkPermission).toHaveBeenCalledTimes(1);
+    expect(runtime.toolContext.fileAccessLevel).toBe("per-action");
   });
 
   it("uses one signal for context, permission, and task execution", async () => {
@@ -383,7 +396,10 @@ describe("harness tool runtime", () => {
     expect(createAgentExecutor).toHaveBeenCalledWith(expect.objectContaining({
       parent: expect.objectContaining({ signal: runtime.signal }),
     }));
-    expect(createAgentExecutor.mock.calls[0][0].profiles.map(profile => profile.id)).toEqual(["research", "implementation"]);
+    const ids = createAgentExecutor.mock.calls[0][0].profiles.map(profile => profile.id);
+    expect(ids).toEqual(["research", "knowledge", "documents-data", "strategy-planning", "coordination-debug",
+      "implementation", "architecture", "tooling-skills", "ops-release"]);
+    expect(runtime.delegationRouting?.capabilities.flatMap(c => c.partners?.map(p => p.id) ?? [])).toEqual(ids);
     expect(runtime.delegationRouting?.capabilities.map(capability => capability.id)).toEqual(["researcher", "coder"]);
     controller.abort();
     expect(runtime.signal.aborted).toBe(true);

@@ -1,9 +1,53 @@
 import type { BrowserDomInput } from "../../../shared/manual-browser";
 import { ACCOUNT_ACTION_LABEL_SOURCE, ACCOUNT_PATH_SOURCE, SENSITIVE_FIELD_SOURCE } from "../../../shared/browser-account-policy";
+/** Only ordinary anchor links are retargeted. Let Chromium perform the
+ * default navigation, including site cancellation and Main's existing guards.
+ */
+const ordinaryLink = String.raw`
+  // HTML target: an explicit attribute wins, even when it is empty.
+  // https://html.spec.whatwg.org/multipage/semantics.html#the-base-element
+  const anchorTarget = a => (a.getAttribute('target') ?? a.ownerDocument.querySelector('base[target]')?.getAttribute('target') ?? '').toLowerCase();
+  const blankAnchor = a => a instanceof HTMLAnchorElement && a.isConnected && a.hasAttribute('href')
+    && anchorTarget(a) === '_blank' && !a.hasAttribute('download');
+  const useCurrentTab = a => {
+    if (!blankAnchor(a)) return;
+    const target = a.getAttribute('target');
+    a.setAttribute('target', '_self');
+    setTimeout(() => {
+      if (a.getAttribute('target') !== '_self') return;
+      if (target === null) a.removeAttribute('target');
+      else a.setAttribute('target', target);
+    }, 0);
+  };
+`;
+/** The manual path handles real Chromium clicks only, not script popups or
+ * synthetic DOM clicks. All window creation remains denied in Main.
+ */
+export function browserOrdinaryLinkScript(): string {
+  return String.raw`(() => {
+    ${ordinaryLink}
+    if (location.protocol !== 'https:' || globalThis.__fireflyOrdinaryLinkDocument === document) return;
+    globalThis.__fireflyOrdinaryLinkDocument = document;
+    window.addEventListener('click', event => {
+      if (!event.isTrusted || event.defaultPrevented || event.button !== 0
+        || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+      if (!blankAnchor(anchor)) return;
+      try {
+        const url = new URL(anchor.href);
+        if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return;
+        // Public/private host policy belongs to Main's existing native navigation guard.
+      } catch { return; }
+      useCurrentTab(anchor);
+    }, true);
+  })()`;
+}
+
 /** Fixed source in an isolated world. Only JSON data crosses this boundary;
  * callers cannot supply JavaScript, selectors, evaluation expressions or a CDP command.
  */
-const operation = String.raw`(input => {
+const operation = String.raw`((input, captureVisual) => {
+  ${ordinaryLink}
   const denied = () => ({ok:false});
   if (location.href !== input.url || location.protocol !== 'https:') return denied();
   const sensitive = new RegExp(${JSON.stringify(SENSITIVE_FIELD_SOURCE)}, 'i');
@@ -44,7 +88,7 @@ const operation = String.raw`(input => {
   const clickable = el => {
     if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[download]') || accountAction.test(el.getAttribute('aria-label') || el.innerText || el.textContent || '')) return false;
     const a = el.closest('a[href]');
-    if (a) return safeUrl(a.href) && !a.download && (!a.target || a.target === '_self');
+    if (a) return safeUrl(a.href) && !a.download && (!anchorTarget(a) || anchorTarget(a) === '_self' || blankAnchor(a));
     if (el.tagName === 'BUTTON' && el.type === 'submit' && el.form) return searchSubmit(el);
     if (el.tagName === 'INPUT') return false;
     return ['BUTTON','SUMMARY'].includes(el.tagName) || el.getAttribute('role') === 'button';
@@ -67,14 +111,70 @@ const operation = String.raw`(input => {
   }
   const state = globalThis.__fireflyBrowserDom;
   if (!state || state.document !== document || state.snapshotId !== input.snapshotId) return denied();
+  if (input.kind === 'scroll') {
+    if (document.visibilityState !== 'visible' || !['up','down'].includes(input.direction)
+      || (input.distance !== undefined && !['small','half','page'].includes(input.distance))) return denied();
+    const root = document.scrollingElement;
+    const noScroll = () => ({outcome:'not_scrollable',deltaY:0});
+    if (!root) return noScroll();
+    const viewport = root.clientHeight, max = root.scrollHeight - viewport;
+    const rootOverflow = getComputedStyle(root).overflowY;
+    const overflow = root === document.documentElement && (!rootOverflow || rootOverflow === 'visible') && document.body
+      ? getComputedStyle(document.body).overflowY : rootOverflow;
+    if (viewport <= 0 || max <= 0 || overflow === 'hidden' || overflow === 'clip') return noScroll();
+    const before = root.scrollTop, sign = input.direction === 'down' ? 1 : -1;
+    if ((sign < 0 && before <= 0) || (sign > 0 && before >= max - 0.5)) return {outcome:'boundary',deltaY:0};
+    const fraction = input.distance === 'small' ? 0.25 : input.distance === 'page' ? 1 : 0.5;
+    root.scrollBy({top:sign * Math.max(1,Math.round(viewport * fraction)),behavior:'instant'});
+    const deltaY = root.scrollTop - before;
+    return deltaY * sign > 0 ? {outcome:'moved',deltaY} : denied();
+  }
   const el = state.refs.get(input.ref);
   if (!el || !visible(el)) return denied();
-  if (input.kind === 'click' && clickable(el)) { el.click(); return {ok:true}; }
+  // Presentation receipt only; never another query or a prerequisite for an action.
+  // Only the already-authorized target. Clipped/obscured/unmeasurable targets
+  // have no marker. No text, selectors, href or input value are included.
+  const visualTarget = () => {
+    if (!captureVisual) return {};
+    try {
+      if (window.visualViewport && window.visualViewport.scale !== 1) return {};
+      const rect = el.getBoundingClientRect(), viewportWidth = innerWidth, viewportHeight = innerHeight;
+      if (![rect.x,rect.y,rect.width,rect.height,viewportWidth,viewportHeight].every(Number.isFinite)) return {};
+      const x = Math.max(0,rect.left), y = Math.max(0,rect.top);
+      const right = Math.min(viewportWidth,rect.right), bottom = Math.min(viewportHeight,rect.bottom);
+      const width = right - x, height = bottom - y;
+      if (width <= 0 || height <= 0 || !el.contains(document.elementFromPoint(x + width/2,y + height/2))) return {};
+      return { visualTarget: { x,y,width,height,viewportWidth,viewportHeight } };
+    } catch { return {}; }
+  };
+  if (input.kind === 'click' && clickable(el)) {
+    const visual = visualTarget();
+    const anchor = el.closest('a[href]');
+    useCurrentTab(anchor);
+    // Navigation API identifies the actual link source, unlike a URL or
+    // matching renderer window-open event. Listen only during this click.
+    // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-sourceelement
+    const nav = window.navigation;
+    if (!(anchor instanceof HTMLAnchorElement) || !nav) { el.click(); return {ok:true,...visual}; }
+    const href = anchor.href;
+    let event, count = 0;
+    const record = value => { if (++count === 1) event = value; };
+    nav.addEventListener('navigate', record);
+    try { el.click(); } finally { nav.removeEventListener('navigate', record); }
+    if (count === 1 && event.isTrusted && event.sourceElement === anchor &&
+      !event.defaultPrevented && !event.signal.aborted && event.downloadRequest === null &&
+      event.formData === null && ['push','replace'].includes(event.navigationType) &&
+      event.destination.url === href && safeUrl(href)) {
+      return {ok:true,navigation:{url:href},...visual};
+    }
+    return {ok:true,...visual};
+  }
   if (input.kind === 'type' && textInput(el) && typeof input.text === 'string' && input.text.length <= 4000) {
+    const visual = visualTarget();
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto,'value').set.call(el,input.text);
-    el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true};
+    el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true,...visual};
   }
   return denied();
 })`;
-export function browserDomScript(input: BrowserDomInput): string { return `${operation}(${JSON.stringify(input)})`; }
+export function browserDomScript(input: BrowserDomInput, captureVisual = false): string { return `${operation}(${JSON.stringify(input)}${captureVisual === true ? ",true" : ""})`; }
