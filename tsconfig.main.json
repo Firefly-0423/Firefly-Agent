@@ -20,7 +20,9 @@
     "src/**/*.test.ts",
     "src/**/*.acceptance.ts",
     "src/**/*.test-support.ts",
-    "src/main/features/diagnostics/sim/**"
+    "src/main/features/diagnostics/sim/**",
+    "src/main/agent/memory-runtime/__tests__/**",
+    "src/main/memory/core/fixtures/**"
   ],
   "include": [
     "src/plugins/v2/**/*.ts",

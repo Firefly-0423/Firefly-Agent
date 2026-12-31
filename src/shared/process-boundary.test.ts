@@ -11,7 +11,7 @@ const srcRoot = path.resolve(__dirname, "..");
 const mainRoot = path.join(srcRoot, "main");
 const codeExtensions = [".ts", ".tsx", ".js", ".cjs", ".mjs"];
 const isTestFile = (file: string) =>
-  /\.(test|acceptance)\.[a-z]+$/.test(file) || /\.test-support\./.test(file) || /[\\/](fixtures|testing|test-utils|test-support)[\\/]/.test(file);
+  /\.(test|acceptance)\.[a-z]+$/.test(file) || /\.test-support\./.test(file) || /[\\/](__tests__|fixtures|testing|test-utils|test-support)[\\/]/.test(file);
 
 function listFiles(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
