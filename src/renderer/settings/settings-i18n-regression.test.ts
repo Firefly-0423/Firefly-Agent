@@ -24,6 +24,14 @@ test.each([
   expect(copy.settings.panel).not.toHaveProperty("asr.aliyunHint");
 });
 
+test.each([zh, en])("plugin settings keep public lookup without retired built-in provider copy", copy => {
+  const plugins = copy.settings.panel.plugins;
+  expect(plugins.search.public).toEqual(expect.any(String));
+  for (const key of ["weather", "travel", "music", "mapConnections", "sharedMapKey", "routeSource", "musicConnected"]) {
+    expect(plugins).not.toHaveProperty(key);
+  }
+});
+
 test("history deletion is absent and translated navigation text remains outside the icon's fixed width", () => {
   const browser = settingsWindow();
   const doc = browser.document;

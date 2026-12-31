@@ -758,26 +758,6 @@
         "logTitle": "消息日志"
       },
       "plugins": {
-        "weather": {
-          "title": "天气查询",
-          "sourceOpenMeteo": "Open-Meteo（免配置，推荐）",
-          "sourceAmap": "高德天气（需 Key，国内准）",
-          "source": "天气源",
-          "registerKey": "注册 Key",
-          "hint": "Open-Meteo 免配置直接用。默认城市在「我的信息」面板填。",
-          "descEnd": "）。",
-          "desc": "查指定城市的实时天气与预报。Open-Meteo 免配置，或用高德（",
-          "amapKey": "高德 Key",
-          "amapHint": "高德开放平台 → 控制台 → 应用管理 → 创建「Web服务」类型 Key。"
-        },
-        "travel": {
-          "title": "高德出行",
-          "registerKey": "注册 Key",
-          "hint": "高德开放平台 → 控制台 → 应用管理 → 创建「Web服务」类型 Key。与天气查询共用同一个 Key。",
-          "descEnd": "，与天气查询共用）。",
-          "desc": "查驾车/步行/骑行/公交的路线规划和预计时间。需要高德 Key（",
-          "amapKey": "高德 Key"
-        },
         "subheading": "管理网页查询、视觉、邮件和插件服务。",
         "search": {
           "title": "公开网页查询",
@@ -791,16 +771,7 @@
           "visionEnabled": "启用图像理解",
           "minimaxKey": "MiniMax Key"
         },
-        "music": {
-          "title": "音乐工具",
-          "open": "状态与控制",
-          "desc": "读取并控制已运行的 QQ Music 桌面客户端：状态、播放、暂停与切歌。"
-        },
         "heading": "插件与服务",
-        "mapConnections": "天气与路线服务",
-        "sharedMapKey": "高德 Key（天气和路线共用）",
-        "routeSource": "路线供应商",
-        "musicConnected": "允许流萤连接已运行的 QQ Music",
         "disconnected": "未连接",
         "file": {
           "title": "文件访问权限",
