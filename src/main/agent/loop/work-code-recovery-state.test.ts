@@ -55,6 +55,39 @@ describe("Main-owned Work/Code recovery projection", () => {
     expect(recovered.state.uncertainEffects).toEqual([]);
     expect(recovered.state.priorCompletedEffectKeys).toEqual([]);
   });
+  it("retains two successful committed internal todo pairs without inventing an external effect identity",()=>{
+    const todoRecords=["todo-initial","todo-partial"].map(toolCallId=>({toolCallId,toolName:"update_todo",sideEffect:"non_idempotent_side_effect" as const,status:"committed" as const,updatedAt:5}));
+    const todoProofs=todoRecords.map(row=>({conversationId:"task",runId:"old",assistantEntryId:"assistant-"+row.toolCallId,toolCallId:row.toolCallId,toolName:row.toolName,outcome:"success" as const}));
+    const recovered=prepareWorkCodeRecoveryState(checkpoint({toolCalls:[...todoRecords,record],state:{todoItems:[{id:"a",content:"First",status:"completed"},{id:"b",content:"Second",status:"pending"}],uncertainEffects:[]}}),evidence({toolResults:[...todoProofs,result]}));
+    expect(recovered.state.todoItems.map(({id,status})=>({id,status}))).toEqual([{id:"a",status:"completed"},{id:"b",status:"pending"}]);
+    expect(recovered.state.uncertainEffects).toEqual([]);
+    expect(recovered.state.priorCompletedEffectKeys).toEqual([key]);
+  });
+  it("never adds a completion key from a todo receipt even if legacy metadata includes a matched digest",()=>{
+    const todo={...record,toolCallId:"todo",toolName:"update_todo",completedEffectKey:prior};
+    const proof={...result,toolCallId:"todo",toolName:"update_todo",effectKey:prior};
+    const recovered=prepareWorkCodeRecoveryState(checkpoint({toolCalls:[todo]}),evidence({toolResults:[proof]}));
+    expect(recovered.state.priorCompletedEffectKeys).toEqual([]);
+    expect(recovered.state.uncertainEffects).toEqual([]);
+  });
+  it.each(["missing","duplicate","wrong-run","wrong-conversation","wrong-tool","missing-assistant","unknown","failure","started"] as const)("does not infer a completed internal todo from %s evidence",kind=>{
+    const todo={toolCallId:"todo-partial",toolName:"update_todo",sideEffect:"non_idempotent_side_effect" as const,status:kind==="started"?"started" as const:"committed" as const,updatedAt:5};
+    const receipt:WorkCodeRecoveryEvidence["toolResults"][number]={conversationId:"task",runId:"old",assistantEntryId:"assistant",toolCallId:todo.toolCallId,toolName:todo.toolName,outcome:"success"};
+    const proofs=kind==="missing"?[]:kind==="duplicate"?[receipt,receipt]:[{...receipt,
+      ...(kind==="wrong-run"?{runId:"different"}:{}),...(kind==="wrong-conversation"?{conversationId:"different"}:{}),...(kind==="wrong-tool"?{toolName:"write_file"}:{}),...(kind==="missing-assistant"?{assistantEntryId:""}:{}),
+      ...(kind==="unknown"?{outcome:"unknown" as const}:{}),...(kind==="failure"?{outcome:"failure" as const}:{})}];
+    const recovered=prepareWorkCodeRecoveryState(checkpoint({toolCalls:[todo]}),evidence({toolResults:proofs}));
+    expect(recovered.state.uncertainEffects).toContainEqual(expect.objectContaining({id:"old:todo-partial",toolName:"update_todo"}));
+    expect(recovered.state.priorCompletedEffectKeys).toEqual([]);
+  });
+  it("does not bless an external write lacking host identity or remove pre-existing uncertainty",()=>{
+    const old={id:"ancestor:unconfirmed-todo",toolCallId:"unconfirmed-todo",toolName:"update_todo",fingerprint:digestInvocation("old"),message:"unconfirmed"};
+    const todo={toolCallId:"todo-partial",toolName:"update_todo",sideEffect:"non_idempotent_side_effect" as const,status:"committed" as const,updatedAt:5};
+    const proof={conversationId:"task",runId:"old",assistantEntryId:"assistant",toolCallId:todo.toolCallId,toolName:todo.toolName,outcome:"success" as const};
+    const recovered=prepareWorkCodeRecoveryState(checkpoint({toolCalls:[todo,{...record,completedEffectKey:undefined}],state:{todoItems:[],uncertainEffects:[old]}}),evidence({toolResults:[proof,{...result,effectKey:undefined}]}));
+    expect(recovered.state.uncertainEffects.map(e=>e.id).sort()).toEqual(["ancestor:unconfirmed-todo","old:exec-a"]);
+    expect(recovered.state.priorCompletedEffectKeys).toEqual([]);
+  });
   it("drops legacy repeat authorization and old diagnostic/output text", () => {
     const old={id:"old:unknown",toolCallId:"unknown",toolName:"run_shell",fingerprint:"old private args",
       message:"raw old output",repeatAuthorization:{source:"user" as const,grantedAt:1}};

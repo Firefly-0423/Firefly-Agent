@@ -34,7 +34,7 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
   edge.home=home;vi.stubEnv(process.platform==="win32"?"USERPROFILE":"HOME",home);
   const config={provider:"Offline continuation OpenAI compatible",model:"offline-fixture",baseUrl:"http://127.0.0.1:19777/v1",apiKey:"synthetic-only",explicitTransport:"openai" as const};
   const settings={...config,contextWindowTokens:128000,modelProfiles:[{id:"offline-continuity",...config,contextWindowTokens:128000}],defaultModelProfileId:"offline-continuity",chatRequestTimeoutSec:15} as ModelSettings;
-  type Step={id:string;step:string}|{disconnect:true}|{reply:true|string}|{hold:true};
+  type Step={id:string;step:string}|{id:string;toolName:string;args:Record<string,unknown>}|{disconnect:true}|{reply:true|string}|{hold:true};
   const sequence:Step[]=[];
   const requests:any[]=[], decisions:{userText:string;candidate:unknown}[]=[];
   let intentDecision:"same_task"|"new_task"|"unclear"|"fail"|"hold"="same_task",intentHeld=false,intentAborted=false;
@@ -78,7 +78,7 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
       });
     }
     const answer="reply" in step&&typeof step.reply==="string"?step.reply:"Finished remaining synthetic work";
-    const planned="id" in step?{id:step.id,type:"function",function:{name:step.step==="partial"?"continuity_fixture_uncertain":"continuity_fixture_mutation",arguments:JSON.stringify({step:step.step})}}:undefined;
+    const planned="id" in step?{id:step.id,type:"function",function:"toolName" in step?{name:step.toolName,arguments:JSON.stringify(step.args)}:{name:step.step==="partial"?"continuity_fixture_uncertain":"continuity_fixture_mutation",arguments:JSON.stringify({step:step.step})}}:undefined;
     const chunk=(delta:object,finish_reason:string|null)=>JSON.stringify({id:"continuation-"+requests.length,object:"chat.completion.chunk",created:1,model:"offline-fixture",choices:[{index:0,delta,finish_reason}],...(finish_reason?{usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}:{})});
     return body.stream ? new Response("data: "+chunk(planned?{role:"assistant",tool_calls:[{...planned,index:0}]}:{role:"assistant",content:answer},null)+"\n\ndata: "+chunk({},planned?"tool_calls":"stop")+"\n\ndata: [DONE]\n\n",{status:200,headers:{"content-type":"text/event-stream"}}):
       new Response(JSON.stringify({id:"continuation",object:"chat.completion",created:1,model:"offline-fixture",choices:[{message:planned?{role:"assistant",tool_calls:[planned]}:{role:"assistant",content:answer},finish_reason:planned?"tool_calls":"stop"}],usage:{prompt_tokens:12,completion_tokens:4,total_tokens:16}}),{status:200,headers:{"content-type":"application/json"}});
@@ -317,6 +317,50 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(fs.readFileSync(newPlan,"utf8")).toBe("- Old approved synthetic task");
     expect(decisions).toHaveLength(6);
     expect(executions).toEqual(["A","partial","B"]);
+    // Reproduce the real product acceptance: two committed internal todo results around an A write,
+    // then a disconnect, a fresh natural-language resumption, one B write and final completed todo.
+    sessionId=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;id=sessionId;
+    expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode:"code",rendererTargetId:"239-main"})).toBe(true);
+    edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+    const todoPick=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"code",sessionId:id});
+    expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:todoPick.path,selectionRef:todoPick.selectionRef})).toMatchObject({ok:true});
+    const todoAuthority=store.captureWorkspaceBindingForRun(id,"code")!;
+    expect(plan.enterPlanDiscussing(id,project,todoAuthority).ok).toBe(true);
+    const todoPlan=plan.getPlanPath(id);fs.mkdirSync(path.dirname(todoPlan),{recursive:true});fs.writeFileSync(todoPlan,"- Write synthetic A and B");
+    plan.markPlanWritten(id);expect(plan.moveToReview(id)).toBe(true);expect(approveFixturePlan(id,"- Write synthetic A and B")).toBe(true);
+    const nativeWrites=process.platform==="win32"&&fs.existsSync(path.join(process.cwd(),"native","target","release","firefly-workspace.exe"));
+    // CI without the existing native helper still exercises the genuine Main dispatcher and canonical effect receipt via an isolated in-memory mutation.
+    const writeStep=(callId:string,note:"a"|"b"):Step=>nativeWrites?{id:callId,toolName:"write_file",args:{path:"todo-fixture-"+note+".txt",content:"Verified synthetic "+note}}:{id:callId,step:"todo-note-"+note};
+    const todoStep=(callId:string,a:string,b:string):Step=>({id:callId,toolName:"update_todo",args:{todos:[{id:"a",content:"Write synthetic A",status:a},{id:"b",content:"Write synthetic B",status:b}]}});
+    async function settleWrites(runId:string,allowedCalls:string[]){
+      const seen=new Set<string>();
+      await expect.poll(async()=>{
+        for(const card of approvals.filter(card=>card.runId===runId&&!seen.has(card.id))){
+          expect(allowedCalls).toContain(card.toolCallId);seen.add(card.id);
+          expect(await invoke(IPC.PERMISSION_APPROVAL_RESOLVE,{id:card.id,allowed:true})).toMatchObject({ok:true});
+        }
+        return agui.hasActiveConversationRun();
+      },{timeout:20000}).toBe(false);
+    }
+    sequence.push(todoStep("todo-initial","in_progress","pending"),writeStep("note-a-once","a"),todoStep("todo-partial","completed","pending"),{disconnect:true});
+    const todoOld=await send("Write synthetic A and B in order");await settleWrites(todoOld.ack.runId,["note-a-once"]);
+    expect(runStore.get(todoOld.ack.runId)).toMatchObject({status:"interrupted",recoveryReason:"model_interrupted",state:{uncertainEffects:[],todoItems:[{id:"a",status:"completed"},{id:"b",status:"pending"}]}});
+    const beforeTodo=await transcript.read(id);
+    const oldPairs=beforeTodo.entries.filter(e=>e.runId===todoOld.ack.runId&&e.kind==="tool_result");
+    expect(oldPairs.map(e=>e.kind==="tool_result"&&[e.payload.toolCallId,e.payload.outcome])).toEqual([["todo-initial","success"],["note-a-once","success"],["todo-partial","success"]]);
+    expect(runStore.get(todoOld.ack.runId)?.toolCalls.filter(c=>c.toolName==="update_todo")).toEqual([expect.objectContaining({toolCallId:"todo-initial",status:"committed"}),expect.objectContaining({toolCallId:"todo-partial",status:"committed"})]);
+    const aKey=runStore.get(todoOld.ack.runId)?.toolCalls.find(c=>c.toolCallId==="note-a-once")?.completedEffectKey;
+    expect(aKey).toMatch(/^sha256:/);
+    if(nativeWrites){expect(fs.readFileSync(path.join(project,"todo-fixture-a.txt"),"utf8")).toBe("Verified synthetic a");expect(fs.existsSync(path.join(project,"todo-fixture-b.txt"))).toBe(false);}
+    sequence.length=0;sequence.push(writeStep("note-a-duplicate-probe","a"),writeStep("note-b-once","b"),todoStep("todo-complete","completed","completed"),{reply:true});intentDecision="same_task";
+    const todoNew=await send("流萤，接着把还没完成的笔记做完吧",todoOld.ack.runId);await settleWrites(todoNew.ack.runId,["note-b-once"]);
+    const newPairs=(await transcript.read(id)).entries.filter(e=>e.runId===todoNew.ack.runId&&e.kind==="tool_result");
+    expect(newPairs.map(e=>e.kind==="tool_result"&&[e.payload.toolCallId,e.payload.outcome])).toEqual([["note-a-duplicate-probe","not_executed"],["note-b-once","success"],["todo-complete","success"]]);
+    expect(runStore.get(todoNew.ack.runId)).toMatchObject({status:"completed",resumedFromRunId:todoOld.ack.runId,state:{uncertainEffects:[],priorCompletedEffectKeys:[aKey],todoItems:[{id:"a",status:"completed"},{id:"b",status:"completed"}]}});
+    expect(runStore.get(todoNew.ack.runId)?.recoveryReason).toBeUndefined();
+    expect(await invoke(IPC.AGENT_RUN_GET_INTERRUPTED,id)).toBeNull();expect(plan.getPlanState(id)).toBe("NORMAL");
+    if(nativeWrites){expect(fs.readFileSync(path.join(project,"todo-fixture-a.txt"),"utf8")).toBe("Verified synthetic a");expect(fs.readFileSync(path.join(project,"todo-fixture-b.txt"),"utf8")).toBe("Verified synthetic b");}
+    else expect(executions.slice(-2)).toEqual(["todo-note-a","todo-note-b"]);
   }finally{
     await close?.();vi.unstubAllGlobals();vi.unstubAllEnvs();
     fs.rmSync(base,{recursive:true,force:true});

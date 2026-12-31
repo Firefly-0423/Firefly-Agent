@@ -48,6 +48,10 @@ export const prepareWorkCodeRecoveryState: PrepareWorkCodeRecoveryState = (check
     }
     if(lifecycle.sideEffect==="read_only"||lifecycle.status==="planned"||lifecycle.status==="not_executed")continue;
     const committed=lifecycle.status==="committed"&&proof?.outcome==="success";
+    // The reserved update_todo builtin only replaces validated in-memory task notes.
+    // Its exact committed success pair is not an external mutation, and must never mint an effect key.
+    // Missing, mismatched, ambiguous or unsuccessful receipts retain the existing conservative path.
+    if(committed&&lifecycle.toolName==="update_todo")continue;
     const confirmed=committed&&hostEffectKey(proof.effectKey)&&proof.effectKey===lifecycle.completedEffectKey;
     if(confirmed)completed.add(proof.effectKey!);
     const verifiedLaunch=committed&&hostJobId(proof.backgroundJobId)&&proof.backgroundJobId===lifecycle.backgroundJobId;
