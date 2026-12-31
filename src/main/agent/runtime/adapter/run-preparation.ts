@@ -10,9 +10,8 @@ import { stablePromptFingerprint, type PromptLayers } from "../../../model/promp
 import { toolRegistry, type ToolDefinition } from "../../../tooling/registry/tool-registry";
 import type { VendorConfig, ChatMessage } from "../../../model/providers/types";
 import { vendorConfigFromSettings } from "../../../model/providers/vendor-config";
-import { prepareAgentRunRecovery } from "../../loop/run-recovery";
-import * as recoveryImplementation from "../../loop/run-recovery";
-import type {PrepareWorkCodeRecoveryState, PreparedWorkCodeRecoveryState} from "../../loop/work-code-recovery-types";
+import { prepareAgentRunRecovery, prepareWorkCodeRecoveryState } from "../../loop/run-recovery";
+import type {PreparedWorkCodeRecoveryState} from "../../loop/work-code-recovery-types";
 import {isWorkCodeMode} from "../../loop/run-continuity";
 import { getAgentRunStore, type AgentRunRequestSnapshot } from "../../loop/run-store";
 import { appendRunFact, materializeAgentLoopStartTranscript, buildAgentLoopPromptLayers } from "./prompt-builder";
@@ -226,11 +225,8 @@ export async function prepareAgentLoopRun(
     const evidence=await config.workCodeContinuation!.readEvidence!();
     signal.throwIfAborted();
     if(!continuationOwnerCurrent(config)||store.getLatestWorkCodeRecovery(conversationId,config.conversationMode??"")?.runId!==stored.runId)throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
-    // Lane2 owns effect recovery. Until its contract implementation is present, never fall back to provider history.
-    const recover=(recoveryImplementation as Partial<{prepareWorkCodeRecoveryState:PrepareWorkCodeRecoveryState}>).prepareWorkCodeRecoveryState;
-    if(!recover)throw Error("AGENT_RUN_RECOVERY_EVIDENCE_UNAVAILABLE");
     const {runId,conversationId:ownerConversation,status,rounds,cache,toolCalls,recoveryReason,resumedFromRunId,state}=stored;
-    ordinaryRestoration=recover({runId,conversationId:ownerConversation,status,rounds,cache,toolCalls,recoveryReason,resumedFromRunId,
+    ordinaryRestoration=prepareWorkCodeRecoveryState({runId,conversationId:ownerConversation,status,rounds,cache,toolCalls,recoveryReason,resumedFromRunId,
       state:{todoItems:authorizedRecoveryTodos(config.messages,evidence),uncertainEffects:state.uncertainEffects,
         completedEffectKeys:state.completedEffectKeys,priorCompletedEffectKeys:state.priorCompletedEffectKeys,pendingShellJobIds:state.pendingShellJobIds}},evidence);
   } else if (config.resumeFromRunId) {
