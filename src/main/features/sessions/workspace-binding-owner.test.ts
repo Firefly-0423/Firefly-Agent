@@ -938,3 +938,26 @@ it("recognizes only the authenticated immediately previous binding after a verif
  expect(owner.scope("session-a")!.matchesRecoveryBinding(next.bindingId!,canonical)).toBe(true);
  owner.dispose();
 });
+
+it("one host-owned continuation excludes ordinary rebind from another captured window until release, but never prevents explicit revoke",async()=>{
+ const h=await setup(),id=h.create();await h.bind(id);
+ const first=h.store.captureWorkspaceBindingForAccess(id,()=>true)!;
+ const second=h.store.captureWorkspaceBindingForAccess(id,()=>true)!;
+ const claim=first.claimRecovery()!;
+ expect(claim.current()).toBe(true);
+ expect(second.claimRecovery()).toBeUndefined();
+ const {directoryKey}=await import("./workspace-binding-owner");
+ const root=fs.realpathSync(edge.folder),key=directoryKey(root)!;
+ const binding={workspaceRoot:root,displayName:"new-selection",boundAt:Date.now()};
+ expect(()=>h.store.setWorkspaceBinding(id,binding,{root,key})).toThrow("AGENT_RUN_RECOVERY_BUSY");
+ expect(first.directoryCurrent()).toBe(true);
+ claim.release();
+ expect(h.store.setWorkspaceBinding(id,binding,{root,key})?.workspaceBinding).toBeTruthy();
+ expect(claim.current()).toBe(false);
+ const current=h.store.captureWorkspaceBindingForAccess(id,()=>true)!,stopped=current.claimRecovery()!;
+ expect(stopped.current()).toBe(true);
+ expect(h.store.clearWorkspaceBinding(id)).toBeTruthy();
+ expect(stopped.current()).toBe(false);
+ stopped.release();
+ expect(h.store.setWorkspaceBinding(id,binding,{root,key})?.workspaceBinding).toBeTruthy();
+});

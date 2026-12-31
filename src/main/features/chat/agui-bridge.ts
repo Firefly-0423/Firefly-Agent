@@ -598,6 +598,7 @@ export function registerAgUiIpc(
       }
     };
     let relinquish: (() => void) | null = null;
+    let recoveryClaim:Readonly<{current:()=>boolean;release:()=>void}>|undefined;
     let memoryAuthorization: ReturnType<MainDesktopMemory["authorizeRun"]>;
 
     // 取得守卫之前不让出执行权；接管醒来后仍须重新竞争。
@@ -641,6 +642,12 @@ export function registerAgUiIpc(
           freeGuard();
         };
         if (side.signal.aborted || !isLiveSideChatLease(side.lease)) throw Error("SIDE_CHAT_UNAVAILABLE");
+      }
+      if(ordinaryResume){
+        recoveryClaim=originScope?.claimRecovery();
+        if(!recoveryClaim)throw Error("AGENT_RUN_RECOVERY_BUSY");
+        const release=relinquish!,claim=recoveryClaim;
+        relinquish=()=>{claim.release();release();};
       }
       if(originScope!==undefined){
         turnAttempt=originScope.beginTurn();
@@ -883,7 +890,8 @@ export function registerAgUiIpc(
     runOptions.signal = abortSource.signal;
     const sqliteIncarnation=nativeOwnerCurrent()&&memoryAuthorization?transcriptStore.workspaceSessionIncarnation(conversationId,false):undefined;
     const continuationCurrent=()=>!!sqliteIncarnation&&transcriptStore.workspaceSessionIncarnation(conversationId,false)===sqliteIncarnation&&nativeOwnerCurrent()&&!abortSource.signal.aborted&&memoryAuthorization?.signal.aborted===false
-      &&runsByConversation.get(conversationId)?.runId===executionId&&turnAttempt?.current()===true;
+      &&runsByConversation.get(conversationId)?.runId===executionId&&turnAttempt?.current()===true
+      &&(!ordinaryResume||recoveryClaim?.current()===true);
     const ordinaryOwner=isWorkCodeMode(conversationMode)&&!side&&!pilotToken&&!runOptions.codeWritePilot&&!desktopResume&&desktopGoal===undefined
       &&!request.channel&&!request.promptSource&&!request.promptChannel&&!request.takeoverFromRunId&&!taskEdit&&!request.transcriptRewind
       &&request.workspaceBindingSessionId===undefined&&!runOptions.controlledResponses&&!runOptions.workspaceAutoPermit&&!runOptions.usagePluginId

@@ -518,6 +518,7 @@ export function setWorkspaceBinding(sessionId: string, binding: ConversationWork
     const scope=processWorkspace.scope(sessionId);
     const identity=scope && workspaceSessionIdentity(sessionId,scope.mode);
     if(!scope || !identity || !scope.current())return null;
+    if(scope.recoveryBusy())throw Error("AGENT_RUN_RECOVERY_BUSY");
     const changeOwner=processWorkspace.begin(sessionId);if(!changeOwner)return null;
     notifyWorkspaceBindingChanged(sessionId);
     if(!changeOwner.current() || !identity.current() || !matchesWorkspaceDirectory(directory))return null;
@@ -566,7 +567,7 @@ export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>
   if(!processWorkspace)return undefined;
   if(admitted&&!admitted())return null; // Reject a foreign isolated caller before any directory probe.
   const scope=processWorkspace.scope(sessionId);
-  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,matchesRecoveryBinding:scope.matchesRecoveryBinding,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
+  return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,matchesRecoveryBinding:scope.matchesRecoveryBinding,claimRecovery:scope.claimRecovery,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
 }
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
   if(!processWorkspace)return read(sessionId)?.workspaceBinding;
@@ -574,7 +575,7 @@ export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBin
 }
 export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
   if(processWorkspace){
-    if(!processWorkspace.begin(sessionId))return null;
+    if(!processWorkspace.begin(sessionId,true))return null;
     notifyWorkspaceBindingChanged(sessionId);
     if(!processWorkspace.isLive())return null;
     return change(sessionId,session=>{session.workspaceBinding=undefined;session.updatedAt=Date.now();});
