@@ -141,7 +141,7 @@ describe("sidebar and settings controls", () => {
     expect(pinned.setAlwaysOnTop).toHaveBeenCalledWith(false, "normal");
   });
 
-  it("opens settings from the sidebar and returns true from music entry points", () => {
+  it("opens settings from the sidebar with or without a section", () => {
     manager = { createSettingsWindow: vi.fn() };
 
     emit(IPC.SIDEBAR_OPEN_SETTINGS, null, "api");
@@ -150,15 +150,13 @@ describe("sidebar and settings controls", () => {
     emit(IPC.SIDEBAR_OPEN_SETTINGS, null);
     expect(manager.createSettingsWindow).toHaveBeenLastCalledWith(undefined);
 
-    expect(invoke(IPC.MUSIC_OPEN_PLAYER)).toBe(true);
-    expect(manager.createSettingsWindow).toHaveBeenLastCalledWith("music");
+    expect(manager.createSettingsWindow).toHaveBeenCalledTimes(2);
+  });
 
-    expect(invoke(IPC.MUSIC_OPEN_SETTINGS, null, "music")).toBe(true);
-    expect(manager.createSettingsWindow).toHaveBeenLastCalledWith("music");
-
-    manager = null;
-    expect(invoke(IPC.MUSIC_OPEN_PLAYER)).toBe(true);
-    expect(invoke(IPC.MUSIC_OPEN_SETTINGS, null, "music")).toBe(true);
+  it.each(["music:open-player", "music:open-settings"])("does not register retired music channel %s", channel => {
+    expect(handlers.has(channel)).toBe(false);
+    expect(listeners.has(channel)).toBe(false);
+    expect(Object.values(IPC)).not.toContain(channel);
   });
 
   it("minimizes and closes the settings window only when it exists", () => {

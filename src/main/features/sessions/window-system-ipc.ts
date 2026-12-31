@@ -68,18 +68,9 @@ export function registerWindowSystemIpc(deps: WindowSystemIpcDependencies): void
     manager()?.createSettingsWindow(section);
   });
 
-  // ── 设置与音乐入口 ──
+  // ── 设置窗口 ──
   ipc.on(IPC.SETTINGS_MINIMIZE, () => settingsWindow?.minimize());
   ipc.on(IPC.SETTINGS_CLOSE, () => settingsWindow?.close());
-  ipc.handle(IPC.MUSIC_OPEN_PLAYER, () => {
-    manager()?.createSettingsWindow("music");
-    return true;
-  });
-  ipc.handle(IPC.MUSIC_OPEN_SETTINGS, (_event, section?: string) => {
-    manager()?.createSettingsWindow(section);
-    return true;
-  });
-
   // ── Token 用量（暂挂于此） ──
   ipc.handle(IPC.TOKEN_USAGE_GET, (_event, days: number) => getUsageReport(clampUsageDays(days)));
   ipc.handle(IPC.TOKEN_USAGE_CLEAR, () => {
