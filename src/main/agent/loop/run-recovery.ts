@@ -5,6 +5,80 @@ import { tryParseToolCallArgs, toolCallFingerprint, type AgentLoopCacheState, ty
 import { isNonWritingDesktopCall } from "./uncertain-effect-guard";
 import type { AgentRunSession } from "./run-store";
 
+import type { PrepareWorkCodeRecoveryState, WorkCodeRecoveryToolResult } from "./work-code-recovery-types";
+import type { UncertainEffect } from "./types";
+
+const hostEffectKey = (value: unknown): value is string => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
+const hostJobId = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9._-]{1,160}$/.test(value);
+export const workCodeBackgroundEffectId = (jobId: string) => `task-background:${jobId}`;
+export function workCodeBackgroundEffect(jobId: string): UncertainEffect {
+  return { id:workCodeBackgroundEffectId(jobId), toolCallId:jobId, toolName:"run_shell",
+    fingerprint:digestInvocation(toolCallFingerprint("shell_job",{job_id:jobId})), argumentsUnavailable:true,
+    message:"上一轮后台任务尚未取得真实终态；请查询原任务或核对结果，不要自动重新启动。" };
+}
+function safeUncertainEffect(effect: UncertainEffect): UncertainEffect {
+  return { id:effect.id,toolCallId:effect.toolCallId,toolName:effect.toolName,
+    fingerprint:hostEffectKey(effect.fingerprint)?effect.fingerprint:digestInvocation(effect.fingerprint),
+    ...(effect.argumentsUnavailable?{argumentsUnavailable:true as const}:{}),
+    message:"历史操作的实际效果尚未确认；先核实，不能自动重试。" };
+}
+
+/** Only the canonical Main owner can supply matched typed receipts. Never load the old transcript here. */
+export const prepareWorkCodeRecoveryState: PrepareWorkCodeRecoveryState = (checkpoint,evidence) => {
+  if(checkpoint.status!=="interrupted")throw Error("AGENT_RUN_RECOVERY_NOT_INTERRUPTED");
+  const completed = new Set(checkpoint.resumedFromRunId ? (checkpoint.state.priorCompletedEffectKeys??[]).filter(hostEffectKey) : []);
+  const uncertain = new Map<string,UncertainEffect>();
+  for(const e of [...checkpoint.state.uncertainEffects,...evidence.uncertainEffects])uncertain.set(e.id,safeUncertainEffect(e));
+  const matched=new Map<string,WorkCodeRecoveryToolResult>();
+  const duplicates=new Set<string>();
+  for(const proof of evidence.toolResults){
+    if(proof.runId!==checkpoint.runId||proof.conversationId!==checkpoint.conversationId||!proof.assistantEntryId)continue;
+    if(matched.has(proof.toolCallId))duplicates.add(proof.toolCallId);
+    matched.set(proof.toolCallId,proof);
+  }
+  const launched=new Set<string>();
+  const confirmations=new Set<string>();
+  for(const raw of checkpoint.toolCalls){
+    // Optional fields are written by the Main journal owner only, after its durable pair.
+    const lifecycle=raw as typeof raw & {completedEffectKey?:string;backgroundJobId?:string};
+    const candidate=matched.get(lifecycle.toolCallId);
+    const proof=(!duplicates.has(lifecycle.toolCallId)&&candidate?.toolName===lifecycle.toolName)?candidate:undefined;
+    if(lifecycle.toolName==="confirm_uncertain_effect"&&lifecycle.status==="committed"&&proof?.outcome==="success"&&lifecycle.confirmedEffectId){
+      confirmations.add(lifecycle.confirmedEffectId);continue;
+    }
+    if(lifecycle.sideEffect==="read_only"||lifecycle.status==="planned"||lifecycle.status==="not_executed")continue;
+    const committed=lifecycle.status==="committed"&&proof?.outcome==="success";
+    const confirmed=committed&&hostEffectKey(proof.effectKey)&&proof.effectKey===lifecycle.completedEffectKey;
+    if(confirmed)completed.add(proof.effectKey!);
+    const verifiedLaunch=committed&&hostJobId(proof.backgroundJobId)&&proof.backgroundJobId===lifecycle.backgroundJobId;
+    if(verifiedLaunch)launched.add(proof.backgroundJobId!);
+    if(confirmed&&(!lifecycle.backgroundJobId||verifiedLaunch)||proof?.outcome==="not_executed"||proof?.outcome==="failure"&&lifecycle.status==="committed")continue;
+    const id=`${checkpoint.runId}:${lifecycle.toolCallId}`;
+    if(!uncertain.has(id)){
+      const digest=lifecycle.externalTargetFingerprint;
+      const exact=hostEffectKey(digest)&&lifecycle.toolName!==CALL;
+      uncertain.set(id,{id,toolCallId:lifecycle.toolCallId,toolName:lifecycle.toolName,
+        fingerprint:exact?digest:digestInvocation(toolCallFingerprint(lifecycle.toolName,{})),
+        ...(!exact?{argumentsUnavailable:true as const}:{}),
+        message:"历史操作缺少可靠的已执行回执；请先核实，不能自动重试。"});
+    }
+  }
+  // The state list is changed only on a live host settlement; old snapshots have no list.
+  // An absent job ID in a modern list may reflect a later verified settlement.
+  const pending=(checkpoint.state.pendingShellJobIds??[...launched]).filter(id=>hostJobId(id)&&(launched.has(id)||!!checkpoint.resumedFromRunId));
+  const jobs=[...new Set(pending)];
+  for(const id of jobs)uncertain.set(workCodeBackgroundEffectId(id),workCodeBackgroundEffect(id));
+  for(const id of confirmations)uncertain.delete(id);
+  return {
+    state:{
+      todoItems:checkpoint.state.todoItems.map(({id,status,content,activeForm})=>({id,status,content,...(activeForm!==undefined?{activeForm}:{})})),
+      uncertainEffects:[...uncertain.values()],completedEffectKeys:[],priorCompletedEffectKeys:[...completed],pendingShellJobIds:jobs,
+    },
+    cache:{cacheEpoch:checkpoint.cache.cacheEpoch+1,epochReason:"recovery"},
+    recoveryContext:"继续同一任务的剩余步骤，已完成的操作不重复。历史批准不授权新调用。后台任务发起不代表完成；请查询原任务的真实状态，状态不可查时先核实实际效果。",
+  };
+};
+
 export type AgentRunRecoveryEnvironment = { enabledToolIds?: string[]; model?: string; provider?: string; workspaceRoot?: string };
 export type PreparedAgentRunRecovery = { recoveryContext: string; cache: AgentLoopCacheState; state: AgentState; messages: ChatMessage[] };
 
