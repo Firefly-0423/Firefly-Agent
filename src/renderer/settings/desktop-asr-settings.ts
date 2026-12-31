@@ -18,7 +18,12 @@ export async function bindDesktopAsrSettings(root: Document, api?: Api): Promise
   let ready = false, needsDownload = false;
   const locale = () => root.documentElement.lang || "zh-CN";
   const label = (code: string) => {
-    if (["zh","yue","en","auto"].includes(code)) return t("settings.desktopAsr." + code);
+    switch (code) {
+      case "zh": return t("settings.desktopAsr.zh");
+      case "yue": return t("settings.desktopAsr.yue");
+      case "en": return t("settings.desktopAsr.en");
+      case "auto": return t("settings.desktopAsr.auto");
+    }
     try { return new Intl.DisplayNames([locale()],{type:"language"}).of(code) ?? code; } catch { return code; }
   };
   const lock = () => {
