@@ -237,7 +237,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
         fetchedEndpoint = requestedEndpoint;
         fetched = result.models;
         if (!selected.length) fillModelSuggestions(fetched);
-        modelPicker.open(fetched, selected);
+        modelPicker.open(fetched, availableModels());
         show(t("settings.panel.api.field.model.fetch.done", { count: result.models.length }), "is-ok");
       } catch {
         if (generation === fetchModelsGeneration) show(fetchModelsErrorText("NETWORK"), "is-error");

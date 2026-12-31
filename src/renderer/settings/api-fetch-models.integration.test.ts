@@ -52,6 +52,7 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
     byId<HTMLButtonElement>("add-profile-btn").click();
     byId<HTMLInputElement>("api-key").value = "sk-deepseek";
 
+    const currentDefault = byId<HTMLInputElement>("model-input").value;
     const fetchBtn = byId<HTMLButtonElement>("fetch-models-btn");
     const status = byId<HTMLElement>("fetch-models-status");
     const picker = byId<HTMLElement>("fetch-models-picker");
@@ -72,7 +73,7 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
 
     expect(fetchBtn.disabled).toBe(false);
     expect(picker.hidden).toBe(false);
-    expect(pickerModelIds()).toEqual(["deepseek-old-a"]);
+    expect(pickerModelIds()).toEqual(["deepseek-old-a", currentDefault]);
     expect(suggestionValues()).toEqual(["deepseek-old-a"]);
     expect(status.textContent).toBe("已从厂商获取 1 个型号。");
     expect(status.classList.contains("is-ok")).toBe(true);
@@ -88,7 +89,7 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
 
     expect(fetchBtn.disabled).toBe(false);
     expect(picker.hidden).toBe(false);
-    expect(pickerModelIds()).toEqual(["deepseek-new-b", "deepseek-new-c"]);
+    expect(pickerModelIds()).toEqual(["deepseek-new-b", "deepseek-new-c", currentDefault]);
     expect(suggestionValues()).toEqual(["deepseek-new-b", "deepseek-new-c"]);
     expect(status.textContent).toBe("已从厂商获取 2 个型号。");
   });
@@ -155,7 +156,7 @@ describe("settings api fetchModels race protection & error mapping (T5)", () => 
     await flushMicrotasks();
 
     expect(picker.hidden).toBe(false);
-    expect(pickerModelIds()).toEqual(["kimi-k2-fresh", "kimi-k2-vision"]);
+    expect(pickerModelIds()).toEqual(["kimi-k2-fresh", "kimi-k2-vision", kimiPreset.mainModels[0]]);
     expect(suggestionValues()).toEqual(["kimi-k2-fresh", "kimi-k2-vision"]);
     expect(status.textContent).toBe("已从厂商获取 2 个型号。");
     expect(status.classList.contains("is-ok")).toBe(true);

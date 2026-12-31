@@ -834,3 +834,37 @@ it("获取后跨搜索勾选，更新列表仅保存选中型号，取消不会�
   await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
   expect(saveProfile.mock.calls[0][0].availableModels).toEqual(["flash","pro"]);
 });
+
+it.each([
+  ["fetch-models-btn", false],
+  ["model-manage", false],
+  ["fetch-models-btn", true],
+  ["model-manage", true],
+] as const)("new connection: %s preserves an unlisted default unless deselected (remove=%s)", async (entry, remove) => {
+  const alias = "my-deployment", extra = "vendor-extra";
+  window.settings!.fetchModels = vi.fn(async () => ({ ok: true as const, models: [{ id: extra }, { id: "not-selected" }] }));
+  element("add-profile-btn").click();
+  element<HTMLInputElement>("api-key").value = "fixture-key";
+  const model = element<HTMLInputElement>("model-input");
+  model.value = alias;
+  model.dispatchEvent(new Event("input", { bubbles: true }));
+
+  element("fetch-models-btn").click();
+  await vi.waitFor(() => expect(element("fetch-models-picker").hidden).toBe(false));
+  if (entry === "model-manage") {
+    element("model-picker-cancel").click();
+    element("model-manage").click();
+  }
+  const checkbox = (id: string) => document.querySelector<HTMLInputElement>(`#fetch-models-list [data-model-id="${id}"]`);
+  expect(checkbox(alias)?.checked).toBe(true);
+  checkbox(extra)!.click();
+  if (remove) checkbox(alias)!.click();
+  element("model-picker-apply").click();
+  expect(model.value).toBe(remove ? extra : alias);
+  submitProfile();
+  await vi.waitFor(() => expect(saveProfile).toHaveBeenCalledTimes(1));
+  expect(saveProfile.mock.calls[0][0]).toMatchObject({
+    model: remove ? extra : alias,
+    availableModels: remove ? [extra] : [alias, extra],
+  });
+});
