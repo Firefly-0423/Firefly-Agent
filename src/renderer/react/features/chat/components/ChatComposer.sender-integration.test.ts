@@ -265,3 +265,9 @@ test.each(["work","code"])("/diff opens receipt view once in %s instead of sendi
   await type(editor(),"/diff");await React.act(async()=>host.querySelector<HTMLButtonElement>("button:has(.anticon-arrow-up)")!.click());
   expect(onOpenChanges).toHaveBeenCalledOnce();expect(editor().value).toBe("");expect(actions.send).not.toHaveBeenCalled();
 });
+
+test("Enter on an unknown slash word never auto-runs a substring match",async()=>{
+  const onPlan=vi.fn().mockResolvedValue(true);await update({mode:"code",workspaceName:"x",conversationId:"s",onPlan});
+  await type(editor(),"/lan");await enter();expect(onPlan).not.toHaveBeenCalled();
+  expect(actions.send).toHaveBeenCalledExactlyOnceWith("/lan");
+});

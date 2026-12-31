@@ -37,6 +37,7 @@ export function useSlashCommands({ value, conversationId, busy = false, onChange
 }) {
   const { t } = useTranslation();
   const [active, setActive] = useState(0);
+  const keyboardSelection = useRef(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const query = slashQuery(value);
   const commands = useMemo<SlashItem[]>(() => [
@@ -49,7 +50,7 @@ export function useSlashCommands({ value, conversationId, busy = false, onChange
   ], [conversationId, busy, onNewTask, onPlan, onOpenModel, onOpenChanges, t]);
   const items = useMemo(() => (query === null ? [] : filterSlashItems(commands, query)), [query, commands]);
   const open = query !== null && items.length > 0 && dismissed !== value;
-  useEffect(() => { setActive(0); }, [query]);
+  useEffect(() => { setActive(0); keyboardSelection.current=false; }, [query]);
 
   const editor = useRef({ value, scope, conversationId });
   if (editor.current.value !== value || editor.current.scope !== scope || editor.current.conversationId !== conversationId)
@@ -105,13 +106,16 @@ export function useSlashCommands({ value, conversationId, busy = false, onChange
     if (!open) return false;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      keyboardSelection.current=true;
       setActive(current => (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
       return true;
     }
     if (event.key === "Enter" || event.key === "Tab") {
       if (event.key === "Enter" && (event.shiftKey || event.nativeEvent.isComposing)) return false;
+      const item=items[Math.min(active, items.length - 1)]!;
+      if(event.key==="Enter"&&!keyboardSelection.current&&query&&!item.name.toLowerCase().startsWith(query))return false;
       event.preventDefault();
-      run(items[Math.min(active, items.length - 1)]!);
+      run(item);
       return true;
     }
     if (event.key === "Escape") { event.preventDefault(); setDismissed(value); return true; }
