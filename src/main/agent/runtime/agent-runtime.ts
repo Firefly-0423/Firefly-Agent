@@ -371,7 +371,12 @@ export function createAgentRuntime(rawDeps: AgentRuntimeDeps): AgentRuntime {
       };
     }
     return { ...built, options: next };
-  }, { prepareTranscript });
+  }, { prepareTranscript, isRecoveryModelCurrent:(profileId:string|undefined,settings:FireflyRunOptions["settings"])=>{
+    try{
+      const current=resolveModelSettingsProfile(rawDeps.loadModelSettings(),profileId);
+      return current.profileId===settings.profileId&&JSON.stringify(vendorConfigFromSettings(current))===JSON.stringify(vendorConfigFromSettings(settings));
+    }catch{return false;}
+  } });
 
   return {
     runSContext,

@@ -1792,6 +1792,14 @@ export function createMainDefaultMemory(options: MainDefaultMemoryOptions) {
           createHash("sha256").update(rows[0].content).digest("hex")===original.textDigest;
       }catch{return false;}
     },
+    /** Fresh direct-user source proof for a narrow, tool-free intent request; never history or a memory management command. */
+    canClassifyContinuation(id:string,userTurnId:string,text:string,authorization:object):boolean {
+      try{
+        const state=runHandles.get(authorization);
+        return !!state&&admissions.get(id)===state&&!state.signal.aborted&&!pendingUserWrites.has(id)&&!isTemporary(id)
+          &&!classifyExplicitMemoryCommand(text)&&source.hasUserReceipt(state.grant,id,userTurnId,text);
+      }catch{return false;}
+    },
     authorizeRun(event: Event, id: string) {
       const page = bind(event, id);
       compaction.cancel(id);

@@ -597,30 +597,35 @@ describe("claim recovery combinations (ChatPage B10)", () => {
     });
 });
 
-it.each(["继续","继续此任务","Continue this task"])("fresh direct/button continuation %s creates one exact process-local intent",async text=>{
+it.each(["继续","流萤接着刚才的事情做","Review a different topic"])("fresh direct queue text %s permits one Main-owned semantic decision",async text=>{
  const {store,id}=await setup([],false),other=store.createSession({mode:"work"}).id;
- expect(store.enqueuePendingMessage(id,entry("new-user",{rawContent:text,visibleContent:text,resumeFromRunId:"current-run"}))).toMatchObject({ok:true,enqueued:true});
- expect(store.consumePendingContinuationIntent(id,"new-user","current-run")).toBeUndefined();
- expect(store.claimPendingMessage(id)).toMatchObject({ok:true,claimed:true,resumeFromRunId:"current-run"});
- expect(store.consumePendingContinuationIntent(other,"new-user","current-run")).toBeUndefined();
- expect(store.consumePendingContinuationIntent(id,"new-user","stale-run")).toBeUndefined();
- expect(store.consumePendingContinuationIntent(id,"new-user","current-run")).toBe(text);
- expect(store.consumePendingContinuationIntent(id,"new-user","current-run")).toBeUndefined();
-});
-it("a cold persisted continuation, ordinary continue without candidate, and arbitrary user text cannot mint a fresh continuation intent",async()=>{
- const {store,id}=await setup([],false);
- store.enqueuePendingMessage(id,entry("cold",{rawContent:"继续",visibleContent:"继续",resumeFromRunId:"old-run"}));
+ expect(store.enqueuePendingMessage(id,entry("new-user",{rawContent:text,visibleContent:text}))).toMatchObject({ok:true,enqueued:true});
+ expect(store.beginPendingRecoveryIntent(id,"new-user","current-run")).toBeUndefined();
  expect(store.claimPendingMessage(id)).toMatchObject({ok:true,claimed:true});
- vi.resetModules();
- const reopened=await import("./chats-store");reopened.initialize();
- expect(reopened.getSession(id)?.pendingDispatch?.resumeFromRunId).toBe("old-run");
- expect(reopened.consumePendingContinuationIntent(id,"cold","old-run")).toBeUndefined();
- expect(reopened.completePendingDispatch(id,"cold")).toMatchObject({ok:true,cleared:true});
- reopened.enqueuePendingMessage(id,entry("plain",{rawContent:"继续",visibleContent:"继续"}));
- expect(reopened.claimPendingMessage(id)).toMatchObject({ok:true,claimed:true});
- expect(reopened.consumePendingContinuationIntent(id,"plain","unrelated")).toBeUndefined();
- reopened.completePendingDispatch(id,"plain");
- reopened.enqueuePendingMessage(id,entry("unrelated",{rawContent:"Show weather",visibleContent:"Show weather",resumeFromRunId:"old-run"}));
- reopened.claimPendingMessage(id);
- expect(reopened.consumePendingContinuationIntent(id,"unrelated","old-run")).toBeUndefined();
+ expect(store.beginPendingRecoveryIntent(other,"new-user","current-run")).toBeUndefined();
+ expect(store.beginPendingRecoveryIntent(id,"new-user","current-run")).toBe(text);
+ expect(store.beginPendingRecoveryIntent(id,"new-user","current-run")).toBeUndefined();
+ expect(store.pendingRecoveryIntentCurrent(id,"new-user","current-run")).toBe(true);
+ expect(store.finishPendingRecoveryIntent(id,"new-user","stale-run","same_task")).toBe(false);
+ expect(store.finishPendingRecoveryIntent(id,"new-user","current-run","same_task")).toBe(true);
+ expect(store.getSession(id)?.pendingDispatch).toMatchObject({resumeFromRunId:"current-run",recoveryDisposition:{candidateRunId:"current-run",decision:"same_task"}});
+ expect(store.finishPendingRecoveryIntent(id,"new-user","current-run","new_task")).toBe(false);
+});
+it.each(["deciding","same_task","new_task","unclear"] as const)("decision %s is durable but cannot re-create fresh current intent on restart",async decision=>{
+ const {store,id}=await setup([],false);
+ store.enqueuePendingMessage(id,entry("cold",{rawContent:"接着做吧",visibleContent:"接着做吧"}));
+ expect(store.claimPendingMessage(id)).toMatchObject({ok:true,claimed:true});
+ expect(store.beginPendingRecoveryIntent(id,"cold","old-run")).toBe("接着做吧");
+ if(decision!=="deciding")expect(store.finishPendingRecoveryIntent(id,"cold","old-run",decision)).toBe(true);
+ vi.resetModules();const reopened=await import("./chats-store");reopened.initialize();
+ expect(reopened.getSession(id)?.pendingDispatch?.recoveryDisposition).toEqual({candidateRunId:"old-run",decision});
+ expect(reopened.beginPendingRecoveryIntent(id,"cold","old-run")).toBeUndefined();
+});
+it("a cold unclassified claim or renderer-provided legacy source is not a fresh semantic request",async()=>{
+ const {store,id}=await setup([],false);store.enqueuePendingMessage(id,entry("cold"));store.claimPendingMessage(id);
+ vi.resetModules();const reopened=await import("./chats-store");reopened.initialize();
+ expect(reopened.beginPendingRecoveryIntent(id,"cold","old-run")).toBeUndefined();
+ reopened.completePendingDispatch(id,"cold");
+ reopened.enqueuePendingMessage(id,entry("legacy",{resumeFromRunId:"old-run"}));reopened.claimPendingMessage(id);
+ expect(reopened.beginPendingRecoveryIntent(id,"legacy","old-run")).toBeUndefined();
 });
