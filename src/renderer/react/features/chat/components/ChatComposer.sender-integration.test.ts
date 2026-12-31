@@ -3,7 +3,6 @@ import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-vi.mock("./ModelEffortControl", () => ({ ModelEffortControl: () => null }));
 vi.mock("./DesktopAsrButton", () => ({ DesktopAsrButton: () => null }));
 vi.mock("./PermissionControl", () => ({ PermissionControl: () => null }));
 vi.mock("../../../../../shared/renderer-base", () => ({ resolveAsset: (asset: string) => asset }));
@@ -247,4 +246,22 @@ test("preserves a replacement draft and prevents double dispatch while entering 
   await type(editor(),"a new draft");
   await React.act(async()=>finish(true));
   expect(onPlan).toHaveBeenCalledOnce();expect(editor().value).toBe("a new draft");
+});
+
+test("submitting /model opens the same rendered picker without switching profiles or sending",async()=>{
+  const listModelProfiles=vi.fn(async()=>({profiles:[{id:"p",provider:"OpenAI",model:"fixture-model"}]}));
+  const getReasoningState=vi.fn(async()=>({providerKey:"openai",providerId:"chatgpt",model:"fixture-model"}));
+  const onSelectModelProfile=vi.fn();
+  vi.stubGlobal("chat",{getEnabledStickers:async()=>[],getReasoningState});vi.stubGlobal("settings",{listModelProfiles});
+  await update({mode:"work",workspaceName:"selected",conversationId:"s",onSelectModelProfile});
+  listModelProfiles.mockClear();await type(editor(),"/model");await enter();
+  expect(document.querySelectorAll(".ff-model-list__item")).toHaveLength(1);
+  expect(listModelProfiles).toHaveBeenCalledOnce();expect(onSelectModelProfile).not.toHaveBeenCalled();
+  expect(actions.send).not.toHaveBeenCalled();expect(actions.queue).not.toHaveBeenCalled();
+});
+test.each(["work","code"])("/diff opens receipt view once in %s instead of sending",async mode=>{
+  const onOpenChanges=vi.fn(()=>true);
+  await update({mode,workspaceName:"selected",conversationId:"s",onOpenChanges});
+  await type(editor(),"/diff");await React.act(async()=>host.querySelector<HTMLButtonElement>("button:has(.anticon-arrow-up)")!.click());
+  expect(onOpenChanges).toHaveBeenCalledOnce();expect(editor().value).toBe("");expect(actions.send).not.toHaveBeenCalled();
 });

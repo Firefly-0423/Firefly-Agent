@@ -449,3 +449,18 @@ test("bare Plan carries a welcome attachment forward; a topic submits that exact
   expect(added).toHaveLength(1);expect(added[0][1]).toMatchObject({entry:{rawContent:"inspect fixture",attachments:[file]}});
   expect(surface.composer!.attachments).toEqual([]);
 });
+
+test.each(["work","code"] as const)("/diff reads only current %s task receipts and opens no old task",async mode=>{
+  const f=await actualWorkspacePage(true,false,mode),id=f.source!.id;
+  let opened:boolean|undefined;await act(async()=>{opened=surface.composer!.onOpenChanges!();});
+  expect(opened).toBe(false);
+  await f.bridge.append(id,{id:"with-receipt",role:"model",content:"done",at:1,runSnapshot:{runId:"verified",status:"terminal",terminalStatus:"success",updatedAt:1},
+    toolExecutions:[{id:"tool",name:"edit_file",status:"success",changes:[{file:"fixture.txt",kind:"modified",insertions:1,deletions:0,diff:[{type:"add",text:"example"}]}]}]});
+  await act(async()=>surface.navigation!.onSelectSession(id));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(surface.list?.messages.at(-1)?.id).toBe("with-receipt");});
+  await act(async()=>{opened=surface.composer!.onOpenChanges!();});expect(opened).toBe(true);
+  await f.bridge.append(id,{id:"new-prompt",role:"user",content:"read only",at:2});
+  await act(async()=>surface.navigation!.onSelectSession(id));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(surface.list?.messages.at(-1)?.id).toBe("new-prompt");});
+  await act(async()=>{opened=surface.composer!.onOpenChanges!();});expect(opened).toBe(false);
+});

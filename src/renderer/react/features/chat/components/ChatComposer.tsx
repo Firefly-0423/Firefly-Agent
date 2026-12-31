@@ -11,7 +11,7 @@ import type { HarnessTier } from "../../../../../shared/harness-tier";
 import type { ContextUsageSnapshot } from "../../../../../shared/context-usage";
 import './ModelEffortControl.css';
 import { PermissionControl } from "./PermissionControl";
-import { ModelEffortControl } from "./ModelEffortControl";
+import { ModelEffortControl, type ModelPickerHandle } from "./ModelEffortControl";
 import { FloatingComposerControls } from "./FloatingComposer";
 import { PendingQueueDock, type PendingQueueDockItem } from "./PendingQueueDock";
 import { StepProgressPill } from "./StepProgressPill";
@@ -383,14 +383,16 @@ export function ChatComposer(props: ChatComposerProps) {
     sessionId: conversationId, workspaceRoot, workspaceLabel: permissionWorkspaceLabel, bindingKey: workspaceBindingKey, profileId: activeModelProfileId,
   } : undefined} projectTargetPending={projectTargetPending} /> : null;
   const floatingControls = useContext(FloatingComposerControls);
+  const modelPickerRef = useRef<ModelPickerHandle>(null);
   const modelControl = onSelectModelProfile
-    ? <ModelEffortControl sessionId={conversationId} activeProfileId={activeModelProfileId} onSelectModelProfile={onSelectModelProfile} />
+    ? <ModelEffortControl pickerRef={modelPickerRef} sessionId={conversationId} activeProfileId={activeModelProfileId} onSelectModelProfile={onSelectModelProfile} />
     : null;
 
   // Sender 的 onKeyDown 声明在 Element 层级；函数体只用基类属性，参数随组件声明放宽
   const slash = useSlashCommands({
     value: visibleValue, scope: mode, conversationId, busy: modelBusy,
     onPlan: mode === "code" && !pendingQueue.length && !attachmentBusy && !projectTargetPending ? onPlan : undefined,
+    onOpenModel: onSelectModelProfile ? () => modelPickerRef.current?.openForSession(conversationId) : undefined,
     onOpenChanges: supportsWorkFiles ? onOpenChanges : undefined,
     onChange: (next) => onChange(withStickerMarkers(next)), onNewTask, onNotice,
   });

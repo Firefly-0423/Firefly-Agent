@@ -5,7 +5,7 @@ import { DownOutlined, GlobalOutlined, FolderOpenOutlined, ProfileOutlined, Unor
 import { Group, Panel, Separator, useDefaultLayout, type GroupImperativeHandle } from "react-resizable-panels";
 import { useCompactDock, useElementWidth } from "./useCompactDock";
 import { useInspectorPanelVisibility } from "./useInspectorPanelVisibility";
-import { CHANGES_TAB_PREFIX, changesTabId, collectWorkspaceOutputs, createWorkspaceResultRevealer, workspaceFileRevision, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
+import { CHANGES_TAB_PREFIX, changesTabId, collectWorkspaceOutputs, latestTaskChanges, createWorkspaceResultRevealer, workspaceFileRevision, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { WorkspaceResultsIndex } from "../workspace/WorkspaceRunResults";
 import { advanceAgentBrowserActivity, type AgentBrowserActivity } from "../workspace/agent-browser-activity";
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
@@ -1479,6 +1479,13 @@ export function ChatPage() {
     setChangesTabIds(ids => ids.includes(output.id) ? ids : [...ids, output.id]);
     setActiveTabId(changesTabId(output.id)); setInspectorHidden(false);
   };
+  const openTaskChanges = () => {
+    if (!activeSessionId || activeModeRef.current !== mode || activeSessionIdsRef.current[mode] !== activeSessionId) return false;
+    const output = latestTaskChanges(activeSessionId, messages, workspaceOutputs, activeRunsBySession.current[activeSessionId]);
+    if (!output) return false;
+    openChangesTab(output);
+    return true;
+  };
   const outputFiles = useMemo(() => summarizeOutputFiles(workspaceOutputs, activeSession?.workspaceBinding?.workspaceRoot), [workspaceOutputs, activeSession?.workspaceBinding?.workspaceRoot]);
   /** A produced file opens the outputs list first and then its preview beside it, which becomes the active tab. */
   const openOutputFile = (relPath: string) => {
@@ -1944,6 +1951,7 @@ export function ChatPage() {
             mode={mode}
             docked={hasMessages}
             onNewTask={navNewTask}
+            onOpenChanges={mode !== "chat" && activeSessionId ? openTaskChanges : undefined}
             onPlan={mode==="code" && (activeSession?.id===activeSessionId&&activeSession?.workspaceBinding?.workspaceRoot||pendingWorkspaceByMode.code)
               ? enterComposerPlan : undefined}
             onNotice={(message, tone) => feedback.notice({ tone, message })}
