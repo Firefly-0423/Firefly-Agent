@@ -288,3 +288,30 @@ it("actual adapter cannot send an old approved plan after same-cell replacement 
     expect(f.plan.getPlanState(f.id)).toBe("EXECUTING");
   }finally{g.release();await pending.catch(()=>undefined);}
 });
+
+describe("ordinary Work without a selected project",()=>{
+  it.each(["[sticker:firefly-peek]","hello"])("returns a stable selection error without calling the runtime for %s",async content=>{
+    const f=await setup();
+    const id=f.invoke(IPC.CHATS_CREATE,{mode:"work"}).id;
+    const build=vi.fn(async()=>{throw Error("runtime must not start");});
+    const {registerAgUiIpc}=await import("./agui-bridge");
+    registerAgUiIpc(build,async()=>{},()=>edge.window);
+    await expect(f.invoke(IPC.AGUI_RUN,{sessionId:id,messages:[{role:"user",content}]})).rejects.toThrow(/^WORKSPACE_SELECTION_REQUIRED$/);
+    expect(build).not.toHaveBeenCalled();
+  });
+  it("preserves the recovery error and does not report a selection for a non-current bound directory",async()=>{
+    const f=await setup();
+    const build=vi.fn(async()=>{throw Error("runtime must not start");});
+    const {registerAgUiIpc}=await import("./agui-bridge");
+    registerAgUiIpc(build,async()=>{},()=>edge.window);
+    const body={sessionId:f.id,messages:[{role:"user",content:"hello"}]};
+    const observed=vi.fn();
+    expect(f.store.captureWorkspaceBindingForAccess(f.id,()=>false,observed)).toBeNull();
+    expect(observed).not.toHaveBeenCalled();
+    await expect(f.invoke(IPC.AGUI_RUN,{...body,resumeFromRunId:"synthetic-resume"})).rejects.toThrow(/^AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH$/);
+    await f.bind(edge.a);
+    fs.renameSync(edge.a,path.join(edge.base,"moved-project"));
+    await expect(f.invoke(IPC.AGUI_RUN,body)).rejects.toThrow(/^WORKSPACE_AUTHORITY_REVOKED$/);
+    expect(build).not.toHaveBeenCalled();
+  });
+});

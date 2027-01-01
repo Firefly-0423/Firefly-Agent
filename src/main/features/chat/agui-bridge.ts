@@ -496,14 +496,20 @@ export function registerAgUiIpc(
     const planningOnly=!!planIntent||!!storedSession.pendingDispatch?.planIntent;
     // One original Main cell owns desktop Work/Code preparation and post-turn Learn.
     // Legacy is undefined; isolated denial must never re-sign a newer grant or a history projection.
+    let workspaceSelectionRequired=false;
     const originScope=conversationMode!=="chat"?chatsStore.captureWorkspaceBindingForAccess(conversationId,()=>{
       const window=resolveChatWindow();
       return !!window&&!window.isDestroyed()&&!origin.isDestroyed()&&window.webContents===origin
         &&!!invocation.senderFrame&&invocation.senderFrame===origin.mainFrame
         &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode
         &&(request.workspaceBindingSessionId===undefined||request.workspaceBindingSessionId===conversationId);
-    }):undefined;
-    if(originScope===null){activeLifecycle?.onConversationEnded();throw Error(planningOnly?"PLAN_REQUEST_NEEDS_CONFIRMATION":request.resumeFromRunId?"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH":"WORKSPACE_AUTHORITY_REVOKED");}
+    }, mode=>{workspaceSelectionRequired=!side && mode===conversationMode;}):undefined;
+    if(originScope===null){
+      activeLifecycle?.onConversationEnded();
+      const reason=planningOnly?"PLAN_REQUEST_NEEDS_CONFIRMATION":request.resumeFromRunId?"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH"
+        :workspaceSelectionRequired?"WORKSPACE_SELECTION_REQUIRED":"WORKSPACE_AUTHORITY_REVOKED";
+      throw Error(reason);
+    }
     const continuationStore=()=>getAgentRunStore(app.getPath("userData"));
     // Ordinary recovery is a decision of Main on this exact fresh, authenticated user turn.
     const pending=storedSession.pendingDispatch?.messageId===request.userTurnId?storedSession.pendingDispatch:undefined;

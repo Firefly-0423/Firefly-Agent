@@ -32,3 +32,9 @@ describe("unwrapIpcErrorCode", () => {
     expect(unwrapIpcErrorCode(undefined)).toBeUndefined();
   });
 });
+
+it("preserves the project-selection refusal through Electron without exposing a private authority denial",()=>{
+  const wrapped=(code:string)=>new Error("Error invoking remote method 'agui:run': Error: "+code);
+  expect(publicRunFailure(unwrapIpcErrorCode(wrapped("WORKSPACE_SELECTION_REQUIRED")))).toEqual({code:"WORKSPACE_SELECTION_REQUIRED",source:"runtime"});
+  expect(publicRunFailure(unwrapIpcErrorCode(wrapped("WORKSPACE_AUTHORITY_REVOKED")))).toEqual({code:"E_HARNESS_FAILURE",source:"runtime"});
+});
