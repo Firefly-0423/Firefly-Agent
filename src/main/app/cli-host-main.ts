@@ -8,14 +8,21 @@
  *    抢锁失败时立即输出 CLI_HOST_PROFILE_BUSY 并退出，绝不触碰数据库。
  */
 import fs from "node:fs";
-import { runtimeProfile } from "./identity-preflight";
+import path from "node:path";
+import { runtimeProfile, storageContext } from "./identity-preflight";
 import { app } from "electron";
 import { acquireCliHostSingleInstanceLock } from "../base/identity/single-instance";
+import { initializeMainFileLogging } from "../base/logging/logger";
 import { enterSessionOnlyPermissionMode, getCurrentLevel } from "../platform/permission/permission";
+import { loadModelSettings } from "../model/config/model-settings";
+import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
+import { createCliHostController } from "../features/cli-host/cli-host-controller";
+import { startHeadlessCore, type HeadlessCoreHandle } from "./headless-core-bootstrap";
 import {
   CLI_HOST_PROTOCOL_VERSION,
   createCliHostEvent,
   encodeCliHostFrame,
+  type CliHostOutboundFrame,
 } from "../../shared/cli-host-protocol";
 
 function parseStdioFds(argv: readonly string[]): { inFd?: number; outFd?: number } {
@@ -30,6 +37,18 @@ function parseStdioFds(argv: readonly string[]): { inFd?: number; outFd?: number
   };
 }
 
+function readFireflyHostVersion(): string {
+  if (app.isPackaged) return app.getVersion();
+  try {
+    const pkgPath = path.join(app.getAppPath(), "package.json");
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: unknown };
+    if (typeof parsed.version === "string" && parsed.version.trim()) return parsed.version.trim();
+  } catch {
+    // 回落到 Electron 版本
+  }
+  return app.getVersion();
+}
+
 const fds = parseStdioFds(process.argv);
 const protocolOut: NodeJS.WritableStream = fds.outFd !== undefined
   ? fs.createWriteStream("", { fd: fds.outFd, autoClose: false })
@@ -38,7 +57,7 @@ const protocolIn: NodeJS.ReadableStream = fds.inFd !== undefined
   ? fs.createReadStream("", { fd: fds.inFd, autoClose: false })
   : process.stdin;
 
-function writeFrame(frame: Parameters<typeof encodeCliHostFrame>[0]): void {
+function writeFrame(frame: CliHostOutboundFrame): void {
   try {
     protocolOut.write(encodeCliHostFrame(frame));
   } catch {
@@ -72,25 +91,94 @@ if (!gotLock) {
     exitBusy();
   }
 } else {
+  initializeMainFileLogging();
   // 防止 Electron 在无窗口状态下因默认事件退出，直到收到停机信号或输入管道关闭
   app.on("window-all-closed", () => {});
 
-  void app.whenReady().then(() => {
-    writeFrame(createCliHostEvent("host.ready", {
-      protocolVersion: CLI_HOST_PROTOCOL_VERSION,
-      hostVersion: app.getVersion(),
-      profileKind: runtimeProfile.kind,
-      accessLevel: getCurrentLevel(),
-      memoryMode: "f1-read-only-recall",
-    }));
+  void app.whenReady().then(async () => {
+    let core: HeadlessCoreHandle | undefined;
+    let exiting = false;
 
-    const exitCleanly = (): void => {
-      app.exit(0);
+    const shutdownAndExit = async (code: number): Promise<void> => {
+      if (exiting) return;
+      exiting = true;
+      try {
+        await controller?.dispose();
+      } catch {
+        // 清理失败仍继续释放核心资源
+      }
+      try {
+        await core?.dispose("cli-host-exit");
+      } catch {
+        // 尽力优雅刷盘
+      }
+      const finish = () => app.exit(code);
+      if (protocolOut !== process.stdout) {
+        protocolOut.end(finish);
+      } else {
+        finish();
+      }
     };
-    protocolIn.resume();
-    protocolIn.once("end", exitCleanly);
-    protocolIn.once("close", exitCleanly);
-    process.once("SIGINT", exitCleanly);
-    process.once("SIGTERM", exitCleanly);
+
+    let controller: ReturnType<typeof createCliHostController> | undefined;
+    try {
+      const isPrimaryLockOwned = () => gotLock && app.hasSingleInstanceLock();
+      core = await startHeadlessCore({ isPrimaryLockOwned });
+      const hostVersion = readFireflyHostVersion();
+      controller = createCliHostController({
+        hostVersion,
+        profileKind: runtimeProfile.kind,
+        isPrimaryLockOwned,
+        transcriptStore: getConversationTranscriptStore(storageContext.dataRoot),
+        workspaceBindingOwner: core.workspaceBindingOwner,
+        runtime: core.runtime,
+        memory: core.memory,
+        loadModelSettings,
+        sendFrame: writeFrame,
+        onShutdownRequested: () => shutdownAndExit(0),
+      });
+
+      writeFrame(createCliHostEvent("host.ready", {
+        protocolVersion: CLI_HOST_PROTOCOL_VERSION,
+        hostVersion,
+        profileKind: runtimeProfile.kind,
+        accessLevel: getCurrentLevel(),
+        memoryMode: "f1-read-only-recall",
+      }));
+
+      let buffer = "";
+      let lineQueue: Promise<void> = Promise.resolve();
+      protocolIn.setEncoding("utf8");
+      protocolIn.on("data", (chunk: string | Buffer) => {
+        buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          lineQueue = lineQueue.then(() => controller!.handleLine(line)).catch(() => undefined);
+        }
+      });
+      protocolIn.once("end", () => {
+        if (buffer.trim()) {
+          const tail = buffer;
+          buffer = "";
+          lineQueue = lineQueue.then(() => controller!.handleLine(tail)).catch(() => undefined);
+        }
+        void lineQueue.finally(() => shutdownAndExit(0));
+      });
+      protocolIn.once("close", () => {
+        void lineQueue.finally(() => shutdownAndExit(0));
+      });
+      process.once("SIGINT", () => { void shutdownAndExit(0); });
+      process.once("SIGTERM", () => { void shutdownAndExit(0); });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      writeFrame(createCliHostEvent("host.error", {
+        code: "CLI_HOST_INTERNAL_ERROR",
+        message: `CLI 宿主初始化失败: ${message}`,
+      }));
+      process.stderr.write(`[Firefly CLI Host] 启动异常: ${message}\n`);
+      await shutdownAndExit(1);
+    }
   });
 }

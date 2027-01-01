@@ -57,11 +57,13 @@ export interface CliHostMethodParams {
 export type CliHostMethod = keyof CliHostMethodParams;
 
 export type CliHostRequest<M extends CliHostMethod = CliHostMethod> = {
-  readonly kind: "request";
-  readonly id: string;
-  readonly method: M;
-  readonly params: CliHostMethodParams[M];
-};
+  [K in M]: {
+    readonly kind: "request";
+    readonly id: string;
+    readonly method: K;
+    readonly params: CliHostMethodParams[K];
+  };
+}[M];
 
 export type CliHostResponse =
   | { readonly kind: "response"; readonly id: string; readonly ok: true; readonly result: unknown }
@@ -98,7 +100,7 @@ export interface CliHostEventPayloads {
     approvalTarget?: string;
     args: Record<string, unknown>;
   };
-  "approval.settled": { requestId: string; runId?: string; reason: "answered" | "cancelled" };
+  "approval.settled": { requestId: string; runId?: string; reason: "answered" | "cancelled" | "unavailable" };
   "status.phase": { runId: string; phase: string; elapsedMs?: number };
   "context.summary": { runId: string; categories: readonly CliHostContextCategorySummary[] };
   "run.finished": { runId: string; sessionId: string; assistantTurnId?: string; finalText: string };
