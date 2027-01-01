@@ -1,5 +1,4 @@
-// 从厂商拉到型号后的候选列表：可搜索，点一项填进"模型名"。
-// 厂商的型号数量从几个到几百个不等（网关、OpenRouter），datalist 只能靠方向键翻，所以单独做一个列表。
+import { t } from "../i18n";
 import type { InputModality } from "../../../shared/input-modalities";
 
 export interface PickerModel {
@@ -25,111 +24,122 @@ export interface ModelPickerElements {
   trigger?: HTMLElement | null;
 }
 
-export interface ModelPicker {
-  open(models: readonly PickerModel[], current: string): void;
-  close(): void;
-  /** 当前输入框的值变了（手填 / 外部切换档案），同步高亮。 */
-  syncCurrent(current: string): void;
-}
-
-export function createModelPicker(elements: ModelPickerElements, onPick: (id: string) => void): ModelPicker {
+export function createModelPicker(elements: ModelPickerElements, onApply: (ids: string[]) => void) {
   const { root, search, list, empty, trigger } = elements;
-  let all: readonly PickerModel[] = [];
-  let current = "";
-  let restoreTarget: HTMLElement | null = null;
+  const button = (id: string) => root.querySelector<HTMLButtonElement>("#" + id)!;
+  const all = button("model-picker-all");
+  const apply = button("model-picker-apply");
+  const manual = root.querySelector<HTMLInputElement>("#model-manual")!;
+  const count = root.querySelector<HTMLElement>("#model-count")!;
+  let candidates: PickerModel[] = [];
+  let selected = new Set<string>();
+  let restore: HTMLElement | null = null;
+  const visible = () => filterPickerModels(candidates, search.value);
 
-  const closePicker = (restoreFocus: boolean): void => {
-    const wasOpen = !root.hidden;
+  function close(focus = false) {
+    if (root.hidden) return;
     root.hidden = true;
-    document.removeEventListener("keydown", onDocumentKeyDown);
-    const target = restoreFocus && wasOpen ? (trigger ?? restoreTarget) : null;
-    restoreTarget = null;
-    if (target?.isConnected) target.focus();
-  };
-
-  const handleEscape = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || root.hidden || event.defaultPrevented) return;
+    if (root instanceof HTMLDialogElement && root.open) root.close();
+    document.removeEventListener("keydown", escape);
+    if (focus) (restore ?? trigger)?.focus();
+  }
+  function escape(event: KeyboardEvent) {
+    if (!root.isConnected) { document.removeEventListener("keydown", escape); return; }
+    if (event.key !== "Escape" || root.hidden) return;
     event.preventDefault();
     event.stopPropagation();
-    closePicker(true);
-  };
-
-  function onDocumentKeyDown(event: KeyboardEvent): void {
-    if (!root.isConnected) {
-      document.removeEventListener("keydown", onDocumentKeyDown);
-      return;
-    }
-    handleEscape(event);
+    close(true);
   }
-
-  const render = (): void => {
-    const visible = filterPickerModels(all, search.value);
+  function sync() {
+    const rows = visible();
+    all.disabled = !rows.length;
+    all.textContent = t(rows.length && rows.every(row => selected.has(row.id)) ? "settings.api.clearAll" : "settings.api.selectAll");
+    apply.disabled = !selected.size || selected.size > 1001;
+    count.textContent = apply.disabled ? t("settings.api.selectionLimit") : t("settings.api.selectedCount", { count: selected.size });
+  }
+  function render() {
     list.replaceChildren();
-    for (const model of visible) {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.className = "model-picker__item";
-      item.dataset.modelId = model.id;
-      item.setAttribute("role", "option");
-      const selected = model.id === current;
-      item.setAttribute("aria-selected", String(selected));
-      if (selected) item.classList.add("is-current");
-      const id = document.createElement("span");
-      id.className = "model-picker__id";
-      id.textContent = model.id;
-      item.appendChild(id);
-      if (model.name) {
-        const label = document.createElement("span");
-        label.className = "model-picker__name";
-        label.textContent = model.name;
-        item.appendChild(label);
+    for (const model of visible()) {
+      const row = document.createElement("label");
+      row.className = "model-picker__item";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.dataset.modelId = model.id;
+      box.checked = selected.has(model.id);
+      box.addEventListener("change", () => {
+        if (box.checked) selected.add(model.id);
+        else selected.delete(model.id);
+        sync();
+      });
+      const label = document.createElement("span");
+      label.className = "model-picker__id";
+      label.textContent = model.id;
+      row.append(box, label);
+      if (model.name && model.name !== model.id) {
+        const name = document.createElement("span");
+        name.className = "model-picker__name";
+        name.textContent = model.name;
+        row.append(name);
       }
-      item.title = model.name ? `${model.id} · ${model.name}` : model.id;
-      list.appendChild(item);
+      row.title = [model.id, model.name].filter(Boolean).join(" · ");
+      list.append(row);
     }
-    empty.hidden = visible.length > 0;
-  };
-
-  list.addEventListener("click", (event) => {
-    const item = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-model-id]");
-    if (!item?.dataset.modelId) return;
-    current = item.dataset.modelId;
-    onPick(current);
+    empty.hidden = !!list.childElementCount;
+    sync();
+  }
+  all.addEventListener("click", () => {
+    const rows = visible();
+    const clear = rows.every(row => selected.has(row.id));
+    for (const { id } of rows) {
+      if (clear) selected.delete(id);
+      else selected.add(id);
+    }
     render();
   });
-  root.addEventListener("keydown", handleEscape);
-  trigger?.addEventListener("keydown", handleEscape);
+  function add() {
+    const id = manual.value.trim();
+    if (!id || id.length > 256 || /[\x00-\x1f]/.test(id)) return;
+    if (!candidates.some(row => row.id === id)) candidates.unshift({ id });
+    selected.add(id);
+    search.value = manual.value = "";
+    render();
+    manual.focus();
+  }
+  button("model-add").addEventListener("click", add);
+  button("model-picker-cancel").addEventListener("click", () => close(true));
+  apply.addEventListener("click", () => {
+    if (apply.disabled) return;
+    close(true);
+    onApply([...selected]);
+  });
   search.addEventListener("input", render);
-  // 搜索框里回车 = 选第一项，省得再用鼠标；Esc = 收起列表并还原焦点。
-  search.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      handleEscape(event);
-      return;
-    }
+  root.addEventListener("keydown", escape);
+  search.addEventListener("keydown", event => {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    list.querySelector<HTMLElement>("[data-model-id]")?.click();
+    list.querySelector<HTMLInputElement>("input")?.click();
   });
-
+  root.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.key !== "Enter" || !(event.target instanceof HTMLInputElement)) return;
+    event.preventDefault();
+    if (event.target === manual) add();
+    else event.target.click();
+  });
+  root.addEventListener("cancel", () => close(true));
   return {
-    open(models, value) {
-      if (root.hidden) {
-        const active = document.activeElement;
-        restoreTarget = active instanceof HTMLElement && !root.contains(active) ? active : null;
-      }
-      all = models;
-      current = value;
-      search.value = "";
+    open(models: readonly PickerModel[], ids: string[], opener = trigger) {
+      restore = opener ?? null;
+      selected = new Set(ids);
+      const merged = new Map(models.map(model => [model.id, model]));
+      for (const id of selected) if (!merged.has(id)) merged.set(id, { id, name: t("settings.api.configured") });
+      candidates = [...merged.values()];
+      search.value = manual.value = "";
       root.hidden = false;
-      document.addEventListener("keydown", onDocumentKeyDown);
+      if (root instanceof HTMLDialogElement && !root.open) root.showModal?.();
+      document.addEventListener("keydown", escape);
       render();
+      search.focus();
     },
-    close() {
-      closePicker(false);
-    },
-    syncCurrent(value) {
-      current = value;
-      if (!root.hidden) render();
-    },
+    close,
   };
 }

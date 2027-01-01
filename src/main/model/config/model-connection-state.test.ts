@@ -147,3 +147,18 @@ describe("createModelConnectionState",()=>{
   expect(state.snapshot().profiles[0]).toMatchObject({state:"unverified",configured:true});
  });
 });
+
+it("one concrete request marks its connection and explicit default-model identity, not an unrelated connection", async () => {
+  const state = createModelConnectionState();
+  const owner = profile();
+  const pinned = profile({id: "variant-primary", connectionId: owner.id});
+  const other = profile({id: "other", apiKey: "other-fixture"});
+  state.refresh([owner, other, pinned], owner.id);
+  const request = vi.fn(async () => ({ok: true, latency: 1}));
+  await state.test(normalizeConnectionConfig(config()), request);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(state.isConnected(owner)).toBe(true);
+  expect(state.isConnected(pinned)).toBe(true);
+  expect(state.isConnected(other)).toBe(false);
+  expect(state.snapshot().profiles.filter(p=>p.state==="connected")).toMatchObject([{profileId:owner.id,bindingId:pinned.id}]);
+});

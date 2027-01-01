@@ -10,7 +10,7 @@ export interface SavedProfileLite {
   responsesNativeCompaction?: boolean;
   anthropicNative?: AnthropicNativeOptions;
   summarizerProfileId?: string;
-  id: string; provider: string; connectionId?: string; availableModels?: string[]; modelWindows?: Record<string, number>;
+  id: string; bindingId?: string; provider: string; connectionId?: string; availableModels?: string[]; modelWindows?: Record<string, number>;
   displayName?: string; baseUrl: string;
   model: string; apiKey: string; hasApiKey?: boolean;
   explicitTransport?: ApiTransport; reasoning?: ReasoningPreference;

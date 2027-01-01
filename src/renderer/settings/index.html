@@ -866,8 +866,7 @@
                       id="provider-model-fields" class="form-grid">
             <div class="field field--full">
               <label id="model-choice-label" for="model-input"><span
-                            data-i18n="panel.api.field.model.label">模型名</span></label>
-              <select id="model-choices" class="ff-input ff-input--lg" aria-labelledby="model-choice-label" hidden></select>
+                            data-i18n="settings.api.defaultModel">默认型号</span></label>
               <div class="model-input-row">
                 <input
                             id="model-input" class="ff-input ff-input--lg"
@@ -879,36 +878,46 @@
                             type="button"><span
                               data-i18n="panel.api.field.model.fetch.button">获取可用模型</span></button>
               </div>
-              <details class="model-catalog-editor">
-                <summary data-i18n="settings.api.catalogTitle">可切换的模型</summary>
-                <label for="additional-model-ids" data-i18n="settings.api.catalogHint">每行一个模型 ID。获取列表后可编辑，保存后聊天、伙伴和摘要共用。</label>
-                <textarea id="additional-model-ids" class="ff-input" rows="4" spellcheck="false"></textarea>
+              <div class="model-directory">
+                <div id="model-directory-items"></div>
+                <button type="button" id="model-manage" class="ff-btn ff-btn--secondary" data-i18n="settings.api.manageModels">管理模型</button>
+              </div>
                 <div id="model-window-fields" hidden>
                   <p data-i18n="settings.api.localWindows">其他本地型号的上下文窗口（Token）。留空时尝试自动探测，瓦尔特仅列出已指定容量的兼容模型。</p>
                   <div id="model-window-list"></div>
                 </div>
-              </details>
               <datalist
                           id="model-input-suggestions"></datalist>
               <span
                           id="fetch-models-status" class="form-hint" role="status"
                           aria-live="polite"></span>
-              <span
-                          id="fetch-models-picker" class="model-picker"
-                          hidden>
+              <dialog id="fetch-models-picker" class="model-picker" aria-labelledby="model-picker-heading" hidden>
+                <strong id="model-picker-heading" data-i18n="settings.api.pickModels">选择模型</strong>
+                <span class="form-hint" data-i18n="settings.api.catalogHint">保存后，聊天、子代理和摘要只可选择勾选的型号。</span>
+                <div class="model-picker__actions">
                 <input
                             id="fetch-models-search" class="model-picker__search ff-input ff-input--sm"
                             autocomplete="off" placeholder="搜索型号" type="search"
                             aria-label="搜索型号"
                             data-i18n-aria-label="panel.api.field.model.fetch.search"
                             data-i18n-placeholder="panel.api.field.model.fetch.search" />
-                <span
-                            id="fetch-models-list" class="model-picker__list" role="listbox"></span>
+                  <button id="model-picker-all" type="button" class="ff-btn ff-btn--secondary"></button>
+                </div>
+                <div id="fetch-models-list" class="model-picker__list"></div>
                 <span
                             id="fetch-models-empty" class="model-picker__empty form-hint"
                             hidden
                             data-i18n="panel.api.field.model.fetch.noMatch">没有匹配的型号</span>
-              </span>
+                <div class="model-picker__actions">
+                  <input id="model-manual" class="ff-input" maxlength="256" placeholder="模型 ID" aria-label="模型 ID" data-i18n-placeholder="settings.api.modelId" data-i18n-aria-label="settings.api.modelId" />
+                  <button type="button" class="ff-btn ff-btn--secondary" id="model-add" data-i18n="settings.api.addModel">添加模型</button>
+                </div>
+                <div class="model-picker__actions">
+                  <span id="model-count" aria-live="polite"></span>
+                  <button id="model-picker-cancel" type="button" class="ff-btn ff-btn--secondary" data-i18n="settings.api.cancelList">取消</button>
+                  <button id="model-picker-apply" type="button" class="ff-btn ff-btn--primary" data-i18n="settings.api.applyList">更新列表</button>
+                </div>
+              </dialog>
             </div>
 
             <label class="field field--full">

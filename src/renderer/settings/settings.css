@@ -2968,15 +2968,6 @@ button:disabled, .save-btn:disabled, .ghost-btn:disabled {
   outline: 2px solid rgb(var(--rb-accent-rgb)); outline-offset: -2px;
 }
 
-.model-picker__item.is-current {
-  font-weight: 600; background: rgba(var(--rb-accent-rgb), 0.14);
-}
-
-.model-picker__item.is-current::after {
-  flex: none; color: rgb(var(--rb-accent-rgb));
-  content: "✓";
-}
-
 .model-picker__id,
 .model-picker__name {
   overflow: hidden; text-overflow: ellipsis;

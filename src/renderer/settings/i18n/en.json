@@ -1,6 +1,4 @@
 {
-  "settings.api.catalogTitle": "Available models",
-  "settings.api.catalogHint": "One model ID per line. Edit the fetched list and save to use it for chat, agents and summaries.",
   "settings.api.googleCache.label": "Allow explicit Gemini caching",
   "settings.api.googleCache.hint": "Off by default. Only static instructions and tool definitions are cached for about 5 minutes. Google may charge for writes and storage. Chats are not cached.",
   "settings": {
@@ -717,6 +715,19 @@
       "cancel": "Cancel"
     },
     "api": {
+      "manageModels": "Manage models",
+      "pickModels": "Select models",
+      "catalogHint": "Only checked models will be available for chat, agents and summaries after saving.",
+      "modelId": "Model ID",
+      "addModel": "Add model",
+      "cancelList": "Cancel",
+      "applyList": "Update list",
+      "selectAll": "Select all",
+      "clearAll": "Clear all",
+      "selectedCount": "{{count}} selected",
+      "selectionLimit": "Select 1–1001 models",
+      "configured": "Configured",
+      "defaultModel": "Default model",
       "chooseModel": "Choose a model or type one below",
       "localWindows": "Context windows for other local models (tokens). Leave blank for detection. Local review requires an explicit capacity."
     }

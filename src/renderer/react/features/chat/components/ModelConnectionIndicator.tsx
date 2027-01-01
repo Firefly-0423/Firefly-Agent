@@ -25,9 +25,9 @@ export function ModelConnectionIndicator({ activeProfileId, onOpenSettings }: {
   }, []);
 
   const profiles = snapshot?.profiles ?? [];
-  const connection = profiles.find(profile => profile.profileId === activeProfileId)
-    ?? profiles.find(profile => profile.profileId === snapshot?.defaultProfileId)
-    ?? profiles[0];
+  const find = (id?: string) => id ? profiles.find(p => p.profileId === id || p.bindingId === id) : undefined;
+  const connection = find(activeProfileId) ?? (activeProfileId?.startsWith("variant-") ? undefined :
+    find(snapshot?.defaultProfileId) ?? (snapshot?.defaultProfileId?.startsWith("variant-") ? undefined : profiles[0]));
   // A filled-in profile shows green even before a test; a failed last test still shows red.
   const state = connection && ["checking", "connected", "failed"].includes(connection.state)
     ? connection.state : connection?.configured ? "configured" : "unverified";

@@ -25,24 +25,24 @@ describe("model picker", () => {
   const ids = () => [...document.querySelectorAll<HTMLElement>("[data-model-id]")].map((el) => el.dataset.modelId);
 
   beforeEach(() => {
-    document.body.innerHTML = `<div id="editor"><button id="trigger" type="button">Fetch</button><div id="picker" hidden><input id="search" /><div id="list"></div><p id="empty" hidden></p></div></div>`;
+    document.body.innerHTML = `<div id="editor"><button id="trigger" type="button">Fetch</button><div id="picker" hidden><input id="search" /><input id="model-manual"><button id="model-picker-all"></button><button id="model-add"></button><button id="model-picker-apply"></button><button id="model-picker-cancel"></button><span id="model-count"></span><div id="list"></div><p id="empty" hidden></p></div></div>`;
     onPick = vi.fn();
   });
 
   it("opens with every model, marks the current one and shows the display name", () => {
     const picker = createModelPicker(els(), onPick);
-    picker.open(models, "claude-x");
+    picker.open(models, ["claude-x"]);
     expect(els().root.hidden).toBe(false);
     expect(ids()).toEqual(["gpt-5", "claude-x", "deepseek-chat"]);
-    const current = document.querySelector<HTMLElement>(".is-current")!;
+    const current = document.querySelector<HTMLInputElement>("input:checked")!;
     expect(current.dataset.modelId).toBe("claude-x");
-    expect(current.getAttribute("aria-selected")).toBe("true");
-    expect(current.textContent).toContain("Claude Ex");
+    expect(current.checked).toBe(true);
+    expect(current.parentElement!.textContent).toContain("Claude Ex");
   });
 
   it("filters as you type and reports an empty result", () => {
     const picker = createModelPicker(els(), onPick);
-    picker.open(models, "");
+    picker.open(models, []);
     els().search.value = "deep";
     els().search.dispatchEvent(new Event("input"));
     expect(ids()).toEqual(["deepseek-chat"]);
@@ -54,20 +54,21 @@ describe("model picker", () => {
 
   it("picks on click and on Enter (first match)", () => {
     const picker = createModelPicker(els(), onPick);
-    picker.open(models, "");
+    picker.open(models, []);
     document.querySelector<HTMLElement>('[data-model-id="gpt-5"]')!.click();
-    expect(onPick).toHaveBeenLastCalledWith("gpt-5");
+    expect(onPick).not.toHaveBeenCalled();
     els().search.value = "deep";
     els().search.dispatchEvent(new Event("input"));
     els().search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
-    expect(onPick).toHaveBeenLastCalledWith("deepseek-chat");
+    document.getElementById("model-picker-apply")!.click();
+    expect(onPick.mock.calls).toEqual([[["gpt-5", "deepseek-chat"]]]);
   });
 
   it("follows the model field and can be closed", () => {
     const picker = createModelPicker(els(), onPick);
-    picker.open(models, "gpt-5");
-    picker.syncCurrent("deepseek-chat");
-    expect(document.querySelector<HTMLElement>(".is-current")!.dataset.modelId).toBe("deepseek-chat");
+    picker.open(models, ["gpt-5"]);
+    picker.open(models, ["deepseek-chat"]);
+    expect(document.querySelector<HTMLInputElement>("input:checked")!.dataset.modelId).toBe("deepseek-chat");
     els().search.focus();
     picker.close();
     expect(els().root.hidden).toBe(true);
@@ -79,7 +80,7 @@ describe("model picker", () => {
     document.getElementById("editor")!.addEventListener("keydown", editorKeydown);
     const picker = createModelPicker(els(), onPick);
 
-    picker.open(models, "");
+    picker.open(models, []);
     els().search.focus();
     const fromSearch = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     els().search.dispatchEvent(fromSearch);
@@ -89,7 +90,7 @@ describe("model picker", () => {
     expect(document.activeElement).toBe(els().trigger);
     expect(onPick).not.toHaveBeenCalled();
 
-    picker.open(models, "");
+    picker.open(models, []);
     const firstOption = document.querySelector<HTMLButtonElement>('[data-model-id="gpt-5"]')!;
     firstOption.focus();
     const fromOption = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });

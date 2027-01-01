@@ -253,11 +253,11 @@ test("moves focus to the keyboard-selected reasoning option so Space does not re
   }
 });
 
-test("同名 DeepSeek 档案在聊天菜单同时列出 Flash 和 Pro，点击 Pro 传递独立档案 ID", async () => {
+test.each([false, true])("同名连接的 Flash / Pro 各显示一次；明确点击始终固定具体型号（默认已切换：%s）", async promoted => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  const profiles = ["flash", "pro"].map(id => ({ id, provider: "DeepSeek", displayName: "DeepSeek", model: "deepseek-" + id }));
+  const profiles = ["flash", "pro"].map(id => ({ id: id === (promoted ? "pro" : "flash") ? "connection" : id, bindingId: id, provider: "DeepSeek", displayName: "DeepSeek", model: "deepseek-" + id }));
   Object.defineProperty(window, "settings", { configurable: true, value: { listModelProfiles: async () => ({ profiles }) } });
   Object.defineProperty(window, "chat", { configurable: true, value: {} });
   const host = document.createElement("main");
@@ -273,5 +273,50 @@ test("同名 DeepSeek 档案在聊天菜单同时列出 Flash 和 Pro，点击 P
     expect(items.map(item => item.querySelector("small")?.textContent)).toEqual(["deepseek-flash", "deepseek-pro"]);
     await React.act(async () => items[1].click());
     expect(onSelectModelProfile).toHaveBeenCalledExactlyOnceWith("pro");
+  } finally { await React.act(async () => root.unmount()); }
+});
+
+test.each([false, true])("removed pinned default/explicit selection leaves remaining item unselected and hides stale effort (explicit=%s)", async explicit => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const flash = { id: "connection", bindingId: "variant-flash", provider: "OpenAI", model: "gpt-5-flash" };
+  const pro = { id: "variant-pro", bindingId: "variant-pro", provider: "OpenAI", model: "gpt-5-pro" };
+  let profiles = [flash, pro];
+  const setReasoning = vi.fn();
+  // Simulate an in-flight stale response left behind as the saved catalogue changes.
+  const getReasoningState = vi.fn().mockResolvedValue({
+    providerKey: "openai", providerId: "chatgpt", model: pro.model, modelProfileId: pro.id,
+    reasoningLevels: { efforts: ["low", "high"], allowOff: true },
+  });
+  Object.defineProperty(window, "chat", { configurable: true, value: { getReasoningState, setReasoning } });
+  Object.defineProperty(window, "settings", { configurable: true, value: {
+    listModelProfiles: vi.fn(async () => ({ profiles, defaultModelProfileId: explicit ? flash.id : pro.id })),
+  } });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onSelectModelProfile = vi.fn();
+  try {
+    await React.act(async () => root.render(
+      React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+        React.createElement(ModelEffortControl, { activeProfileId: explicit ? pro.id : undefined, onSelectModelProfile }))));
+    expect(host.querySelector(".ff-model-effort__model")?.textContent).toBe(pro.model);
+    expect(host.querySelector(".ff-model-effort__effort")).not.toBeNull();
+    profiles = [flash];
+    await React.act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(host.querySelector(".ff-model-effort__model")?.textContent).not.toBe(flash.model);
+    expect(host.querySelector(".ff-model-effort__model")?.textContent).not.toBe(pro.model);
+    expect(host.querySelector(".ff-model-effort__effort")).toBeNull();
+    await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
+    const items = [...document.querySelectorAll<HTMLButtonElement>(".ff-model-list__item")];
+    expect(items).toHaveLength(1);
+    expect(items[0].getAttribute("aria-pressed")).toBe("false");
+    expect(document.querySelector('[role="slider"]')).toBeNull();
+    expect(document.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(document.querySelector(".ff-effort__auto-btn")).toBeNull();
+    expect(setReasoning).not.toHaveBeenCalled();
+    await React.act(async () => items[0].click());
+    expect(onSelectModelProfile).toHaveBeenCalledExactlyOnceWith(flash.bindingId);
   } finally { await React.act(async () => root.unmount()); }
 });
