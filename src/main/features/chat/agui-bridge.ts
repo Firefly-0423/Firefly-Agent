@@ -496,14 +496,31 @@ export function registerAgUiIpc(
     const planningOnly=!!planIntent||!!storedSession.pendingDispatch?.planIntent;
     // One original Main cell owns desktop Work/Code preparation and post-turn Learn.
     // Legacy is undefined; isolated denial must never re-sign a newer grant or a history projection.
+    let workspaceSelectionRequired=false;
     const originScope=conversationMode!=="chat"?chatsStore.captureWorkspaceBindingForAccess(conversationId,()=>{
       const window=resolveChatWindow();
       return !!window&&!window.isDestroyed()&&!origin.isDestroyed()&&window.webContents===origin
         &&!!invocation.senderFrame&&invocation.senderFrame===origin.mainFrame
         &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode
         &&(request.workspaceBindingSessionId===undefined||request.workspaceBindingSessionId===conversationId);
-    }):undefined;
-    if(originScope===null){activeLifecycle?.onConversationEnded();throw Error(planningOnly?"PLAN_REQUEST_NEEDS_CONFIRMATION":request.resumeFromRunId?"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH":"WORKSPACE_AUTHORITY_REVOKED");}
+    }, mode=>{workspaceSelectionRequired=!side && mode===conversationMode;}):undefined;
+    if(originScope===null&&workspaceSelectionRequired&&!side&&!planningOnly&&!request.resumeFromRunId&&!request.takeoverFromRunId
+      &&!request.channel&&!request.promptChannel&&!request.promptSource&&!request.transcriptRewind&&!request.workCodeTurnEdit
+      &&request.workspaceBindingSessionId===undefined&&request.userTurnId&&request.assistantTurnId&&!runsByConversation.has(conversationId)
+      &&![...semanticPreparations.values()].some(p=>p.sessionId===conversationId)){
+      const target=activeChatTargetRegistry.getActive(),win=resolveChatWindow();
+      if(win&&!win.isDestroyed()&&!origin.isDestroyed()&&win.webContents===origin&&invocation.senderFrame===origin.mainFrame
+        &&!!invocation.senderFrame&&target?.webContentsId===origin.id&&target.sessionId===conversationId&&target.mode===conversationMode)
+        chatsStore.rememberUnadmittedWorkspaceTurn(conversationId,request.userTurnId,request.assistantTurnId);
+    }
+    if(originScope===null){
+      activeLifecycle?.onConversationEnded();
+      const reason=planningOnly?"PLAN_REQUEST_NEEDS_CONFIRMATION":request.resumeFromRunId?"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH"
+        :workspaceSelectionRequired?"WORKSPACE_SELECTION_REQUIRED":"WORKSPACE_AUTHORITY_REVOKED";
+      throw Error(reason);
+    }
+    // Any later dispatch of the same placeholder invalidates the old "never admitted" proof.
+    if(originScope&&request.assistantTurnId)chatsStore.forgetUnadmittedWorkspaceTurn(conversationId,request.assistantTurnId);
     const continuationStore=()=>getAgentRunStore(app.getPath("userData"));
     // Ordinary recovery is a decision of Main on this exact fresh, authenticated user turn.
     const pending=storedSession.pendingDispatch?.messageId===request.userTurnId?storedSession.pendingDispatch:undefined;
@@ -801,6 +818,7 @@ export function registerAgUiIpc(
           userTurnId: request.userTurnId,
           assistantTurnId: request.assistantTurnId,
           runId: executionId,
+          ...(!side&&originScope&&!request.transcriptRewind&&!editProjection?{rejectedWorkspacePairs:chatsStore.unadmittedWorkspacePairs(storedSession)}:{}),
           rewind: request.transcriptRewind,
           ...(editProjection && taskEdit ? { taskEdit: {
             previousRunId: editProjection.previousRunId, previousAssistantTurnId: taskEdit.previousAssistantTurnId,

@@ -29,7 +29,7 @@ beforeEach(() => {
 afterEach(async () => { await React.act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 function Controlled() {
-  const [draft, change] = React.useState("");
+  const [draft, change] = React.useState(settings.value ?? "");
   return React.createElement(ChatComposer, {
     mode: "chat", docked: true, attachments: [], modelBusy: false, ...settings,
     value: draft, onChange: change, onSubmit: actions.send, onQueueMessage: actions.queue, onCancel: actions.stop,
@@ -77,6 +77,37 @@ test("sends from the built-in idle send button", async () => {
   expect(send).toBeTruthy();
   await React.act(async () => send!.click());
   expect(actions.send.mock.calls).toStrictEqual([["Publish the summary"]]);
+});
+
+test("does not submit a sticker-only Work draft before the workspace is selected", async () => {
+  const marker = "[sticker:firefly-peek]";
+  vi.stubGlobal("chat", { getEnabledStickers: async () => [{ id: "firefly-peek", src: "peek.png" }] });
+  await update({ mode: "work", value: marker });
+  expect(editor().disabled).toBe(true);
+  expect(editor().value).toBe("");
+  expect(host.querySelector(".ff-composer__attachment--sticker")).not.toBeNull();
+  const send = () => host.querySelector<HTMLButtonElement>(".ff-composer__send-sticker button")!;
+  await React.act(async () => send().click());
+  expect(actions.send).not.toHaveBeenCalled();
+  expect(send().disabled).toBe(true);
+
+  // Selecting the existing workspace enables the same draft without removing its marker.
+  await update({ workspaceName: "Selected workspace" });
+  expect(editor().disabled).toBe(false);
+  expect(send().disabled).toBe(false);
+  await React.act(async () => send().click());
+  expect(actions.send).toHaveBeenCalledExactlyOnceWith(marker);
+});
+
+test("still sends a sticker-only draft in ordinary Chat without a workspace", async () => {
+  const marker = "[sticker:firefly-peek]";
+  vi.stubGlobal("chat", { getEnabledStickers: async () => [{ id: "firefly-peek", src: "peek.png" }] });
+  await update({ mode: "chat", value: marker });
+  expect(editor().value).toBe("");
+  const send = host.querySelector<HTMLButtonElement>(".ff-composer__send-sticker button")!;
+  expect(send.disabled).toBe(false);
+  await React.act(async () => send.click());
+  expect(actions.send).toHaveBeenCalledExactlyOnceWith(marker);
 });
 
 test("keeps stop enabled and has no separate queue-send button during a run", async () => {

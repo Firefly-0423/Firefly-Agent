@@ -288,3 +288,61 @@ it("actual adapter cannot send an old approved plan after same-cell replacement 
     expect(f.plan.getPlanState(f.id)).toBe("EXECUTING");
   }finally{g.release();await pending.catch(()=>undefined);}
 });
+
+describe("ordinary Work without a selected project",()=>{
+  it.each(["[sticker:firefly-peek]","hello"])("returns a stable selection error without calling the runtime for %s",async content=>{
+    const f=await setup();
+    const id=f.invoke(IPC.CHATS_CREATE,{mode:"work"}).id;
+    const build=vi.fn(async()=>{throw Error("runtime must not start");});
+    const {registerAgUiIpc}=await import("./agui-bridge");
+    registerAgUiIpc(build,async()=>{},()=>edge.window);
+    await expect(f.invoke(IPC.AGUI_RUN,{sessionId:id,messages:[{role:"user",content}]})).rejects.toThrow(/^WORKSPACE_SELECTION_REQUIRED$/);
+    expect(build).not.toHaveBeenCalled();
+  });
+  it("preserves the recovery error and does not report a selection for a non-current bound directory",async()=>{
+    const f=await setup();
+    const build=vi.fn(async()=>{throw Error("runtime must not start");});
+    const {registerAgUiIpc}=await import("./agui-bridge");
+    registerAgUiIpc(build,async()=>{},()=>edge.window);
+    const body={sessionId:f.id,messages:[{role:"user",content:"hello"}]};
+    const observed=vi.fn();
+    expect(f.store.captureWorkspaceBindingForAccess(f.id,()=>false,observed)).toBeNull();
+    expect(observed).not.toHaveBeenCalled();
+    await expect(f.invoke(IPC.AGUI_RUN,{...body,resumeFromRunId:"synthetic-resume"})).rejects.toThrow(/^AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH$/);
+    await f.bind(edge.a);
+    fs.renameSync(edge.a,path.join(edge.base,"moved-project"));
+    await expect(f.invoke(IPC.AGUI_RUN,body)).rejects.toThrow(/^WORKSPACE_AUTHORITY_REVOKED$/);
+    expect(build).not.toHaveBeenCalled();
+  });
+});
+
+describe("Main records the actual fresh Work admission refusal",()=>{
+  it("retains only the authenticated never-admitted pair after the renderer settles failure and selects a folder",async()=>{
+    const f=await setup();
+    const id=f.invoke(IPC.CHATS_CREATE,{mode:"work"}).id as string;
+    const {activeChatTargetRegistry:targets}=await import("../../platform/interaction/active-chat-target");
+    targets.setActive({sender:f.contents as unknown as WebContents,mode:"work",sessionId:id,rendererTargetId:"work-page"});
+    const build=vi.fn(async()=>{throw Error("runtime must not start");});
+    const {registerAgUiIpc}=await import("./agui-bridge");
+    registerAgUiIpc(build,async()=>{},()=>edge.window);
+    const user="rejected-sticker",assistant="rejected-placeholder",content="[sticker:firefly-peek]",at=Date.now();
+    expect(await f.invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:user,rawContent:content,visibleContent:"",userSticker:"firefly-peek"}})).toMatchObject({ok:true});
+    expect(await f.invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true,userMessage:{id:user,content}});
+    const reply={id:assistant,role:"model",content:"",answersUserMessageId:user,at:at+1};
+    expect(await f.invoke(IPC.CHATS_APPEND,{id,message:reply})).toMatchObject({id});
+    expect(await f.invoke(IPC.CHATS_UPSERT,{id,message:{...reply,runSnapshot:{status:"running",updatedAt:at+1}}})).toMatchObject({id});
+    await expect(f.invoke(IPC.AGUI_RUN,{sessionId:id,messages:[{role:"user",content}],userTurnId:user,assistantTurnId:assistant})).rejects.toThrow(/^WORKSPACE_SELECTION_REQUIRED$/);
+    expect(build).not.toHaveBeenCalled();
+    expect(await f.invoke(IPC.CHATS_UPSERT,{id,message:{...reply,processMessages:[{id:"notice",content:"workspace required"}],
+      runActivity:{startedAt:at+1,reasoningMs:0,completedAt:at+2},runSnapshot:{status:"terminal",terminalStatus:"runtime_error",updatedAt:at+2}}})).toMatchObject({id});
+    expect(await f.invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:user})).toMatchObject({ok:true,cleared:true});
+    expect(f.store.unadmittedWorkspacePairs(f.store.getSession(id)!)).toEqual([[user,assistant]]);
+    edge.pick.mockResolvedValueOnce({canceled:false,filePaths:[edge.a]});
+    const choice=await f.invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",sessionId:id,mode:"work"});
+    expect(choice).toMatchObject({ok:true});
+    expect(await f.invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:choice.path,selectionRef:choice.selectionRef})).toMatchObject({ok:true});
+    const bound=f.store.getSession(id)!;
+    expect(bound.messages.map(message=>message.id)).toEqual([user,assistant]);
+    expect(f.store.unadmittedWorkspacePairs(bound)).toEqual([[user,assistant]]);
+  });
+});

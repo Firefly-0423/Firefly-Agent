@@ -1,7 +1,7 @@
 import type { OrdinaryRunSettlement, RunPresentationIdentity, RunPresentationRecord, RunStatusItem } from "../../../shared/run-status";
 import * as path from "path";
 import * as fs from "fs";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { matchesWorkspaceDirectory, type WorkspaceBindingOwner, type WorkspaceDirectoryProof } from "./workspace-binding-owner";
 import { app, shell } from "electron";
 import { LogTag, logger } from "../../base/logging/logger";
@@ -455,6 +455,7 @@ export function setSessionContextUsage(id: string, snapshot: ContextUsageSnapsho
 }
 
 export function deleteSession(id: string): boolean {
+  unadmittedTurns.delete(id);
   dropFreshPendingUser(id);
   if(processWorkspace && !processWorkspace.isLive())return false;
   if(processWorkspace){
@@ -564,10 +565,13 @@ export function captureWorkspaceBindingForTerminal(sessionId:string,mode:Convers
 }
 /** A consumer captures the actual live cell once, never a replacement grant at the same path.
  * undefined preserves the legacy composition; null is an isolated owner denial. */
-export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>boolean) {
+export function captureWorkspaceBindingForAccess(sessionId:string,admitted?:()=>boolean,onUnbound?:(mode:ConversationMode)=>void) {
   if(!processWorkspace)return undefined;
   if(admitted&&!admitted())return null; // Reject a foreign isolated caller before any directory probe.
   const scope=processWorkspace.scope(sessionId);
+  // An admitted caller may distinguish an already-empty live cell. A failed directory
+  // check can retire a binding, so do not inspect a replacement cell after that check.
+  if (admitted && onUnbound && scope && !scope.binding && scope.current()) onUnbound(scope.mode);
   return scope?.binding?.bindingId && scope.directoryCurrent() ? Object.freeze({binding:scope.binding,directoryCurrent:scope.directoryCurrent,observedDirectoryKey:scope.observedDirectoryKey,matchesRecoveryBinding:scope.matchesRecoveryBinding,claimRecovery:scope.claimRecovery,latestTurn:scope.latestTurn,beginTurn:scope.beginTurn}) : null;
 }
 export function getWorkspaceBinding(sessionId: string): ConversationWorkspaceBinding | undefined {
@@ -591,6 +595,51 @@ export function clearWorkspaceBinding(sessionId: string): ChatSession | null {
 
 /** Only a new queue entry admitted in this process can initiate a semantic continuation decision. */
 const freshPendingUsers=new Map<string,Map<string,{text:string;claimed:boolean}>>();
+// This process witnessed these exact ordinary claimed turns hitting the workspace guard before
+// admission. No disk/display field, absent checkpoint or error text can manufacture this proof.
+type UnadmittedPair = { userId:string; assistantId:string; userAt:number; assistantAt:number; digest:string };
+const unadmittedTurns=new Map<string,Map<string,UnadmittedPair>>();
+const digestUser=(m:ChatMessage)=>createHash("sha256").update(m.content).digest("hex");
+function rejectedPairRows(session:ChatSession,userId:string,assistantId:string,stage:"guard"|"history"){
+  const rows=session.messages, i=rows.findIndex(row=>row.id===userId), user=rows[i], assistant=rows[i+1];
+  if(i<0||userId===assistantId||user.role!=="user"||typeof user.content!=="string"||assistant?.id!==assistantId||assistant.role!=="model"
+    ||assistant.answersUserMessageId!==userId||rows.filter(row=>row.id===userId||row.id===assistantId).length!==2
+    ||user.attachments?.length||user.planIntent||user.runInsertion||user.modelContext||user.channelSource
+    ||session.runPresentations?.[assistantId]||assistant.content!==""||assistant.modelContext||assistant.sticker||assistant.musicCard
+    ||assistant.attachments?.length||assistant.toolExecutions?.length||assistant.taskDelegations?.length||assistant.sSettlement
+    ||assistant.reasoning||assistant.reasoningBlocks?.length||assistant.agentRounds?.length||assistant.runActivity?.reasoningMs
+    ||assistant.runActivity?.observedCode||assistant.workReadReport||assistant.contextUsage
+    ||assistant.runSnapshot&&(assistant.runSnapshot.runId||assistant.runSnapshot.todos?.length
+      ||(stage==="guard"?assistant.runSnapshot.status!=="running"||!!assistant.runSnapshot.terminalStatus
+        :assistant.runSnapshot.status!=="terminal"||assistant.runSnapshot.terminalStatus!=="runtime_error")))return;
+  return {user,assistant,i};
+}
+/** Called only on the authenticated foreground, before the ordinary Work/Code guard returns denial. */
+export function rememberUnadmittedWorkspaceTurn(id:string,userId:string,assistantId:string):boolean {
+  const claim=freshPendingUsers.get(id)?.get(userId), session=read(id), pending=session?.pendingDispatch;
+  if(!claim?.claimed||!session||session.temporary||session.purpose||!["work","code"].includes(session.mode)
+    ||pending?.messageId!==userId||pending.planIntent||pending.resumeFromRunId||pending.recoveryDisposition)return false;
+  const rows=rejectedPairRows(session,userId,assistantId,"guard");
+  if(!rows||rows.i!==session.messages.length-2||rows.user.at!==pending.claimedAt||rows.user.content!==claim.text)return false;
+  let pairs=unadmittedTurns.get(id);
+  if(!pairs){if(unadmittedTurns.size>=128)unadmittedTurns.delete(unadmittedTurns.keys().next().value!);
+    pairs=new Map();unadmittedTurns.set(id,pairs);}
+  if(pairs.size>=64)pairs.delete(pairs.keys().next().value!);
+  pairs.set(assistantId,{userId,assistantId,userAt:rows.user.at,assistantAt:rows.assistant.at,digest:digestUser(rows.user)});
+  return true;
+}
+export function unadmittedWorkspacePairs(session:ChatSession):ReadonlyArray<readonly [string,string]> {
+  const result:Array<readonly [string,string]>=[];
+  for(const proof of unadmittedTurns.get(session.id)?.values()??[]){
+    const rows=rejectedPairRows(session,proof.userId,proof.assistantId,"history");
+    if(rows&&rows.user.at===proof.userAt&&rows.assistant.at===proof.assistantAt&&digestUser(rows.user)===proof.digest)
+      result.push([proof.userId,proof.assistantId]);
+  }
+  return result;
+}
+export function forgetUnadmittedWorkspaceTurn(id:string,assistantId:string):void {
+  unadmittedTurns.get(id)?.delete(assistantId);
+}
 function dropFreshPendingUser(sessionId:string,messageId?:string):void {
   if(messageId===undefined){freshPendingUsers.delete(sessionId);return;}
   const session=freshPendingUsers.get(sessionId);session?.delete(messageId);

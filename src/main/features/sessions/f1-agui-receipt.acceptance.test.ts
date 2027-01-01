@@ -176,6 +176,26 @@ it("real AGUI ordinary receipts: formal natural intake and isolated four-turn pr
  const owner={scopeKey:"desktop-local-profile-v1",actorKey:"desktop-local-user-v1"};
  try {
   phase=await boot();
+  // A real pre-admission refusal must not become an empty assistant or a replayed
+  // user input in the model's next request. F0 keeps the original failed display.
+  const unboundWork=phase.create("work"),deniedUser=randomUUID(),deniedAssistant=randomUUID(),sticker="[sticker:firefly-peek]",failedAt=Date.now();
+  await phase.active(unboundWork,"work");
+  expect(await phase.invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:unboundWork,entry:{id:deniedUser,rawContent:sticker,visibleContent:"",userSticker:"firefly-peek"}})).toMatchObject({ok:true});
+  expect(await phase.invoke(IPC.CHATS_PENDING_CLAIM,unboundWork)).toMatchObject({ok:true,claimed:true,userMessage:{id:deniedUser,content:sticker}});
+  const deniedReply={id:deniedAssistant,role:"model",content:"",answersUserMessageId:deniedUser,at:failedAt+1,runSnapshot:{status:"running",updatedAt:failedAt+1}};
+  expect(await phase.invoke(IPC.CHATS_APPEND,{id:unboundWork,message:deniedReply})).toMatchObject({id:unboundWork});
+  await expect(phase.invoke(IPC.AGUI_RUN,{sessionId:unboundWork,messages:[{role:"user",content:sticker}],userTurnId:deniedUser,assistantTurnId:deniedAssistant})).rejects.toThrow(/^WORKSPACE_SELECTION_REQUIRED$/);
+  expect(wires).toEqual([]);
+  expect(await phase.invoke(IPC.CHATS_UPSERT,{id:unboundWork,message:{...deniedReply,processMessages:[{id:"notice",content:"workspace required"}],runActivity:{startedAt:failedAt+1,completedAt:failedAt+2,reasoningMs:0},runSnapshot:{status:"terminal",terminalStatus:"runtime_error",updatedAt:failedAt+2}}})).toMatchObject({id:unboundWork});
+  expect(await phase.invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:unboundWork,messageId:deniedUser})).toMatchObject({ok:true,cleared:true});
+  await phase.bind(unboundWork,"work");
+  const resumedWire=JSON.parse(await phase.turn(unboundWork,"work","[sticker:firefly-happy]","Synthetic sticker reply"));
+  expect(resumedWire.messages.filter((m:any)=>m.role==="user"&&m.content==="[sticker:firefly-happy]")).toHaveLength(1);
+  expect(JSON.stringify(resumedWire.messages)).not.toContain(sticker);
+  expect(resumedWire.messages.filter((m:any)=>m.role==="assistant")).toEqual([]);
+  const acceptedEntries=(await phase.transcript.read(unboundWork)).entries;
+  expect(acceptedEntries.some(e=>e.turnId===deniedUser||e.turnId===deniedAssistant||e.id==="backfill:v1:"+deniedUser||e.id==="backfill:v1:"+deniedAssistant)).toBe(false);
+  expect(phase.store.getSession(unboundWork)!.messages.slice(0,2).map(m=>m.id)).toEqual([deniedUser,deniedAssistant]);
   const formal=phase.create("chat");
   await phase.turn(formal,"chat","My editor is Vim","A synthetic ordinary response.");
   const jobs=()=>phase!.repo.policyCommand({kind:"naturalJob",scopeKey:owner.scopeKey,body:{actorKey:owner.actorKey,operation:"list"}}) as {jobs:import("../../../shared/memory-automation-contracts").NaturalJobView[]};
