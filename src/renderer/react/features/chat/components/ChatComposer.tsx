@@ -332,6 +332,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const supportsStickers = mode !== "code";
   const requiresWorkspace = supportsWorkFiles;
   const missingWorkspace = requiresWorkspace && !workspaceName;
+  const composerDisabled = !modelBusy && missingWorkspace;
   const placeholder = mode === "chat" ? t("composer.placeholderChat")
     : missingWorkspace ? t("composer.placeholderTaskNoWorkspace") : t("composer.placeholderTask");
   const markerIds = supportsStickers
@@ -460,7 +461,7 @@ export function ChatComposer(props: ChatComposerProps) {
           placeholder={placeholder}
           // 运行中使用 Sender 自带的停止按钮；Enter 入队由 onKeyDown 在内置提交前处理。
           loading={modelBusy}
-          disabled={!modelBusy && requiresWorkspace && !workspaceName}
+          disabled={composerDisabled}
           autoSize={{ minRows: 2, maxRows: 7 }}
           onChange={(next) => {
             if (next !== visibleValue) notifyDraftStarted();
@@ -486,7 +487,7 @@ export function ChatComposer(props: ChatComposerProps) {
               />
             ) : hiddenMarkers.length > 0 && !visibleValue.trim() ? (
               // 只有一个贴纸也算一条完整消息，即使文字框是空的。
-              <span className="ff-composer__send-sticker"><components.SendButton disabled={false} /></span>
+              <span className="ff-composer__send-sticker"><components.SendButton disabled={composerDisabled} /></span>
             ) : actionNode;
             return (
               <div className="ff-composer__suffix">
