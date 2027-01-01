@@ -2,7 +2,7 @@ import type { MainActorAuthority, MainActorContext } from "../core/main-actor-au
 import { objectFields, parseInternalId, positiveRevision } from "../core/command-validation";
 import type { MemorySessionMode, MemorySessionModeBinding, MemorySessionModes } from "./memory-session-modes";
 
-export type MemoryEntryKind = "desktop" | "channel" | "scheduler" | "child" | "proactive";
+export type MemoryEntryKind = "desktop" | "channel" | "scheduler" | "child" | "proactive" | "cli";
 export interface MemoryRunIdentity {
   entry: MemoryEntryKind; sessionId: string; runId: string; modelProfileId: string; sessionMode: MemorySessionMode;
 }
@@ -34,7 +34,7 @@ interface RecordState {
 const fail = (code: string): never => { throw new Error(code); };
 function identity(value: unknown): Readonly<MemoryRunIdentity> {
   const input = objectFields(value, ["entry", "sessionId", "runId", "modelProfileId", "sessionMode"]);
-  if (!["desktop", "channel", "scheduler", "child", "proactive"].includes(input.entry as string)
+  if (!["desktop", "channel", "scheduler", "child", "proactive", "cli"].includes(input.entry as string)
     || !["persistent", "temporary"].includes(input.sessionMode as string)) fail("MEMORY_RUN_IDENTITY_DENIED");
   return Object.freeze({ entry: input.entry as MemoryEntryKind, sessionId: parseInternalId(input.sessionId), runId: parseInternalId(input.runId),
     modelProfileId: parseInternalId(input.modelProfileId), sessionMode: input.sessionMode as MemorySessionMode });
