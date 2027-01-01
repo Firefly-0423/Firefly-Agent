@@ -44,6 +44,8 @@ export async function prepareTranscriptDispatch(input: {
   rewind?: TranscriptRewindRequest; forceUserContent?: boolean;
   /** Main-owned callback only; never supplied by the renderer. This is not an origin receipt. */
   canSkipEmptyBackfill?: () => boolean;
+  /** Internal Main proof only; not a display flag or a model/permission grant. */
+  rejectedWorkspacePairs?: ReadonlyArray<readonly [string,string]>;
   taskEdit?: { previousRunId: string; previousAssistantTurnId: string; oldText: string; oldModelText?: string; assertCurrent: () => void; proof?:CanonicalTurnProof };
 }): Promise<TranscriptEntry|undefined> {
   const { store: transcript, session: conversation, userTurnId: userId, runId: run, rewind: revisionRequest } = input;
@@ -99,7 +101,16 @@ export async function prepareTranscriptDispatch(input: {
       if(entry.kind==="assistant")canonicalAssistants.add(entry.turnId);
     };
     known.forEach(indexCanonical);
+    const rejected=new Set<string>();
+    for(const [u,a] of input.rejectedWorkspacePairs??[]){
+      if(u===userId||a===input.assistantTurnId||known.some(entry=>entry.turnId===u||entry.turnId===a
+        ||entry.id===`backfill:v1:${u}`||entry.id===`backfill:v1:${a}`))continue;
+      rejected.add(u);rejected.add(a);
+    }
     for (const display of history) {
+      // Keep both visible in F0. Do not replay an unexecuted request, create a fake answer or
+      // promote an omitted pair into fresh, fully verified canonical history.
+      if(rejected.has(display.id)){imported=true;continue;}
       if (!revisionRequest && display.id === userId) continue;
       if (input.assistantTurnId !== undefined &&
         (display.role==="user"?canonicalUsers:canonicalAssistants).has(display.id)) continue;

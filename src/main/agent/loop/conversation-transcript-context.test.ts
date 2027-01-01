@@ -33,6 +33,24 @@ function evidence(toolCalls: unknown[]): TranscriptRunReader { return { get: () 
 const outcome = (messages: ChatMessage[], id: string) => JSON.parse(String(messages.find(({ toolCallId }) => toolCallId === id)?.content)).outcome;
 
 describe("Canonical transcript materialization", () => {
+  it("does not drop real assistant, legacy text, native or tool/effect history when content is empty", () => {
+    const entry = rows();
+    const legacy = (id: string, seq: number, payload: ChatMessage, extra: Partial<Extract<TranscriptEntry,{kind:"assistant"}>> = {}): TranscriptEntry =>
+      ({ id: "backfill:v1:" + id, seq, at: 10, kind: "assistant", payload, ...extra });
+    const tools = [{ id: "call-1", name: "write_file", arguments: "{}" }];
+    const real = entry.answer("canonical-empty", "");
+    const source = [real, legacy("empty", 2, { role: "assistant", content: "" }),
+      legacy("text", 3, { role: "assistant", content: "Legacy answer" }),
+      legacy("native", 4, { role: "assistant", content: "", thinking: "fixture-only" }),
+      legacy("scoped", 5, { role: "assistant", content: "" }, {runId:"existing"}),
+      legacy("tool", 6, { role: "assistant", content: "", toolCalls: tools })];
+    const view = materializeTranscript(source, unavailable, {missingRunEvidence:"unknown"});
+    expect(view.messageSources?.map(row => row.id)).toEqual([
+      real.id, "backfill:v1:empty", "backfill:v1:text", "backfill:v1:native", "backfill:v1:scoped", "backfill:v1:tool", "backfill:v1:tool",
+    ]);
+    expect(view.uncertainEffects).toContainEqual(expect.objectContaining({toolCallId:"call-1"}));
+  });
+
   it("applies consecutive edits to the latest active user revision and removes stale answers", () => {
     const entry = rows();
     const built = materializeTranscript([entry.question("question", 1, "Monday"), entry.answer("answer-monday", "Monday appointments"), entry.edit(2, "Tuesday"), entry.answer("answer-tuesday", "Tuesday appointments"), entry.edit(3, "Wednesday")], unavailable);

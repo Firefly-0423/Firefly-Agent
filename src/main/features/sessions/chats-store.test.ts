@@ -11,6 +11,61 @@ const indexPath = () => join(profile.root, "firefly-chats", "index.json");
 function index(text: string) { fs.mkdirSync(join(profile.root, "firefly-chats", "sessions"), { recursive: true }); fs.writeFileSync(indexPath(), text); }
 const message = (id: string, content: string, role: "user" | "model" = "user") => ({ id, content, role, at: 17 });
 async function ready() { const store = await import("./chats-store"); store.initialize(); return store; }
+describe("workspace rejection receipts, not legacy display inference", () => {
+  it("backfills only admitted or unknown history, preserving the display and never replaying a rejected claim", async () => {
+    const store = await ready(), id = store.createSession({mode:"work"}).id;
+    const userId = "denied-user", assistantId = "denied-display";
+    const placeholder = { ...message(assistantId, "", "model"), answersUserMessageId: userId };
+    const {ConversationTranscriptStore} = await import("../../conversation/transcript/conversation-transcript-store");
+    const {prepareTranscriptDispatch} = await import("../../conversation/transcript/conversation-transcript-coordinator");
+    const transcript = new ConversationTranscriptStore(profile.root);
+    store.enqueuePendingMessage(id, {id:userId, rawContent:"[sticker:firefly-peek]", visibleContent:""});
+    store.claimPendingMessage(id);
+    store.appendMessage(id, {...placeholder,runSnapshot:{status:"running",updatedAt:17}});
+    expect(store.rememberUnadmittedWorkspaceTurn(id,userId,assistantId)).toBe(true);
+    store.completePendingDispatch(id,userId);
+    store.upsertMessage(id, {...placeholder,runActivity:{startedAt:17,reasoningMs:0,completedAt:20},runSnapshot:{status:"terminal",terminalStatus:"runtime_error",updatedAt:20},processMessages:[{id:"notice",content:"workspace required"}]});
+    store.appendMessage(id, message("unknown-user","prior question"));
+    store.appendMessage(id, {...message("unknown-display","","model"),answersUserMessageId:"unknown-user"});
+    store.appendMessage(id, message("next-user","new request"));
+    store.appendMessage(id, {...message("next-answer","","model"),answersUserMessageId:"next-user"});
+    const session=store.getSession(id)!;
+    await prepareTranscriptDispatch({store:transcript,session,userTurnId:"next-user",assistantTurnId:"next-answer",runId:"next-run",
+      rejectedWorkspacePairs:store.unadmittedWorkspacePairs(session),forceUserContent:true});
+    const {entries}=await transcript.read(id);
+    expect(entries.filter(entry=>entry.kind==="user"||entry.kind==="assistant").map(entry=>entry.id)).toEqual([
+      "backfill:v1:unknown-user","backfill:v1:unknown-display","user:v1:next-user:r1"]);
+    expect(store.getSession(id)?.messages.find(row=>row.id===assistantId)?.processMessages).toEqual([{id:"notice",content:"workspace required"}]);
+    expect(store.rememberUnadmittedWorkspaceTurn(id,"next-user","next-answer")).toBe(false); // no Main queue claim
+    store.upsertMessage(id,{...placeholder,reasoning:"real prior work"});
+    expect(store.unadmittedWorkspacePairs(store.getSession(id)!)).toEqual([]);
+  });
+  it("refuses a fabricated claim, reused canonical identity, changed display or missing process proof", async () => {
+    const store=await ready(),id=store.createSession({mode:"code"}).id,[u,a]=["u-old","a-old"];
+    const reply={...message(a,"","model"),answersUserMessageId:u};
+    store.enqueuePendingMessage(id,{id:u,rawContent:"Only this turn",visibleContent:"Only this turn"});
+    store.claimPendingMessage(id);store.appendMessage(id,reply);
+    expect(store.rememberUnadmittedWorkspaceTurn(id,u,"another")).toBe(false);
+    expect(store.rememberUnadmittedWorkspaceTurn(id,u,a)).toBe(true);
+    // An authenticated rejection never supersedes already recorded canonical facts for either side.
+    const {ConversationTranscriptStore}=await import("../../conversation/transcript/conversation-transcript-store");
+    const {prepareTranscriptDispatch}=await import("../../conversation/transcript/conversation-transcript-coordinator");
+    const transcript=new ConversationTranscriptStore(profile.root);
+    await transcript.append(id,{id:"accepted-answer",kind:"assistant",turnId:a,runId:"earlier-run",at:3,payload:{role:"assistant",content:"genuine answer"}});
+    store.completePendingDispatch(id,u);
+    store.appendMessage(id,message("u-next","Next"));store.appendMessage(id,{...message("a-next","","model"),answersUserMessageId:"u-next"});
+    const session=store.getSession(id)!;
+    await prepareTranscriptDispatch({store:transcript,session,userTurnId:"u-next",assistantTurnId:"a-next",runId:"r-next",
+      rejectedWorkspacePairs:store.unadmittedWorkspacePairs(session)});
+    const {entries}=await transcript.read(id);
+    expect(entries.map(row=>row.id)).toContain("backfill:v1:"+u);
+    expect(entries.find(row=>row.id==="accepted-answer")).toMatchObject({kind:"assistant",payload:{content:"genuine answer"}});
+    expect(store.unadmittedWorkspacePairs({...session,messages:session.messages.map(m=>m.id===u?{...m,content:"changed"}:m)})).toEqual([]);
+    vi.resetModules();
+    const restarted=await ready();
+    expect(restarted.unadmittedWorkspacePairs(restarted.getSession(id)!)).toEqual([]);
+  });
+});
 describe("terminal snapshots on disk (ChatPage A7/A10)", () => {
     const controlId = "00000000-0000-4000-8000-000000000001";
     const sessionId = "00000000-0000-4000-8000-000000000002";
