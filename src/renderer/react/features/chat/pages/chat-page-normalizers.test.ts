@@ -1,7 +1,7 @@
 import { afterEach, it, describe, expect, test, vi } from "vitest";
 import type { ChatMessage, ChatSession } from "../../../../../shared/chat-types";
 import { t } from "../../../i18n";
-import { toUiMessages, permissionInteraction, stageForStep, normalizeWeatherData, getInitialMode, LAST_MODE_STORAGE_KEY } from "./chat-page-normalizers";
+import { formatRunFailureNotice, toUiMessages, permissionInteraction, stageForStep, normalizeWeatherData, getInitialMode, LAST_MODE_STORAGE_KEY } from "./chat-page-normalizers";
 
 afterEach(() => vi.unstubAllGlobals());
 function history(message: Partial<ChatMessage>): ChatSession {
@@ -81,6 +81,15 @@ describe("Saved data projected into a chat view", () => {
     const standalone = permissionInteraction(request);
     for (const omitted of ["declaredBy", "agentId", "agentName", "childRunId"]) expect(standalone).not.toHaveProperty(omitted);
   });
+});
+
+test("localizes missing-workspace admission with the existing workspace notice", () => {
+  const failure = { code: "WORKSPACE_SELECTION_REQUIRED", source: "runtime" } as const;
+  const expected = t("terminalPanel.workspaceRequired");
+  expect(formatRunFailureNotice(failure)).toBe(expected);
+  expect(formatRunFailureNotice(failure, "workspace-run")).toBe(
+    expected + "\n" + t("chatPage.errorRunSupport", { runId: "workspace-run" }),
+  );
 });
 
 describe("Initial navigation mode", () => {

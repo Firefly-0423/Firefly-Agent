@@ -124,6 +124,7 @@ export function formatRunFailureNotice(failure: RunFailure, runId?: string): str
     MEMORY_ATTACHMENT_NEEDS_WORK_MODE: "chatPage.errorAttachmentNeedsWorkMode",
     MEMORY_ATTACHMENT_DENIED:"chatPage.errorAttachmentDenied",
     MEMORY_ATTACHMENT_DOCUMENT_UNAVAILABLE:"chatPage.errorAttachmentDocumentUnavailable",
+    WORKSPACE_SELECTION_REQUIRED: "terminalPanel.workspaceRequired",
     MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE: "chatPage.errorProviderContinuation",
     MEMORY_CONTEXT_OLLAMA_WINDOW_TOO_LARGE: "chatPage.errorOllamaWindowTooLarge",
     MEMORY_CONTEXT_OLLAMA_WINDOW_UNVERIFIED: "chatPage.errorOllamaWindowUnverified",
@@ -134,7 +135,7 @@ export function formatRunFailureNotice(failure: RunFailure, runId?: string): str
     E_DESKTOP_BACKGROUND_OBSERVATION_UNAVAILABLE: "chatPage.errorDesktopWindowReadUnavailable",
     E_DESKTOP_BACKGROUND_ACTION_OBSERVATION_FAILED: "chatPage.errorDesktopActionObservationFailed",
     E_DESKTOP_BACKGROUND_ACTION_UNKNOWN: "chatPage.errorDesktopActionUnknown",
-  } as Partial<Record<string, "chatPage.errorProviderContinuation" | "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut"
+  } as Partial<Record<string, "terminalPanel.workspaceRequired" | "chatPage.errorProviderContinuation" | "chatPage.errorNetworkInterrupted" | "chatPage.errorModelTimedOut"
     | "chatPage.errorAttachmentNeedsWorkMode" | "chatPage.errorAttachmentDenied" | "chatPage.errorAttachmentDocumentUnavailable" | "chatPage.errorOllamaWindowTooLarge" | "chatPage.errorOllamaWindowUnverified"
     | "chatPage.errorDesktopBackgroundNotApproved" | "chatPage.errorDesktopNoWindowSelected" | "chatPage.errorDesktopWindowChanged"
     | "chatPage.errorDesktopWindowListUnavailable" | "chatPage.errorDesktopWindowReadUnavailable"
