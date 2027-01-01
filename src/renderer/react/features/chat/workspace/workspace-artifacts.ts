@@ -5,17 +5,47 @@ export interface WorkspaceChangedFile { toolId: string; change: ToolFileChange }
 export interface WorkspaceRunOutput { id: string; sessionId: string; runId: string; messageId: string; tools: ToolExecutionRecord[]; files: WorkspaceChangedFile[]; tasks: TaskDelegationDisplayRecord[] }
 /** Uses run/tool/lifecycle records only; assistant prose is never an artifact or completion signal. */
 export function collectWorkspaceOutputs(sessionId: string, messages: readonly ChatMessageItem[]): WorkspaceRunOutput[] {
-  return messages.flatMap(message => {
-    if (!sessionId || !message.runId || message.role !== "assistant") return [];
+  if (!sessionId) return [];
+  const runs = new Map<string, {
+    messageId: string;
+    tools: Map<string, ToolExecutionRecord>;
+    tasks: Map<string, TaskDelegationDisplayRecord>;
+  }>();
+  for (const message of messages) {
+    if (!message.runId || message.role !== "assistant") continue;
     const tools = (message.toolExecutions ?? []).filter(tool => tool.status !== "running").map(tool => ({
       ...tool, taskResult: tool.name === "delegate_agent" ? normalizeToolTaskResult(tool.taskResult, message.runId) : undefined,
     }));
     const tasks = message.taskDelegations ?? [];
-    if (!tools.length && !tasks.length) return [];
-    return [{ id: `results:${sessionId}:${message.runId}`, sessionId, runId: message.runId, messageId: message.id,
-      tools, tasks, files: tools.flatMap(tool => (tool.changes ?? []).map(change => ({ toolId: tool.id, change }))) }];
+    if (!tools.length && !tasks.length) continue;
+    const run = runs.get(message.runId) ?? { messageId: message.id, tools: new Map(), tasks: new Map() };
+    run.messageId = message.id;
+    // A later assistant segment may repeat a complete tool record or task lifecycle update.
+    for (const tool of tools) run.tools.set(tool.id, tool);
+    for (const task of tasks) run.tasks.set(task.invocationId, task);
+    runs.set(message.runId, run);
+  }
+  return [...runs].map(([runId, run]) => {
+    const tools = [...run.tools.values()];
+    return { id: `results:${sessionId}:${runId}`, sessionId, runId, messageId: run.messageId, tools, tasks: [...run.tasks.values()],
+      files: tools.flatMap(tool => (tool.changes ?? []).map(change => ({ toolId: tool.id, change }))) };
   });
 }
+/** Pick the visible task first: an earlier task with files must not fill an empty current one. */
+export function latestTaskChanges(
+  sessionId: string | null | undefined,
+  messages: readonly ChatMessageItem[],
+  outputs: readonly WorkspaceRunOutput[],
+  visibleRun?: { assistantId: string; runId?: string },
+): WorkspaceRunOutput | null {
+  if (!sessionId) return null;
+  const turn = visibleRun
+    ? messages.findLast(message => message.role === "assistant" && message.id === visibleRun.assistantId && message.runId === visibleRun.runId)
+    : messages.findLast(message => message.role !== "system");
+  if (turn?.role !== "assistant" || !turn.runId) return null;
+  return outputs.findLast(output => output.sessionId === sessionId && output.runId === turn.runId && output.files.length > 0) ?? null;
+}
+
 export function workspaceFileRevision(sessionId: string, messages: readonly ChatMessageItem[]): string {
   return JSON.stringify([sessionId, ...collectWorkspaceOutputs(sessionId, messages).flatMap(output =>
     [...output.files.map(file => [output.runId, file.toolId, file.change]),

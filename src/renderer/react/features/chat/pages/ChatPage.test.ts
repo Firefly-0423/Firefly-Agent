@@ -174,7 +174,7 @@ test.each(["work", "code"] as const)("uses the original %s workspace and leaves 
 // Actual ChatPage mounted with existing controlled component rendering, actual preload
 // IPC client and actual Main registrations/storage. Native chooser and Electron window
 // transport only are controlled boundaries; not a desktop GUI/OS picker attestation.
-async function actualWorkspacePage(isolated:boolean,welcome=false){
+async function actualWorkspacePage(isolated:boolean,welcome=false, taskMode:"work"|"code"="work"){
   vi.resetModules();nativeEdge.handlers.clear();nativeEdge.listeners.clear();nativeEdge.pick.mockReset();
   const base=fs.mkdtempSync(path.join(os.tmpdir(),"firefly-react-owner-")),folder=path.join(base,"project"),secondFolder=path.join(base,"second");
   fs.mkdirSync(folder);fs.mkdirSync(secondFolder);
@@ -191,6 +191,19 @@ async function actualWorkspacePage(isolated:boolean,welcome=false){
   const {setReactChatWindow}=await import("../../../../../main/platform/windows/window-state");
   const {activeChatTargetRegistry:targets}=await import("../../../../../main/platform/interaction/active-chat-target");
   const {createWorkspaceBindingOwner}=await import("../../../../../main/features/sessions/workspace-binding-owner");
+  const {observePermissionRegistration}=await import("../../../../../main/base/status/observed-permission-generation");
+  const {createIpcScope}=await import("../../../../../main/base/ipc/ipc-scope");
+  const permissionScope=observePermissionRegistration(createIpcScope(),()=>"read-only");
+  permissionScope.handle(IPC.PERMISSION_SET_LEVEL,()=>({ok:true,level:"read-only"}));
+  const planState=await import("../../../../../main/agent/tools/plan-mode");
+  const enterPlanning=(conversationId:string)=>{
+    const authority=host.captureWorkspaceBindingForAccess(conversationId);
+    if(authority===null)throw Error("fixture workspace refused");
+    if(planState.getPlanState(conversationId)==="NORMAL")
+      expect(planState.enterPlanDiscussing(conversationId,host.getWorkspaceBinding(conversationId)?.workspaceRoot,authority).ok).toBe(true);
+    planState.markUserPlanning(conversationId);
+    return {ok:true,state:"PLAN_DISCUSSING"};
+  };
   const owner=isolated?createWorkspaceBindingOwner():undefined;
   setReactChatWindow(win as never);registerChatsIpc(undefined,{workspaceBindingOwner:owner,getChatContents:()=>contents as never,isPrimaryModelBusy:()=>false});
   registerChatUiIpc({windowManager:null,live2dWindowLifecycle:{getDiagnostics:()=>({})}});
@@ -204,23 +217,23 @@ async function actualWorkspacePage(isolated:boolean,welcome=false){
   const bridge=createChatStoreApi({invoke,send:(channel,...args)=>nativeEdge.listeners.get(channel)?.(event,args[0]),on:vi.fn(),removeListener:vi.fn()},"react-owner-fixture");
   let source:ChatSession|undefined;
   if(!welcome){
-    source=await bridge.create({mode:"work",title:"Revision example"});await bridge.setActiveSession(source!.id,"work");
+    source=await bridge.create({mode:taskMode,title:"Revision example"});await bridge.setActiveSession(source!.id,taskMode);
     nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[folder]});
-    const selected=await bridge.pickWorkspaceFolder(isolated?{purpose:"bind-session",mode:"work",sessionId:source!.id}:undefined);
+    const selected=await bridge.pickWorkspaceFolder(isolated?{purpose:"bind-session",mode:taskMode,sessionId:source!.id}:undefined);
     expect(selected.ok).toBe(true);
     expect(await bridge.setWorkspace(source!.id,selected.path!,selected.selectionRef)).toMatchObject({ok:true});
   }
   window.history.replaceState(null,"",window.location.pathname);
-  const view=await page("work",bridge as unknown as ChatStoreApi,true);
+  const view=await page(taskMode,bridge as unknown as ChatStoreApi,true);
   const unmount=dispose;dispose=async()=>{
-    await unmount?.();targets.dispose();owner?.dispose();setReactChatWindow(null);
+    await unmount?.();permissionScope.dispose();targets.dispose();owner?.dispose();setReactChatWindow(null);
     fs.rmSync(base,{recursive:true,force:true});
   };
   if(source){
     await act(async()=>surface.navigation!.onSelectSession(source!.id));
     await vi.waitFor(async()=>{await act(async()=>{});expect(surface.composer?.conversationId).toBe(source!.id);});
   }
-  return {view,bridge,invoke,host,source,folder,secondFolder,targets,owner,transport};
+  return {view,bridge,invoke,host,source,folder,secondFolder,targets,owner,transport,enterPlanning};
 }
 test("actual isolated ChatPage active picker sends live intent and adopts Main committed id, cancel preserves grant",async()=>{
   const f=await actualWorkspacePage(true),id=f.source!.id;const old=f.host.getWorkspaceBinding(id)!;
@@ -391,4 +404,80 @@ test("actual composition capability rejects unavailable/failed transport without
     expect(f.invoke.mock.calls.map(([ch])=>ch)).not.toContain(IPC.CHATS_SET_WORKSPACE);
     expect(f.host.getWorkspaceBinding(id)).toEqual(binding);
   }
+});
+test.each(["","prepare fixture"] as const)("Code welcome /plan uses the real selection, active target and queue (topic=%s)",async topic=>{
+  const f=await actualWorkspacePage(true,true,"code");
+  expect(surface.composer?.onPlan).toBeUndefined();
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  const plan=vi.fn(async({conversationId}:{conversationId:string})=>{
+    expect(f.host.getWorkspaceBinding(conversationId)?.bindingId).toBeTruthy();
+    expect(f.targets.getActive()?.sessionId).toBe(conversationId);
+    return f.enterPlanning(conversationId);
+  });vi.stubGlobal("settings",{setPlanMode:plan});
+  const text=topic?"/plan "+topic:"/plan";
+  await act(async()=>surface.composer!.onChange(text));
+  let success=false;
+  await act(async()=>{success=await surface.composer!.onPlan!(topic||undefined);});
+  expect(success).toBe(true);expect(plan).toHaveBeenCalledOnce();
+  const added=f.invoke.mock.calls.filter(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE);
+  if(topic){expect(added).toHaveLength(1);expect(added[0][1]).toMatchObject({entry:{rawContent:topic,planningOnly:true}});
+     const stored=f.host.getSession(f.targets.getActive()!.sessionId!);
+     const stamp=stored?.messages.find(m=>m.role==="user")?.planIntent??stored?.pendingMessages?.[0]?.planIntent;
+     expect(stamp).toMatchObject({bindingId:stored?.workspaceBinding?.bindingId});
+   }
+  else expect(added).toHaveLength(0);
+});
+test.each(["EXECUTING","PLAN_REVIEW"])("does not send a /plan topic when Main returns %s",async state=>{
+  const f=await actualWorkspacePage(true,false,"code");
+  const plan=vi.fn(async()=>({ok:true,state}));vi.stubGlobal("settings",{setPlanMode:plan});
+  await act(async()=>surface.composer!.onChange("/plan new task"));
+  let success=true;await act(async()=>{success=await surface.composer!.onPlan!("new task");});
+  expect(success).toBe(false);expect(plan).toHaveBeenCalledOnce();expect(surface.composer!.value).toBe("/plan new task");
+  expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(false);
+});
+
+test("a delayed Plan acknowledgement cannot enqueue a topic after selection changes",async()=>{
+  const f=await actualWorkspacePage(true,false,"code");
+  const other=await f.bridge.create({mode:"code",title:"Another example"});
+  let finish!:(v:{ok:boolean;state:string})=>void,called!:()=>void;
+  const pending=new Promise<void>(resolve=>{called=resolve;});
+  const setPlanMode=vi.fn(()=>new Promise<{ok:boolean;state:string}>(resolve=>{finish=resolve;called();}));
+  vi.stubGlobal("settings",{setPlanMode});
+  let done:Promise<boolean>;
+  await act(async()=>{done=surface.composer!.onPlan!("old topic");await pending;});
+  await act(async()=>surface.navigation!.onSelectSession(other.id));
+  await act(async()=>{finish({ok:true,state:"PLAN_DISCUSSING"});expect(await done).toBe(false);});
+  expect(f.invoke.mock.calls.some(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE)).toBe(false);
+});
+test("bare Plan carries a welcome attachment forward; a topic submits that exact attachment once",async()=>{
+  const f=await actualWorkspacePage(true,true,"code");
+  nativeEdge.pick.mockResolvedValueOnce({canceled:false,filePaths:[f.folder]});
+  await act(async()=>surface.composer!.onChooseWorkspace());
+  const file={kind:"document",name:"fixture.txt",filePath:path.join(f.folder,"fixture.txt")};
+  fs.writeFileSync(file.filePath,"fixture");
+  vi.stubGlobal("chat",{ingestDroppedFiles:vi.fn(async()=>[file])});
+  vi.stubGlobal("settings",{setPlanMode:vi.fn(async({conversationId}:{conversationId:string})=>f.enterPlanning(conversationId))});
+  await act(async()=>surface.composer!.onChooseFiles([new File(["fixture"],file.name)]));
+  await act(async()=>{expect(await surface.composer!.onPlan!()).toBe(true);});
+  expect(surface.composer!.attachments).toEqual([file]);
+  await act(async()=>{expect(await surface.composer!.onPlan!("inspect fixture")).toBe(true);});
+  const added=f.invoke.mock.calls.filter(([ch])=>ch===IPC.CHATS_PENDING_ENQUEUE);
+  expect(added).toHaveLength(1);expect(added[0][1]).toMatchObject({entry:{rawContent:"inspect fixture",attachments:[file]}});
+  expect(surface.composer!.attachments).toEqual([]);
+});
+
+test.each(["work","code"] as const)("/diff reads only current %s task receipts and opens no old task",async mode=>{
+  const f=await actualWorkspacePage(true,false,mode),id=f.source!.id;
+  let opened:boolean|undefined;await act(async()=>{opened=surface.composer!.onOpenChanges!();});
+  expect(opened).toBe(false);
+  await f.bridge.append(id,{id:"with-receipt",role:"model",content:"done",at:1,runSnapshot:{runId:"verified",status:"terminal",terminalStatus:"success",updatedAt:1},
+    toolExecutions:[{id:"tool",name:"edit_file",status:"success",changes:[{file:"fixture.txt",kind:"modified",insertions:1,deletions:0,diff:[{type:"add",text:"example"}]}]}]});
+  await act(async()=>surface.navigation!.onSelectSession(id));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(surface.list?.messages.at(-1)?.id).toBe("with-receipt");});
+  await act(async()=>{opened=surface.composer!.onOpenChanges!();});expect(opened).toBe(true);
+  await f.bridge.append(id,{id:"new-prompt",role:"user",content:"read only",at:2});
+  await act(async()=>surface.navigation!.onSelectSession(id));
+  await vi.waitFor(async()=>{await act(async()=>{});expect(surface.list?.messages.at(-1)?.id).toBe("new-prompt");});
+  await act(async()=>{opened=surface.composer!.onOpenChanges!();});expect(opened).toBe(false);
 });

@@ -369,6 +369,7 @@
     "planApprovedAutoMessage": "已批准计划，请开始执行。",
     "resumeLastTaskMessage": "继续上次任务",
     "taskAlreadyRunning": "该任务仍在运行，停止或等待结束后再续接。",
+    "planNeedsConfirmation": "原计划请求已停下，未开始执行。请确认当前工作区和权限后重新发送 /plan 与目标。",
     "resumeNeedsConfirmation": "本次请求尚未确认，请核对任务后在原会话重新发送您的请求。",
     "resumeWorkspaceChanged": "任务工作区已改变，请先确认正确的工作区。",
     "resumeEvidenceUnavailable": "暂时无法确认上次任务能否继续，请核对进度后再发送请求。",
@@ -1490,6 +1491,13 @@
     "viewStatusShort": "按状态"
   },
   "slash": {
+    "plan": "讨论当前 Code 任务的计划",
+    "model": "打开现有模型选择器",
+    "diff": "查看本次任务的文件改动",
+    "planUnavailable": "请在已选工作区的空闲 Code 会话中规划；队列、待审或正在执行的计划不能被打断。草稿已保留。",
+    "planReady": "已进入计划讨论。",
+    "modelUsage": "请在有模型选择器时单独输入 /model。",
+    "noChanges": "本次任务没有可打开的文件改动记录。",
     "clear": "清空输入框",
     "compact": "压缩上下文，整理较早的对话",
     "compactDone": "已压缩上下文",

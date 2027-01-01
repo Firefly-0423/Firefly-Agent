@@ -21,7 +21,7 @@ import { app, BrowserWindow, type WebContents, dialog, shell } from "electron";
 import { randomUUID } from "crypto";
 import { IPC } from "../../../shared/ipc-channels";
 import { createIpcScope, type IpcScope } from "../../base/ipc/ipc-scope";
-import type { ChatMessage, ChatSession, ConversationMode, ConversationWorkspaceBinding, PendingChatMessage } from "../../../shared/chat-types";
+import type { ChatMessage, ChatSession, ConversationMode, ConversationWorkspaceBinding, PendingChatMessage, PendingChatEnqueueInput } from "../../../shared/chat-types";
 import { withoutPrivateReasoning } from "../../../shared/run-display";
 import * as chatsStore from "./chats-store";
 import type { WorkspaceBindingOwner } from "./workspace-binding-owner";
@@ -46,6 +46,7 @@ import { getWorkspaceExecutionCoordinator } from "../../tooling/execution/execut
 import { getRunReviewTracker, reviewTargetVersion } from "../../agent/review/run-review-tracker";
 import { getAdapterForConfig } from "../../model/providers";
 import { activeChatTargetRegistry } from "../../platform/interaction/active-chat-target";
+import { capturePlanningDispatchIntent, samePlanningDispatchIntent, isUserPlanning } from "../../agent/tools/plan-mode";
 import { isPrivateSideSession } from "../../platform/interaction/side-chat-owner";
 import { DEFAULT_CONTEXT_WINDOW_TOKENS, defaultContextWindowTokensForEndpoint } from "../../../shared/context-window";
 import { createSecondaryModelTasks } from "../../model/providers/secondary-model-tasks";
@@ -90,7 +91,7 @@ function visibleUserText(content: string): string {
 
 /** Fields only Main may set: the S projection and the run insertion marker. */
 function stripSProjection(message: ChatMessage): ChatMessage {
-  const { sSettlement: _projection, runInsertion: _insertion, ...stored } = message;
+  const { sSettlement: _projection, runInsertion: _insertion, planIntent:_plan, ...stored } = message;
   return stored;
 }
 
@@ -519,12 +520,25 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
   // 幂等命中（enqueued=false，同标识同内容重试）不广播，因为磁盘和队列都没变。
   ipc.handle(IPC.CHATS_PENDING_ENQUEUE, async (event, payload: { sessionId?: unknown; entry?: unknown }) => {
     const sessionId = textOrEmpty(payload?.sessionId);
-    const entry = payload?.entry as chatsStore.PendingChatMessageInput | undefined;
+    const entry = payload?.entry as (PendingChatEnqueueInput & { planIntent?:unknown }) | undefined;
     if (!sessionId || !entry || typeof entry !== "object") return { ok: false, error: "invalid-payload" };
     if (isPrivateSideSession(sessionId)) return { ok: false, error: "session-not-found" };
 
     const session = chatsStore.getSession(sessionId);
     if (!session) return { ok: false, error: "session-not-found" };
+    const planning = entry.planningOnly===true || session.mode==="code"&&isUserPlanning(sessionId);
+    const planningEpoch=planning?activeChatTargetRegistry.captureActiveSignal():undefined;
+    const planningSnapshot=()=>{
+      const owner=options.getChatContents?.(), active=activeChatTargetRegistry.getActive();
+      if(!planningEpoch||planningEpoch.aborted||!owner||owner.isDestroyed()||event.sender!==owner||!event.senderFrame||event.senderFrame!==owner.mainFrame
+        ||active?.sessionId!==sessionId||active.mode!=="code"||active.webContentsId!==owner.id
+        ||chatsStore.getSessionKind(sessionId)?.mode!=="code"||session.temporary||session.purpose||entry.resumeFromRunId)return;
+      const authority=chatsStore.captureWorkspaceBindingForAccess(sessionId);
+      if(authority===null)return;
+      return capturePlanningDispatchIntent(sessionId,authority?.binding??chatsStore.getWorkspaceBinding(sessionId),authority);
+    };
+    const intent=planning?planningSnapshot():undefined;
+    if(planning&&!intent)return {ok:false,error:"PLAN_REQUEST_NEEDS_CONFIRMATION"};
     const wantsRead = (session.mode === "work" || session.mode === "code") && entry.requireDocumentRead === true;
     const hasDocument = (entry.attachments ?? []).some((a) => a.kind === "document");
     if (wantsRead && !hasDocument) return { ok: false, error: "no-document-selected" };
@@ -564,7 +578,10 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
     if (prepared.some((a) => a.readScope && !isWorkReadScopeCurrent(a.readScope))) {
       return { ok: false, error: "file-changed-before-enqueue" };
     }
-    const outcome = chatsStore.enqueuePendingMessage(sessionId, { ...entry, attachments: prepared, requireDocumentRead: wantsRead });
+    // Attachment selection may have awaited a native dialog. Never replace its original discussion with a later one.
+    if(planning&&!samePlanningDispatchIntent(intent,planningSnapshot()))return {ok:false,error:"PLAN_REQUEST_NEEDS_CONFIRMATION"};
+    const {planningOnly:_requested,planIntent:_untrusted,...input}=entry;
+    const outcome = chatsStore.enqueuePendingMessage(sessionId, { ...input, ...(intent?{planIntent:intent}:{}), attachments: prepared, requireDocumentRead: wantsRead });
     if (outcome.ok && outcome.enqueued) broadcastChanged(event.sender);
     return outcome;
   });
@@ -630,7 +647,7 @@ export function registerChatsIpc(ipcOption?: IpcScope, options: ChatsIpcOptions 
 
       if (result.ok && result.claimed) {
         broadcastChanged(event.sender);
-        if (!memory?.ownsSession?.(sessionId)) {
+        if (!result.userMessage.planIntent&&!memory?.ownsSession?.(sessionId)) {
           titleService?.schedule({ sessionId, userMessageId: result.userMessage.id, text: result.visibleContent });
         }
       }

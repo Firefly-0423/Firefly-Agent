@@ -5,7 +5,7 @@ import { DownOutlined, GlobalOutlined, FolderOpenOutlined, ProfileOutlined, Unor
 import { Group, Panel, Separator, useDefaultLayout, type GroupImperativeHandle } from "react-resizable-panels";
 import { useCompactDock, useElementWidth } from "./useCompactDock";
 import { useInspectorPanelVisibility } from "./useInspectorPanelVisibility";
-import { CHANGES_TAB_PREFIX, changesTabId, collectWorkspaceOutputs, createWorkspaceResultRevealer, workspaceFileRevision, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
+import { CHANGES_TAB_PREFIX, changesTabId, collectWorkspaceOutputs, latestTaskChanges, createWorkspaceResultRevealer, workspaceFileRevision, type WorkspaceChangedFile, type WorkspaceRunOutput } from "../workspace/workspace-artifacts";
 import { WorkspaceResultsIndex } from "../workspace/WorkspaceRunResults";
 import { advanceAgentBrowserActivity, type AgentBrowserActivity } from "../workspace/agent-browser-activity";
 import { ChatComposer, parseComposerMessage } from "../components/ChatComposer";
@@ -338,7 +338,7 @@ export function ChatPage() {
   const cancelRequestedSessionsRef = useRef(new Set<string>());
   const { draft, messages, hasMessages, composerInteraction, interactionBusy, interactionPending,
     attachments, attachmentBusy, isDraggingFiles, chooseFiles, handlePastedImage, handleScreenshot,
-    removeAttachment, prepareImageAttachments, clearScopeAttachments, deleteScopeAttachments, dragHandlers } = useComposerScope({
+    removeAttachment, prepareImageAttachments, clearScopeAttachments, deleteScopeAttachments, transferScopeAttachments, clearSentReferences, dragHandlers } = useComposerScope({
     sessionId: activeSessionId, scopeKey, activeScope: activeScopeRef, drafts,
     messages: messagesBySession, interactions: interactionsBySession, patchAttachments: updateMessageAttachments,
   });
@@ -1271,21 +1271,34 @@ export function ChatPage() {
     }
   }
 
-  async function sendMessage(content: string, resumeFromRunId?: string, onEnqueueFailed?: () => void) {
-    if (resumeFromRunId !== undefined || displayedDesktopRecovery() && isLegacyDesktopContinue(content) && attachments.length === 0) {
+  const planEntryPending=useRef(false);
+  async function enterComposerPlan(topic?:string):Promise<boolean>{
+    if(planEntryPending.current||mode!=="code"||activeModeRef.current!==mode||
+      activeSessionIdsRef.current[mode]!==activeSessionId||attachmentBusy||interactionPending)return false;
+    planEntryPending.current=true;
+    try{return Boolean(await sendMessage(topic??"",undefined,undefined,{draft}));}
+    finally{planEntryPending.current=false;}
+  }
+
+  async function sendMessage(content: string, resumeFromRunId?: string, onEnqueueFailed?: () => void, plan?: {draft:string}) {
+    if (!plan && (resumeFromRunId !== undefined || displayedDesktopRecovery() && isLegacyDesktopContinue(content) && attachments.length === 0)) {
       const selection = workspaceSelectionRequest.current;
       if (await tryLegacyDesktopRecovery(content, resumeFromRunId) || selection !== workspaceSelectionRequest.current
         || activeModeRef.current !== mode || activeSessionIdsRef.current[mode] !== activeSessionId) return;
     }
     const parsedMessage = parseComposerMessage(mode, content);
     const message = parsedMessage.rawContent;
-    if (!message) return;
-    sharedChatTtsController.stop();
+    if (!message && !plan) return;
+    if(message)sharedChatTtsController.stop();
 
     const targetMode = mode;
     const entry = createQueueEntry(parsedMessage, attachments, crypto.randomUUID(),
       (targetMode === "work" || targetMode === "code") && requiredReadsByScope[scopeKey] === true);
     const pendingWorkspace=pendingWorkspaceRef.current[targetMode];
+    const planRequest=workspaceSelectionRequest.current;
+    const busyForPlan=(id:string)=>isSessionBusy(id)||Boolean(pendingQueueBySessionRef.current[id]?.length);
+    if(plan && (!pendingWorkspace && (!activeSessionId||activeSession?.id!==activeSessionId||!activeSession.workspaceBinding?.workspaceRoot)
+        || activeSessionId && busyForPlan(activeSessionId)))return;
     const generation=sessionSelectionGeneration.current;
     const authority=targetMode==="chat"||!pendingWorkspace?undefined:await readWorkspaceAuthorityMode(chatStore());
     if(activeModeRef.current!==targetMode||generation!==sessionSelectionGeneration.current||pendingWorkspaceRef.current[targetMode]!==pendingWorkspace)return;
@@ -1297,6 +1310,19 @@ export function ChatPage() {
     }
     if(!created)return;
     const sessionId=created.id,page=sessionSelectionGeneration.current;
+    const planCurrent=()=>workspaceSelectionRequest.current===planRequest&&sessionSelectionGeneration.current===page
+      &&activeModeRef.current===targetMode&&activeSessionIdsRef.current[targetMode]===sessionId&&!busyForPlan(sessionId);
+    if(plan && !planCurrent())return;
+    // A genuine welcome selection establishes a new scope. Carry its draft and attachments
+    // into that scope before awaiting Main, including on denial and for a bare /plan.
+    if(plan && !activeSessionId){
+      setDrafts(current=>{
+        if(!current[scopeKey]||current[sessionId])return current;
+        const next={...current,[sessionId]:current[scopeKey]};delete next[scopeKey];return next;
+      });
+      transferScopeAttachments(scopeKey,sessionId);
+      setRequiredReadsByScope(current=>current[scopeKey]?{...current,[scopeKey]:false,[sessionId]:true}:current);
+    }
     if(pendingWorkspace){
       const request=workspaceSelectionRequest.current;
       const samePage=()=>workspaceSelectionRequest.current===request&&activeModeRef.current===targetMode
@@ -1310,7 +1336,7 @@ export function ChatPage() {
           const result=await bindPendingWorkspace(sessionId,pendingWorkspace,{store:chatStore,bound:()=>{},clear:()=>{}});
           if(!result?.ok||(authority==="isolated"&&!result.binding?.bindingId)){
             if(current())await workspaceFailure(result?.error);
-            if(authority==="isolated")return;
+            if(plan||authority==="isolated")return;
           }
           if(result?.ok)committed=authority==="isolated"?result.binding:(await chatStore()?.get(sessionId))?.workspaceBinding;
         }
@@ -1323,14 +1349,25 @@ export function ChatPage() {
       finally{if(current())publishPendingWorkspace(targetMode);}
     }
 
-    const enqueued = await queueFlow.enqueue(sessionId, targetMode, entry);
+    if(plan){
+      if(!planCurrent())return;
+      const response=await settingsApprovalApi()?.setPlanMode?.({conversationId:sessionId,target:"on"});
+      if(!response?.ok||response.state!=="PLAN_DISCUSSING"||!planCurrent())return;
+      if(!message){
+        setDrafts(current=>current[sessionId]===plan.draft?{...current,[sessionId]:""}:current);
+        return true;
+      }
+    }
+    const enqueued = await queueFlow.enqueue(sessionId, targetMode, plan?{...entry,planningOnly:true}:entry);
     if (!enqueued) { onEnqueueFailed?.(); return; }
     // 请求期间用户继续输入时不清掉新内容：仅当草稿仍是发送时的文本才清空；
     // 附件同样只清随消息发送的那些（空快照不清任何附件），期间新加的保留
-    setDrafts((current) => (current[scopeKey] === content ? { ...current, [scopeKey]: "" } : current));
-    clearScopeAttachments(entry.attachments);
-    setRequiredReadsByScope((current) => ({ ...current, [scopeKey]: false }));
+    const submittedScope=plan?sessionId:scopeKey;
+    setDrafts(current=>current[submittedScope]===(plan?.draft??content)?{...current,[submittedScope]:""}:current);
+    if(plan)clearSentReferences(sessionId,attachments);else clearScopeAttachments(entry.attachments);
+    setRequiredReadsByScope((current) => ({ ...current, [submittedScope]: false }));
     await queueFlow.consume(targetMode, sessionId);
+    return true;
   }
 
   /**
@@ -1441,6 +1478,13 @@ export function ChatPage() {
     if (output.sessionId !== activeSessionId) return;
     setChangesTabIds(ids => ids.includes(output.id) ? ids : [...ids, output.id]);
     setActiveTabId(changesTabId(output.id)); setInspectorHidden(false);
+  };
+  const openTaskChanges = () => {
+    if (!activeSessionId || activeModeRef.current !== mode || activeSessionIdsRef.current[mode] !== activeSessionId) return false;
+    const output = latestTaskChanges(activeSessionId, messages, workspaceOutputs, activeRunsBySession.current[activeSessionId]);
+    if (!output) return false;
+    openChangesTab(output);
+    return true;
   };
   const outputFiles = useMemo(() => summarizeOutputFiles(workspaceOutputs, activeSession?.workspaceBinding?.workspaceRoot), [workspaceOutputs, activeSession?.workspaceBinding?.workspaceRoot]);
   /** A produced file opens the outputs list first and then its preview beside it, which becomes the active tab. */
@@ -1907,6 +1951,9 @@ export function ChatPage() {
             mode={mode}
             docked={hasMessages}
             onNewTask={navNewTask}
+            onOpenChanges={mode !== "chat" && activeSessionId ? openTaskChanges : undefined}
+            onPlan={mode==="code" && (activeSession?.id===activeSessionId&&activeSession?.workspaceBinding?.workspaceRoot||pendingWorkspaceByMode.code)
+              ? enterComposerPlan : undefined}
             onNotice={(message, tone) => feedback.notice({ tone, message })}
             conversationId={activeSessionId ?? undefined}
             workspaceName={workspaceNames[mode]}

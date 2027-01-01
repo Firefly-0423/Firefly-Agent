@@ -369,6 +369,7 @@
     "planApprovedAutoMessage": "Plan approved — go ahead and start.",
     "resumeLastTaskMessage": "Resume last task",
     "taskAlreadyRunning": "This task is already running. Stop or wait before trying to resume.",
+    "planNeedsConfirmation": "The planning request stopped without starting execution. Check the current workspace and permissions, then resend /plan with your goal.",
     "resumeNeedsConfirmation": "This request was not confirmed. Check the task and send your request again in the original conversation.",
     "resumeWorkspaceChanged": "The task workspace changed. Confirm the correct workspace before resuming.",
     "resumeEvidenceUnavailable": "The previous task could not be confirmed as safe to continue. Check its progress and resend your request.",
@@ -1490,6 +1491,13 @@
     "viewStatusShort": "Status"
   },
   "slash": {
+    "plan": "Discuss a Code plan",
+    "model": "Open the model picker",
+    "diff": "Show changes from this task",
+    "planUnavailable": "Planning is available in an idle Code workspace with no pending messages or plan under review. Your draft is kept.",
+    "planReady": "Plan mode is ready.",
+    "modelUsage": "Use /model without an argument when a model picker is available.",
+    "noChanges": "There is no change receipt to open for this task.",
     "clear": "Clear the input",
     "compact": "Compact the context by summarising earlier turns",
     "compactDone": "Context compacted",

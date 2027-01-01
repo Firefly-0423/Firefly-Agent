@@ -94,7 +94,7 @@ import { setLive2dWorkSignalSender } from "../agent/runtime/live2d-work-signal";
 import { registerAllTools } from "../agent/tools/tool-registration";
 import { LspManager } from "../platform/lsp/manager";
 import { initSandbox } from "../agent/sandbox/sandbox-exec";
-import { assertPlanForRun, enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, } from "../agent/tools/plan-mode";
+import { assertPlanForRun, enterPlanDiscussing, exitPlanMode, getPlanState, initPlanPaths, initPlanStateBroadcaster, markUserPlanning, } from "../agent/tools/plan-mode";
 import { initMcpManager, pruneMcpServersByIds } from "../agent/mcp/mcp-manager";
 import { REMOVED_BUILTIN_MCP_IDS } from "../agent/mcp/sync-mcp-builtin";
 import { registerAppUpdateIpc } from "../platform/updater/app-update-ipc";
@@ -254,26 +254,34 @@ function handlePlanSetMode(event:IpcMainInvokeEvent,payload: PlanSetModePayload)
   const host=reactChatWindow?.webContents;
   const trusted=()=>Boolean(host&&!host.isDestroyed()&&host===reactChatWindow?.webContents&&event.sender===host&&event.senderFrame===host.mainFrame);
   const authority=chatsStore.captureWorkspaceBindingForAccess(conversationId, trusted);
-  if(authority!==undefined){
-    if(!trusted()||!authority||!authority.directoryCurrent())return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+  if(target==="on"||authority!==undefined){
+    if(!trusted()||authority===null||(authority!==undefined&&!authority.directoryCurrent()))return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+    const root=authority?.binding.workspaceRoot??chatsStore.getWorkspaceBinding(conversationId)?.workspaceRoot;
+    if(!root)return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
     const active=activeChatTargetRegistry.getActive();
     if(active?.sessionId!==conversationId||active.mode!=="code"||active.webContentsId!==host?.id||
       chatsStore.getSessionKind(conversationId)?.mode!=="code")return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
-    if(payload.workspaceRoot!==undefined&&path.resolve(payload.workspaceRoot)!==authority.binding.workspaceRoot)return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
+    if(payload.workspaceRoot!==undefined&&path.resolve(payload.workspaceRoot)!==root)return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT"};
   }
   const current = getPlanState(conversationId);
   if (target === "on") {
-    // 已经处于计划模式时不做任何事
+    if(!chatsStore.isSessionQueueIdle(conversationId)||hasActiveConversationRun(conversationId))return {ok:false,reason:"PLAN_SESSION_BUSY",state:current};
+    if(current!=="NORMAL"&&current!=="PLAN_DISCUSSING")return {ok:false,reason:"PLAN_REQUIRES_DISCUSSION",state:current};
+    // Only a user-selected discussion advertises the optional project workflow.
     if (current !== "NORMAL") {
       if(authority!==undefined){try{assertPlanForRun(conversationId,authority);}catch{return {ok:false,reason:"PLAN_WORKSPACE_NOT_CURRENT",state:current};}}
+      markUserPlanning(conversationId);
       return { ok: true, state: current };
     }
-    const entered = enterPlanDiscussing(conversationId,authority===undefined?payload.workspaceRoot:authority?.binding.workspaceRoot,authority);
+    const entered = enterPlanDiscussing(conversationId,authority?.binding.workspaceRoot??chatsStore.getWorkspaceBinding(conversationId)?.workspaceRoot,authority);
+    if(entered.ok)markUserPlanning(conversationId);
     return entered.ok
       ? { ok: true, state: getPlanState(conversationId) }
       : { ok: false, reason: entered.reason, state: current };
   }
 
+  // Stop a live discussion first; a queued planning-only intent can never become ordinary execution.
+  if(current==="PLAN_DISCUSSING"&&hasActiveConversationRun(conversationId))return {ok:false,reason:"PLAN_SESSION_BUSY",state:current};
   if(authority!==undefined&&current!=="NORMAL"){
     try{assertPlanForRun(conversationId,authority);}catch{
       // Explicit user off after a new authorized selection is recovery, not

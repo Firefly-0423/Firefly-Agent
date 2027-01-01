@@ -8,6 +8,7 @@ import { hasRecoveryDispatchMarker } from "./queue-entry";
 import { t } from "../../../i18n";
 
 type QueueEntry = {
+  planningOnly?:true;
   resumeFromRunId?: string; desktopRecoveryCurrent?: () => boolean; userSticker?: string; requireDocumentRead?: boolean; attachments?: ComposerAttachment[];
   visibleContent: string; rawContent: string; id: string;
 };
@@ -70,7 +71,7 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
     }
     const retryKey = entry.resumeFromRunId
       ? JSON.stringify(["resume", sessionId, mode, entry.resumeFromRunId, entry.rawContent])
-      : mode + "::" + entry.rawContent;
+      : entry.planningOnly ? JSON.stringify(["plan",sessionId,mode,entry.rawContent]) : mode + "::" + entry.rawContent;
     const stableId = retries.get(retryKey) ?? entry.id;
     // A Main store-change broadcast may claim the exact durable entry before the enqueue response
     // arrives. Record the local explicit intent before sending; the claim itself proves the queue write.
@@ -97,6 +98,7 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
         ...(entry.requireDocumentRead ? { requireDocumentRead: true } : {}),
         ...(entry.userSticker ? { userSticker: entry.userSticker } : {}),
         ...(entry.resumeFromRunId ? { resumeFromRunId: entry.resumeFromRunId } : {}),
+        ...(entry.planningOnly ? {planningOnly:true as const}:{}),
       });
     } catch (failure) {
       discardLiveResume();
@@ -107,7 +109,9 @@ export function createPendingQueueFlow(getHost: () => PendingQueueFlowHost): Pen
     if (!reply.ok) {
       discardLiveResume();
       rememberFailedEnqueue(retryKey, stableId);
-      if (notifyError && !("canceled" in reply && reply.canceled)) ports.reportError(t("chatPage.errorEnqueueFailed", { error: reply.error }));
+      if (notifyError && !("canceled" in reply && reply.canceled)) {
+        ports.reportError(reply.error==="PLAN_REQUEST_NEEDS_CONFIRMATION"?t("chatPage.planNeedsConfirmation"):t("chatPage.errorEnqueueFailed", { error: reply.error }));
+      }
       return false;
     }
     retries.delete(retryKey);

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const services = vi.hoisted(() => ({
-  assertRun:vi.fn(),assertTarget:vi.fn(),state: vi.fn(), supplement: vi.fn(), approved: vi.fn(), reopen: vi.fn(), release: vi.fn(), read: vi.fn(),
+  userPlanning:vi.fn(),assertRun:vi.fn(),assertTarget:vi.fn(),state: vi.fn(), supplement: vi.fn(), approved: vi.fn(), reopen: vi.fn(), release: vi.fn(), read: vi.fn(),
 }));
 vi.mock("fs", () => ({ promises: { readFile: services.read } }));
 vi.mock("../../tools/plan-mode", () => ({
-  assertPlanForRun:services.assertRun,assertPlanTarget:services.assertTarget,
+  isUserPlanning:services.userPlanning,assertPlanForRun:services.assertRun,assertPlanTarget:services.assertTarget,
   getPlanState: services.state, supplementPlan: services.supplement, getApprovedPlan: services.approved,
   reopenChangedPlan: services.reopen, completeExecution: services.release,
 }));
@@ -93,4 +93,12 @@ it("retains an executing plan only when Main has classified the ordinary task as
  completePlanRun({mode:"code",threadId:"planning-thread",runId:"execution-violet",planState:"EXECUTING",
   runStatus:"failed",signal:new AbortController().signal,canResumeOrdinaryTask:true,send});
  expect(services.release).not.toHaveBeenCalled();expect(send).not.toHaveBeenCalled();
+});
+
+it("only offers workspace FIREFLY.md workflow lookup in an explicitly requested planning discussion; does not read it",async()=>{
+  services.state.mockReturnValue("PLAN_DISCUSSING");services.userPlanning.mockReturnValue(true);
+  expect((await preparePlanRunContext({mode:"code",threadId:"t"})).planFact).toContain("FIREFLY.md");
+  services.userPlanning.mockReturnValue(false);
+  expect((await preparePlanRunContext({mode:"code",threadId:"t"})).planFact).not.toContain("FIREFLY.md");
+  expect(services.read).not.toHaveBeenCalled();
 });

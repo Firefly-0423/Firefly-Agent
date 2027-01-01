@@ -55,7 +55,7 @@
 | [`obsidian_read_file`](../../../src/main/knowledge/workspace/obsidian/obsidian-tools.ts) | obsidian_ 服务组 | 独立语义，保留旧 wire 名 | path（沿用原作用域） | concise/detailed；省略保留旧输出 | 枚举错误：原因 + 按工具合法示例；保留原失败 |
 | [`obsidian_read_section`](../../../src/main/knowledge/workspace/obsidian/obsidian-tools.ts) | obsidian_ 服务组 | 独立语义，保留旧 wire 名 | path, headingPath（沿用原作用域） | concise/detailed；省略保留旧输出 | 枚举错误：原因 + 按工具合法示例；保留原失败 |
 | [`obsidian_search`](../../../src/main/knowledge/workspace/obsidian/obsidian-tools.ts) | obsidian_ 服务组 | 独立语义，保留旧 wire 名 | relativeDir（沿用原作用域） | concise/detailed；省略保留旧输出 | 枚举错误：原因 + 按工具合法示例；保留原失败 |
-| [`plan_trip`](../../../src/main/agent/tools/travel-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
+| [`plan_trip`](https://github.com/Firefly-0423/Firefly-Agent/blob/ef479e06afac8166eda18709250fe4316fc73420/src/main/agent/tools/travel-tools.ts) | 历史宿主 ID | 专用实现已退役；现走统一公开网页查询 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
 | [`pop_quiz`](../../../src/main/agent/runtime/pop-quiz.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
 | [`query_expense`](../../../src/main/agent/tools/life-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
 | [`read_file`](../../../src/main/agent/tools/fs-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 本机绝对 path；拒盘符相对和 .. | concise/detailed；省略保留旧输出 | 本地反例 + 不回显输入的合法示例 |
@@ -76,7 +76,7 @@
 | [`translate`](../../../src/main/agent/tools/life-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
 | [`update_todo`](../../../src/main/agent/loop/builtin-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
 | [`user_memory`](../../../src/main/agent/tools/legacy-memory-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | concise/detailed；省略保留旧输出 | 枚举错误：原因 + 按工具合法示例；保留原失败 |
-| [`weather`](../../../src/main/agent/tools/builtin-tools/weather-tool.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
+| [`weather`](https://github.com/Firefly-0423/Firefly-Agent/blob/ef479e06afac8166eda18709250fe4316fc73420/src/main/agent/tools/builtin-tools/weather-tool.ts) | 历史宿主 ID | 专用实现已退役；现走统一公开网页查询 | 无本机路径参数；见字段 | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
 | [`web_search`](../../../src/main/agent/tools/builtin-tools/web-search-tool.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 无本机路径参数；见字段 | concise/detailed；省略保留旧输出 | 枚举错误：原因 + 按工具合法示例；保留原失败 |
 | [`write_excel`](../../../src/main/agent/tools/document-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | filename（沿用原作用域） | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |
 | [`write_file`](../../../src/main/agent/tools/fs-tools.ts) | 宿主稳定 ID | 独立语义，保留旧 wire 名 | 绝对 path 或由既有 workspace/desktop 锚定的文件名；拒 .. | 沿用原返回/领域控制；无通用裁剪 | 既有错误/调度校验，未逐错误码实测 |

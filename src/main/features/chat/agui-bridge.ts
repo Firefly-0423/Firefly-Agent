@@ -66,7 +66,7 @@ import {
 import { cancelPendingApprovalsForRun, getCurrentLevel } from "../../platform/permission/permission";
 import { policyFor } from "../../platform/permission/permission-policy";
 import { cancelPendingQuizzesForRun, takeQuizEvidenceForRun } from "../../agent/runtime/pop-quiz";
-import { assertPlanForRun, assertPlanTarget, approvePlan, exitPlanMode, getApprovedPlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
+import { capturePlanningDispatchIntent, samePlanningDispatchIntent, assertPlanForRun, assertPlanTarget, approvePlan, exitPlanMode, getApprovedPlan, getPlanState, getPlanReview, moveToReview, recordPlanPreview, supplementPlan } from "../../agent/tools/plan-mode";
 import { buildPlanReviewCard, buildPlanSupplementCard } from "../../agent/loop/plan-tools";
 import type { AskUserAnswer } from "../../../shared/ask-clarification";
 import type { PluginPromptMode, PluginTurnCompletedEvent } from "../../../shared/plugin-host-events";
@@ -126,8 +126,8 @@ export function resolveTranscriptContextSource(
   return "transcript";
 }
 
-export function hasActiveConversationRun(): boolean {
-  return runsByConversation.size > 0;
+export function hasActiveConversationRun(sessionId?: string): boolean {
+  return sessionId === undefined ? runsByConversation.size > 0 : runsByConversation.has(sessionId);
 }
 
 export function isActiveConversationRun(sessionId: string, runId: string): boolean {
@@ -491,6 +491,9 @@ export function registerAgUiIpc(
     const transcriptStore = getConversationTranscriptStore(app.getPath("userData"));
     let mustUseTranscript = false;
     const conversationMode = storedSession.mode ?? (storedSession.purpose === "proactive-chat" ? "chat" : "work");
+    const directUser=storedSession.messages.find(row=>row.id===request.userTurnId&&row.role==="user");
+    const planIntent=storedSession.messages.find(row=>row.id===request.userTurnId&&row.role==="user"&&row.planIntent)?.planIntent;
+    const planningOnly=!!planIntent||!!storedSession.pendingDispatch?.planIntent;
     // One original Main cell owns desktop Work/Code preparation and post-turn Learn.
     // Legacy is undefined; isolated denial must never re-sign a newer grant or a history projection.
     const originScope=conversationMode!=="chat"?chatsStore.captureWorkspaceBindingForAccess(conversationId,()=>{
@@ -500,7 +503,7 @@ export function registerAgUiIpc(
         &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode
         &&(request.workspaceBindingSessionId===undefined||request.workspaceBindingSessionId===conversationId);
     }):undefined;
-    if(originScope===null){activeLifecycle?.onConversationEnded();throw Error(request.resumeFromRunId?"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH":"WORKSPACE_AUTHORITY_REVOKED");}
+    if(originScope===null){activeLifecycle?.onConversationEnded();throw Error(planningOnly?"PLAN_REQUEST_NEEDS_CONFIRMATION":request.resumeFromRunId?"AGENT_RUN_RECOVERY_WORKSPACE_MISMATCH":"WORKSPACE_AUTHORITY_REVOKED");}
     const continuationStore=()=>getAgentRunStore(app.getPath("userData"));
     // Ordinary recovery is a decision of Main on this exact fresh, authenticated user turn.
     const pending=storedSession.pendingDispatch?.messageId===request.userTurnId?storedSession.pendingDispatch:undefined;
@@ -516,9 +519,26 @@ export function registerAgUiIpc(
       &&!!recoveryEpoch&&!recoveryEpoch.aborted&&!!permissionGeneration&&readPermissionGeneration()===permissionGeneration
       &&chatsStore.getSessionKind(conversationId)?.mode===conversationMode;
     const pilotToken = conversationMode === "code" ? codeWritePilot?.tokenForSession(conversationId) : undefined;
-    const directUser=storedSession.messages.find(row=>row.id===request.userTurnId&&row.role==="user");
+    const assertPlanningDispatch=()=>{
+      if(!planningOnly)return;
+      const snapshot=chatsStore.getSession(conversationId), claim=snapshot?.pendingDispatch;
+      const source=snapshot?.messages.find(row=>row.id===request.userTurnId&&row.role==="user");
+      const binding=originScope===undefined?chatsStore.getWorkspaceBinding(conversationId):originScope.directoryCurrent()?originScope.binding:undefined;
+      const trusted=!!originalWindow&&!originalWindow.isDestroyed()&&resolveChatWindow()===originalWindow
+        &&originalWindow.webContents===origin&&!origin.isDestroyed()&&!!originalFrame&&origin.mainFrame===originalFrame
+        &&originalTarget?.sessionId===conversationId&&originalTarget.mode==="code"&&originalTarget.webContentsId===origin.id
+        &&!!recoveryEpoch&&!recoveryEpoch.aborted&&snapshot?.mode==="code"&&!snapshot.temporary&&!snapshot.purpose;
+      if(!trusted||side||pilotToken||!request.userTurnId||!request.assistantTurnId||claim?.messageId!==request.userTurnId
+        ||snapshot?.messages.filter(row=>row.id===request.userTurnId).length!==1
+        ||claim.recoveryDisposition||claim.resumeFromRunId||request.resumeFromRunId||request.takeoverFromRunId||request.workCodeTurnEdit||request.transcriptRewind
+        ||request.workspaceBindingSessionId!==undefined||request.channel||request.promptSource||request.promptChannel
+        ||source?.content!==directUser?.content||!samePlanningDispatchIntent(planIntent,source?.planIntent)
+        ||!samePlanningDispatchIntent(planIntent,claim.planIntent)
+        ||!samePlanningDispatchIntent(planIntent,capturePlanningDispatchIntent(conversationId,binding,originScope)))
+        throw Error("PLAN_REQUEST_NEEDS_CONFIRMATION");
+    };
     const desktopDirect=!!directUser&&parseDesktopOperatorRequest(directUser.content)!==undefined;
-    const eligibleIngress=isWorkCodeMode(conversationMode)&&!side&&!desktopResume&&!desktopDirect&&!pilotToken
+    const eligibleIngress=!planningOnly&&isWorkCodeMode(conversationMode)&&!side&&!desktopResume&&!desktopDirect&&!pilotToken
       &&!request.channel&&!request.promptSource&&!request.promptChannel&&!request.takeoverFromRunId&&!request.workCodeTurnEdit&&!request.transcriptRewind
       &&request.workspaceBindingSessionId===undefined&&!storedSession.temporary&&!storedSession.purpose
       &&!!request.userTurnId&&!!request.assistantTurnId&&!!directUser&&nativeOwnerCurrent();
@@ -542,6 +562,10 @@ export function registerAgUiIpc(
       return candidate;
     };
     try{
+      if(planningOnly){
+        assertPlanningDispatch();
+        if(pending?.planningStarted||runsByConversation.has(conversationId))throw Error("PLAN_REQUEST_NEEDS_CONFIRMATION");
+      }
       // Only the already-existing foreground desktop continuation accepts renderer source IDs.
       if(request.resumeFromRunId&&!desktopResume||pending?.recoveryDisposition||pending?.resumeFromRunId&&pending.resumeFromRunId!==request.resumeFromRunId)
         throw Error("AGENT_RUN_RECOVERY_NOT_CURRENT");
@@ -649,7 +673,7 @@ export function registerAgUiIpc(
         relinquish = () => releaseSessionGuardEntry(conversationId, executionId, notifySettled);
         break;
       }
-      if (semanticCandidate || ordinaryResume || taskEdit || request.takeoverFromRunId !== incumbent.runId) {
+      if (planningOnly || semanticCandidate || ordinaryResume || taskEdit || request.takeoverFromRunId !== incumbent.runId) {
         activeLifecycle?.onConversationEnded();
         throw new Error(semanticCandidate||ordinaryResume?"AGENT_RUN_RECOVERY_BUSY":`SESSION_RUN_ACTIVE:${incumbent.runId}`);
       }
@@ -667,6 +691,10 @@ export function registerAgUiIpc(
     }
 
     try {
+      if(planningOnly){
+        assertPlanningDispatch();
+        if(!chatsStore.reservePlanningDispatch(conversationId,request.userTurnId!))throw Error("PLAN_REQUEST_NEEDS_CONFIRMATION");
+      }
       if (side) {
         const stopSide = () => cancelRun();
         const freeGuard = relinquish!;
@@ -846,7 +874,7 @@ export function registerAgUiIpc(
           }
         }
       }
-      if (!side && !pilotToken && !request.channel && !request.promptSource && request.userTurnId && (conversationMode === "work" || conversationMode === "code") && !request.resumeFromRunId) {
+      if (!planningOnly && !side && !pilotToken && !request.channel && !request.promptSource && request.userTurnId && (conversationMode === "work" || conversationMode === "code") && !request.resumeFromRunId) {
         for (let index = storedSession.messages.length - 1; index >= 0; index--) {
           const latestUser = storedSession.messages[index];
           if (latestUser?.role !== "user") continue;
@@ -894,6 +922,9 @@ export function registerAgUiIpc(
         // Host-owned identity cannot be changed by generic options preparation.
         options.conversationId = conversationId;
       }
+      assertPlanningDispatch();
+      if(planningOnly&&(preparation.options.codeWritePilot||preparation.options.workspaceAutoPermit||preparation.options.controlledResponses))
+        throw Error("PLAN_REQUEST_NEEDS_CONFIRMATION");
       if(originScope!==undefined&&(!originScope.directoryCurrent()||preparation.options.resolvedWorkspaceRoot!==originScope.binding.workspaceRoot))
         throw Error("WORKSPACE_AUTHORITY_REVOKED");
       if (taskEdit) {
@@ -991,7 +1022,8 @@ export function registerAgUiIpc(
     const continuationCurrent=()=>!!sqliteIncarnation&&transcriptStore.workspaceSessionIncarnation(conversationId,false)===sqliteIncarnation&&nativeOwnerCurrent()&&!abortSource.signal.aborted&&memoryAuthorization?.signal.aborted===false
       &&runsByConversation.get(conversationId)?.runId===executionId&&turnAttempt?.current()===true
       &&(!ordinaryResume||recoveryClaim?.current()===true);
-    const ordinaryOwner=!conversationOnly&&isWorkCodeMode(conversationMode)&&!side&&!pilotToken&&!runOptions.codeWritePilot&&!desktopResume&&desktopGoal===undefined
+    // A planning-only turn must not become an executable recovery checkpoint after its live Plan expires.
+    const ordinaryOwner=!planningOnly&&!conversationOnly&&isWorkCodeMode(conversationMode)&&!side&&!pilotToken&&!runOptions.codeWritePilot&&!desktopResume&&desktopGoal===undefined
       &&!request.channel&&!request.promptSource&&!request.promptChannel&&!request.takeoverFromRunId&&!taskEdit&&!request.transcriptRewind
       &&request.workspaceBindingSessionId===undefined&&!runOptions.controlledResponses&&!runOptions.workspaceAutoPermit&&!runOptions.usagePluginId
       &&!runOptions.channelToolsOnly&&!!request.userTurnId&&!!request.assistantTurnId&&!!canonicalUserEntryId&&!!canonicalUserRevision&&!!runOptions.transcriptSink&&!!memoryAuthorization&&continuationCurrent();
@@ -1142,6 +1174,7 @@ export function registerAgUiIpc(
       (closed) => { emit({ type: "CUSTOM", name: "firefly.choice.dismiss", value: closed, threadId: threadKey, runId: executionId }); },
       { runId: executionId, revision: 1 },
     );
+    try { assertPlanningDispatch(); } catch(failure){ abandonPreparedRun(); throw failure; }
     if (request.assistantTurnId) {
       const builtWorkspace = preparation.boundRunWorkspace;
       const workspaceProof = request.workspaceBindingSessionId === undefined && conversationMode !== "chat"

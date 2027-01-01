@@ -1680,3 +1680,17 @@ it("fails closed for an unclaimed or stale ordinary continuation instead of copy
  await expect(f.run("conversation",{userTurnId:"continue-unclaimed",assistantTurnId:"continue-answer",resumeFromRunId:"unproven-old-run"})).rejects.toThrow("AGENT_RUN_RECOVERY_NOT_CURRENT");
  expect(wire.run).not.toHaveBeenCalled();
 });
+
+describe("planning-only pending dispatch", () => {
+  it.each([true,false])("refuses an expired planning turn before preparation after restart (claim=%s)",async pending=>{
+    const intent={sessionId:"conversation",bindingId:"workspace-binding",generation:"expired-plan",permissionGeneration:"expired-permission"};
+    const id="planning-user";
+    const stored=session("conversation","code",[{...user(id),planIntent:intent}]);
+    stored.workspaceBinding.bindingId=intent.bindingId;
+    if(pending)stored.pendingDispatch={messageId:id,claimedAt:1,planIntent:intent};
+    const fixture=await bridge({taskRevisionMode:"code"});
+    await expect(fixture.run("conversation",{userTurnId:id,assistantTurnId:"plan-answer"})).rejects.toThrow("PLAN_REQUEST_NEEDS_CONFIRMATION");
+    expect(fixture.build).not.toHaveBeenCalled();
+    expect(wire.run).not.toHaveBeenCalled();
+  });
+});

@@ -3,7 +3,6 @@ import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-vi.mock("./ModelEffortControl", () => ({ ModelEffortControl: () => null }));
 vi.mock("./DesktopAsrButton", () => ({ DesktopAsrButton: () => null }));
 vi.mock("./PermissionControl", () => ({ PermissionControl: () => null }));
 vi.mock("../../../../../shared/renderer-base", () => ({ resolveAsset: (asset: string) => asset }));
@@ -222,4 +221,53 @@ test("the first input cancels pending compaction once without sending the draft"
   await update({conversationId:"b"});
   await type(editor(),"other private draft");
   expect(compactConversation.mock.calls).toEqual([["a",{type:"cancel"}],["b",{type:"cancel"}]]);
+});
+
+test.each(["enter","button","menu"])("routes the planning command through one real action (%s)",async path=>{
+  const onPlan=vi.fn().mockResolvedValue(true);
+  await update({mode:"code",workspaceName:"project",conversationId:"s1",onPlan});
+  await type(editor(),path==="menu"?"/plan":"/plan check tests");
+  if(path==="enter")await enter();
+  else if(path==="button")await React.act(async()=>host.querySelector<HTMLButtonElement>("button:has(.anticon-arrow-up)")!.click());
+  else await React.act(async()=>host.querySelector<HTMLElement>('[role="option"]')!.dispatchEvent(new MouseEvent("mousedown",{bubbles:true})));
+  expect(onPlan.mock.calls).toEqual(path==="menu"?[[undefined]]:[["check tests"]]);
+  expect(actions.send).not.toHaveBeenCalled();expect(actions.queue).not.toHaveBeenCalled();
+});
+test.each([false,true])("never submits an unavailable /plan as ordinary text (busy=%s)",async busy=>{
+  await update({modelBusy:busy});await type(editor(),"/plan review");
+  await enter();expect(editor().value).toBe("/plan review");expect(actions.queue).not.toHaveBeenCalled();expect(actions.send).not.toHaveBeenCalled();
+  await type(editor(),"/unlisted review");await enter();expect((busy?actions.queue:actions.send)).toHaveBeenCalledWith("/unlisted review");
+});
+test("preserves a replacement draft and prevents double dispatch while entering plan",async()=>{
+  let finish!:(ok:boolean)=>void;
+  const onPlan=vi.fn(()=>new Promise<boolean>(res=>{finish=res}));
+  await update({mode:"code",workspaceName:"project",conversationId:"s1",onPlan});
+  await type(editor(),"/plan initial");await enter();await enter();
+  await type(editor(),"a new draft");
+  await React.act(async()=>finish(true));
+  expect(onPlan).toHaveBeenCalledOnce();expect(editor().value).toBe("a new draft");
+});
+
+test("submitting /model opens the same rendered picker without switching profiles or sending",async()=>{
+  const listModelProfiles=vi.fn(async()=>({profiles:[{id:"p",provider:"OpenAI",model:"fixture-model"}]}));
+  const getReasoningState=vi.fn(async()=>({providerKey:"openai",providerId:"chatgpt",model:"fixture-model"}));
+  const onSelectModelProfile=vi.fn();
+  vi.stubGlobal("chat",{getEnabledStickers:async()=>[],getReasoningState});vi.stubGlobal("settings",{listModelProfiles});
+  await update({mode:"work",workspaceName:"selected",conversationId:"s",onSelectModelProfile});
+  listModelProfiles.mockClear();await type(editor(),"/model");await enter();
+  expect(document.querySelectorAll(".ff-model-list__item")).toHaveLength(1);
+  expect(listModelProfiles).toHaveBeenCalledOnce();expect(onSelectModelProfile).not.toHaveBeenCalled();
+  expect(actions.send).not.toHaveBeenCalled();expect(actions.queue).not.toHaveBeenCalled();
+});
+test.each(["work","code"])("/diff opens receipt view once in %s instead of sending",async mode=>{
+  const onOpenChanges=vi.fn(()=>true);
+  await update({mode,workspaceName:"selected",conversationId:"s",onOpenChanges});
+  await type(editor(),"/diff");await React.act(async()=>host.querySelector<HTMLButtonElement>("button:has(.anticon-arrow-up)")!.click());
+  expect(onOpenChanges).toHaveBeenCalledOnce();expect(editor().value).toBe("");expect(actions.send).not.toHaveBeenCalled();
+});
+
+test("Enter on an unknown slash word never auto-runs a substring match",async()=>{
+  const onPlan=vi.fn().mockResolvedValue(true);await update({mode:"code",workspaceName:"x",conversationId:"s",onPlan});
+  await type(editor(),"/lan");await enter();expect(onPlan).not.toHaveBeenCalled();
+  expect(actions.send).toHaveBeenCalledExactlyOnceWith("/lan");
 });

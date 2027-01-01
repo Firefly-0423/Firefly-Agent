@@ -465,6 +465,77 @@ it("Main-owned Code interruption and explicit same-session continuation preserve
     expect(runStore.get(nativeResumed.ack.runId)).toMatchObject({status:"completed",resumedFromRunId:nativeOld.ack.runId,
       cache:{cacheEpoch:nativeJournal.cache.cacheEpoch+1,epochReason:"recovery"},request:{promptFingerprint:nativeJournal.request.promptFingerprint}});
     expectPriorCheckpointUnchanged(nativeJournal);
+
+    // The explicit new planning goal must not enter the old-task intent classifier.
+    // Existing ordinary #265 continuity above still has precisely its original wire behavior.
+    sequence.length=0;sequence.push({disconnect:true});
+    const left=await send("Discuss a separate synthetic calendar");await idle();
+    expect(runStore.get(left.ack.runId)).toMatchObject({status:"interrupted"});
+    plan.markUserPlanning(id);
+    expectedUser="Plan a new calendar review";
+    const freshUser=randomUUID(),freshReply=randomUUID();
+    expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:freshUser,rawContent:expectedUser,visibleContent:expectedUser,planningOnly:true}}))
+      .toMatchObject({ok:true,enqueued:true,queue:[{planIntent:{sessionId:id,bindingId:nativeAuthority.binding.bindingId}}]});
+    expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true,userMessage:{planIntent:{sessionId:id}}});
+    expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:freshReply,role:"model",content:"",answersUserMessageId:freshUser,at:Date.now()}})).toMatchObject({id});
+    const plannedCount=requests.length;sequence.length=0;sequence.push({reply:"New calendar plan discussion"});
+    const planned=await invoke(IPC.AGUI_RUN,{sessionId:id,mode:"code",messages:[{role:"user",content:expectedUser}],userTurnId:freshUser,assistantTurnId:freshReply});
+    expect(planned).toMatchObject({success:true});expect(planned.resumedFromRunId).toBeUndefined();
+    await idle();
+    const afterPlanning=requests.length;
+    await expect(invoke(IPC.AGUI_RUN,{sessionId:id,mode:"code",messages:[{role:"user",content:expectedUser}],userTurnId:freshUser,assistantTurnId:randomUUID()})).rejects.toThrow("PLAN_REQUEST_NEEDS_CONFIRMATION");
+    expect(requests.length).toBe(afterPlanning);
+    expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:freshUser})).toMatchObject({ok:true,cleared:true});
+    const planningBodies=requests.slice(plannedCount);
+    expect(planningBodies).toHaveLength(1);
+    expect(JSON.stringify(planningBodies[0].input)).toContain("PLAN_DISCUSSING");
+    expect(JSON.stringify(planningBodies[0].instructions)).not.toContain("Classify only the current");
+    expect(plan.getPlanState(id)).toBe("PLAN_DISCUSSING");
+    expect(runStore.get(planned.runId)?.request.workCodeRecoveryEligible).not.toBe(true);
+
+    // A queued request with a stale discussion can be stopped without starting any model,
+    // even when its claimed row survives the plan state and is replayed.
+    plan.markUserPlanning(id);
+    const staleUser=randomUUID(),staleReply=randomUUID();
+    expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:staleUser,rawContent:"Plan stale topic",visibleContent:"Plan stale topic",planningOnly:true}})).toMatchObject({ok:true,enqueued:true});
+    plan.exitPlanMode(id);
+    expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true});
+    expect(await invoke(IPC.CHATS_APPEND,{id,message:{id:staleReply,role:"model",content:"",answersUserMessageId:staleUser,at:Date.now()}})).toMatchObject({id});
+    const beforePlanningStop=requests.length;
+    const staleRequest={sessionId:id,mode:"code",messages:[{role:"user",content:"Plan stale topic"}],userTurnId:staleUser,assistantTurnId:staleReply};
+    await expect(invoke(IPC.AGUI_RUN,staleRequest)).rejects.toThrow("PLAN_REQUEST_NEEDS_CONFIRMATION");
+    expect(requests.length).toBe(beforePlanningStop);
+    expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:staleUser})).toMatchObject({ok:true,cleared:true});
+    await expect(invoke(IPC.AGUI_RUN,staleRequest)).rejects.toThrow("PLAN_REQUEST_NEEDS_CONFIRMATION");
+    expect(requests.length).toBe(beforePlanningStop);
+
+    // Each persisted intent is tied to the same live permission and workspace grant.
+    expect(plan.enterPlanDiscussing(id,project,store.captureWorkspaceBindingForRun(id,"code")!).ok).toBe(true);
+    for(const mismatch of ["permission","workspace","session"] as const){
+      plan.markUserPlanning(id);
+      const queuedUser=randomUUID(),queuedReply=randomUUID();
+      expect(await invoke(IPC.CHATS_PENDING_ENQUEUE,{sessionId:id,entry:{id:queuedUser,rawContent:"Discuss fixture",visibleContent:"Discuss fixture",planningOnly:true}})).toMatchObject({ok:true,enqueued:true});
+      expect(await invoke(IPC.CHATS_PENDING_CLAIM,id)).toMatchObject({ok:true,claimed:true});
+      if(mismatch==="permission"){
+        expect(await invoke(IPC.PERMISSION_SET_LEVEL,"read-only")).toMatchObject({ok:true});
+      }else if(mismatch==="workspace"){
+        edge.dialog.mockResolvedValueOnce({canceled:false,filePaths:[project]});
+        const rebound=await invoke(IPC.CHATS_PICK_WORKSPACE_FOLDER,{purpose:"bind-session",mode:"code",sessionId:id});
+        expect(await invoke(IPC.CHATS_SET_WORKSPACE,{sessionId:id,workspaceRoot:rebound.path,selectionRef:rebound.selectionRef})).toMatchObject({ok:true});
+      }else{
+        const unrelated=invoke(IPC.CHATS_CREATE,{mode:"code"}).id;
+        expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:unrelated,mode:"code",rendererTargetId:"239-main"})).toBe(true);
+      }
+      await expect(invoke(IPC.AGUI_RUN,{sessionId:id,mode:"code",messages:[{role:"user",content:"Discuss fixture"}],userTurnId:queuedUser,assistantTurnId:queuedReply})).rejects.toThrow("PLAN_REQUEST_NEEDS_CONFIRMATION");
+      expect(requests.length).toBe(beforePlanningStop);
+      expect(await invoke(IPC.CHATS_PENDING_COMPLETE_DISPATCH,{sessionId:id,messageId:queuedUser})).toMatchObject({ok:true,cleared:true});
+      if(mismatch==="permission")expect(await invoke(IPC.PERMISSION_SET_LEVEL,"per-action")).toMatchObject({ok:true});
+      if(mismatch==="workspace"){
+        plan.exitPlanMode(id);
+        expect(plan.enterPlanDiscussing(id,project,store.captureWorkspaceBindingForRun(id,"code")!).ok).toBe(true);
+      }
+      if(mismatch==="session")expect(await invoke(IPC.CHATS_SET_ACTIVE_SESSION,{sessionId:id,mode:"code",rendererTargetId:"239-main"})).toBe(true);
+    }
   }finally{
     await close?.();vi.unstubAllGlobals();vi.unstubAllEnvs();
     fs.rmSync(base,{recursive:true,force:true});

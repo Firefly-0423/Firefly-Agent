@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { test, expect } from "vitest";
+import zh from "./i18n/zh-CN.json";
+import en from "./i18n/en.json";
 import { t as translate } from "./i18n";
 import { getAppChannelCard } from "./channels/view-model";
 
@@ -13,9 +15,21 @@ function settingsWindow() {
   return dom.window;
 }
 
-test("shared ASR copy describes full transcription and its common Mossland credential", () => {
-  const copy = [translate("settings.panel.asr.subheading"), translate("settings.panel.asr.mosslandHint")];
-  expect(copy).toEqual(["语音识别服务配置", "与 Mossland TTS 共用同一 API Key。上传音频后返回完整转写文本，不提供实时中间字幕。"]);
+test.each([
+  { copy: zh, localNotice: "录音始终在本机识别" },
+  { copy: en, localNotice: "Recognition stays on this device" },
+])("ASR settings explain local recognition without obsolete cloud setup instructions", ({ copy, localNotice }) => {
+  expect(copy.settings.desktopAsr.localHint).toContain(localNotice);
+  expect(copy.settings.panel).not.toHaveProperty("asr.mosslandHint");
+  expect(copy.settings.panel).not.toHaveProperty("asr.aliyunHint");
+});
+
+test.each([zh, en])("plugin settings keep public lookup without retired built-in provider copy", copy => {
+  const plugins = copy.settings.panel.plugins;
+  expect(plugins.search.public).toEqual(expect.any(String));
+  for (const key of ["weather", "travel", "music", "mapConnections", "sharedMapKey", "routeSource", "musicConnected"]) {
+    expect(plugins).not.toHaveProperty(key);
+  }
 });
 
 test("history deletion is absent and translated navigation text remains outside the icon's fixed width", () => {

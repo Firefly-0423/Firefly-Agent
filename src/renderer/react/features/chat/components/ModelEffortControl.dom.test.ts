@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { ConfigProvider } from "antd";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ReasoningPreference } from "../../../../../shared/reasoning";
-import { ModelEffortControl } from "./ModelEffortControl";
+import { ModelEffortControl, type ModelPickerHandle } from "./ModelEffortControl";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
@@ -82,9 +82,15 @@ test("when no profile is saved, shows an add-model CTA that opens model settings
   document.body.append(host);
   const root = createRoot(host);
   try {
-    await React.act(async () => root.render(React.createElement(ModelEffortControl, {})));
+    const pickerRef = React.createRef<ModelPickerHandle>();
+    await React.act(async () => root.render(React.createElement(ModelEffortControl, { pickerRef })));
+    expect(pickerRef.current).not.toBeNull();
+    await React.act(async () => pickerRef.current!.openForSession(undefined));
+    expect(openSettings).not.toHaveBeenCalled();
+    expect(document.querySelector(".ff-effort")).toBeNull();
     const cta = await vi.waitFor(() => host.querySelector<HTMLButtonElement>(".ff-model-effort--empty")!);
     expect(cta).not.toBeNull();
+    expect(document.activeElement).toBe(cta);
     expect(cta.textContent).toContain("添加模型");
     await React.act(async () => cta.click());
     expect(openSettings).toHaveBeenCalledWith("api");
@@ -318,5 +324,52 @@ test.each([false, true])("removed pinned default/explicit selection leaves remai
     expect(setReasoning).not.toHaveBeenCalled();
     await React.act(async () => items[0].click());
     expect(onSelectModelProfile).toHaveBeenCalledExactlyOnceWith(flash.bindingId);
+  } finally { await React.act(async () => root.unmount()); }
+});
+
+test("slash model opens the same picker, refreshes live data and never selects or saves", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const listModelProfiles = vi.fn(async () => ({ profiles: [{ id: "p", provider: "OpenAI", model: "gpt-5" }] }));
+  const getReasoningState = vi.fn(async () => ({ providerKey: "openai", providerId: "chatgpt", model: "gpt-5" }));
+  const onSelectModelProfile = vi.fn(), setReasoning = vi.fn();
+  Object.defineProperty(window, "settings", { configurable: true, value: { listModelProfiles } });
+  Object.defineProperty(window, "chat", { configurable: true, value: { getReasoningState, setReasoning } });
+  const pickerRef = React.createRef<ModelPickerHandle>();
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (sessionId?: string) => React.act(async () => root.render(
+    React.createElement(ConfigProvider, { theme: { token: { motion: false } } },
+      React.createElement(ModelEffortControl, { sessionId, pickerRef, onSelectModelProfile }))));
+  try {
+    await render(); // welcome composer has no conversation id
+    expect(pickerRef.current).not.toBeNull();
+    const welcomeHandle = pickerRef.current!;
+    listModelProfiles.mockClear(); getReasoningState.mockClear();
+    await React.act(async () => welcomeHandle.openForSession(undefined));
+    expect(document.querySelector(".ff-model-list__item")?.textContent).toContain("gpt-5");
+    expect(listModelProfiles).toHaveBeenCalledTimes(1);
+    expect(getReasoningState).toHaveBeenCalledTimes(1);
+
+    // Manual dismissal and another command must work without a second picker or a latch.
+    await React.act(async () => host.querySelector<HTMLButtonElement>(".ff-model-effort")!.click());
+    await vi.waitFor(() => expect(document.querySelector(".ff-effort")).toBeNull());
+    await React.act(async () => pickerRef.current!.openForSession(undefined));
+    expect(document.querySelectorAll(".ff-effort")).toHaveLength(1);
+
+    await render("next");
+    await vi.waitFor(() => expect(document.querySelector(".ff-effort")).toBeNull());
+    listModelProfiles.mockClear(); getReasoningState.mockClear();
+    await React.act(async () => welcomeHandle.openForSession(undefined));
+    expect(document.querySelector(".ff-effort")).toBeNull();
+    expect(listModelProfiles).not.toHaveBeenCalled();
+    expect(getReasoningState).not.toHaveBeenCalled();
+    await React.act(async () => pickerRef.current!.openForSession("next"));
+    expect(document.querySelectorAll(".ff-effort")).toHaveLength(1);
+    expect(getReasoningState).toHaveBeenCalledWith({ sessionId: "next", modelProfileId: undefined });
+    expect(onSelectModelProfile).not.toHaveBeenCalled();
+    expect(setReasoning).not.toHaveBeenCalled();
   } finally { await React.act(async () => root.unmount()); }
 });

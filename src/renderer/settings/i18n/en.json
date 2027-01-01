@@ -659,10 +659,6 @@
       },
       "plugins": {
         "heading": "Plugins & services",
-        "mapConnections": "Weather and directions",
-        "sharedMapKey": "AMap key (weather and directions)",
-        "routeSource": "Directions provider",
-        "musicConnected": "Allow Firefly to connect to the running QQ Music client",
         "disconnected": "Not connected",
         "subheading": "Manage web lookup, vision, email and plugins.",
         "search": {

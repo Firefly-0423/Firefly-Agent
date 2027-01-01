@@ -154,9 +154,6 @@ export const IPC = {
   MODEL_DOWNLOAD_PROGRESS: "model:download-progress",
   MODEL_DOWNLOAD_START: "model:download-start",
   MODEL_GET_INSTALL_STATUS: "model:get-install-status",
-  // ---- MUSIC ----
-  MUSIC_OPEN_PLAYER: "music:open-player",
-  MUSIC_OPEN_SETTINGS: "music:open-settings",
   // ---- PERMISSION ----
   PERMISSION_APPROVAL_REQUEST: "permission:approval-request",
   PERMISSION_APPROVAL_RESOLVE: "permission:approval-resolve",
