@@ -2,9 +2,18 @@
 import { app, dialog } from "electron";
 import { diagnosticSwitchesAllowed, dispatchMainEntry } from "./base/identity/startup-entry";
 import { logger, LogTag } from "../shared/logger";
+import { CLI_HOST_SWITCH } from "../shared/cli-host-protocol";
 dispatchMainEntry(app.commandLine.hasSwitch("firefly-memory-online-once"), {
   diagnostic: () => { void require("./features/diagnostics/memory-online-once/diagnostic-main").startDiagnosticMain(); },
   openrouter: () => { void require("./features/diagnostics/memory-openrouter-once/diagnostic-main").startOpenRouterDiagnosticMain(); },
+  cliHost: () => {
+    try { require("./app/cli-host-main"); }
+    catch (error) {
+      const code = error instanceof Error ? error.message : "CLI_HOST_INTERNAL_ERROR";
+      process.stderr.write(`[Firefly CLI Host] 启动失败: ${code}\n`);
+      app.exit(1);
+    }
+  },
   ordinary: () => {
     try{require("./app/normal-main");}
     catch(error){
@@ -15,4 +24,4 @@ dispatchMainEntry(app.commandLine.hasSwitch("firefly-memory-online-once"), {
     }
   },
   ignored: () => { logger.warn(LogTag.Runtime, "diagnostic startup switches are ignored in installed builds"); },
-}, app.commandLine.hasSwitch("firefly-memory-openrouter-once"), diagnosticSwitchesAllowed(app.isPackaged));
+}, app.commandLine.hasSwitch("firefly-memory-openrouter-once"), diagnosticSwitchesAllowed(app.isPackaged), app.commandLine.hasSwitch(CLI_HOST_SWITCH));
