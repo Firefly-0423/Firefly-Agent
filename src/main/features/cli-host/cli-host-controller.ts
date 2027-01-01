@@ -21,6 +21,8 @@ import type { MainCliReadonlyMemory } from "../../agent/memory-runtime/main-cli-
 import type { AgentRuntime } from "../../agent/runtime/agent-runtime";
 import { FireflyAgent, type FireflyRunOptions } from "../../agent/runtime/firefly-agent";
 import type { ModelSettings } from "../../model/config/model-settings";
+import { modelChoiceRows } from "../../model/config/model-catalog";
+import { logger, LogTag } from "../../base/logging/logger";
 import {
   answerApproval,
   cancelPendingApprovalsForRun,
@@ -319,6 +321,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
       };
     } catch (error) {
       finishRunTracking(activeRun);
+      logger.warn(LogTag.Runtime, "[CLI Host] buildOptions failed:", error instanceof Error ? `${error.message}` : String(error));
       const failure = publicRunFailure(error);
       return createCliHostErrorResponse(req.id, "CLI_HOST_INTERNAL_ERROR", sanitizeErrorMessage(failure.code, "构建运行上下文失败。"));
     }
@@ -491,8 +494,9 @@ export function createCliHostController(deps: CliHostControllerDeps) {
 
       case "models.list": {
         const settings = deps.loadModelSettings();
-        const defaultId = settings.defaultModelProfileId ?? settings.modelProfiles?.[0]?.id ?? null;
-        const models = (settings.modelProfiles ?? []).map((p) => ({
+        const rows = modelChoiceRows(settings.modelProfiles ?? []);
+        const defaultId = settings.defaultModelProfileId ?? rows[0]?.profile.id ?? null;
+        const models = rows.map(({ profile: p }) => ({
           id: p.id,
           name: p.displayName || p.model,
           provider: p.provider,

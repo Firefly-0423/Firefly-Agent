@@ -102,6 +102,7 @@ describe("createCliHostController", () => {
         defaultModelProfileId: "p1",
         modelProfiles: [
           { id: "p1", displayName: "DeepSeek-V3.2", provider: "deepseek", model: "deepseek-chat", apiKey: "sk-secret-must-not-leak", baseUrl: "https://api.deepseek.com" },
+          { id: "variant-dup-primary", connectionId: "p1", displayName: "DeepSeek-V3.2", provider: "deepseek", model: "deepseek-chat", apiKey: "sk-secret-must-not-leak", baseUrl: "https://api.deepseek.com" },
         ],
       }) as never,
       sendFrame: (frame) => frames.push(frame),

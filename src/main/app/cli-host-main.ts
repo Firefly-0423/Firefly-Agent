@@ -8,6 +8,7 @@
  *    抢锁失败时立即输出 CLI_HOST_PROFILE_BUSY 并退出，绝不触碰数据库。
  */
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { runtimeProfile, storageContext } from "./identity-preflight";
 import { app } from "electron";
@@ -39,23 +40,45 @@ function parseStdioFds(argv: readonly string[]): { inFd?: number; outFd?: number
 
 function readFireflyHostVersion(): string {
   if (app.isPackaged) return app.getVersion();
-  try {
-    const pkgPath = path.join(app.getAppPath(), "package.json");
-    const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: unknown };
-    if (typeof parsed.version === "string" && parsed.version.trim()) return parsed.version.trim();
-  } catch {
-    // 回落到 Electron 版本
+  const candidates = [
+    path.join(app.getAppPath(), "package.json"),
+    path.resolve(__dirname, "..", "..", "..", "package.json"),
+    path.resolve(__dirname, "..", "..", "..", "..", "package.json"),
+  ];
+  for (const pkgPath of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { name?: unknown; version?: unknown };
+      if (parsed.name === "firefly-agent" && typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // 尝试下一个候选路径
+    }
   }
   return app.getVersion();
 }
 
+function openProtocolOutput(outFd: number | undefined): NodeJS.WritableStream {
+  if (outFd === undefined) return process.stdout;
+  try {
+    return new net.Socket({ fd: outFd, readable: false, writable: true });
+  } catch {
+    return fs.createWriteStream("", { fd: outFd, autoClose: false });
+  }
+}
+
+function openProtocolInput(inFd: number | undefined): NodeJS.ReadableStream {
+  if (inFd === undefined) return process.stdin;
+  try {
+    return new net.Socket({ fd: inFd, readable: true, writable: false });
+  } catch {
+    return fs.createReadStream("", { fd: inFd, autoClose: false });
+  }
+}
+
 const fds = parseStdioFds(process.argv);
-const protocolOut: NodeJS.WritableStream = fds.outFd !== undefined
-  ? fs.createWriteStream("", { fd: fds.outFd, autoClose: false })
-  : process.stdout;
-const protocolIn: NodeJS.ReadableStream = fds.inFd !== undefined
-  ? fs.createReadStream("", { fd: fds.inFd, autoClose: false })
-  : process.stdin;
+const protocolOut: NodeJS.WritableStream = openProtocolOutput(fds.outFd);
+const protocolIn: NodeJS.ReadableStream = openProtocolInput(fds.inFd);
 
 function writeFrame(frame: CliHostOutboundFrame): void {
   try {
@@ -85,6 +108,13 @@ if (!gotLock) {
   }));
   process.stderr.write(`[Firefly CLI Host] CLI_HOST_PROFILE_BUSY: ${message}\n`);
   const exitBusy = () => app.exit(2);
+  try {
+    if (protocolIn !== process.stdin && "destroy" in protocolIn && typeof protocolIn.destroy === "function") {
+      protocolIn.destroy();
+    }
+  } catch {
+    // 忽略输入管道关闭异常
+  }
   if (protocolOut !== process.stdout) {
     protocolOut.end(exitBusy);
   } else {
@@ -102,6 +132,13 @@ if (!gotLock) {
     const shutdownAndExit = async (code: number): Promise<void> => {
       if (exiting) return;
       exiting = true;
+      try {
+        if (protocolIn !== process.stdin && "destroy" in protocolIn && typeof protocolIn.destroy === "function") {
+          protocolIn.destroy();
+        }
+      } catch {
+        // 忽略输入管道关闭异常
+      }
       try {
         await controller?.dispose();
       } catch {
