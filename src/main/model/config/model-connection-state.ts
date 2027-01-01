@@ -6,7 +6,7 @@ import { getCapabilityOrOpenAI } from "../providers/capabilities";
 import type { TestConnectionResult, VendorConfig } from "../providers/types";
 import { assertLocalOllamaProfile, normalizeAnthropicNative } from "./model-settings";
 import { normalizeOllamaNativeOptions } from "../../../shared/api-endpoint";
-import type { SavedModelProfile } from "./model-catalog";
+import { modelChoiceRows, type SavedModelProfile } from "./model-catalog";
 
 /** Clone the exact request dimensions; the same snapshot is matched and sent. */
 export function normalizeConnectionConfig(input: unknown): VendorConfig {
@@ -46,12 +46,16 @@ interface Entry { public: ModelProfileConnection; fingerprint: string | null; at
 /** Process-local results of explicit tests. Never persisted and never schedules I/O. */
 export function createModelConnectionState() {
   const entries = new Map<string, Entry>();
+  let primaryBindings = new Map<string, string>();
   const listeners = new Set<(snapshot: ModelConnectionSnapshot) => void>();
   let revision = 0;
   let attempt = 0;
   let defaultProfileId: string | undefined;
   function snapshot(): ModelConnectionSnapshot {
-    return { ...(defaultProfileId ? { defaultProfileId } : {}), profiles: [...entries.values()].map((entry) => ({ ...entry.public, configured: entry.fingerprint !== null })) };
+    return { ...(defaultProfileId ? { defaultProfileId } : {}), profiles: [...entries.values()].map(entry => ({
+      ...entry.public, configured: entry.fingerprint !== null,
+      ...(primaryBindings.has(entry.public.profileId) ? {bindingId: primaryBindings.get(entry.public.profileId)} : {}),
+    })) };
   }
   function publish() {
     for (const listener of listeners) {
@@ -63,6 +67,9 @@ export function createModelConnectionState() {
     subscribe(listener: (snapshot: ModelConnectionSnapshot) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     refresh(profiles: SavedModelProfile[], effectiveDefault?: string) {
       const before = JSON.stringify(snapshot());
+      const choices = modelChoiceRows(profiles);
+      primaryBindings = new Map(choices.filter(({profile, bindingId}) => bindingId !== profile.id).map(({profile, bindingId}) => [profile.id, bindingId]));
+      profiles = choices.map(row => row.profile);
       const ids = new Set(profiles.map((profile) => profile.id));
       for (const id of entries.keys()) if (!ids.has(id)) entries.delete(id);
       // Duplicate IDs are ambiguous too; they must not inherit a verified identity.
@@ -76,7 +83,8 @@ export function createModelConnectionState() {
     },
     isConnected(profile: SavedModelProfile | undefined) {
       if (!profile) return false;
-      const entry = entries.get(profile.id);
+      const id = profile.connectionId && primaryBindings.get(profile.connectionId) === profile.id ? profile.connectionId : profile.id;
+      const entry = entries.get(id);
       return entry?.public.state === "connected" && entry.fingerprint !== null && entry.fingerprint === profileFingerprint(profile);
     },
     async test(config: VendorConfig, driver: (config: VendorConfig) => Promise<TestConnectionResult>): Promise<TestConnectionResult> {

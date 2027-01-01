@@ -312,3 +312,42 @@ describe("loopback /api/show context window probe", () => {
     expect(fetchCloud).toHaveBeenCalledTimes(1);
   });
 });
+
+it("Google 翻页只在原地址发送页标记，跳过非生成模型和重复项", async () => {
+  const row = (id: string) => ({ name: "models/" + id, supportedGenerationMethods: ["generateContent"] });
+  const fetchImpl = vi.fn().mockResolvedValueOnce(await json({models:[row("a")],nextPageToken:"a&b"}))
+    .mockResolvedValueOnce(await json({models:[row("a"),row("b"),{name:"embed"}]}));
+  const result = await fetchVendorModels({ provider:"Gemini（Google 原生）", baseUrl:"https://generativelanguage.googleapis.com/v1beta",
+    explicitTransport:"google-genai", apiKey:"fixture" }, { fetchImpl });
+  expect(result).toEqual({ok:true,models:[{id:"a"},{id:"b"}]});
+  expect(fetchImpl.mock.calls.map(call => call[0])).toEqual(["https://generativelanguage.googleapis.com/v1beta/models","https://generativelanguage.googleapis.com/v1beta/models?pageToken=a%26b"]);
+});
+it("Anthropic 后页失败不把残缺目录当作完整结果", async () => {
+  const fetchImpl = vi.fn().mockResolvedValueOnce(await json({data:[{id:"first"}],has_more:true,last_id:"first"}))
+    .mockResolvedValueOnce(await json({}, { status: 503 }));
+  expect(await fetchVendorModels({provider:"Claude",baseUrl:"https://example.test",explicitTransport:"anthropic",apiKey:"fixture"}, {fetchImpl}))
+    .toEqual({ok:false,error:"HTTP_503"});
+  expect(fetchImpl.mock.calls[1][0]).toBe("https://example.test/v1/models?limit=1000&after_id=first");
+});
+
+it("Ollama 原生目录只访问无凭据的本机 tags，不把密钥交给服务", async () => {
+  const fetchImpl = vi.fn(async (_url: string, _options?: RequestInit) => json({ models: [{ name: "qa:8b" }] }));
+  const config = { provider: CUSTOM_ENDPOINT_PROVIDERS.local, baseUrl: "http://localhost:11434/api/chat", apiKey: "", explicitTransport: "ollama-native" as const };
+  const opts = { fetchImpl: fetchImpl as unknown as typeof fetch };
+  expect(await fetchVendorModels(config, opts)).toEqual({ok:true,models:[{id:"qa:8b"}]});
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(fetchImpl.mock.calls[0][0]).toBe("http://127.0.0.1:11434/api/tags");
+  expect(fetchImpl.mock.calls[0][1]?.headers).toEqual({Accept:"application/json"});
+  expect(fetchImpl.mock.calls[0][1]?.redirect).toBe("error");
+  for (const change of [{apiKey:"not-allowed"},{baseUrl:"https://example.test"},{provider:CUSTOM_ENDPOINT_PROVIDERS.cloud}]) {
+    expect(await fetchVendorModels({...config,...change},opts)).toEqual({ok:false,error:"OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE"});
+  }
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+it("厂商重复给出相同翻页标记时停止，不把部分结果当成成功", async () => {
+  const fetchImpl = vi.fn(async () => json({data:[{id:"same"}],has_more:true,last_id:"same"}));
+  expect(await fetchVendorModels({provider:"Claude",baseUrl:"https://example.test",explicitTransport:"anthropic",apiKey:"fixture"}, {fetchImpl}))
+    .toEqual({ok:false,error:"BAD_RESPONSE"});
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+});

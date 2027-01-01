@@ -1,3 +1,4 @@
+import { matchesModelChoice, modelBindingId } from "../../../../../shared/model-choice";
 import { Popover } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Brain, Cpu, Info, Plus } from "lucide-react";
@@ -7,7 +8,7 @@ import { useTranslation } from "../../../i18n";
 import { computeReasoningDropdown, type ReasoningDropdownView } from "../../../../lib/reasoning-dropdown";
 import type { ReasoningLevelsConfig, ReasoningPreference } from "../../../../../shared/reasoning";
 
-interface ModelProfile { id: string; provider: string; displayName?: string; model: string; }
+interface ModelProfile { id: string; bindingId?: string; provider: string; displayName?: string; model: string; }
 interface ModelCatalogApi {
   listModelProfiles?: () => Promise<{ profiles: ModelProfile[]; defaultModelProfileId?: string }>;
 }
@@ -125,8 +126,9 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [providerKey, setProviderKey] = useState("");
   const [resolvedProfileId, setResolvedProfileId] = useState<string | null>(null);
-  const [view, setView] = useState<ReasoningDropdownView>();
+  const [reasoningView, setView] = useState<ReasoningDropdownView>();
   const [open, setOpen] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const catalogRequest = useRef(0), reasoningRequest = useRef(0), selection = useRef(0);
 
@@ -163,6 +165,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   useEffect(() => {
     const refreshSavedModel = () => {
       setPreview(null);
+      setSaveFailed(false);
       setView(undefined);
       void loadProfiles(true);
       void refreshReasoning();
@@ -184,9 +187,12 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
     };
   }, [sessionId, activeProfileId]);
 
-  const active = profiles.find((item) => item.id === activeProfileId)
-    ?? profiles.find((item) => item.id === defaultProfileId)
-    ?? profiles[0];
+  const requestedId = activeProfileId ?? defaultProfileId;
+  const fixedChoice = requestedId?.startsWith("variant-");
+  const active = profiles.find(item => matchesModelChoice(item, requestedId))
+    ?? (activeProfileId || fixedChoice ? undefined : profiles[0]);
+  // A removed explicit model cannot display or save another model's effort, including a late IPC response.
+  const view = fixedChoice && !active ? undefined : reasoningView;
   const sharedName = active?.displayName && profiles.some(item =>
     item.id !== active.id && item.displayName === active.displayName && item.model !== active.model);
   const modelName = (sharedName ? active?.model : active?.displayName) || active?.model || t("modelSelector.chooseModel");
@@ -220,9 +226,15 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
   async function commitPreference(item: typeof items[number] | undefined) {
     setPreview(null);
     const api = reasoningApi();
-    if (!item || item.disabled || !api || !providerKey) return;
+    if (!item || item.disabled || !api || !providerKey || (fixedChoice && !active)) return;
     const currentSelection = selection.current;
-    await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference: item.preference });
+    try {
+      await api.setReasoning({ sessionId, modelProfileId: resolvedProfileId, providerKey, preference: item.preference });
+    } catch {
+      if (currentSelection === selection.current) setSaveFailed(true);
+      return;
+    }
+    if (currentSelection === selection.current) setSaveFailed(false);
     if (currentSelection === selection.current) await refreshReasoning();
   }
 
@@ -276,7 +288,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
                       key={profile.id}
                       className={`ff-model-list__item${selected ? " is-active" : ""}`}
                       aria-pressed={selected}
-                      onClick={() => chooseModel(profile.id)}
+                      onClick={() => chooseModel(modelBindingId(profile))}
                     >
                       <ProviderBadge provider={profile.provider} model={profile.model} size={16} />
                       <span className="ff-model-list__name">
@@ -377,6 +389,7 @@ export function ModelEffortControl({ sessionId, activeProfileId, onSelectModelPr
             ))}
           </div>
         ) : null}
+        {saveFailed && <p role="alert">{t("modelEffort.saveFailed")}</p>}
         <p className="ff-effort__meaning">
           <Info size={13} strokeWidth={1.7} aria-hidden="true" />
           <span>{meaningText}</span>

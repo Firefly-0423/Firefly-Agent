@@ -2,6 +2,7 @@ import type { StickerSize } from "./sticker-types";
 /** Last explicit connection test in this Main process, not continuous health. */
 export interface ModelProfileConnection {
   profileId: string;
+  bindingId?: string;
   revision: number;
   state: "unverified" | "checking" | "connected" | "failed";
   checkedAt?: number;

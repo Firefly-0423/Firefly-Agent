@@ -35,3 +35,28 @@ test("lists saved models in provider order with file-safe icons and invokes defa
     expect(settings.listModelProfiles).toHaveBeenCalledTimes(3);
   } finally { await React.act(async () => root.unmount()); Reflect.deleteProperty(window, "settings"); }
 });
+
+test("the model card pins an explicit default, but removal still targets the owning connection", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const profiles = [
+    { id: "connection", bindingId: "variant-flash", provider: "OpenAI", model: "flash" },
+    { id: "variant-pro", bindingId: "variant-pro", provider: "OpenAI", model: "pro" },
+  ];
+  const settings = { listModelProfiles: vi.fn().mockResolvedValue({ profiles, defaultModelProfileId: "variant-pro" }),
+    setDefaultModelProfile: vi.fn().mockResolvedValue({}), deleteModelProfile: vi.fn().mockResolvedValue({}) };
+  Object.defineProperty(window, "settings", { configurable: true, value: settings });
+  const host = document.createElement("main");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await React.act(async () => root.render(React.createElement(ModelModePanel)));
+    expect(host.querySelectorAll(".model-card")).toHaveLength(2);
+    const flashCard = Array.from(host.querySelectorAll(".model-card")).find(
+      card => card.querySelector(".model-card__desc")?.textContent === "flash")!;
+    await React.act(async () => (flashCard.querySelector(".model-card__pill") as HTMLButtonElement).click());
+    expect(settings.setDefaultModelProfile).toHaveBeenCalledExactlyOnceWith("variant-flash");
+    await React.act(async () => (host.querySelectorAll(".model-card__delete")[1] as HTMLButtonElement).click());
+    expect(settings.deleteModelProfile).toHaveBeenCalledExactlyOnceWith("connection");
+  } finally { await React.act(async () => root.unmount()); Reflect.deleteProperty(window, "settings"); }
+});

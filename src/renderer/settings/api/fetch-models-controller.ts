@@ -3,12 +3,12 @@ import type {} from "../../global";
 import { type ApiTransport } from "../../../shared/api-endpoint";
 import { presetModelsForEndpoint } from "../../../shared/model-presets";
 import { apiState } from "./state";
-import { createModelPicker } from "./model-picker";
+import { createModelPicker, type PickerModel } from "./model-picker";
 import { createInputModalitiesPanel, type InputModalitiesPanel } from "./input-modalities";
 import { inputModalitiesSelect, inputModalitiesHint } from "./dom";
 import type { InputModality } from "../../../shared/input-modalities";
-import { baseUrlInput, modelInput, modelInputSuggestions, contextWindowInput, transportSelect, fetchModelsBtn, fetchModelsStatus, fetchModelsPicker, fetchModelsSearch, fetchModelsList, fetchModelsEmpty } from "./dom";
-import { applySuggestedContextWindow, suggestContextWindowForModel } from "./context-window-suggestion";
+import { apiKeyInput, baseUrlInput, modelInput, modelInputSuggestions, contextWindowInput, transportSelect, fetchModelsBtn, fetchModelsStatus, fetchModelsPicker, fetchModelsSearch, fetchModelsList, fetchModelsEmpty } from "./dom";
+import { suggestContextWindowForModel } from "./context-window-suggestion";
 import type { ModelPreset } from "../shared/types";
 import { t } from "../i18n";
 
@@ -33,41 +33,52 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
     currentEndpoint() === fetchedEndpoint ? fetchedContextWindows.get(id) : undefined;
   let fetchModelsGeneration = 0;
   let closeFetchedModelPicker: () => void = () => {};
-  const choices = document.querySelector<HTMLSelectElement>("#model-choices");
-  function syncChoices(): void {
-    if (!choices) return;
-    choices.value = modelInput.value.trim();
-    if (choices.selectedIndex < 0) choices.selectedIndex = 0;
+  const directory = document.getElementById("model-directory-items")!;
+  const manage = document.getElementById("model-manage")!;
+  let selected: string[] = [];
+  let fetched: readonly PickerModel[] = [];
+  function showCatalog(ids: string[]): void {
+    catalogEndpoint = currentEndpoint();
+    selected = [...new Set(ids.filter(Boolean))];
+    directory.replaceChildren();
+    modelInput.readOnly = selected.length > 0;
+    modelInput.removeAttribute("list");
+    if (!selected.length) modelInput.setAttribute("list", modelInputSuggestions.id);
+    for (const id of selected) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ff-btn ff-btn--secondary";
+      button.dataset.choice = id;
+      button.textContent = id;
+      button.title = id;
+      button.addEventListener("click", () => pickModel(id));
+      directory.append(button);
+    }
+    syncChoices();
   }
-  function pickModel(id: string): void {
+  function syncChoices() {
+    for (const button of directory.querySelectorAll<HTMLButtonElement>("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.choice === modelInput.value.trim()));
+    }
+  }
+  function pickModel(id: string) {
     if (!id) return;
+    const old = modelInput.value.trim();
+    let windows = modelWindows();
+    const local = isLocalModelEndpoint({ provider: apiState.activeProvider, baseUrl: baseUrlInput.value });
+    if (local && old !== id) {
+      if (old && contextWindowInput.value) windows = { ...windows, [old]: contextWindowInput.valueAsNumber };
+      contextWindowInput.value = Object.hasOwn(windows, id) ? String(windows[id]) : "";
+    }
     modelInput.value = id;
     modelInput.dispatchEvent(new Event("input", { bubbles: true }));
-    inputModalities.picked(id, fetchedInputModalities.get(id));
-    if (suggestContextWindowForModel(contextWindowInput, fetchedContextWindow(id))) updateProfileDraftState();
+    renderWindows(windows);
+    updateProfileDraftState();
   }
-  choices?.addEventListener("change", () => pickModel(choices.value));
-  modelInput.addEventListener("input", syncChoices);
-
-  function fillModelSuggestions(models: readonly { id: string; name?: string }[]): void {
+  function fillModelSuggestions(models: readonly PickerModel[]): void {
     modelInputSuggestions.replaceChildren();
-    if (choices) {
-      choices.replaceChildren(new Option(t("settings.api.chooseModel"), ""));
-      choices.options[0].disabled = true;
-      for (const { id, name } of models) choices.add(new Option(name && name !== id ? name + " · " + id : id, id));
-      choices.hidden = !models.length;
-      syncChoices();
-    }
-    models.forEach(({ id, name }) => {
-      const suggestion = document.createElement("option");
-      suggestion.value = id;
-      if (name) suggestion.label = name;
-      modelInputSuggestions.appendChild(suggestion);
-    });
+    for (const model of models) modelInputSuggestions.append(new Option(model.name ?? model.id, model.id));
   }
-
-  const catalog = document.querySelector<HTMLTextAreaElement>("#additional-model-ids");
-  const readCatalog = () => [...new Set((catalog?.value ?? "").split(/\r?\n/).map(id => id.trim()).filter(Boolean))];
   const fields = document.getElementById("model-window-fields");
   const list = document.getElementById("model-window-list");
   function modelWindows(): Record<string, number> {
@@ -79,7 +90,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
     list.replaceChildren();
     fields.hidden = true;
     if (!isLocalModelEndpoint({provider:apiState.activeProvider, baseUrl:baseUrlInput.value})) return;
-    for (const id of readCatalog().slice(0, 1001)) {
+    for (const id of selected) {
       if (id === modelInput.value.trim()) continue;
       const row = document.createElement("label");
       row.textContent = id;
@@ -96,32 +107,24 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
     }
     fields.hidden = !list.childElementCount;
   }
-  modelInput.addEventListener("input", () => renderWindows());
+
   let catalogEndpoint = "";
-  function showCatalog(ids: string[]): void {
-    catalogEndpoint = currentEndpoint();
-    if (catalog) catalog.value = ids.join("\n");
-  }
-  catalog?.addEventListener("input", () => {
-    catalogEndpoint = currentEndpoint();
-    renderWindows();
-    fillModelSuggestions(readCatalog().map(id => ({ id })));
-    updateProfileDraftState();
-  });
   function resetCatalog(): void {
     if (catalogEndpoint === currentEndpoint()) return;
     ++fetchModelsGeneration;
     closeFetchedModelPicker();
+    fetched = [];
     fetchedInputModalities.clear();
     fetchedContextWindows.clear();
     const ids = presetModelsForEndpoint(apiState.activeProvider, baseUrlInput.value);
-    showCatalog(ids);
+    showCatalog([]);
     renderWindows({});
     fillModelSuggestions(ids.map(id => ({ id })));
   }
   baseUrlInput.addEventListener("input", resetCatalog);
   function fillModelOptions(preset: ModelPreset, preferredModel?: string): void {
     ++fetchModelsGeneration;
+    fetched = [];
     fetchedInputModalities.clear();
     fetchedContextWindows.clear();
     closeFetchedModelPicker();
@@ -131,7 +134,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
     }
     const saved = apiState.profiles.find(item => item.id === apiState.editingProfileId && item.provider === preset.providerName);
     const ids = saved?.availableModels ?? presetModelsForEndpoint(preset.providerName, baseUrlInput.value);
-    showCatalog(ids);
+    showCatalog(saved ? [saved.model, ...ids] : []);
     fillModelSuggestions(ids.map(id => ({ id })));
     modelInput.value = preferredModel ?? preset.mainModels[0] ?? "";
     renderWindows(saved?.modelWindows ?? {});
@@ -143,19 +146,29 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
   const clearCredential = document.querySelector<HTMLInputElement>("#api-key-clear");
   function syncFetchAvailability(): void {
     resetCatalog();
-    const native = transportSelect.value === "ollama-native";
-    if (fetchModelsBtn) fetchModelsBtn.disabled = fetching || Boolean(clearCredential?.checked) || native;
-    if (native) closeFetchedModelPicker();
+    manage.disabled = fetching;
+    if (fetchModelsBtn) fetchModelsBtn.disabled = fetching || Boolean(clearCredential?.checked);
   }
   function bind(): void {
     // ── 从厂商获取模型列表：型号由接入的厂商决定，预设只是拉不到时的兜底建议 ──
-    const modelPicker = fetchModelsPicker && fetchModelsSearch && fetchModelsList && fetchModelsEmpty
-      ? createModelPicker({ root: fetchModelsPicker, search: fetchModelsSearch, list: fetchModelsList, empty: fetchModelsEmpty, trigger: fetchModelsBtn }, pickModel)
-      : undefined;
-    closeFetchedModelPicker = () => modelPicker?.close();
+    if (!fetchModelsPicker || !fetchModelsSearch || !fetchModelsList || !fetchModelsEmpty) return;
+    const modelPicker = createModelPicker({
+      root: fetchModelsPicker, search: fetchModelsSearch, list: fetchModelsList, empty: fetchModelsEmpty, trigger: fetchModelsBtn,
+    }, ids => {
+      const current = modelInput.value.trim();
+      showCatalog(ids);
+      fillModelSuggestions(ids.map(id => ({ id })));
+      pickModel(ids.includes(current) ? current : ids[0]);
+    });
+    closeFetchedModelPicker = () => modelPicker.close();
+    manage.addEventListener("click", () => {
+      const presets = presetModelsForEndpoint(apiState.activeProvider, baseUrlInput.value);
+      modelPicker.open(fetched.length ? fetched : presets.map(id => ({ id })), availableModels(), manage);
+    });
     modelInput.addEventListener("input", () => {
       const typed = modelInput.value.trim();
-      modelPicker?.syncCurrent(typed);
+      syncChoices();
+      renderWindows();
       inputModalities.modelChanged();
       // 原生 datalist 选中（或手填成了列表里的 id）不会经过自定义选择器；
       // 只要这个 id 是刚拉取到的厂商模型，就按厂商返回的模态记录，避免图片能力被静默丢掉。
@@ -171,19 +184,31 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
       if (status) return t("settings.panel.api.field.model.fetch.http", { status });
       if (error === "MISSING_API_KEY" || error === "MISSING_BASE_URL") return t("settings.panel.api.field.model.fetch.needKey");
       if (error === "TIMEOUT") return t("settings.panel.api.field.model.fetch.timeout");
+      if (error === "OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE") return t("settings.ollamaNative.invalidEndpoint");
       if (error === "BAD_RESPONSE") return t("settings.panel.api.field.model.fetch.empty");
       return t("settings.panel.api.field.model.fetch.network");
     }
-    clearCredential?.addEventListener("change", syncFetchAvailability);
+    const invalidateListing = () => {
+      ++fetchModelsGeneration;
+      fetched = [];
+      fetchedInputModalities.clear();
+      fetchedContextWindows.clear();
+      modelPicker.close();
+      if (fetchModelsStatus) fetchModelsStatus.textContent = "";
+      fillModelSuggestions((selected.length ? selected : presetModelsForEndpoint(apiState.activeProvider, baseUrlInput.value)).map(id => ({ id })));
+      syncFetchAvailability();
+    };
+    apiKeyInput.addEventListener("input", invalidateListing);
+    clearCredential?.addEventListener("change", invalidateListing);
     fetchModelsBtn?.addEventListener("click", async () => {
-      if (!fetchModelsBtn || !fetchModelsStatus || fetching || clearCredential?.checked || transportSelect.value === "ollama-native") return;
+      if (!fetchModelsBtn || !fetchModelsStatus || fetching || clearCredential?.checked) return;
       const show = (text: string, tone: "" | "is-error" | "is-ok" = "") => {
         fetchModelsStatus.textContent = text;
         fetchModelsStatus.classList.remove("is-error", "is-ok");
         if (tone) fetchModelsStatus.classList.add(tone);
       };
       show(t("settings.panel.api.field.model.fetch.loading"));
-      modelPicker?.close();
+      modelPicker.close();
       fetching = true;
       syncFetchAvailability();
       const generation = fetchModelsGeneration;
@@ -210,16 +235,9 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
           fetchedContextWindows.set(model.id, model.contextWindowTokens);
         }
         fetchedEndpoint = requestedEndpoint;
-        showCatalog(result.models.map(model => model.id));
-        renderWindows();
-        fillModelSuggestions(result.models);
-        updateProfileDraftState();
-
-        const currentModel = modelInput.value.trim();
-        if (currentModel && applySuggestedContextWindow(contextWindowInput, fetchedContextWindow(currentModel))) {
-          updateProfileDraftState();
-        }
-        modelPicker?.open(result.models, currentModel);
+        fetched = result.models;
+        if (!selected.length) fillModelSuggestions(fetched);
+        modelPicker.open(fetched, availableModels());
         show(t("settings.panel.api.field.model.fetch.done", { count: result.models.length }), "is-ok");
       } catch {
         if (generation === fetchModelsGeneration) show(fetchModelsErrorText("NETWORK"), "is-error");
@@ -231,7 +249,7 @@ export function initFetchModelsController(hooks: { updateProfileDraftState: () =
 
   }
   function availableModels(): string[] {
-    const ids = catalogEndpoint === currentEndpoint() ? readCatalog() : presetModelsForEndpoint(apiState.activeProvider, baseUrlInput.value);
+    const ids = catalogEndpoint === currentEndpoint() ? selected : [];
     return [...new Set([modelInput.value.trim(), ...ids].filter(Boolean))];
   }
   return { inputModalities, fillModelOptions, syncFetchAvailability, availableModels, modelWindows, bind };

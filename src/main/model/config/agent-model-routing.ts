@@ -1,5 +1,5 @@
 import { getLocalReviewModels } from "./local-review-profiles";
-import type { SavedModelProfile } from "./model-catalog";
+import { modelChoiceRows, type SavedModelProfile } from "./model-catalog";
 import { SPECIALIST_AGENTS, specialistModelOwner, type AgentRoutingView, type AgentRoutingUpdate } from "../../../shared/specialist-agents";
 
 export interface AgentModelRoutingSettings {
@@ -46,10 +46,13 @@ export function resolveSpecialistModelProfile(
 export function getAgentRoutingView(settings: AgentModelRoutingSettings): AgentRoutingView {
   const routes = normalizeAgentModelProfiles(settings.agentModelProfiles);
   const overrides = normalizeAgentModelProfiles(settings.specialistModelProfiles);
-  const profiles = (settings.modelProfiles ?? []).map(profile => {
+  const choices = modelChoiceRows(settings.modelProfiles ?? []);
+  const bindingIds = new Map(choices.map(({profile,bindingId}) => [profile.id,bindingId]));
+  const displayId = (id?: string) => id && (bindingIds.get(id) ?? id);
+  const profiles = choices.map(({profile,bindingId}) => {
     const name = profile.displayName || profile.provider;
     const label = !name || name === profile.model ? profile.model : [name, profile.model].filter(Boolean).join(" · ");
-    return { id: profile.id, label };
+    return { id: bindingId, label };
   });
   const localReviewProfileIds = getLocalReviewModels(settings.modelProfiles ?? []).map(model => model.profileId);
   const labelCounts = new Map<string, number>();
@@ -57,19 +60,19 @@ export function getAgentRoutingView(settings: AgentModelRoutingSettings): AgentR
   return {
     localReviewProfileIds,
     profiles: profiles.map(profile => ({ ...profile, label: labelCounts.get(profile.label)! > 1 ? `${profile.label} [${profile.id}]` : profile.label })),
-    routes: [...new Set(SPECIALIST_AGENTS.map(agent => agent.modelProfile))].map(id => ({ id, profileId: routes[id] })),
+    routes: [...new Set(SPECIALIST_AGENTS.map(agent => agent.modelProfile))].map(id => ({ id, profileId: displayId(routes[id]) })),
     agents: SPECIALIST_AGENTS.map(agent => {
       const owner = specialistModelOwner(agent.id);
       if (owner) {
         // 旧的普通角色绑定没有通过独立入口确认，不能自动激活。
-        const id = settings.dedicatedModelProfiles?.[agent.id];
+        const id = displayId(settings.dedicatedModelProfiles?.[agent.id]);
         if (!id) return { ...agent };
         const available = owner === "localReview" ? localReviewProfileIds.includes(id) : profiles.some(p => p.id === id);
         return { ...agent, overrideProfileId: id, ...(available ? { effectiveProfileId: id } : { error: "AGENT_MODEL_PROFILE_NOT_FOUND" }) };
       }
-      const entry = { ...agent, overrideProfileId: overrides[agent.id] };
+      const entry = { ...agent, overrideProfileId: displayId(overrides[agent.id]) };
       try {
-        return { ...entry, effectiveProfileId: resolveSpecialistModelProfile(settings, agent.id, agent.modelProfile).id };
+        return { ...entry, effectiveProfileId: displayId(resolveSpecialistModelProfile(settings, agent.id, agent.modelProfile).id) };
       } catch (error) {
         return { ...entry, error: error instanceof Error ? error.message : "AGENT_MODEL_ROUTE_UNAVAILABLE" };
       }
@@ -90,7 +93,7 @@ export function updateAgentRouting(settings: AgentModelRoutingSettings, input: u
   if (!known) throw new Error("UNKNOWN_AGENT_ROUTING_ID");
   const dedicated = update.kind === "agent" ? specialistModelOwner(update.id) : undefined;
   if (dedicated === "localReview" && update.profileId !== null &&
-      !getLocalReviewModels(settings.modelProfiles ?? []).some(item => item.profileId === update.profileId)) {
+      !getLocalReviewModels(settings.modelProfiles ?? [], update.profileId).some(item => item.profileId === update.profileId)) {
     throw new Error("LOCAL_REVIEW_MODEL_UNAVAILABLE");
   }
   if (update.profileId !== null) resolveAgentModelProfile({ ...settings, agentModelProfiles: { default: update.profileId } }, "default");

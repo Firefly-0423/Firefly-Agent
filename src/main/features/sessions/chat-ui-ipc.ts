@@ -10,6 +10,7 @@ import {
   loadModelSettings,
   resolveModelSettingsProfile,
   saveModelProfile,
+  saveVariantReasoning,
   saveModelSettings,
 } from "../../model/config/model-settings";
 import { resolveVendorRuntimeSettings } from "../../model/providers/runtime-settings";
@@ -61,7 +62,8 @@ function readReasoningState(payload?: { sessionId?: unknown; modelProfileId?: un
   const sessionId = typeof payload?.sessionId === "string" ? payload.sessionId : undefined;
   const session = sessionId && !isPrivateSideSession(sessionId) ? getSession(sessionId) : undefined;
   const wantedId = session?.modelProfileId ?? nonEmptyString(payload?.modelProfileId);
-  const profile = listSavedModelProfiles(base).find((p) => p.id === wantedId) ?? getDefaultModelProfile(base);
+  const profile = wantedId ? listSavedModelProfiles(base).find(p => p.id === wantedId) : getDefaultModelProfile(base);
+  if (!profile && (wantedId || base.defaultModelProfileId?.startsWith("variant-"))) throw new Error("MODEL_PROFILE_NOT_FOUND");
   const settings = profile ? resolveModelSettingsProfile(base, profile.id) : base;
   const capability = getCapabilityOrOpenAI(settings.provider);
   return {
@@ -96,19 +98,17 @@ function writeReasoningPreference(raw: unknown): void {
   const current = loadModelSettings();
   const session = typeof body.sessionId === "string" ? getSession(body.sessionId) : undefined;
 
-  if (session?.modelProfileId) {
-    const bound = listSavedModelProfiles(current).find((p) => p.id === session.modelProfileId);
-    if (bound && bound.provider === providerKey) saveModelProfile({ ...bound, reasoning: preference });
-    return;
-  }
-
-  const saved = listSavedModelProfiles(current);
-  const target = saved.find((p) => p.id === nonEmptyString(body.modelProfileId)) ?? getDefaultModelProfile(current);
+  const requested = nonEmptyString(body.modelProfileId);
+  if (requested && session?.modelProfileId && requested !== session.modelProfileId) return;
+  const id = session?.modelProfileId ?? requested;
+  const target = id ? listSavedModelProfiles(current).find(profile => profile.id === id) : getDefaultModelProfile(current);
   if (target) {
-    if (target.provider === providerKey) saveModelProfile({ ...target, reasoning: preference });
+    if (target.provider !== providerKey) return;
+    if (target.connectionId) saveVariantReasoning(target.id, preference);
+    else saveModelProfile({ ...target, reasoning: preference });
     return;
   }
-
+  if (id || current.defaultModelProfileId?.startsWith("variant-")) return;
   if (current.provider === providerKey) saveModelSettings({ reasoning: preference });
 }
 

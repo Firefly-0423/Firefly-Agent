@@ -1,7 +1,8 @@
 // 从用户接入的厂商 API 拉取模型清单，供设置页的"模型名"联想使用。
 // 型号由厂商决定，不再只靠预设里写死的几个名字；拉不到时设置页仍回退到预设建议。
-import { googleGenAiBaseUrl, normalizeGoogleGenAiModel, type ApiTransport } from "../../../shared/api-endpoint";
-import { getCustomEndpointMode, getCustomEndpointPresentation, isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
+import { getOllamaDirectDispatcher } from "../providers/ollama-native-guard";
+import { resolveOllamaNativeEndpoint, googleGenAiBaseUrl, normalizeGoogleGenAiModel, type ApiTransport } from "../../../shared/api-endpoint";
+import { LOCAL_ENDPOINT_NO_AUTH, getCustomEndpointMode, getCustomEndpointPresentation, isLoopbackBaseUrl } from "../../../shared/custom-endpoint-state";
 import { authHeaderFor } from "../providers/auth";
 import { getCapabilityOrOpenAI } from "../providers/capabilities";
 import type { InputModality } from "../../../shared/input-modalities";
@@ -29,16 +30,17 @@ export type FetchModelsResult =
   | { ok: false; error: "MISSING_BASE_URL" | "MISSING_API_KEY" | "NETWORK" | "TIMEOUT" | "BAD_RESPONSE" | "OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE" | `HTTP_${number}` };
 
 const ANTHROPIC_VERSION = "2023-06-01";
-/** Anthropic 单页上限；只读第一页，不跟随 has_more。 */
+/** 单页与整个目录均有限额，翻页共用超时。 */
 const ANTHROPIC_PAGE_LIMIT = 1000;
 const MAX_MODELS = 1000;
+const MAX_PAGES = 50;
 /** 端点是用户填的任意地址，超过这个字节数的回包直接拒收（截断的清单无法解析）。 */
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 /** 各协议的"模型列表"地址：去掉用户可能填成完整调用地址的后缀，再补 /models。 */
 export function resolveModelsUrl(baseUrl: string, transport: ApiTransport): string {
   if (transport === "google-genai") return googleGenAiBaseUrl(baseUrl) + "/models";
-  if (transport === "ollama-native") throw new Error("OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE");
+  if (transport === "ollama-native") return new URL("/api/tags", resolveOllamaNativeEndpoint(baseUrl).url).href;
   const trimmed = baseUrl.trim().replace(/\/+$/, "").replace(/\/(chat\/completions|responses|messages)$/, "");
   if (transport === "anthropic") return `${trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`}/models?limit=${ANTHROPIC_PAGE_LIMIT}`;
   return `${trimmed}/models`;
@@ -173,10 +175,16 @@ export async function fetchVendorModels(
   input: FetchModelsInput,
   options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<FetchModelsResult> {
-  if (input.explicitTransport === "ollama-native") return {ok:false,error:"OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE"};
   const baseUrl = typeof input.baseUrl === "string" ? input.baseUrl.trim() : "";
   const apiKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
   const customMode = getCustomEndpointMode(input.provider);
+  const native = input.explicitTransport === "ollama-native";
+  if (native) {
+    if (customMode !== "local" || (apiKey && apiKey !== LOCAL_ENDPOINT_NO_AUTH))
+      return { ok: false, error: "OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE" };
+    try { resolveOllamaNativeEndpoint(baseUrl); }
+    catch { return { ok: false, error: "OLLAMA_NATIVE_MODEL_LIST_UNAVAILABLE" }; }
+  }
   const apiKeyOptional = customMode !== null && getCustomEndpointPresentation(customMode).apiKeyOptional;
   if (!baseUrl) return { ok: false, error: "MISSING_BASE_URL" };
   if (!apiKey && !apiKeyOptional) return { ok: false, error: "MISSING_API_KEY" };
@@ -193,26 +201,51 @@ export async function fetchVendorModels(
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   try {
     const modelsUrl = resolveModelsUrl(baseUrl, transport);
-    let response = await (options.fetchImpl ?? fetch)(modelsUrl, { method: "GET", headers, signal: controller.signal, ...(transport === "google-genai" ? { redirect: "error" as const } : {}) });
-    if (!response.ok && response.status === 404 && isLoopbackBaseUrl(baseUrl)) {
-      const tagsUrl = `${new URL(baseUrl).origin}/api/tags`;
-      if (modelsUrl !== tagsUrl) {
-        response = await (options.fetchImpl ?? fetch)(tagsUrl, { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal });
+    const request = options.fetchImpl ?? fetch;
+    const init = { method: "GET", headers, signal: controller.signal,
+      ...(native || transport === "google-genai" || transport === "anthropic" ? { redirect: "error" as const } : {}),
+      ...(native ? { credentials: "omit", dispatcher: getOllamaDirectDispatcher() } as unknown as RequestInit : {}) };
+    const collected = new Map<string, VendorModel>();
+    const cursors = new Set<string>();
+    let pageUrl = modelsUrl;
+    for (;;) {
+      let response = await request(pageUrl, init);
+      if (!native && !cursors.size && response.status === 404 && isLoopbackBaseUrl(baseUrl)) {
+        const tagsUrl = new URL("/api/tags", baseUrl).href;
+        if (modelsUrl !== tagsUrl) {
+          await response.body?.cancel().catch(() => undefined);
+          response = await request(tagsUrl, { method: "GET", headers: { Accept: "application/json" }, signal: controller.signal });
+        }
       }
-    }
-    if (!response.ok) return { ok: false, error: `HTTP_${response.status}` };
-    let body: unknown;
-    try {
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        return { ok: false, error: `HTTP_${response.status}` };
+      }
       const text = await readBoundedText(response);
       if (text === undefined) return { ok: false, error: "BAD_RESPONSE" };
-      body = JSON.parse(text);
-    } catch (error) {
-      if ((error as { name?: string })?.name === "AbortError") throw error;
-      return { ok: false, error: "BAD_RESPONSE" };
+      let body: unknown;
+      try { body = JSON.parse(text); } catch { return { ok: false, error: "BAD_RESPONSE" }; }
+      const page = transport === "google-genai" ? parseGoogleGenAiModels(body) : parseModelList(body);
+      for (const model of page) {
+        if (!collected.has(model.id)) collected.set(model.id, model);
+        if (collected.size >= MAX_MODELS) break;
+      }
+      const data = asRecord(body);
+      const google = transport === "google-genai";
+      const next = google ? data?.nextPageToken : transport === "anthropic" && data?.has_more === true ? data.last_id : undefined;
+      if (collected.size >= MAX_MODELS) break;
+      if (!next && !(transport === "anthropic" && data?.has_more === true)) break;
+      if (typeof next !== "string" || !next.trim() || next.length > 4096 || cursors.has(next) || cursors.size + 1 >= MAX_PAGES)
+        return { ok: false, error: "BAD_RESPONSE" };
+      cursors.add(next);
+      // 仅接受分页标记，每次从原端点构造地址，不能由响应指定下一跳。
+      const url = new URL(modelsUrl);
+      url.searchParams.set(google ? "pageToken" : "after_id", next);
+      pageUrl = url.href;
     }
-    const models = transport === "google-genai" ? parseGoogleGenAiModels(body) : parseModelList(body);
+    const models = [...collected.values()];
     if (models.length === 0) return { ok: false, error: "BAD_RESPONSE" };
-    if (isLoopbackBaseUrl(baseUrl)) {
+    if (!native && isLoopbackBaseUrl(baseUrl)) {
       const probeLimit = Math.min(models.length, 20);
       await Promise.all(models.slice(0, probeLimit).map(async (model) => {
         const contextWindowTokens = await probeOllamaContextWindow(
