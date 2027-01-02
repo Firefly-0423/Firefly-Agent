@@ -39,7 +39,7 @@ export interface CliHostMethodParams {
   "permission.get": Record<string, never>;
   "permission.set": { level: CliHostAccessLevel };
   "session.list": { limit?: number };
-  "session.create": { mode: CliHostConversationMode; title?: string; workspaceRoot?: string };
+  "session.create": { mode: CliHostConversationMode; title?: string; workspaceRoot?: string; modelProfileId?: string };
   "session.get": { sessionId: string };
   "workspace.bind": { sessionId: string; workspaceRoot: string };
   "workspace.clear": { sessionId: string };
@@ -71,9 +71,9 @@ export type CliHostResponse =
 
 export interface CliHostContextCategorySummary {
   readonly category: string;
-  readonly chars: number;
-  readonly basis: "estimated-chars";
-  readonly status: string;
+  readonly tokens: number;
+  readonly basis: "measured-tokens" | "estimated-tokens";
+  readonly status: "preRequest" | "terminal";
 }
 
 export interface CliHostEventPayloads {
@@ -102,7 +102,15 @@ export interface CliHostEventPayloads {
   };
   "approval.settled": { requestId: string; runId?: string; reason: "answered" | "cancelled" | "unavailable" };
   "status.phase": { runId: string; phase: string; elapsedMs?: number };
-  "context.summary": { runId: string; categories: readonly CliHostContextCategorySummary[] };
+  "context.summary": {
+    runId: string;
+    phase: "preRequest" | "terminal";
+    totalTokens: number;
+    contextWindowTokens: number;
+    messageCount: number;
+    measured: boolean;
+    categories: readonly CliHostContextCategorySummary[];
+  };
   "run.finished": { runId: string; sessionId: string; assistantTurnId?: string; finalText: string };
   "run.error": { runId: string; sessionId: string; code: string; message: string; category?: string };
 }
@@ -246,6 +254,9 @@ export function parseCliHostRequestLine(rawLine: string): ParseCliHostRequestRes
       if (params.workspaceRoot !== undefined && !isValidPathString(params.workspaceRoot)) {
         return invalid("session.create.workspaceRoot 非法", id);
       }
+      if (params.modelProfileId !== undefined && !isSafeId(params.modelProfileId)) {
+        return invalid("session.create.modelProfileId 非法", id);
+      }
       return {
         ok: true,
         request: {
@@ -256,6 +267,7 @@ export function parseCliHostRequestLine(rawLine: string): ParseCliHostRequestRes
             mode: params.mode as CliHostConversationMode,
             ...(params.title !== undefined ? { title: params.title as string } : {}),
             ...(params.workspaceRoot !== undefined ? { workspaceRoot: params.workspaceRoot as string } : {}),
+            ...(params.modelProfileId !== undefined ? { modelProfileId: params.modelProfileId as string } : {}),
           },
         },
       };

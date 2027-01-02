@@ -376,4 +376,124 @@ describe("createCliHostController", () => {
       await ctrl.dispose();
     }
   });
+
+  it("emits real H-3 context.summary from firefly.context.usage and preserves bindingId fixed-model semantics (P2-1 & P2-2)", async () => {
+    let profiles: Array<Record<string, unknown>> = [
+      { id: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-A", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+      { id: "variant-model-a", connectionId: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-A", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+      { id: "variant-model-b", connectionId: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-B", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+    ];
+    const requestedProfileIds: Array<string | undefined> = [];
+    const ctrl = createController({
+      loadModelSettings: () => ({
+        defaultModelProfileId: "conn-1",
+        modelProfiles: profiles,
+      }) as never,
+      runtime: {
+        buildOptions: vi.fn(async (input: { sessionId?: string; modelProfileId?: string }) => {
+          requestedProfileIds.push(input.modelProfileId);
+          return {
+            options: {
+              conversationId: input.sessionId,
+              messages: [],
+              soulSystemBaseContent: "你是流萤。",
+              toolSystemContent: "",
+              timeoutMs: 10_000,
+              settings: {
+                provider: "chatgpt",
+                apiKey: "sk-1",
+                baseUrl: "http://127.0.0.1:1",
+                model: profiles.find((p) => p.id === input.modelProfileId)?.model ?? "model-A",
+                profileId: input.modelProfileId ?? "conn-1",
+                contextWindowTokens: 128000,
+              },
+            },
+            latestUserText: "",
+          };
+        }),
+      } as never,
+      createAgent: () => ({
+        lastResult: { reply: "ok", toolResults: [], terminal: { status: "success", externalEffectsMayContinue: false } },
+        runWithEvents: (opts: { runId?: string }) =>
+          new Observable<BaseEvent>((observer) => {
+            observer.next({ type: EventType.RUN_STARTED, runId: opts.runId, threadId: "t1" } as BaseEvent);
+            observer.next({
+              type: EventType.CUSTOM,
+              name: "firefly.context.usage",
+              value: {
+                updatedAt: Date.now(),
+                messageCount: 2,
+                totalTokens: 1200,
+                contextWindowTokens: 128000,
+                phase: "preRequest",
+                measured: false,
+                categories: [
+                  { key: "systemPrompt", tokens: 800 },
+                  { key: "conversation", tokens: 400 },
+                ],
+              },
+            } as BaseEvent);
+            observer.next({ type: EventType.RUN_FINISHED, runId: opts.runId, threadId: "t1", result: { status: "success" } } as BaseEvent);
+            observer.complete();
+          }),
+      }) as never,
+    });
+    try {
+      // 1. models.list 保留 bindingId，明确区分固定型号 variant-*
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "m1", method: "models.list", params: {} }));
+      const listResp = frames.find((f) => f.kind === "response" && f.id === "m1") as {
+        result: { models: Array<{ id: string; bindingId: string; bindingKind: string; model: string }> };
+      };
+      expect(listResp.result.models).toHaveLength(2);
+      const rowA = listResp.result.models.find((m) => m.model === "model-A");
+      expect(rowA).toMatchObject({ id: "conn-1", bindingId: "variant-model-a", bindingKind: "fixed-model" });
+
+      // 2. 用固定 bindingId 创建会话：即使连接默认切为 model-B，会话仍固定走 variant-model-a
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "s-fix", method: "session.create", params: { mode: "chat", modelProfileId: "variant-model-a" } }));
+      const fixedSessionId = (frames.find((f) => f.kind === "response" && f.id === "s-fix") as { result: { session: { id: string } } }).result.session.id;
+
+      // 连接默认改为 model-B（仍保留 variant-model-a）
+      profiles = [
+        { id: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-B", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+        { id: "variant-model-a", connectionId: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-A", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+        { id: "variant-model-b", connectionId: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-B", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+      ];
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "r-fix", method: "run.start", params: { sessionId: fixedSessionId, text: "hi" } }));
+      await vi.waitFor(() => {
+        expect(frames.some((f) => f.kind === "event" && f.event === "run.finished")).toBe(true);
+      });
+      expect(requestedProfileIds[0]).toBe("variant-model-a");
+
+      // 3. 验证真实 context.summary 事件已发出（H-3 元数据，无正文）
+      const ctxEvt = frames.find((f) => f.kind === "event" && f.event === "context.summary") as {
+        payload: { totalTokens: number; contextWindowTokens: number; phase: string; categories: Array<{ category: string; tokens: number; basis: string; status: string }> };
+      };
+      expect(ctxEvt).toBeTruthy();
+      expect(ctxEvt.payload.totalTokens).toBe(1200);
+      expect(ctxEvt.payload.phase).toBe("preRequest");
+      expect(ctxEvt.payload.categories).toEqual([
+        { category: "systemPrompt", tokens: 800, basis: "estimated-tokens", status: "preRequest" },
+        { category: "conversation", tokens: 400, basis: "estimated-tokens", status: "preRequest" },
+      ]);
+
+      // 4. 移除 model-A 后，session.get 标明 modelAvailable:false，run.start 明确报不可用（绝不静默回退到 model-B）
+      profiles = [
+        { id: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-B", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+        { id: "variant-model-b", connectionId: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-B", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
+      ];
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "g-removed", method: "session.get", params: { sessionId: fixedSessionId } }));
+      expect(frames.find((f) => f.kind === "response" && f.id === "g-removed")).toMatchObject({
+        ok: true,
+        result: { session: { id: fixedSessionId, modelProfileId: "variant-model-a", modelAvailable: false } },
+      });
+
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "r-removed", method: "run.start", params: { sessionId: fixedSessionId, text: "still model A?" } }));
+      expect(frames.find((f) => f.kind === "response" && f.id === "r-removed")).toMatchObject({
+        ok: false,
+        error: { code: "CLI_HOST_CAPABILITY_UNSUPPORTED" },
+      });
+    } finally {
+      await ctrl.dispose();
+    }
+  });
 });

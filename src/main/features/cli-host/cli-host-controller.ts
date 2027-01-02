@@ -14,6 +14,7 @@ import {
   type CliHostRequest,
 } from "../../../shared/cli-host-protocol";
 import { publicRunFailure } from "../../../shared/run-failure";
+import { isContextUsageSnapshot } from "../../../shared/context-usage";
 import {
   normalizeReasoningPreference,
   type ReasoningEffort,
@@ -102,12 +103,17 @@ function buildWorkspaceProof(rawRoot: string): { resolvedRoot: string; proof: Wo
   }
 }
 
-function projectSessionSummary(session: ChatSession) {
+function projectSessionSummary(session: ChatSession, availableProfileIds?: ReadonlySet<string>) {
+  const modelAvailable =
+    session.modelProfileId === undefined || availableProfileIds === undefined
+      ? true
+      : availableProfileIds.has(session.modelProfileId);
   return {
     id: session.id,
     title: session.title,
     mode: session.mode,
     modelProfileId: session.modelProfileId,
+    ...(session.modelProfileId !== undefined ? { modelAvailable } : {}),
     workspaceRoot: session.workspaceBinding?.workspaceRoot,
     workspaceDisplayName: session.workspaceBinding?.displayName,
     createdAt: session.createdAt,
@@ -239,10 +245,17 @@ export function createCliHostController(deps: CliHostControllerDeps) {
     const reasoningOverride = parsedReasoning.value;
 
     const effectiveModelProfileId = modelProfileId ?? session.modelProfileId;
-    if (modelProfileId !== undefined) {
+    if (effectiveModelProfileId !== undefined) {
       const savedProfiles = deps.loadModelSettings().modelProfiles ?? [];
-      if (!savedProfiles.some((p) => p.id === modelProfileId)) {
-        return createCliHostErrorResponse(req.id, "CLI_HOST_PROTOCOL_INVALID", `指定的模型档案不存在: ${modelProfileId}`);
+      if (!savedProfiles.some((p) => p.id === effectiveModelProfileId)) {
+        const isFixedVariant = effectiveModelProfileId.startsWith("variant-");
+        return createCliHostErrorResponse(
+          req.id,
+          isFixedVariant ? "CLI_HOST_CAPABILITY_UNSUPPORTED" : "CLI_HOST_PROTOCOL_INVALID",
+          isFixedVariant
+            ? `固定绑定的模型型号已移除或不可用: ${effectiveModelProfileId}`
+            : `指定的模型档案不存在: ${effectiveModelProfileId}`,
+        );
       }
     }
 
@@ -514,6 +527,30 @@ export function createCliHostController(deps: CliHostControllerDeps) {
             );
             break;
           }
+          case EventType.CUSTOM: {
+            // H-3：直接透传核心真实 ContextUsageSnapshot 元数据，仅输出类别/长度/状态，绝不伪造摘要或泄露正文
+            if (frame.name === "firefly.context.usage" && isContextUsageSnapshot(frame.value)) {
+              const snapshot = frame.value;
+              const basis = snapshot.measured ? "measured-tokens" : "estimated-tokens";
+              deps.sendFrame(
+                createCliHostEvent("context.summary", {
+                  runId,
+                  phase: snapshot.phase,
+                  totalTokens: snapshot.totalTokens,
+                  contextWindowTokens: snapshot.contextWindowTokens,
+                  messageCount: snapshot.messageCount,
+                  measured: Boolean(snapshot.measured),
+                  categories: snapshot.categories.map((item) => ({
+                    category: item.key,
+                    tokens: item.tokens,
+                    basis,
+                    status: snapshot.phase,
+                  })),
+                }),
+              );
+            }
+            break;
+          }
           case EventType.RUN_FINISHED: {
             const terminal = (frame.result as { status?: string; reason?: string } | undefined) ?? agent.lastResult?.terminal;
             emitRunOutcome(terminal);
@@ -576,12 +613,15 @@ export function createCliHostController(deps: CliHostControllerDeps) {
         const settings = deps.loadModelSettings();
         const rows = modelChoiceRows(settings.modelProfiles ?? []);
         const defaultId = settings.defaultModelProfileId ?? rows[0]?.profile.id ?? null;
-        const models = rows.map(({ profile: p }) => ({
+        const models = rows.map(({ profile: p, bindingId }) => ({
           id: p.id,
+          bindingId,
+          ...(p.connectionId ? { connectionId: p.connectionId } : {}),
+          bindingKind: bindingId.startsWith("variant-") ? "fixed-model" : "follow-connection",
           name: p.displayName || p.model,
           provider: p.provider,
           model: p.model,
-          isDefault: p.id === defaultId,
+          isDefault: p.id === defaultId || bindingId === defaultId,
         }));
         return createCliHostOkResponse(req.id, { defaultModelProfileId: defaultId, models });
       }
@@ -602,10 +642,23 @@ export function createCliHostController(deps: CliHostControllerDeps) {
       }
 
       case "session.create": {
+        const savedProfiles = deps.loadModelSettings().modelProfiles ?? [];
+        const availableIds = new Set(savedProfiles.map((p) => p.id));
+        if (req.params.modelProfileId !== undefined && !availableIds.has(req.params.modelProfileId)) {
+          const isFixedVariant = req.params.modelProfileId.startsWith("variant-");
+          return createCliHostErrorResponse(
+            req.id,
+            isFixedVariant ? "CLI_HOST_CAPABILITY_UNSUPPORTED" : "CLI_HOST_PROTOCOL_INVALID",
+            isFixedVariant
+              ? `固定绑定的模型型号已移除或不可用: ${req.params.modelProfileId}`
+              : `指定的模型档案不存在: ${req.params.modelProfileId}`,
+          );
+        }
         const created = chatsStore.createSession(
           {
             mode: req.params.mode,
             ...(req.params.title ? { title: req.params.title } : {}),
+            ...(req.params.modelProfileId ? { modelProfileId: req.params.modelProfileId } : {}),
           },
           deps.workspaceBindingOwner,
         );
@@ -616,9 +669,9 @@ export function createCliHostController(deps: CliHostControllerDeps) {
             chatsStore.deleteSession(created.id);
             return createCliHostErrorResponse(req.id, bound.code, bound.message);
           }
-          return createCliHostOkResponse(req.id, { session: projectSessionSummary(bound.session) });
+          return createCliHostOkResponse(req.id, { session: projectSessionSummary(bound.session, availableIds) });
         }
-        return createCliHostOkResponse(req.id, { session: projectSessionSummary(created) });
+        return createCliHostOkResponse(req.id, { session: projectSessionSummary(created, availableIds) });
       }
 
       case "session.get": {
@@ -626,8 +679,9 @@ export function createCliHostController(deps: CliHostControllerDeps) {
         if (!found || found.temporary) {
           return createCliHostErrorResponse(req.id, "CLI_HOST_SESSION_NOT_FOUND", `会话不存在: ${req.params.sessionId}`);
         }
+        const availableIds = new Set((deps.loadModelSettings().modelProfiles ?? []).map((p) => p.id));
         return createCliHostOkResponse(req.id, {
-          session: projectSessionSummary(found),
+          session: projectSessionSummary(found, availableIds),
           messages: found.messages.map((m) => ({
             id: m.id,
             role: m.role === "model" ? "assistant" : "user",
