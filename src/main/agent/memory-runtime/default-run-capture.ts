@@ -44,7 +44,8 @@ export interface DefaultRunCaptureOptions {
   beforeMutation?: Parameters<typeof createConversationTranscriptAdapter>[0]["beforeMutation"];
   facts?: {
     currentUserSource(binding: { userTurnId: string; userRevision: number }): Promise<BoundSourceRef>;
-    coordinator: ReturnType<typeof createMainUserFactCoordinator>;
+    /** 省略时进入只读召回模式（CLI 首版 F1-B）：仅做召回与审计，绝不执行 policy.integrate 写入长期记忆。 */
+    coordinator?: ReturnType<typeof createMainUserFactCoordinator>;
     /** Main-only status text; does not contain user content or authorize storage. */
     sourceNotice?(ref:BoundSourceRef):string|undefined;
     selector: ReturnType<typeof createMainFactSelector>;
@@ -215,7 +216,10 @@ export function createDefaultRunCapture(options: DefaultRunCaptureOptions): Main
           if(payload&&!payload.attachments?.length)await context.recordHistoryUser(actorToken,verified.sourceRef,entry);
           current.assertCurrent();check(signal);
         });
-        await options.facts.coordinator.onCommittedUserSource(actorToken, currentUserSourceRef, signal); check(signal);
+        if (options.facts.coordinator) {
+          await options.facts.coordinator.onCommittedUserSource(actorToken, currentUserSourceRef, signal);
+          check(signal);
+        }
         // The synchronous fact path owns the predecessor; intake must observe its committed result.
         try { await options.onUserSource?.({ sourceRef: verified.sourceRef, userTurnId: current.userTurnId, userRevision: current.userRevision, userText: current.userText }); } catch { /* Observers cannot alter the run. */ }
         check(signal);

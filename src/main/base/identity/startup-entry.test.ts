@@ -42,3 +42,22 @@ describe("diagnostic switches in installed builds", () => {
     expect(ignored).not.toHaveBeenCalled();
   });
 });
+
+describe("headless CLI host startup routing", () => {
+  it.each([true, false])("routes --firefly-cli-host without loading ordinary desktop when allowDiagnostics=%s", (allowDiagnostics) => {
+    const ordinary = vi.fn(() => { throw new Error("ORDINARY_FORBIDDEN"); });
+    const diagnostic = vi.fn();
+    const cliHost = vi.fn();
+    dispatchMainEntry(false, { ordinary, diagnostic, cliHost }, false, allowDiagnostics, true);
+    expect(cliHost).toHaveBeenCalledOnce();
+    expect(ordinary).not.toHaveBeenCalled();
+    expect(diagnostic).not.toHaveBeenCalled();
+  });
+
+  it("refuses conflicting diagnostic and cliHost flags in development builds", () => {
+    const ordinary = vi.fn(), diagnostic = vi.fn(), cliHost = vi.fn();
+    expect(() => dispatchMainEntry(true, { ordinary, diagnostic, cliHost }, false, true, true)).toThrow("DIAGNOSTIC_MODE_CONFLICT");
+    expect(cliHost).not.toHaveBeenCalled();
+    expect(ordinary).not.toHaveBeenCalled();
+  });
+});

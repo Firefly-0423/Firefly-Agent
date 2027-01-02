@@ -2,7 +2,7 @@ import type { MainActorAuthority, MainActorContext } from "../core/main-actor-au
 import { objectFields, parseInternalId, positiveRevision } from "../core/command-validation";
 import type { MemorySessionMode, MemorySessionModeBinding, MemorySessionModes } from "./memory-session-modes";
 
-export type MemoryEntryKind = "desktop" | "channel" | "scheduler" | "child" | "proactive";
+export type MemoryEntryKind = "desktop" | "channel" | "scheduler" | "child" | "proactive" | "cli";
 export interface MemoryRunIdentity {
   entry: MemoryEntryKind; sessionId: string; runId: string; modelProfileId: string; sessionMode: MemorySessionMode;
 }
@@ -22,7 +22,7 @@ interface EntryIdentity { revision: number; accountKey?: string; signal?: AbortS
 interface Options {
   actors: MainActorAuthority;
   sessionModes: MemorySessionModes;
-  resolveProfile(id: string): { id: string; revision: number } | null;
+  resolveProfile(id: string, identity?: Readonly<MemoryRunIdentity>): { id: string; revision: number } | null;
   /** Main adapter validates the entry/session against its authenticated host, never incoming payload fields. */
   resolveEntry(identity: Readonly<MemoryRunIdentity>, actor: MainActorContext): EntryIdentity | null;
   canRead(actor: MainActorContext, target: MainActorContext): boolean;
@@ -34,7 +34,7 @@ interface RecordState {
 const fail = (code: string): never => { throw new Error(code); };
 function identity(value: unknown): Readonly<MemoryRunIdentity> {
   const input = objectFields(value, ["entry", "sessionId", "runId", "modelProfileId", "sessionMode"]);
-  if (!["desktop", "channel", "scheduler", "child", "proactive"].includes(input.entry as string)
+  if (!["desktop", "channel", "scheduler", "child", "proactive", "cli"].includes(input.entry as string)
     || !["persistent", "temporary"].includes(input.sessionMode as string)) fail("MEMORY_RUN_IDENTITY_DENIED");
   return Object.freeze({ entry: input.entry as MemoryEntryKind, sessionId: parseInternalId(input.sessionId), runId: parseInternalId(input.runId),
     modelProfileId: parseInternalId(input.modelProfileId), sessionMode: input.sessionMode as MemorySessionMode });
@@ -53,7 +53,7 @@ export function createMemoryRunAuthority(options: Options) {
       const target = options.actors.requireActor(token);
       if (target.sessionMode !== "persistent" || options.canRead(actor, target) !== true) fail("MEMORY_RUN_READ_DENIED");
     }
-    const profile = options.resolveProfile(context.identity.modelProfileId);
+    const profile = options.resolveProfile(context.identity.modelProfileId, context.identity);
     if (!profile || profile.id !== context.identity.modelProfileId) fail("MEMORY_RUN_PROFILE_DENIED");
     const profileRevision = positiveRevision(profile!.revision);
     const entry = options.resolveEntry(context.identity, actor);

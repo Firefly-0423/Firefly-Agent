@@ -36,14 +36,34 @@ export function normalizeAccessLevel(value: unknown): AgentFileAccessLevel {
 // ── 档位：内存值 + userData 下的 JSON 文件 ──────────────────
 
 let activeLevel: AgentFileAccessLevel = DEFAULT_ACCESS_LEVEL;
+let persistLevelToDisk = true;
 
 export function getCurrentLevel(): AgentFileAccessLevel {
   return activeLevel;
 }
 
+export function isPermissionPersistenceEnabled(): boolean {
+  return persistLevelToDisk;
+}
+
+/**
+ * CLI 会话专用：强制以内存会话态运行（默认 read-only），
+ * 本次进程内任何档位调整仅对当前 CLI 会话生效，绝不读取或覆写桌面保存的 agent-permission.json。
+ */
+export function enterSessionOnlyPermissionMode(initialLevel: AgentFileAccessLevel = DEFAULT_ACCESS_LEVEL): void {
+  persistLevelToDisk = false;
+  activeLevel = normalizeAccessLevel(initialLevel);
+}
+
+/** 恢复磁盘持久化模式（仅供测试清理或桌面恢复默认行为使用）。 */
+export function restoreDiskPermissionMode(): void {
+  persistLevelToDisk = true;
+}
+
 const levelFilePath = () => path.join(app.getPath("userData"), "agent-permission.json");
 
 function writeLevelFile(level: AgentFileAccessLevel): void {
+  if (!persistLevelToDisk) return;
   try {
     const target = levelFilePath();
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -98,11 +118,16 @@ interface DesktopWriteStop {
   stop: () => void;
 }
 
+export interface HeadlessApprovalTransport {
+  onRequest(card: ApprovalRequest): void;
+  onSettled(payload: ApprovalSettledPayload): void;
+}
+
 interface Waiter {
   desktopStop?: DesktopWriteStop;
   grant: (allowed: boolean) => void;
   fail: (err: Error) => void;
-  ticker: NodeJS.Timeout;
+  ticker?: NodeJS.Timeout;
   runId?: string;
   /** 下发时的原请求，供 toast“查看审批”按 id 现场核实 */
   request: ApprovalRequest;
@@ -111,13 +136,33 @@ interface Waiter {
 
 const waiters = new Map<string, Waiter>();
 let requestSeq = 0;
+let headlessApprovalTransport: HeadlessApprovalTransport | null = null;
+
+/**
+ * 无窗口 CLI 宿主注册真实审批回调通道，不伪造桌面 IPC 或窗口。
+ * 返回清理函数；仅撤销当前已注册的同一 transport。
+ */
+export function registerHeadlessApprovalTransport(transport: HeadlessApprovalTransport | null): () => void {
+  headlessApprovalTransport = transport;
+  return () => {
+    if (headlessApprovalTransport === transport) headlessApprovalTransport = null;
+  };
+}
 
 // 通道常量必须直接写在 send 调用处，IPC 契约扫描才能认出这是主进程外发。
 function showCard(card: ApprovalRequest): void {
+  if (headlessApprovalTransport) {
+    headlessApprovalTransport.onRequest(card);
+    return;
+  }
   for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.PERMISSION_APPROVAL_REQUEST, card);
 }
 
 function dropCard(settled: ApprovalSettledPayload): void {
+  if (headlessApprovalTransport) {
+    headlessApprovalTransport.onSettled(settled);
+    return;
+  }
   for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.PERMISSION_APPROVAL_SETTLED, settled);
 }
 
@@ -125,7 +170,7 @@ function dropCard(settled: ApprovalSettledPayload): void {
 function closeWaiter(id: string, reason: ApprovalSettleReason, finish: (w: Waiter) => void, rejectAndStop?: () => void): void {
   const w = waiters.get(id);
   if (w === undefined) return;
-  clearInterval(w.ticker);
+  if (w.ticker) clearInterval(w.ticker);
   waiters.delete(id);
   w.unhook?.();
   // Only desktop rejection stops the run. Claim and detach first so abort cannot settle it twice.
@@ -133,7 +178,7 @@ function closeWaiter(id: string, reason: ApprovalSettleReason, finish: (w: Waite
   const notify = () => {
     const settled: ApprovalSettledPayload = { id, runId: w.runId, reason };
     dropCard(settled);
-    toastEvents.publishApprovalSettled({ id, runId: w.runId, reason });
+    if (!headlessApprovalTransport) toastEvents.publishApprovalSettled({ id, runId: w.runId, reason });
   };
   if (rejectAndStop) {
     try { rejectAndStop(); }
@@ -165,15 +210,15 @@ export function requestApproval(request: Omit<ApprovalRequest, "id" | "canReject
       && !card.agentId && !card.childRunId && !card.declaredBy) card.canRejectAndStop = true;
     logger.info(LogTag.Permission, "下发审批请求:", id, request.toolId);
 
-    // 应用正在退出、没有窗口可问时，直接视为拒绝
-    if (BrowserWindow.getAllWindows().length === 0) {
+    // 应用正在退出、没有窗口且未挂载无窗口审批通道时，直接视为拒绝
+    if (!headlessApprovalTransport && BrowserWindow.getAllWindows().length === 0) {
       console.warn(TAG, "当前没有窗口，审批按拒绝处理");
       grant(false);
       return;
     }
 
-    const ticker = setInterval(() => showCard(card), REPLAY_EVERY_MS);
-    if (typeof ticker.unref === "function") ticker.unref();
+    const ticker = headlessApprovalTransport ? undefined : setInterval(() => showCard(card), REPLAY_EVERY_MS);
+    if (ticker && typeof ticker.unref === "function") ticker.unref();
 
     const onAbort = (): void => closeWaiter(id, "cancelled", rejectAsCancelled);
     const waiter: Waiter = { grant, fail, ticker, desktopStop, runId: request.runId, request: card };
@@ -186,16 +231,18 @@ export function requestApproval(request: Omit<ApprovalRequest, "id" | "canReject
     }
 
     showCard(card);
-    // 只通知一次；之后的重播由 toast 侧去重
-    const { toolId, toolName, runId, agentId, childRunId } = request;
-    toastEvents.publishApprovalPending({
-      id,
-      toolId,
-      toolName,
-      runId,
-      ...(agentId !== undefined ? { agentId } : {}),
-      ...(childRunId !== undefined ? { childRunId } : {}),
-    });
+    if (!headlessApprovalTransport) {
+      // 只通知一次；之后的重播由 toast 侧去重
+      const { toolId, toolName, runId, agentId, childRunId } = request;
+      toastEvents.publishApprovalPending({
+        id,
+        toolId,
+        toolName,
+        runId,
+        ...(agentId !== undefined ? { agentId } : {}),
+        ...(childRunId !== undefined ? { childRunId } : {}),
+      });
+    }
   });
 }
 

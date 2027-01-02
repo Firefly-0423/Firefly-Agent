@@ -32,6 +32,7 @@ function levelFromEnv(): LogLevel | null {
 }
 
 let activeLevel: LogLevel = levelFromEnv() ?? "info";
+let stderrOnly = false;
 
 /**
  * 额外的日志出口（sink）。默认只写 stdout/stderr，而打包版 Electron 的
@@ -73,7 +74,12 @@ export function getLogLevel(): LogLevel {
   return activeLevel;
 }
 
-const colorEnabled = (): boolean => (process.env.NO_COLOR ? false : Boolean(process.stdout.isTTY));
+/** CLI 无窗口宿主等使用 stdout 承载协议帧的场景可强制所有控制台日志走 stderr。 */
+export function setLoggerStderrOnly(enabled: boolean): void {
+  stderrOnly = enabled;
+}
+
+const colorEnabled = (): boolean => (stderrOnly || process.env.NO_COLOR ? false : Boolean(process.stdout.isTTY));
 
 const TAG_WIDTH = 16;
 
@@ -98,7 +104,7 @@ function write(level: LogLevel, tag: string, args: unknown[]): void {
   const levelCol = level.toUpperCase().padEnd(5);
   const tagCol = fitTag(tag);
   const rest = `${tagCol} ${message}`;
-  const stream = level === "error" || level === "warn" ? process.stderr : process.stdout;
+  const stream = stderrOnly || level === "error" || level === "warn" ? process.stderr : process.stdout;
 
   const head = colorEnabled() ? `${COLOR_OF[level]}${levelCol}${COLOR_RESET}` : levelCol;
   stream.write(`${head} ${rest}\n`);
