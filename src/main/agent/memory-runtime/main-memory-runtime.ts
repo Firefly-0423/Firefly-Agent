@@ -250,12 +250,15 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
       const maxTokens = supplied.adapter.transport==="ollama-native"
         ? Math.min(frame.request.maxTokens ?? budget.reservedOutputTokens,budget.reservedOutputTokens)
         : frame.request.maxTokens;
+      const prefix = sOnly ? [] : [...systems, ...(recall
+        ? (facts.length && !includesFactPolicy ? [{ role:"system" as const, content:STORED_FACT_POLICY }] : [])
+        : memoryMessages(facts, !includesFactPolicy))];
       const request: ChatRequest = sOnly
         ? { model: config.model, stream: false, ...(maxTokens === undefined ? {} : { maxTokens }), messages: compiled }
         : { ...frame.request,
           ...(maxTokens!==undefined ? { maxTokens } : supplied.adapter.transport === "google-genai"
             ? { maxTokens: budget.reservedOutputTokens } : {}),
-          messages: [...systems, ...(recall?(facts.length&&!includesFactPolicy?[{role:"system" as const,content:STORED_FACT_POLICY}]:[]):memoryMessages(facts,!includesFactPolicy)),
+          messages: [...prefix,
           ...replayArtifactPagesOnReceipts(compiled, frame.artifacts ?? [], maskContextSecrets),
           ...(frame.contextNotice ? [{ role: "user" as const, content: `<runtime_context>\n${frame.contextNotice}\n</runtime_context>` }] : []),
           ...frame.trustedPromptContext, ...(frame.desktop ? [frame.desktop.message] : [])] };
@@ -264,8 +267,18 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           request.tools?.length ? estimateTokens(JSON.stringify(request.tools)) : 0),
         budget.maxContextTokens,
       ) : undefined;
+      // 先在正式会话中找本轮起点，避免把后加的运行时提示、桌面观察误认成新问题。
+      let completedHistoryEnd: number | undefined;
+      if (!sOnly && supplied.adapter.capability.requiresThinkingHistory) {
+        for (let i = compiled.length - 1; i > 0; i--) {
+          const m = compiled[i];
+          if (m.role !== "user" || m.internal || m.visibility === "internal") continue;
+          completedHistoryEnd = prefix.length + i;
+          break;
+        }
+      }
       const included=[...selectedEvidence,...(sOnly?[]:frame.extra??[])];
-      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { authorizeContinuation:continuity.authorize, evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
+      const call = prepareModelCall(supplied.adapter, request, config, { providerId: capability.providerId, model: capability.model, transport: capability.transport, framingVersion: capability.framingVersion }, { completedHistoryEnd, authorizeContinuation:continuity.authorize, evidence:included, validateCurrent: frame.validateCurrent ?? assertCurrent, persistDiagnostics: !temporary && !frame.desktop && !frame.summaryProjection && !frame.artifacts?.length && !frame.transientRetrieval,
         ...(!sOnly && !selectedEvidence.length && frame.requiredEvidence ? { requiredEvidence:frame.requiredEvidence } : {}),
         ...(dynamicTail ? { dynamicTail } : {}),
         ...(supplied.adapter.transport === "ollama-native" ? { ollamaContextTokens: budget.maxContextTokens } : {}) });

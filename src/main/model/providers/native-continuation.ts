@@ -3,6 +3,14 @@ import type { ChatMessage, ChatResponse, ChatVendorAdapter } from "./types";
 
 /** An identity in this table is the detached server-side serializer object, not a DTO field. */
 const authorized = new WeakSet<ChatMessage>();
+// 只能由主进程在脱离原始记录的副本上标记，尾注和工具回执不能自称新一轮。
+const completedHistory = new WeakSet<ChatMessage>();
+export function isCompletedHistory(message: ChatMessage): boolean { return completedHistory.has(message); }
+export function markCompletedHistory(messages: ChatMessage[], end: number): void {
+  const boundary = messages[end];
+  if (!Number.isSafeInteger(end) || end <= 0 || boundary?.role !== "user" || boundary.internal || boundary.visibility === "internal") return;
+  for (let i = 0; i < end; i++) if (messages[i].role === "assistant") completedHistory.add(messages[i]);
+}
 const deepSeekFields = new WeakMap<ChatResponse, string>();
 export function captureDeepSeekField(response: ChatResponse, value: unknown): ChatResponse {
   if (typeof value === "string") deepSeekFields.set(response, value);

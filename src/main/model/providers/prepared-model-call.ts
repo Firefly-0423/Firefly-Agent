@@ -1,4 +1,4 @@
-import { authorizeDetachedContinuations } from "./native-continuation";
+import { authorizeDetachedContinuations, markCompletedHistory } from "./native-continuation";
 import { markSent, noteHttpStatus, attachWireFailure, discardHttpFailureForRetry } from "./wire-attempt";
 import {readProjectedEvidenceMetadata,type ProjectedEvidenceMetadata} from "../../../shared/evidence/untrusted-memory";
 import { recordLlmSpan } from "../../base/telemetry";
@@ -64,6 +64,8 @@ export function resolveModelIdleDefaults(config: Pick<VendorConfig, "provider" |
 }
 const IDLE_REASON = "Model stream idle";
 export interface PreparedModelCallOptions {
+  /** Index of the current canonical user turn, before evidence or runtime tails are inserted. */
+  completedHistoryEnd?: number;
   authorizeContinuation?: (message: ChatMessage) => boolean;
   /** Only the composition owner can attach evidence. Not a ChatRequest or vendor parameter. */
   evidence?:readonly import("../../../shared/evidence/untrusted-memory").PreparedEvidenceV1[];
@@ -234,6 +236,7 @@ export function prepareModelCall(
   options.validateCurrent?.();
   const detached = capTaskModelOutput(copy(request), adapter.transport), detachedConfig = copy(config), detachedIdentity = copy(identity);
   authorizeDetachedContinuations(detached.messages, options.authorizeContinuation);
+  if (options.completedHistoryEnd !== undefined) markCompletedHistory(detached.messages, options.completedHistoryEnd);
   if (detached.model !== detachedConfig.model || detachedIdentity.model !== detached.model
     || (detachedIdentity.providerId !== adapter.id && detachedIdentity.providerId !== requestProviderIdentity(detachedConfig.baseUrl)) || detachedIdentity.transport !== adapter.transport
     || Object.keys(detachedIdentity).some(key => !["providerId", "model", "transport", "framingVersion"].includes(key))

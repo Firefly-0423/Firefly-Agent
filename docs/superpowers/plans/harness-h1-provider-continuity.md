@@ -3,7 +3,13 @@
 Scope: a supplier's native continuation data is not portable conversation history.
 Normal answers, tool declarations and their results remain ordinary history. No public display, prompt, independent store or provider call is added.
 
-## Authority
+## Completed history after a model change
+
+The original stop rule below still applies to unverified live continuations. For a new user turn in a tools-enabled thinking request requiring native reasoning, Main now marks earlier assistant rows on the detached request before adding runtime evidence and tails. When the original private fields cannot be authenticated, the serializer quotes only the already projected public answer and paired tool records as historical data. The quote is counted before dispatch. It neither executes the tools nor signs replacement reasoning. No transcript rewrite, credential change, silent model switch or change to the opaque Responses window is involved.
+
+Regression coverage lives in `continuation-origin.test.ts` and `main-default-memory.test.ts`. Check a completed Flash turn followed by two Pro turns, a reopened SQLite conversation, and an unverified current tool continuation that must still stop.
+
+## Original authority
 
 - Use the existing Main model-profile lease. Its registry fingerprint depends on the actual config (including credential) and an in-process salt; profile ID, revision alone or a model name is not proof. A restart is not a renewal of that proof.
 - Bind ordinary canonical assistant messages to their host-owned session/actor and message, not to a marker supplied by a renderer or a provider. Only actual adapter responses can originate native material. Keep exact native blocks; never synthesize a signature, encrypted item or private text from generic display thinking.

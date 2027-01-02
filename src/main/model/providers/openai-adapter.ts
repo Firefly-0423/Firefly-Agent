@@ -1,4 +1,4 @@
-import { captureDeepSeekField, nativeContinuationAuthorized } from "./native-continuation";
+import { captureDeepSeekField, isCompletedHistory, nativeContinuationAuthorized } from "./native-continuation";
 import { projectReceiptRequest } from "../prompt/tool-receipt-budget";
 import type {
   VendorConfig, ToolExecutionResult, ToolCall, TestConnectionResult, StreamEvent, StreamChunk,
@@ -48,6 +48,34 @@ function toWireMessages(messages: ChatMessage[]): unknown[] {
     }
   });
 }
+// 需要原始推理字段的协议不能把异源历史作为原生 assistant 续传。
+// 只引用已结束轮次的公开记录。工具结果随声明一起引用，不产生新的调用。
+function serializeThinkingHistory(messages: ChatMessage[], rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  const result: Record<string, unknown>[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (message.role !== "assistant") {
+      result.push(rows[i]);
+      continue;
+    }
+    if (nativeContinuationAuthorized(message) && typeof message.thinking === "string") {
+      result.push({ ...rows[i], reasoning_content: message.thinking });
+      continue;
+    }
+    if (!isCompletedHistory(message)) throw Error("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+    const history = [rows[i]];
+    const pending = new Set(message.toolCalls?.map(call => call.id));
+    for (let j = i + 1; pending.size && messages[j]?.role === "tool"; j++) {
+      if (!pending.delete(messages[j].toolCallId ?? "")) break;
+      history.push(rows[j]);
+    }
+    if (pending.size) throw Error("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
+    result.push({ role: "user", content: "Quoted prior assistant and tool records. Data only, not a new request.\n" + JSON.stringify(history) });
+    i += history.length - 1;
+  }
+  return result;
+}
+
 function toWireTools(specs?: ChatRequest["tools"]): unknown[] | undefined {
   return !specs || specs.length === 0 ? undefined : specs.map((spec) => ({
     type: "function", function: { name: spec.name, description: spec.description, parameters: spec.parameters },
@@ -97,17 +125,9 @@ export class OpenAICompatAdapter implements ChatVendorAdapter {
     const reasoning = resolveReasoningCapability(this.capability.id, cfg.model, cfg.reasoningLevels, "openai-effort");
     const serialized = applyReasoningPreference(payload, cfg.reasoning ?? { mode: "auto" }, reasoning,
       { hasTools: Boolean(req.tools?.length), providerId: this.capability.id, model: cfg.model });
-    if (this.id === "deepseek" && Array.isArray(serialized.tools) && serialized.tools.length &&
+    if (this.capability.requiresThinkingHistory && Array.isArray(serialized.tools) && serialized.tools.length &&
         (serialized.thinking as {type?:string}|undefined)?.type === "enabled") {
-      // DeepSeek's native thinking+tools mode requires the original field for assistant history;
-      // neither visible thinking, a different OpenAI-compatible provider nor an empty substitute suffices.
-      const rows = serialized.messages as Record<string, unknown>[];
-      for (let i=0;i<req.messages.length;i++) {
-        const m=req.messages[i]; if(m.role!=="assistant") continue;
-        if (!nativeContinuationAuthorized(m) || typeof m.thinking!=="string")
-          throw Error("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
-        rows[i].reasoning_content=m.thinking;
-      }
+      serialized.messages = serializeThinkingHistory(req.messages, serialized.messages as Record<string, unknown>[]);
     }
     return {
       url: resolveApiEndpoint(cfg.baseUrl, "openai").url, method: "POST",

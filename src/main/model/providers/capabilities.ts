@@ -12,7 +12,7 @@ export const PROVIDER_CAPABILITIES = [
   {
     id: "deepseek", displayName: "DeepSeek（深度求索）", transport: "openai",
     baseUrl: "https://api.deepseek.com", authStyle: "bearer", anthropicAuthStyle: "x-api-key",
-    defaultModel: "deepseek-flash", supportsTools: true, supportsThinking: true,
+    requiresThinkingHistory: true, defaultModel: "deepseek-flash", supportsTools: true, supportsThinking: true,
     thinkingField: "reasoning_content", cacheStrategy: "auto", testStrategy: "text",
     supportedTransports: ["openai", "anthropic", "responses"],
   },
