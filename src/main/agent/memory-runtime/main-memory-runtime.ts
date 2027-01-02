@@ -536,7 +536,7 @@ export function createMainMemoryRuntime(options: MainMemoryRuntimeOptions): Main
           const prepared = active.calls.get(snapshot.requestDigest); if (!prepared) contextFail("MEMORY_CONTEXT_REQUEST_CHANGED");
           // Diagnostics are best effort and cannot widen or block the send.
           let described: ReturnType<ReturnType<typeof createMainContext>["describeMemoryUse"]> | undefined;
-          if (run.identity.entry === "desktop" && run.identity.sessionMode === "persistent") {
+          if ((run.identity.entry === "desktop" || run.identity.entry === "cli") && run.identity.sessionMode === "persistent") {
             try { described = context!.describeMemoryUse(run.actorToken, snapshot); } catch { /* stale diagnostics are hidden */ }
           }
           const permit = await context!.validateForDispatch(run.actorToken, snapshot, callSignal);

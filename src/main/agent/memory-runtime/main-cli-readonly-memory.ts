@@ -195,7 +195,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
   const freshHistoryModes = new Map<string, ChatSession["mode"]>();
   const originalHistoryUsers = new Map<string, { turnId: string; textDigest: string; origin: OriginClaim }>();
   const pendingUserOrigins = new WeakMap<object, { sessionId: string; turnId: string; textDigest: string; origin: OriginClaim }>();
-  const historyRunScopes = new WeakMap<object, { others: Map<string, HistoryCaptureAuthority> }>();
+  const historyRunScopes = new WeakMap<object, { others: Map<string, HistoryCaptureAuthority>; busyOthers: Set<string> }>();
   const captureTargets = new WeakMap<Readonly<MemoryRunContext>, ReturnType<typeof readTranscriptSinkBinding>>();
   const opening = new Set<Promise<unknown>>();
   let admissionRevision = 0;
@@ -515,10 +515,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                   const scoped = historyRunScopes.get(run);
                   const actors = run.readActorTokens.filter((token) => {
                     const other = actorAuthority.requireActor(token);
-                    if (other.sessionId === id || !scoped?.others.has(other.sessionId)) return false;
-                    // 并发活跃会话或已被其他在途运行钉住的历史会话不得重新 capture（capture 会 revoke 既有证据），避免互相失效
-                    if (admissions.has(other.sessionId) || records.get(other.sessionId)?.active || isHistoryPinned(other.sessionId)) return false;
-                    return true;
+                    return other.sessionId !== id && (scoped?.others.has(other.sessionId) || scoped?.busyOthers.has(other.sessionId));
                   });
                   if (!actors.length) return { tokens: [], coverage: "complete" as const };
                   const timeIntent = parseHistoryTimeIntent(
@@ -708,8 +705,6 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
       const currentProject = projectOf(id);
       const others = [...new Set(options.listSessionIds())].filter((otherId) => {
         if (otherId === id || !isOwnedPersistentSession(otherId)) return false;
-        // 并发活跃会话或已被其他在途运行钉住的历史会话不进入本轮跨会话历史候选集合
-        if (admissions.has(otherId) || records.get(otherId)?.active || isHistoryPinned(otherId)) return false;
         const otherProject = projectOf(otherId);
         if (otherProject !== undefined && otherProject !== currentProject) return false;
         return options.getSession(otherId)?.messages.some((m) => m.role === "user") ?? false;
@@ -740,6 +735,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
         });
 
       const readActorTokens: object[] = [];
+      const busyOthers = new Set<string>();
       for (const otherId of others) {
         const otherState = await ensureSessionRecord(core, otherId);
         readActorTokens.push(otherState.actor);
@@ -747,7 +743,15 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
         const lifecycle = origin && typeof options.store.captureHistoryOriginLifecycle === "function"
           ? options.store.captureHistoryOriginLifecycle(otherId)
           : undefined;
-        if (!origin?.check() || !lifecycle?.current()) continue;
+        if (!origin?.check()) continue;
+        if (!lifecycle?.current()) {
+          // 候选会话正处于并发活跃或历史 pin 状态导致暂时无法捕获 lifecycle 时，仍保留进候选集，
+          // 由 queryScopedHistory 如实回报 coverage-insufficient（partial），绝不静默伪装成完整覆盖。
+          if (admissions.has(otherId) || otherState.active || isHistoryPinned(otherId)) {
+            busyOthers.add(otherId);
+          }
+          continue;
+        }
         const capturedDestructiveEpoch = otherState.destructiveEpoch;
         const capturedIncarnation = lifecycle.incarnation;
         historicalScopes.set(otherId, {
@@ -870,7 +874,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
       });
       run = core.runAuthority.require(grant);
       captureTargets.set(run, target);
-      historyRunScopes.set(run, { others: historicalScopes });
+      historyRunScopes.set(run, { others: historicalScopes, busyOthers });
 
       const handle = await core.runtime.openRun(grant, {
         historyAffiliation,

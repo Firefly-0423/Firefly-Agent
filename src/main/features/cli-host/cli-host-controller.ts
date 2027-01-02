@@ -542,6 +542,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
                   contextWindowTokens: snapshot.contextWindowTokens,
                   messageCount: snapshot.messageCount,
                   measured: totalMeasured,
+                  ...(snapshot.memoryUse ? { memoryUse: snapshot.memoryUse } : {}),
                   categories: snapshot.categories.map((item) => ({
                     category: item.key,
                     tokens: item.tokens,

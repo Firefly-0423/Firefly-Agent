@@ -443,6 +443,7 @@ describe("createCliHostController", () => {
                 contextWindowTokens: 128000,
                 phase: "terminal",
                 measured: true,
+                memoryUse: { facts: 0, historyMatches: 0, historyCoverage: "partial" },
                 categories: [
                   { key: "systemPrompt", tokens: 800 },
                   { key: "conversation", tokens: 400 },
@@ -508,6 +509,7 @@ describe("createCliHostController", () => {
         totalBasis: "measured-tokens",
         measured: true,
         phase: "terminal",
+        memoryUse: { facts: 0, historyMatches: 0, historyCoverage: "partial" },
         categories: [
           { category: "systemPrompt", tokens: 800, basis: "estimated-tokens", status: "terminal" },
           { category: "conversation", tokens: 400, basis: "estimated-tokens", status: "terminal" },

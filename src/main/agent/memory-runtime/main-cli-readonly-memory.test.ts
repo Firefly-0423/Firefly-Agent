@@ -818,4 +818,172 @@ describe("createMainCliReadonlyMemory (F1-B + F2 history + P1-3/P1-4)", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("distinguishes partial coverage from zero-hit when sessions A and B concurrently query historical session C, and recovers after A finishes", async () => {
+    let holdNextA = false;
+    let releaseA: (() => void) | undefined;
+    let onAInFlight: (() => void) | undefined;
+    const wireRequests: Array<{ body: string }> = [];
+
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk.toString("utf8"); });
+      req.on("end", () => {
+        const reply = (text: string) => {
+          res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+          res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+          res.write("data: [DONE]\n\n");
+          res.end();
+        };
+        wireRequests.push({ body: raw });
+        if (holdNextA) {
+          holdNextA = false;
+          releaseA = () => reply("reply-A-from-C");
+          onAInFlight?.();
+          return;
+        }
+        reply("reply-ok");
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+    const { client, closeOnce } = await openFreshMemoryClient("three-sess");
+    const backend: ProductionMemoryBackend = {
+      transport: client,
+      endpointFactory: async () => { throw new Error("MEMORY_HISTORY_NATIVE_UNAVAILABLE"); },
+      close: closeOnce,
+    };
+
+    const transcriptStore = new ConversationTranscriptStore(storageContext.dataRoot);
+    const sqliteOwner = transcriptStore.startSqliteOwner({ legacyDataRoot: storageContext.dataRoot, assertPrimary: () => true });
+    const sessions = new Map<string, ChatSession>();
+    const sessA: ChatSession = { id: "tri-a", title: "A", mode: "chat", modelProfileId: "profile-alt", createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    const sessB: ChatSession = { id: "tri-b", title: "B", mode: "chat", modelProfileId: "profile-alt", createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    const sessC: ChatSession = { id: "tri-c", title: "C", mode: "chat", modelProfileId: "profile-alt", createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    sessions.set(sessA.id, sessA);
+    sessions.set(sessB.id, sessB);
+    sessions.set(sessC.id, sessC);
+
+    const cliMemory = createMainCliReadonlyMemory({
+      isPrimaryLockOwned: () => true,
+      getSession: (id) => sessions.get(id),
+      getSessionKind: (id) => {
+        const s = sessions.get(id);
+        return s ? { mode: s.mode, temporary: Boolean(s.temporary) } : null;
+      },
+      listSessionIds: () => [...sessions.keys()],
+      store: transcriptStore,
+      settings: () => createSettings(baseUrl),
+      openBackend: async () => backend,
+    });
+
+    const baseVendor = vendorConfigFromSettings(createSettings(baseUrl).modelProfiles![1]);
+    const runTurn = async (
+      sess: ChatSession,
+      grant: object,
+      runId: string,
+      text: string,
+      onReadyToWait?: () => Promise<void>,
+    ) => {
+      const uId = `${runId}-u`;
+      const aId = `${runId}-a`;
+      const ticket = cliMemory.prepareCliUserMessage(grant, sess.id, uId, text);
+      sess.messages.push({ id: uId, role: "user", content: text, at: Date.now() });
+      await transcriptStore.append(sess.id, { id: `user:v1:${uId}:r1`, kind: "user", turnId: uId, revision: 1, at: Date.now(), payload: { text } });
+      cliMemory.finishCliUserMessage(ticket);
+      const release = cliMemory.admitRun(grant, sess.id);
+      const sink = createTranscriptSink({ store: transcriptStore, conversationId: sess.id, runId, assistantTurnId: aId });
+      const run = await cliMemory.openRun({
+        conversationId: sess.id,
+        runId,
+        transcriptSink: sink,
+        messages: sess.messages.map((m) => ({ role: m.role === "model" ? "assistant" : "user", content: m.content })),
+        soulSystemBaseContent: "你是流萤。",
+        toolSystemContent: "",
+        timeoutMs: 30_000,
+        settings: { ...baseVendor, profileId: "profile-alt", contextWindowTokens: 128000 },
+      });
+      const boundSink = run.bindSink(sink);
+      try {
+        const callPromise = run.call({
+          request: { model: baseVendor.model, messages: [{ role: "system", content: "你是流萤。" }, { role: "user", content: text }], stream: true },
+          config: baseVendor,
+          adapter: getAdapterForConfig(baseVendor),
+          timeoutMs: 15_000,
+        });
+        if (onReadyToWait) await onReadyToWait();
+        const resp = await callPromise;
+        const memoryUse = run.getMemoryUse?.();
+        await boundSink.appendAssistant({ message: resp.assistantMessage });
+        await boundSink.checkpoint();
+        sess.messages.push({ id: aId, role: "model", content: resp.text, at: Date.now() });
+        return { resp, memoryUse };
+      } finally {
+        await run.close();
+        release();
+      }
+    };
+
+    try {
+      const grantA = cliMemory.bindSession(sessA.id);
+      const grantB = cliMemory.bindSession(sessB.id);
+      const grantC = cliMemory.bindSession(sessC.id);
+      cliMemory.noteFreshSession(sessA.id, "chat");
+      cliMemory.noteFreshSession(sessB.id, "chat");
+      cliMemory.noteFreshSession(sessC.id, "chat");
+      await cliMemory.ensureSessionObserved(sessA.id);
+      await cliMemory.ensureSessionObserved(sessB.id);
+      await cliMemory.ensureSessionObserved(sessC.id);
+
+      // 1. 历史会话 C 写入锚点内容
+      await runTurn(sessC, grantC, "seed-c", "obsidian_starlight_token stored in session C");
+
+      // 2. A 查 C（命中并钉住 C），A 在途等待模型回复期间 B 并发查 C
+      holdNextA = true;
+      const aWaiting = new Promise<void>((resolve) => { onAInFlight = resolve; });
+      let bConcurrentWire = "";
+      let bConcurrentMemoryUse: ReturnType<Awaited<ReturnType<typeof cliMemory.openRun>>["getMemoryUse"]>;
+      const resAPromise = runTurn(sessA, grantA, "tri-run-a", "find obsidian_starlight_token for A", async () => {
+        await aWaiting;
+        expect(wireRequests.at(-1)?.body).toContain("obsidian_starlight_token stored in session C");
+        const beforeB = wireRequests.length;
+        const resB = await runTurn(sessB, grantB, "tri-run-b-concurrent", "find obsidian_starlight_token for B while A holds C");
+        bConcurrentWire = wireRequests[beforeB].body;
+        bConcurrentMemoryUse = resB.memoryUse;
+        releaseA?.();
+      });
+      const resA = await resAPromise;
+
+      // A 完整命中 C
+      expect(resA.resp.text).toBe("reply-A-from-C");
+      expect(resA.memoryUse).toMatchObject({ historyMatches: 1, historyCoverage: "complete" });
+
+      // B 并发查询 C 时，必须明确标出“暂时没查全”（partial + 覆盖不足提示），不得伪装成完整无命中
+      expect(bConcurrentWire).toContain("历史检索覆盖不足");
+      expect(bConcurrentWire).toContain("MEMORY_HISTORY_COVERAGE_INSUFFICIENT");
+      expect(bConcurrentMemoryUse).toMatchObject({ historyMatches: 0, historyCoverage: "partial" });
+
+      // 3. A 完成后 B 再查 C：完整覆盖并命中 C
+      const beforeB2 = wireRequests.length;
+      const resB2 = await runTurn(sessB, grantB, "tri-run-b-after", "find obsidian_starlight_token after A done");
+      expect(wireRequests[beforeB2].body).toContain("obsidian_starlight_token stored in session C");
+      expect(wireRequests[beforeB2].body).not.toContain("历史检索覆盖不足");
+      expect(resB2.memoryUse).toMatchObject({ historyCoverage: "complete" });
+      expect(resB2.memoryUse!.historyMatches).toBeGreaterThanOrEqual(1);
+
+      // 4. 真正的零命中（无人占锁、全部历史都查过且确实没查到）：不报 partial，也不含“覆盖不足”
+      const beforeZero = wireRequests.length;
+      const resZero = await runTurn(sessB, grantB, "tri-run-b-zero", "query nonexistent_xyzzy_999");
+      expect(wireRequests[beforeZero].body).not.toContain("历史检索覆盖不足");
+      expect(resZero.memoryUse).toBeUndefined();
+    } finally {
+      await cliMemory.close();
+      sqliteOwner.close();
+      await closeOnce();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

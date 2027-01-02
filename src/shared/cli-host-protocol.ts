@@ -110,6 +110,12 @@ export interface CliHostEventPayloads {
     contextWindowTokens: number;
     messageCount: number;
     measured: boolean;
+    memoryUse?: {
+      readonly facts: number;
+      readonly historyMatches: number;
+      readonly historyCoverage?: "complete" | "partial";
+      readonly historyExcerpted?: true;
+    };
     categories: readonly CliHostContextCategorySummary[];
   };
   "run.finished": { runId: string; sessionId: string; assistantTurnId?: string; finalText: string };
