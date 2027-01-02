@@ -100,10 +100,13 @@ interface OriginClaim {
 }
 
 interface SessionActorState {
+  sessionId: string;
   actor: object;
   native: ReturnType<typeof createNativeHistoryProvider>;
   releaseObserver?: () => void;
   active: boolean;
+  pendingInvalidation: boolean;
+  destructiveEpoch: number;
   eventEpochs: Map<string, number>;
 }
 
@@ -187,6 +190,8 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
   });
 
   const records = new Map<string, SessionActorState>();
+  const pinnedHistoryRefs = new Map<string, number>();
+  const pinnedByRun = new Map<string, Set<string>>();
   const freshHistoryModes = new Map<string, ChatSession["mode"]>();
   const originalHistoryUsers = new Map<string, { turnId: string; textDigest: string; origin: OriginClaim }>();
   const pendingUserOrigins = new WeakMap<object, { sessionId: string; turnId: string; textDigest: string; origin: OriginClaim }>();
@@ -196,6 +201,64 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
   let admissionRevision = 0;
   let closing = false;
   let closePromise: Promise<void> | undefined;
+
+  function isHistoryPinned(sessionId: string): boolean {
+    return (pinnedHistoryRefs.get(sessionId) ?? 0) > 0;
+  }
+
+  function pinHistorySession(runId: string, targetSessionId: string): void {
+    let set = pinnedByRun.get(runId);
+    if (!set) {
+      set = new Set<string>();
+      pinnedByRun.set(runId, set);
+    }
+    if (set.has(targetSessionId)) return;
+    set.add(targetSessionId);
+    pinnedHistoryRefs.set(targetSessionId, (pinnedHistoryRefs.get(targetSessionId) ?? 0) + 1);
+  }
+
+  async function flushPendingInvalidation(sessionId: string): Promise<void> {
+    if (isHistoryPinned(sessionId)) return;
+    const state = records.get(sessionId);
+    if (!state || !state.pendingInvalidation) return;
+    state.pendingInvalidation = false;
+    try {
+      await state.native.invalidate("append");
+    } catch {
+      // 关闭或失效竞态时忽略
+    }
+  }
+
+  async function unpinHistorySession(runId: string, targetSessionId: string): Promise<void> {
+    const set = pinnedByRun.get(runId);
+    if (!set || !set.delete(targetSessionId)) return;
+    if (set.size === 0) pinnedByRun.delete(runId);
+    const next = (pinnedHistoryRefs.get(targetSessionId) ?? 1) - 1;
+    if (next > 0) {
+      pinnedHistoryRefs.set(targetSessionId, next);
+      return;
+    }
+    pinnedHistoryRefs.delete(targetSessionId);
+    await flushPendingInvalidation(targetSessionId);
+  }
+
+  async function releaseRunHistoryPins(runId: string): Promise<void> {
+    const set = pinnedByRun.get(runId);
+    if (!set) return;
+    const targets = [...set];
+    pinnedByRun.delete(runId);
+    const toFlush: string[] = [];
+    for (const targetSessionId of targets) {
+      const next = (pinnedHistoryRefs.get(targetSessionId) ?? 1) - 1;
+      if (next > 0) {
+        pinnedHistoryRefs.set(targetSessionId, next);
+      } else {
+        pinnedHistoryRefs.delete(targetSessionId);
+        toFlush.push(targetSessionId);
+      }
+    }
+    await Promise.allSettled(toFlush.map((sessionId) => flushPendingInvalidation(sessionId)));
+  }
 
   type CoreResources = {
     backend: ProductionMemoryBackend;
@@ -307,7 +370,16 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
       ) as number;
       if (!Number.isSafeInteger(epoch) || epoch < 0) return fail("MEMORY_CONTEXT_INPUT_INVALID");
     }
-    await state.native.beforeMutation(kind, entry, ticket);
+    const isDestructive = kind === "delete" || kind === "repair" || entry?.kind === "turn_rewind";
+    if (isDestructive) state.destructiveEpoch += 1;
+    if (!isDestructive && isHistoryPinned(state.sessionId)) {
+      // 另一笔在途运行正持有本会话的前缀验证证据：纯追加（非 rewind/delete/repair）推迟到在途运行结束后再失效，
+      // 避免打断在途会话；所有破坏性变更仍立即失效并退役 origin。
+      state.pendingInvalidation = true;
+    } else {
+      state.pendingInvalidation = false;
+      await state.native.beforeMutation(kind, entry, ticket);
+    }
     if (kind === "delete" || kind === "repair") state.eventEpochs.clear();
     if (epoch !== undefined && entry) state.eventEpochs.set(entry.id, epoch);
   }
@@ -438,12 +510,14 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                     requireAdmission(id);
                     if (signal?.aborted) fail("MEMORY_CONTEXT_CANCELLED");
                   };
+                  await releaseRunHistoryPins(run.identity.runId);
+                  assertCurrent();
                   const scoped = historyRunScopes.get(run);
                   const actors = run.readActorTokens.filter((token) => {
                     const other = actorAuthority.requireActor(token);
                     if (other.sessionId === id || !scoped?.others.has(other.sessionId)) return false;
-                    // 并发活跃会话属于实时 S，不得作为不可变历史 H 被捕获，避免互相失效
-                    if (admissions.has(other.sessionId) || records.get(other.sessionId)?.active) return false;
+                    // 并发活跃会话或已被其他在途运行钉住的历史会话不得重新 capture（capture 会 revoke 既有证据），避免互相失效
+                    if (admissions.has(other.sessionId) || records.get(other.sessionId)?.active || isHistoryPinned(other.sessionId)) return false;
                     return true;
                   });
                   if (!actors.length) return { tokens: [], coverage: "complete" as const };
@@ -474,16 +548,26 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                       if (!historical || historical.actor !== token || other.sessionId === id) {
                         return fail("MEMORY_ACTOR_DENIED");
                       }
-                      if (admissions.has(other.sessionId) || historical.active) {
+                      if (admissions.has(other.sessionId) || historical.active || isHistoryPinned(other.sessionId)) {
                         return { status: "coverage-insufficient" as const, diagnostics: ["MEMORY_HISTORY_COVERAGE_INSUFFICIENT"] };
                       }
                       const original = scoped?.others.get(other.sessionId);
                       if (!original?.check()) {
                         return { status: "coverage-insufficient" as const, diagnostics: ["MEMORY_HISTORY_ORIGIN_UNPROVEN"] };
                       }
+                      await flushPendingInvalidation(other.sessionId);
+                      if (admissions.has(other.sessionId) || historical.active || isHistoryPinned(other.sessionId)) {
+                        return { status: "coverage-insufficient" as const, diagnostics: ["MEMORY_HISTORY_COVERAGE_INSUFFICIENT"] };
+                      }
+                      pinHistorySession(run.identity.runId, other.sessionId);
                       try {
-                        return await historical.native.capture(signal, original);
+                        const captured = await historical.native.capture(signal, original);
+                        if (captured.status !== "captured") {
+                          await unpinHistorySession(run.identity.runId, other.sessionId);
+                        }
+                        return captured;
                       } catch (error) {
+                        await unpinHistorySession(run.identity.runId, other.sessionId);
                         const code = error instanceof Error ? error.message : "";
                         if (
                           !signal?.aborted
@@ -513,13 +597,17 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                       };
                     },
                   });
-                  // 零命中且完整覆盖时无需把空闲会话的证据见证钉到本轮快照，避免其他会话并发启动时无谓触发 STALE
+                  // 零命中且完整覆盖时无需把空闲会话的证据见证钉到本轮快照，立即释放历史 pin
                   if (totalHits === 0 && result.coverage.status === "complete") {
+                    await releaseRunHistoryPins(run.identity.runId);
                     return {
                       tokens: [],
                       ...(result.notice ? { notice: result.notice } : {}),
                       coverage: "complete" as const,
                     };
+                  }
+                  if (result.tokens.length === 0) {
+                    await releaseRunHistoryPins(run.identity.runId);
                   }
                   return {
                     tokens: result.tokens,
@@ -538,6 +626,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                 } finally {
                   captureTargets.delete(run);
                   historyRunScopes.delete(run);
+                  await releaseRunHistoryPins(run.identity.runId);
                   nativeObserver(id, state);
                 }
               },
@@ -567,6 +656,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
     );
     const native = createNativeHistoryProvider({
       requireAffiliation: true,
+      preserveAppendOnlyPrefixOnRefresh: true,
       actorAuthority: core.actorAuthority,
       actorToken: actor,
       store: options.store,
@@ -574,7 +664,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
       endpointFactory: core.backend.endpointFactory,
       deadlineMs: 30_000,
     });
-    const state: SessionActorState = { actor, native, active: false, eventEpochs: new Map() };
+    const state: SessionActorState = { sessionId, actor, native, active: false, pendingInvalidation: false, destructiveEpoch: 0, eventEpochs: new Map() };
     records.set(sessionId, state);
     nativeObserver(sessionId, state);
     return state;
@@ -607,14 +697,19 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
     let grant: MemoryRunGrant | undefined;
     let run: Readonly<MemoryRunContext> | undefined;
     try {
-      await state.native.invalidate("grant-change");
+      if (isHistoryPinned(id)) {
+        state.pendingInvalidation = true;
+      } else {
+        state.pendingInvalidation = false;
+        await state.native.invalidate("grant-change");
+      }
       requireAdmission(id);
 
       const currentProject = projectOf(id);
       const others = [...new Set(options.listSessionIds())].filter((otherId) => {
         if (otherId === id || !isOwnedPersistentSession(otherId)) return false;
-        // 并发活跃会话不进入本轮跨会话历史候选集合
-        if (admissions.has(otherId) || records.get(otherId)?.active) return false;
+        // 并发活跃会话或已被其他在途运行钉住的历史会话不进入本轮跨会话历史候选集合
+        if (admissions.has(otherId) || records.get(otherId)?.active || isHistoryPinned(otherId)) return false;
         const otherProject = projectOf(otherId);
         if (otherProject !== undefined && otherProject !== currentProject) return false;
         return options.getSession(otherId)?.messages.some((m) => m.role === "user") ?? false;
@@ -653,10 +748,18 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
           ? options.store.captureHistoryOriginLifecycle(otherId)
           : undefined;
         if (!origin?.check() || !lifecycle?.current()) continue;
+        const capturedDestructiveEpoch = otherState.destructiveEpoch;
+        const capturedIncarnation = lifecycle.incarnation;
         historicalScopes.set(otherId, {
           audience: origin.audience,
-          incarnation: lifecycle.incarnation,
-          check: () => lifecycle.current() && origin.check() && (!receiver || receiver.check()),
+          incarnation: capturedIncarnation,
+          check: () =>
+            !closing
+            && records.get(otherId) === otherState
+            && otherState.destructiveEpoch === capturedDestructiveEpoch
+            && options.store.historyOriginIncarnation(otherId) === capturedIncarnation
+            && origin.check()
+            && (!receiver || receiver.check()),
           checkProjectAncestors,
         });
       }
@@ -794,6 +897,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
               historyRunScopes.delete(run);
             }
             releaseRunRegistry(runIdToRelease);
+            await releaseRunHistoryPins(runIdToRelease);
             state.active = false;
             nativeObserver(id, state);
           }
@@ -807,6 +911,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
         historyRunScopes.delete(run);
       }
       releaseRunRegistry(input.runId);
+      await releaseRunHistoryPins(input.runId);
       state.active = false;
       nativeObserver(id, state);
       throw error;
@@ -918,6 +1023,8 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
       }
       const existing = records.get(conversationId);
       if (existing) {
+        existing.destructiveEpoch += 1;
+        existing.pendingInvalidation = false;
         existing.releaseObserver?.();
         existing.releaseObserver = undefined;
         void existing.native.invalidate("actor-teardown").catch(() => undefined);

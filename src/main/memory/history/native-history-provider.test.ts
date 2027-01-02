@@ -321,3 +321,25 @@ it('uses the live SQLite ledger under the same Main barrier, never the archived 
    fs.rmSync(path.join(storage.dataRoot,'session-events'),{recursive:true,force:true});
  }
 });
+
+it('preserveAppendOnlyPrefixOnRefresh keeps prefix evidence valid across pure appends but still rejects turn_rewind',async()=>{
+ const f=await fixture();await f.native.close();
+ const store=new ConversationTranscriptStore(storage.dataRoot);
+ const owner=store.startSqliteOwner({assertPrimary:()=>true,legacyDataRoot:storage.dataRoot});
+ const history=createMainHistory({actorAuthority:f.authority,registry:f.registry,
+   transport:{...f.transport,historyCommand:async c=>f.repo.historyCommand(c)}});
+ const native=createNativeHistoryProvider({preserveAppendOnlyPrefixOnRefresh:true,actorAuthority:f.authority,actorToken:f.actor,store,history,endpointFactory:f.endpointFactory,deadlineMs:3000});
+ try {
+   expect(await native.capture()).toMatchObject({status:'captured',captured:1,coverage:'complete'});
+   const q=await native.query({query:'harbor'});if(q.status!=='queried')throw Error('expected queried');
+   await store.append('session-a',{id:'u-next',kind:'user',turnId:'turn-next',revision:1,payload:{text:'new concurrent turn'},at:3000});
+   const q2=await native.query({query:'harbor'});if(q2.status!=='queried')throw Error('expected queried after pure append');
+   expect(q2.result.hits.flatMap(hit=>hit.document.messages).map(m=>m.text)).toEqual(['harbor coffee']);
+   await store.append('session-a',{id:'u-rewind',kind:'turn_rewind',turnId:'turn',revision:2,
+     payload:{anchorUserTurnId:'turn',disposition:'replace_user',reason:'edit',replacementUser:{text:'changed'}}});
+   await expect(native.query({query:'harbor'})).rejects.toThrow(exactly("MEMORY_HISTORY_STALE"));
+ }finally{
+   await native.close();owner.close();
+   fs.rmSync(path.join(storage.dataRoot,'session-events'),{recursive:true,force:true});
+ }
+});

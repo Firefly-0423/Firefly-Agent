@@ -669,4 +669,153 @@ describe("createMainCliReadonlyMemory (F1-B + F2 history + P1-3/P1-4)", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("keeps in-flight session A valid when session B starts mid-request after A hit B's F2 history, and refreshes B after A completes", async () => {
+    let holdNextA = false;
+    let releaseA: (() => void) | undefined;
+    let onAInFlight: (() => void) | undefined;
+    const wireRequests: Array<{ effort: string; body: string }> = [];
+
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk.toString("utf8"); });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw || "{}") as { reasoning_effort?: string; messages?: unknown };
+        const effort = String(parsed.reasoning_effort ?? "default");
+        const reply = (text: string) => {
+          res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+          res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+          res.write("data: [DONE]\n\n");
+          res.end();
+        };
+        wireRequests.push({ effort, body: raw });
+        if (holdNextA) {
+          holdNextA = false;
+          releaseA = () => reply("reply-A-staggered");
+          onAInFlight?.();
+          return;
+        }
+        reply(`reply-${effort}`);
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+    const { client, closeOnce } = await openFreshMemoryClient("stag");
+    const backend: ProductionMemoryBackend = {
+      transport: client,
+      endpointFactory: async () => { throw new Error("MEMORY_HISTORY_NATIVE_UNAVAILABLE"); },
+      close: closeOnce,
+    };
+
+    const transcriptStore = new ConversationTranscriptStore(storageContext.dataRoot);
+    const sqliteOwner = transcriptStore.startSqliteOwner({ legacyDataRoot: storageContext.dataRoot, assertPrimary: () => true });
+    const sessions = new Map<string, ChatSession>();
+    const sessA: ChatSession = { id: "stag-a", title: "A", mode: "chat", modelProfileId: "profile-alt", createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    const sessB: ChatSession = { id: "stag-b", title: "B", mode: "chat", modelProfileId: "profile-alt", createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    sessions.set(sessA.id, sessA);
+    sessions.set(sessB.id, sessB);
+
+    const cliMemory = createMainCliReadonlyMemory({
+      isPrimaryLockOwned: () => true,
+      getSession: (id) => sessions.get(id),
+      getSessionKind: (id) => {
+        const s = sessions.get(id);
+        return s ? { mode: s.mode, temporary: Boolean(s.temporary) } : null;
+      },
+      listSessionIds: () => [...sessions.keys()],
+      store: transcriptStore,
+      settings: () => createSettings(baseUrl),
+      openBackend: async () => backend,
+    });
+
+    const baseVendor = vendorConfigFromSettings(createSettings(baseUrl).modelProfiles![1]);
+    const runTurn = async (
+      sess: ChatSession,
+      grant: object,
+      runId: string,
+      text: string,
+      effort?: "low" | "high",
+      onReadyToWait?: () => Promise<void>,
+    ) => {
+      const uId = `${runId}-u`;
+      const aId = `${runId}-a`;
+      const ticket = cliMemory.prepareCliUserMessage(grant, sess.id, uId, text);
+      sess.messages.push({ id: uId, role: "user", content: text, at: Date.now() });
+      await transcriptStore.append(sess.id, { id: `user:v1:${uId}:r1`, kind: "user", turnId: uId, revision: 1, at: Date.now(), payload: { text } });
+      cliMemory.finishCliUserMessage(ticket);
+      const release = cliMemory.admitRun(grant, sess.id, effort ? { reasoning: { mode: "on", effort } } : undefined);
+      const sink = createTranscriptSink({ store: transcriptStore, conversationId: sess.id, runId, assistantTurnId: aId });
+      const run = await cliMemory.openRun({
+        conversationId: sess.id,
+        runId,
+        transcriptSink: sink,
+        messages: sess.messages.map((m) => ({ role: m.role === "model" ? "assistant" : "user", content: m.content })),
+        soulSystemBaseContent: "你是流萤。",
+        toolSystemContent: "",
+        timeoutMs: 30_000,
+        settings: { ...baseVendor, profileId: "profile-alt", ...(effort ? { reasoning: { mode: "on", effort } } : {}), contextWindowTokens: 128000 },
+      });
+      const boundSink = run.bindSink(sink);
+      const cfg = effort ? { ...baseVendor, reasoning: { mode: "on" as const, effort } } : baseVendor;
+      try {
+        const callPromise = run.call({
+          request: { model: cfg.model, messages: [{ role: "system", content: "你是流萤。" }, { role: "user", content: text }], stream: true },
+          config: cfg,
+          adapter: getAdapterForConfig(cfg),
+          timeoutMs: 15_000,
+        });
+        if (onReadyToWait) await onReadyToWait();
+        const resp = await callPromise;
+        await boundSink.appendAssistant({ message: resp.assistantMessage });
+        await boundSink.checkpoint();
+        sess.messages.push({ id: aId, role: "model", content: resp.text, at: Date.now() });
+        return resp;
+      } finally {
+        await run.close();
+        release();
+      }
+    };
+
+    try {
+      const grantA = cliMemory.bindSession(sessA.id);
+      const grantB = cliMemory.bindSession(sessB.id);
+      cliMemory.noteFreshSession(sessA.id, "chat");
+      cliMemory.noteFreshSession(sessB.id, "chat");
+      await cliMemory.ensureSessionObserved(sessA.id);
+      await cliMemory.ensureSessionObserved(sessB.id);
+
+      // 1. 先让 B 落盘一条带共享关键字的历史记录
+      await runTurn(sessB, grantB, "seed-b", "shared_anchor_alpha from session B turn 1", "low");
+
+      // 2. 启动 A（命中 B 的 F2 历史）并在 A 等待模型回复期间启动 B
+      holdNextA = true;
+      const aWaiting = new Promise<void>((resolve) => { onAInFlight = resolve; });
+      const turnAPromise = runTurn(sessA, grantA, "ovl-a", "query shared_anchor_alpha during overlap", "low", async () => {
+        await aWaiting;
+        // 确认 A 的请求已带着 B 的历史发到模型端
+        expect(wireRequests.at(-1)?.body).toContain('<untrusted_memory source=\\"history\\">');
+        expect(wireRequests.at(-1)?.body).toContain("shared_anchor_alpha from session B turn 1");
+        // 在 A 仍在等待模型回复时，完整运行 B（向 B 追加新消息并完成回复）
+        const respB = await runTurn(sessB, grantB, "ovl-b", "fresh_marker_beta appended while A in flight", "high");
+        expect(respB.text).toBe("reply-high");
+        // 释放 A 的模型回复
+        releaseA?.();
+      });
+      const respA = await turnAPromise;
+      expect(respA.text).toBe("reply-A-staggered");
+
+      // 3. A 完成后推迟的失效立即生效，后续 A 的新一轮能检索到 B 刚才新追加的 fresh_marker_beta
+      const countBeforeFollowup = wireRequests.length;
+      await runTurn(sessA, grantA, "followup-a", "check fresh_marker_beta from B", "low");
+      expect(wireRequests[countBeforeFollowup].body).toContain("fresh_marker_beta appended while A in flight");
+    } finally {
+      await cliMemory.close();
+      sqliteOwner.close();
+      await closeOnce();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

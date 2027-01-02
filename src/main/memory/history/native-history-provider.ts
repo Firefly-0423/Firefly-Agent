@@ -18,7 +18,8 @@ export interface NativeHistoryCoverageInsufficient {status:'coverage-insufficien
 export type NativeHistoryCaptureOutcome=NativeHistoryCoverageInsufficient|{status:'captured';source:'native-h';coverage:'complete'|'partial';captured:number;diagnostics:string[];selection:{selected:1;covered:1;excluded:0}};
 export type NativeHistoryQueryOutcome=NativeHistoryCoverageInsufficient|{status:'queried';source:'native-h';coverage:'complete'|'partial';result:Awaited<ReturnType<ReturnType<typeof createMainHistory>['query']>>};
 export interface HistoryCaptureAuthority {audience:HistoryAudience;check():boolean;checkProjectAncestors?(ancestors:readonly HistoryProjectAncestor[]):boolean}
-interface Options {requireAffiliation?:boolean;actorAuthority:MainActorAuthority;actorToken:object;store:Pick<ConversationTranscriptStore,'withReadonlyBarrier'>&Partial<Pick<ConversationTranscriptStore,'withHeldReadonlyBarrier'|'readOwnedSqliteHistory'>>;history:ReturnType<typeof createMainHistory>;endpointFactory:NativeHistoryEndpointFactory;deadlineMs:number}
+interface Options {requireAffiliation?:boolean;preserveAppendOnlyPrefixOnRefresh?:boolean;actorAuthority:MainActorAuthority;actorToken:object;store:Pick<ConversationTranscriptStore,'withReadonlyBarrier'>&Partial<Pick<ConversationTranscriptStore,'withHeldReadonlyBarrier'|'readOwnedSqliteHistory'>>;history:ReturnType<typeof createMainHistory>;endpointFactory:NativeHistoryEndpointFactory;deadlineMs:number}
+interface AppendOnlyPrefix {length:number;digest:string;maxSeq:number;incarnation:string}
 // A database generation is not a Windows file identity and cannot attest a legacy leaf.
 type SourceIdentity = NativeHistoryIdentity | string;
 interface Operation {assertOwner?:()=>void;projectAncestors?:readonly HistoryProjectAncestor[];partial?:boolean;done:Promise<void>;finish:()=>void;cleanupFailure?:unknown;epoch:number;active:boolean;controller:AbortController;deadlineAt:number;endpoints:NativeHistoryEndpoint[];documents:Map<string,ReadonlyHistoryRecord>;proofs:WeakMap<ReadonlyHistoryRecord,string>;head?:ReadonlyHistorySelectionHead;pairDigest?:string;identities?:SourceIdentity[];prefixLength?:number;prefixDigest?:string;snapshotDigest?:string}
@@ -63,7 +64,7 @@ export function createNativeHistoryProvider(options:Options){
  async function invalidate(_reason:'forget'|'history-remove'|'grant-change'|'profile-change'|'root-change'|'actor-teardown'|TranscriptMutation){const pending=[...operations];revoke();const results=await Promise.allSettled([cleanupHeads(),disposeEndpoints(pending.flatMap(operation=>operation.endpoints),'cancel'),...pending.map(async operation=>{await operation.done;if(Object.hasOwn(operation,'cleanupFailure'))throw operation.cleanupFailure})]);const failed=results.find(result=>result.status==='rejected');if(failed?.status==='rejected')throw failed.reason}
  function affiliationLive(origin:HistoryCaptureAuthority|undefined,ancestors:readonly HistoryProjectAncestor[]=[]):boolean{return !!origin?.check()&&(!ancestors.length||origin.checkProjectAncestors?.(ancestors)===true)}
  function evidenceGate(captureEpoch:number){authorize();if(options.requireAffiliation&&!affiliationLive(affiliation,committedAncestors))fail('MEMORY_HISTORY_STALE');if(!committed||publishing||captureEpoch!==epoch)fail('MEMORY_HISTORY_STALE')}
- async function acquire<T>(run:(operation:Operation)=>Promise<T>,signal?:AbortSignal,ticket?:object,prefix?:{length:number;digest:string;snapshotDigest:string;identities:SourceIdentity[];tailLength:number;tailDigest:string}):Promise<T>{
+ async function acquire<T>(run:(operation:Operation)=>Promise<T>,signal?:AbortSignal,ticket?:object,prefix?:{length:number;digest:string;snapshotDigest:string;identities:SourceIdentity[];tailLength:number;tailDigest:string},appendOnlyPrefix?:AppendOnlyPrefix):Promise<T>{
   authorize();let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve});const controller=new AbortController(),operation:Operation={done,finish,epoch,active:true,controller,deadlineAt:performance.now()+options.deadlineMs,endpoints:[],documents:new Map(),proofs:new WeakMap()};
   let enteredBarrier=false,rejectWaiting!:(error:Error)=>void;
   const waiting=new Promise<never>((_resolve,reject)=>{rejectWaiting=reject});void waiting.catch(()=>undefined);
@@ -90,10 +91,28 @@ export function createNativeHistoryProvider(options:Options){
      const next=insufficient(owned.status==='missing'?'transcript-missing':'selection-budget-exhausted');
      revoke();coverage=next;fail('MEMORY_HISTORY_COVERAGE_INSUFFICIENT');
     }
+    let effectiveOwnedBytes:Uint8Array=owned.bytes;
+    if(appendOnlyPrefix){
+     if(owned.id!==appendOnlyPrefix.incarnation||owned.bytes.length<appendOnlyPrefix.length||bytesHash(owned.bytes.subarray(0,appendOnlyPrefix.length))!==appendOnlyPrefix.digest)fail('MEMORY_HISTORY_STALE');
+     if(owned.bytes.length>appendOnlyPrefix.length){
+      if(appendOnlyPrefix.length<1||owned.bytes[appendOnlyPrefix.length-1]!==0x0a)fail('MEMORY_HISTORY_STALE');
+      const tailText=owned.bytes.subarray(appendOnlyPrefix.length).toString('utf8').trimEnd();
+      if(tailText){
+       let expectedSeq=appendOnlyPrefix.maxSeq+1;
+       for(const line of tailText.split('\n')){
+        let entry:TranscriptEntry;
+        try{entry=JSON.parse(line) as TranscriptEntry;}catch{fail('MEMORY_HISTORY_STALE');}
+        if(!entry||typeof entry!=='object'||entry.seq!==expectedSeq||entry.kind==='turn_rewind'||entry.kind==='backfill_boundary')fail('MEMORY_HISTORY_STALE');
+        expectedSeq++;
+       }
+      }
+     }
+     effectiveOwnedBytes=owned.bytes.subarray(0,appendOnlyPrefix.length);
+    }
     if(options.requireAffiliation){
      if(!affiliation?.check())refuseOrigin(operation,'partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
      const events:ReturnType<typeof historyOriginEvent>[]=[];
-     const physical=owned.bytes.toString('utf8').trimEnd().split('\n');
+     const physical=Buffer.from(effectiveOwnedBytes).toString('utf8').trimEnd().split('\n');
      if(physical.length>10000)refuseOrigin(operation,'selection-budget-exhausted');
      for(const [index,line] of physical.entries()){
       const entry=JSON.parse(line) as TranscriptEntry;
@@ -112,9 +131,10 @@ export function createNativeHistoryProvider(options:Options){
     rootPin=owned.epoch;
     // The parser consumes the complete physical sequence, not sparse reducer input.
     // No synthetic source file, handle or shadow JSONL is written.
-    transcript={identity:owned.id,bytes:owned.bytes};
+    transcript={identity:owned.id,bytes:effectiveOwnedBytes};
     snapshot={identity:owned.id,bytes:empty};
    }else{
+    if(appendOnlyPrefix)fail('MEMORY_HISTORY_STALE');
     if(options.requireAffiliation)refuseOrigin(operation,'partial-source',['MEMORY_HISTORY_ORIGIN_UNPROVEN']);
     transcript=await read('transcript.jsonl',4*1024*1024);
     const remaining=4*1024*1024-transcript.bytes.length;
@@ -195,6 +215,9 @@ export function createNativeHistoryProvider(options:Options){
   try{revoke();affiliation=origin;await cleanupHeads();
    return await acquire(async operation=>{
     const captureEpoch=epoch;
+    const capturedAppendOnlyPrefix:AppendOnlyPrefix|undefined=options.preserveAppendOnlyPrefixOnRefresh===true&&typeof operation.identities?.[0]==='string'&&operation.prefixLength!==undefined&&operation.prefixDigest!==undefined&&operation.head
+     ? Object.freeze({length:operation.prefixLength,digest:operation.prefixDigest,maxSeq:operation.head.maxSeq,incarnation:operation.identities[0]})
+     : undefined;
     for(const [locator,record] of operation.documents){
      const original=bindDocument(operation,record),digest=historyTranscriptDigest(original);let leaseOperation:Operation|undefined=operation;
      const provider=createMainHistoryProvider(options.actorAuthority,options.actorToken,{
@@ -205,7 +228,7 @@ export function createNativeHistoryProvider(options:Options){
        if(id!==locator)fail('MEMORY_HISTORY_PROVIDER_DENIED');
        if(operation.active&&operation.epoch===epoch){leaseOperation=operation;return run(async()=>bindDocument(operation,record))}
        evidenceGate(captureEpoch);
-       return acquire(async fresh=>{const current=fresh.documents.get(locator);if(!current||historyTranscriptDigest(current.document)!==digest)fail('MEMORY_HISTORY_STALE');leaseOperation=fresh;try{return await run(async()=>bindDocument(fresh,current))}finally{leaseOperation=undefined}},signal);
+       return acquire(async fresh=>{const current=fresh.documents.get(locator);if(!current||historyTranscriptDigest(current.document)!==digest)fail('MEMORY_HISTORY_STALE');leaseOperation=fresh;try{return await run(async()=>bindDocument(fresh,current))}finally{leaseOperation=undefined}},signal,undefined,undefined,capturedAppendOnlyPrefix);
       },
      });
      await options.history.captureTranscript(options.actorToken,provider,locator);gate(operation);
