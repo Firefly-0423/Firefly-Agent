@@ -103,6 +103,7 @@ describe("createCliHostController", () => {
         modelProfiles: [
           { id: "p1", displayName: "DeepSeek-V3.2", provider: "deepseek", model: "deepseek-chat", apiKey: "sk-secret-must-not-leak", baseUrl: "https://api.deepseek.com" },
           { id: "variant-dup-primary", connectionId: "p1", displayName: "DeepSeek-V3.2", provider: "deepseek", model: "deepseek-chat", apiKey: "sk-secret-must-not-leak", baseUrl: "https://api.deepseek.com" },
+          { id: "p2", displayName: "GPT-5", provider: "chatgpt", model: "gpt-5", apiKey: "sk-secret-2", baseUrl: "https://api.openai.com/v1" },
         ],
       }) as never,
       sendFrame: (frame) => frames.push(frame),
@@ -272,6 +273,105 @@ describe("createCliHostController", () => {
       expect(terminals).toHaveLength(1);
       expect(terminals[0]).toMatchObject({ event: "run.error", payload: { runId, code: "E_RUN_CANCELLED" } });
       expect(ctrl.activeRunCount()).toBe(0);
+    } finally {
+      await ctrl.dispose();
+    }
+  });
+
+  it("maps failed tools to ok:false and timeout/max_rounds/runtime_error terminals to run.error (never run.finished)", async () => {
+    const scenarios = [
+      { terminal: { status: "timeout", reason: "timeout" }, expectedCode: "E_RUN_TIMEOUT", expectedCategory: "timeout" },
+      { terminal: { status: "timeout", reason: "max_rounds" }, expectedCode: "E_AGENT_MAX_ROUNDS", expectedCategory: "timeout" },
+      { terminal: { status: "runtime_error", reason: "provider_down" }, expectedCode: "E_RUN_FAILED", expectedCategory: "runtime_error" },
+    ] as const;
+
+    for (const [idx, scenario] of scenarios.entries()) {
+      frames.length = 0;
+      const ctrl = createController({
+        createAgent: () => {
+          const agent = {
+            lastResult: { reply: "", toolResults: [], terminal: scenario.terminal },
+            runWithEvents: (opts: { runId?: string }) =>
+              new Observable<BaseEvent>((observer) => {
+                observer.next({ type: EventType.RUN_STARTED, runId: opts.runId, threadId: "t1" } as BaseEvent);
+                observer.next({ type: EventType.TOOL_CALL_START, toolCallId: `tc-${idx}`, toolCallName: "read_file", toolCallDisplayName: "读取文件" } as BaseEvent);
+                observer.next({ type: EventType.TOOL_CALL_RESULT, toolCallId: `tc-${idx}`, content: "denied", status: "failed" } as BaseEvent);
+                observer.next({ type: EventType.RUN_FINISHED, runId: opts.runId, threadId: "t1", result: scenario.terminal } as BaseEvent);
+                observer.complete();
+              }),
+          };
+          return agent as never;
+        },
+      });
+      try {
+        await ctrl.handleLine(JSON.stringify({ kind: "request", id: `sc-${idx}`, method: "session.create", params: { mode: "code", workspaceRoot: workspaceDir } }));
+        const sessionId = (frames[0] as { result: { session: { id: string } } }).result.session.id;
+        await ctrl.handleLine(JSON.stringify({ kind: "request", id: `rs-${idx}`, method: "run.start", params: { sessionId, text: "测试失败与超时" } }));
+
+        await vi.waitFor(() => {
+          expect(frames.some((f) => f.kind === "event" && f.event === "run.error")).toBe(true);
+        });
+
+        expect(frames.some((f) => f.kind === "event" && f.event === "tool.finished" && f.payload.toolCallId === `tc-${idx}` && f.payload.ok === false)).toBe(true);
+        expect(frames.some((f) => f.kind === "event" && f.event === "run.finished")).toBe(false);
+        const errEvt = frames.find((f) => f.kind === "event" && f.event === "run.error");
+        expect(errEvt).toMatchObject({
+          event: "run.error",
+          payload: { code: scenario.expectedCode, category: scenario.expectedCategory },
+        });
+      } finally {
+        await ctrl.dispose();
+      }
+    }
+  });
+
+  it("validates temporary modelProfileId and reasoningEffort overrides and forwards them consistently to memory and runtime", async () => {
+    const admitRun = vi.fn(() => vi.fn());
+    const observedRunSettings: Array<{ profileId?: string; reasoning?: unknown }> = [];
+    const ctrl = createController({
+      memory: {
+        bindSession: vi.fn(() => Object.freeze({})),
+        noteFreshSession: vi.fn(),
+        ensureSessionObserved: vi.fn(async () => undefined),
+        prepareCliUserMessage: vi.fn(() => Object.freeze({})),
+        finishCliUserMessage: vi.fn(),
+        cancelCliUserMessage: vi.fn(),
+        admitRun,
+      } as never,
+      createAgent: () => ({
+        lastResult: { reply: "ok", toolResults: [], terminal: { status: "success", externalEffectsMayContinue: false } },
+        runWithEvents: (opts: { runId?: string; settings: { profileId?: string; reasoning?: unknown } }) => {
+          observedRunSettings.push({ profileId: opts.settings.profileId, reasoning: opts.settings.reasoning });
+          return new Observable<BaseEvent>((observer) => {
+            observer.next({ type: EventType.RUN_STARTED, runId: opts.runId, threadId: "t1" } as BaseEvent);
+            observer.next({ type: EventType.RUN_FINISHED, runId: opts.runId, threadId: "t1", result: { status: "success" } } as BaseEvent);
+            observer.complete();
+          });
+        },
+      }) as never,
+    });
+    try {
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "s1", method: "session.create", params: { mode: "chat" } }));
+      const sessionId = (frames[0] as { result: { session: { id: string } } }).result.session.id;
+
+      // 非法模型档案与非法思考强度必须在写消息/启动前被拒绝
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "bad-m", method: "run.start", params: { sessionId, text: "hi", modelProfileId: "missing-profile" } }));
+      expect(frames.find((f) => f.kind === "response" && f.id === "bad-m")).toMatchObject({ ok: false, error: { code: "CLI_HOST_PROTOCOL_INVALID" } });
+
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "bad-r", method: "run.start", params: { sessionId, text: "hi", reasoningEffort: "ultra-invalid" } }));
+      expect(frames.find((f) => f.kind === "response" && f.id === "bad-r")).toMatchObject({ ok: false, error: { code: "CLI_HOST_PROTOCOL_INVALID" } });
+      expect(admitRun).not.toHaveBeenCalled();
+
+      // 合法临时模型 + 思考强度：同时传入 admitRun 与 runOptions.settings
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "ok-1", method: "run.start", params: { sessionId, text: "用 p2 高强度思考", modelProfileId: "p2", reasoningEffort: "high" } }));
+      await vi.waitFor(() => {
+        expect(frames.some((f) => f.kind === "event" && f.event === "run.finished")).toBe(true);
+      });
+      expect(admitRun).toHaveBeenCalledWith(expect.anything(), sessionId, {
+        modelProfileId: "p2",
+        reasoning: { mode: "on", effort: "high" },
+      });
+      expect(observedRunSettings[0]?.reasoning).toEqual({ mode: "on", effort: "high" });
     } finally {
       await ctrl.dispose();
     }

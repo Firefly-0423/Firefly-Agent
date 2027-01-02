@@ -14,7 +14,11 @@ import {
   type CliHostRequest,
 } from "../../../shared/cli-host-protocol";
 import { publicRunFailure } from "../../../shared/run-failure";
-import type { ReasoningEffort } from "../../../shared/reasoning";
+import {
+  normalizeReasoningPreference,
+  type ReasoningEffort,
+  type ReasoningPreference,
+} from "../../../shared/reasoning";
 import type { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { createTranscriptSink } from "../../agent/loop/transcript-sink";
 import type { MainCliReadonlyMemory } from "../../agent/memory-runtime/main-cli-readonly-memory";
@@ -62,7 +66,21 @@ interface ActiveRun {
   unsubscribe?: () => void;
 }
 
-const VALID_REASONING_EFFORTS = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh"]);
+const VALID_REASONING_EFFORTS = new Set<ReasoningEffort>(["minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function parseCliReasoningOverride(
+  raw: string | undefined,
+): { ok: true; value?: ReasoningPreference } | { ok: false; message: string } {
+  if (raw === undefined) return { ok: true };
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return { ok: false, message: "思考强度参数不能为空。" };
+  if (trimmed === "off") return { ok: true, value: normalizeReasoningPreference({ mode: "off" }) };
+  if (trimmed === "auto") return { ok: true, value: normalizeReasoningPreference({ mode: "auto" }) };
+  if (VALID_REASONING_EFFORTS.has(trimmed as ReasoningEffort)) {
+    return { ok: true, value: normalizeReasoningPreference({ mode: "on", effort: trimmed as ReasoningEffort }) };
+  }
+  return { ok: false, message: `不支持的思考强度参数: ${raw}` };
+}
 
 function sanitizeErrorMessage(code: string, fallback: string): string {
   if (code === "E_RUN_CANCELLED") return "运行已取消。";
@@ -106,12 +124,14 @@ function projectSessionSummary(session: ChatSession) {
 export function createCliHostController(deps: CliHostControllerDeps) {
   const activeRunsById = new Map<string, ActiveRun>();
   const activeRunIdBySession = new Map<string, string>();
+  const lastApprovalToolByRun = new Map<string, string>();
   const sessionGrants = new Map<string, object>();
   let disposed = false;
 
   const unregisterApproval = registerHeadlessApprovalTransport({
     onRequest: (card: ApprovalRequest) => {
       if (disposed) return;
+      if (card.runId && card.toolId) lastApprovalToolByRun.set(card.runId, card.toolId);
       deps.sendFrame(
         createCliHostEvent("approval.requested", {
           requestId: card.id,
@@ -155,6 +175,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
 
   function finishRunTracking(run: ActiveRun): void {
     activeRunsById.delete(run.runId);
+    lastApprovalToolByRun.delete(run.runId);
     if (activeRunIdBySession.get(run.sessionId) === run.runId) {
       activeRunIdBySession.delete(run.sessionId);
     }
@@ -211,6 +232,20 @@ export function createCliHostController(deps: CliHostControllerDeps) {
       return createCliHostErrorResponse(req.id, "CLI_HOST_PROTOCOL_INVALID", `会话模式为 ${mode}，不能按 ${req.params.mode} 启动。`);
     }
 
+    const parsedReasoning = parseCliReasoningOverride(reasoningEffort);
+    if (!parsedReasoning.ok) {
+      return createCliHostErrorResponse(req.id, "CLI_HOST_PROTOCOL_INVALID", parsedReasoning.message);
+    }
+    const reasoningOverride = parsedReasoning.value;
+
+    const effectiveModelProfileId = modelProfileId ?? session.modelProfileId;
+    if (modelProfileId !== undefined) {
+      const savedProfiles = deps.loadModelSettings().modelProfiles ?? [];
+      if (!savedProfiles.some((p) => p.id === modelProfileId)) {
+        return createCliHostErrorResponse(req.id, "CLI_HOST_PROTOCOL_INVALID", `指定的模型档案不存在: ${modelProfileId}`);
+      }
+    }
+
     // 1. 绑定独立 CLI 会话记忆授权（绝不伪造桌面窗口）
     let sessionGrant: object;
     try {
@@ -239,8 +274,13 @@ export function createCliHostController(deps: CliHostControllerDeps) {
     const userTurnId = `cli-u-${randomUUID()}`;
     const assistantTurnId = `cli-a-${randomUUID()}`;
 
-    // 3. 持久化用户发言（F0 会话正常保存）并登记 CLI 用户源以供 F1-B 只读召回
-    const userTicket = deps.memory.prepareCliUserMessage(sessionGrant, sessionId, userTurnId);
+    // 3. 持久化用户发言（F0 会话正常保存）并登记 CLI 用户源以供 F1-B 只读召回与 F2 历史归属证明
+    try {
+      await deps.memory.ensureSessionObserved?.(sessionId);
+    } catch {
+      // 观测挂载失败不阻断基本运行，由 openRun 统一 fail-closed 校验
+    }
+    const userTicket = deps.memory.prepareCliUserMessage(sessionGrant, sessionId, userTurnId, text, workspaceAuthority);
     try {
       chatsStore.appendMessage(sessionId, {
         id: userTurnId,
@@ -263,7 +303,10 @@ export function createCliHostController(deps: CliHostControllerDeps) {
       return createCliHostErrorResponse(req.id, "CLI_HOST_INTERNAL_ERROR", sanitizeErrorMessage(failure.code, "保存用户消息失败。"));
     }
 
-    const releaseMemory = deps.memory.admitRun(sessionGrant, sessionId);
+    const releaseMemory = deps.memory.admitRun(sessionGrant, sessionId, {
+      ...(effectiveModelProfileId ? { modelProfileId: effectiveModelProfileId } : {}),
+      ...(reasoningOverride ? { reasoning: reasoningOverride } : {}),
+    });
     const controller = new AbortController();
     const activeRun: ActiveRun = {
       runId,
@@ -277,6 +320,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
 
     // 4. 复用真实 AgentRuntime.buildOptions 组装完整 FireflyRunOptions
     let runOptions: FireflyRunOptions;
+    let activeRunToolNames = new Map<string, { toolId: string; toolName: string }>();
     try {
       const freshSession = chatsStore.getSession(sessionId);
       const historyMessages = (freshSession?.messages ?? []).map((m) => ({
@@ -290,7 +334,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
           executionMode: mode,
           userTurnId,
           assistantTurnId,
-          ...(modelProfileId ? { modelProfileId } : session.modelProfileId ? { modelProfileId: session.modelProfileId } : {}),
+          ...(effectiveModelProfileId ? { modelProfileId: effectiveModelProfileId } : {}),
           messages: historyMessages,
           useTranscriptContext: true,
         },
@@ -303,13 +347,13 @@ export function createCliHostController(deps: CliHostControllerDeps) {
         assistantTurnId,
       });
 
-      const nextSettings = { ...built.options.settings };
-      if (reasoningEffort && VALID_REASONING_EFFORTS.has(reasoningEffort as ReasoningEffort)) {
-        nextSettings.reasoning = { mode: "on", effort: reasoningEffort as ReasoningEffort };
-      } else if (reasoningEffort === "off") {
-        nextSettings.reasoning = { mode: "off" };
-      }
+      const nextSettings = {
+        ...built.options.settings,
+        ...(reasoningOverride ? { reasoning: reasoningOverride } : {}),
+      };
 
+      const toolNamesByCallId = new Map<string, { toolId: string; toolName: string }>();
+      const prevOnToolFinished = built.options.onToolFinished;
       runOptions = {
         ...built.options,
         settings: nextSettings,
@@ -318,7 +362,14 @@ export function createCliHostController(deps: CliHostControllerDeps) {
         transcriptSink: sink,
         approvals: "prompt",
         interactiveTools: false,
+        onToolFinished: (ev) => {
+          if (ev.toolCallId && ev.toolId && !toolNamesByCallId.has(ev.toolCallId)) {
+            toolNamesByCallId.set(ev.toolCallId, { toolId: ev.toolId, toolName: ev.toolId });
+          }
+          prevOnToolFinished?.(ev);
+        },
       };
+      activeRunToolNames = toolNamesByCallId;
     } catch (error) {
       finishRunTracking(activeRun);
       logger.warn(LogTag.Runtime, "[CLI Host] buildOptions failed:", error instanceof Error ? `${error.message}` : String(error));
@@ -329,7 +380,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
     // 5. 启动异步流式运行，先回复 run.start 受理回执
     const agent = deps.createAgent ? deps.createAgent() : new FireflyAgent();
     const startedAt = Date.now();
-    const toolNamesByCallId = new Map<string, { toolId: string; toolName: string }>();
+    const toolNamesByCallId = activeRunToolNames;
     let streamedText = "";
 
     const emitTerminalOnce = (emit: () => void): void => {
@@ -337,6 +388,75 @@ export function createCliHostController(deps: CliHostControllerDeps) {
       activeRun.settled = true;
       finishRunTracking(activeRun);
       if (!disposed) emit();
+    };
+
+    const emitRunOutcome = (terminal: { status?: string; reason?: string } | undefined): void => {
+      if (terminal?.status === "cancelled" || controller.signal.aborted) {
+        emitTerminalOnce(() => {
+          deps.sendFrame(
+            createCliHostEvent("run.error", {
+              runId,
+              sessionId,
+              code: "E_RUN_CANCELLED",
+              message: "运行已取消。",
+              category: "cancelled",
+            }),
+          );
+        });
+        return;
+      }
+      if (terminal?.status === "timeout") {
+        const isMaxRounds = terminal.reason === "max_rounds";
+        emitTerminalOnce(() => {
+          deps.sendFrame(
+            createCliHostEvent("run.error", {
+              runId,
+              sessionId,
+              code: isMaxRounds ? "E_AGENT_MAX_ROUNDS" : "E_RUN_TIMEOUT",
+              message: isMaxRounds ? "任务达到最大执行轮次上限，已停止。" : "任务执行超时，请重试。",
+              category: "timeout",
+            }),
+          );
+        });
+        return;
+      }
+      if (terminal && terminal.status !== "success") {
+        emitTerminalOnce(() => {
+          deps.sendFrame(
+            createCliHostEvent("run.error", {
+              runId,
+              sessionId,
+              code: "E_RUN_FAILED",
+              message: "本次运行未能完成，请重试。",
+              category: terminal.status,
+            }),
+          );
+        });
+        return;
+      }
+      const finalText = agent.lastResult?.reply ?? streamedText;
+      if (finalText.length > 0) {
+        try {
+          chatsStore.appendMessage(sessionId, {
+            id: assistantTurnId,
+            role: "model",
+            content: finalText,
+            at: Date.now(),
+          });
+        } catch {
+          // 不阻塞终态回执
+        }
+      }
+      emitTerminalOnce(() => {
+        deps.sendFrame(
+          createCliHostEvent("run.finished", {
+            runId,
+            sessionId,
+            assistantTurnId,
+            finalText,
+          }),
+        );
+      });
     };
 
     const subscription = agent.runWithEvents(runOptions).subscribe({
@@ -378,12 +498,17 @@ export function createCliHostController(deps: CliHostControllerDeps) {
           case EventType.TOOL_CALL_RESULT: {
             const toolCallId = typeof frame.toolCallId === "string" ? frame.toolCallId : "";
             const meta = toolNamesByCallId.get(toolCallId);
-            const ok = frame.status !== "error" && frame.status !== "denied";
+            const fallbackToolId =
+              (typeof frame.toolCallName === "string" && frame.toolCallName)
+              || lastApprovalToolByRun.get(runId)
+              || "unknown_tool";
+            // 严格正向判定：仅当事件明确回报 status === "success" 时标记成功；failed/error/denied/缺失一律为失败
+            const ok = frame.status === "success";
             deps.sendFrame(
               createCliHostEvent("tool.finished", {
                 runId,
                 toolCallId,
-                toolId: meta?.toolId ?? "unknown_tool",
+                toolId: meta?.toolId ?? fallbackToolId,
                 ok,
               }),
             );
@@ -391,43 +516,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
           }
           case EventType.RUN_FINISHED: {
             const terminal = (frame.result as { status?: string; reason?: string } | undefined) ?? agent.lastResult?.terminal;
-            if (terminal?.status === "cancelled" || controller.signal.aborted) {
-              emitTerminalOnce(() => {
-                deps.sendFrame(
-                  createCliHostEvent("run.error", {
-                    runId,
-                    sessionId,
-                    code: "E_RUN_CANCELLED",
-                    message: "运行已取消。",
-                    category: "cancelled",
-                  }),
-                );
-              });
-              return;
-            }
-            const finalText = agent.lastResult?.reply ?? streamedText;
-            if (finalText.length > 0) {
-              try {
-                chatsStore.appendMessage(sessionId, {
-                  id: assistantTurnId,
-                  role: "model",
-                  content: finalText,
-                  at: Date.now(),
-                });
-              } catch {
-                // 不阻塞终态回执
-              }
-            }
-            emitTerminalOnce(() => {
-              deps.sendFrame(
-                createCliHostEvent("run.finished", {
-                  runId,
-                  sessionId,
-                  assistantTurnId,
-                  finalText,
-                }),
-              );
-            });
+            emitRunOutcome(terminal);
             break;
           }
           default:
@@ -451,16 +540,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
       },
       complete: () => {
         if (!activeRun.settled) {
-          emitTerminalOnce(() => {
-            deps.sendFrame(
-              createCliHostEvent("run.finished", {
-                runId,
-                sessionId,
-                assistantTurnId,
-                finalText: agent.lastResult?.reply ?? streamedText,
-              }),
-            );
-          });
+          emitRunOutcome(agent.lastResult?.terminal);
         }
       },
     });
@@ -529,6 +609,7 @@ export function createCliHostController(deps: CliHostControllerDeps) {
           },
           deps.workspaceBindingOwner,
         );
+        deps.memory.noteFreshSession?.(created.id, created.mode);
         if (req.params.workspaceRoot) {
           const bound = bindWorkspace(created.id, req.params.workspaceRoot);
           if (!bound.ok) {

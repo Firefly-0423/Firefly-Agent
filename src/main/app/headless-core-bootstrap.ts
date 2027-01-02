@@ -150,6 +150,15 @@ export async function startHeadlessCore(options: HeadlessCoreOptions): Promise<H
     getSession: chatsStore.getSession,
     getSessionKind: chatsStore.getSessionKind,
     listSessionIds: () => chatsStore.listSessions().map((session) => session.id),
+    lookupSessionTitles: (ids) => {
+      const titles = new Map<string, string>();
+      for (const id of ids) {
+        const title = chatsStore.getSession(id)?.title;
+        if (title) titles.set(id, title);
+      }
+      return titles;
+    },
+    captureWorkspaceBindingForRun: chatsStore.captureWorkspaceBindingForRun,
     store: getConversationTranscriptStore(dataRoot),
     runReader: ((runs) => ({
       get: (runId: string) => runs.evidence(runId),

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -11,7 +11,7 @@ import type { ModelSettings } from "../../model/config/model-settings";
 import { getAdapterForConfig } from "../../model/providers";
 import { vendorConfigFromSettings } from "../../model/providers/vendor-config";
 import { resolveRuntimeProfile } from "../../base/identity/runtime-profile";
-import { createStorageContext } from "../../base/storage/storage-context";
+import { initializeStorageContext, type StorageContext } from "../../base/storage/storage-context";
 import { ConversationTranscriptStore } from "../../conversation/transcript/conversation-transcript-store";
 import { createTranscriptSink } from "../loop/transcript-sink";
 import {
@@ -31,8 +31,9 @@ import { createMainSourceProvider } from "../../memory/core/main-source-provider
 
 const workerBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), "ff-cli-f1b-worker-"));
 const workerPath = path.join(workerBuildDir, "worker.cjs");
+const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ff-cli-f1b-storage-"));
 const wrappingKey = randomBytes(32);
-const tempDirs: string[] = [];
+let storageContext: StorageContext;
 
 beforeAll(async () => {
   await build({
@@ -42,24 +43,29 @@ beforeAll(async () => {
     platform: "node",
     target: "node24",
     format: "cjs",
+    packages: "external",
   });
+  const isolation = path.join(storageRoot, "isolated");
+  const syntheticProd = path.join(storageRoot, "synthetic-prod");
+  fs.mkdirSync(isolation, { recursive: true });
+  fs.mkdirSync(syntheticProd, { recursive: true });
+  storageContext = initializeStorageContext(
+    resolveRuntimeProfile({
+      argv: ["--firefly-profile=test", `--firefly-isolation-root=${isolation}`],
+      env: {},
+      isPackaged: false,
+      productionAppData: syntheticProd,
+    }),
+  );
+  for (const dir of [storageContext.dataRoot, storageContext.logsRoot, storageContext.sessionRoot, ...Object.values(storageContext.memory)]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
 });
 
 afterAll(() => {
   wrappingKey.fill(0);
   fs.rmSync(workerBuildDir, { recursive: true, force: true });
-});
-
-function makeTempDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
+  fs.rmSync(storageRoot, { recursive: true, force: true });
 });
 
 function createSettings(baseUrl: string): ModelSettings {
@@ -67,58 +73,74 @@ function createSettings(baseUrl: string): ModelSettings {
     provider: "openai",
     apiKey: "test-key",
     baseUrl,
-    model: "gpt-test",
+    model: "gpt-4o",
     defaultModelProfileId: "profile-test",
     modelProfiles: [
       {
         id: "profile-test",
-        name: "Test Model",
+        displayName: "Test Model",
         provider: "openai",
         apiKey: "test-key",
         baseUrl,
         model: "gpt-4o",
         contextWindowTokens: 128000,
       },
+      {
+        id: "profile-alt",
+        displayName: "Alt Reasoning Model",
+        provider: "ChatGPT",
+        apiKey: "test-key-alt",
+        baseUrl,
+        model: "gpt-5",
+        explicitTransport: "openai",
+        contextWindowTokens: 128000,
+      },
+      {
+        id: "profile-deepseek",
+        displayName: "DeepSeek V4",
+        provider: "DeepSeek（深度求索）",
+        apiKey: "test-key-ds",
+        baseUrl,
+        model: "deepseek-v4",
+        explicitTransport: "openai",
+        reasoning: { mode: "on", effort: "high" },
+        contextWindowTokens: 128000,
+      },
     ],
   } as unknown as ModelSettings;
 }
 
-describe("createMainCliReadonlyMemory (F1 option B: read-only recall, zero writes)", () => {
-  it("recalls authorized F1 facts into CLI context, blocks all F1 policy writes, and attaches the no-write notice", async () => {
-    const root = makeTempDir("ff-cli-f1b-");
-    const isolation = path.join(root, "isolated");
-    const syntheticProd = path.join(root, "synthetic-prod");
-    fs.mkdirSync(isolation, { recursive: true });
-    fs.mkdirSync(syntheticProd, { recursive: true });
-    const storageContext = createStorageContext(
-      resolveRuntimeProfile({
-        argv: ["--firefly-profile=test", `--firefly-isolation-root=${isolation}`],
-        env: {},
-        isPackaged: false,
-        productionAppData: syntheticProd,
+async function openFreshMemoryClient(tag: string) {
+  for (const dir of Object.values(storageContext.memory)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const wrapBinding = { recordType: "synthetic-wrap", id: tag, schemaVersion: 1, keyVersion: 1 };
+  const client = await MemoryClient.open({
+    storage: storageContext,
+    keyProtection: {
+      protect: async (bytes) => sealPayload(wrappingKey, wrapBinding, bytes),
+      unprotect: async (bytes) => openPayload(wrappingKey, wrapBinding, bytes),
+    },
+    workerFactory: (data) =>
+      new Worker(workerPath, {
+        workerData: data,
+        execArgv: [],
+        env: { ...process.env, NODE_PATH: path.resolve("node_modules") },
       }),
-    );
-    for (const dir of [storageContext.dataRoot, storageContext.logsRoot, storageContext.sessionRoot, ...Object.values(storageContext.memory)]) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const wrapBinding = { recordType: "synthetic-wrap", id: "cli-f1b-test", schemaVersion: 1, keyVersion: 1 };
+  });
+  let closed = false;
+  const closeOnce = async () => {
+    if (closed) return;
+    closed = true;
+    await client.close().catch(() => undefined);
+  };
+  return { client, closeOnce };
+}
 
-    const client = await MemoryClient.open({
-      storage: storageContext,
-      keyProtection: {
-        protect: async (bytes) => sealPayload(wrappingKey, wrapBinding, bytes),
-        unprotect: async (bytes) => openPayload(wrappingKey, wrapBinding, bytes),
-      },
-      workerFactory: (data) => new Worker(workerPath, { workerData: data, execArgv: [] }),
-    });
-
-    let clientClosed = false;
-    const closeClientOnce = async () => {
-      if (clientClosed) return;
-      clientClosed = true;
-      await client.close().catch(() => undefined);
-    };
-
+describe("createMainCliReadonlyMemory (F1-B + F2 history + P1-3/P1-4)", () => {
+  it("recalls authorized F1 facts into CLI context, blocks all F1 policy writes, and attaches the no-write notice", async () => {
+    const { client, closeOnce } = await openFreshMemoryClient("cli-f1b-test");
     const capturedBodies: string[] = [];
     const server = http.createServer((req, res) => {
       let body = "";
@@ -133,197 +155,517 @@ describe("createMainCliReadonlyMemory (F1 option B: read-only recall, zero write
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    const address = server.address();
-    const baseUrl = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/v1`;
+    const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
 
     try {
-    // 1. 预置一条由桌面版合法写入的 F1 长期记忆（称呼偏好）
-    const desktopSeedText = "请叫我开拓者";
-    const seedAuthority = createMainActorAuthority({
-      resolveActor: () => CLI_SHARED_MEMORY_ACTOR,
-    });
-    const seedRegistry = createMainSourceRegistry(client, { coordinate: seedAuthority.coordinate });
-    const seedAccess = seedRegistry.authority.access(CLI_SHARED_MEMORY_SCOPE);
-    const seedProvider = createMainSourceProvider({
-      providerId: "desktop-chat-user-v1",
-      authorize: () => true,
-      withLease: async (identity, op) =>
-        op(async () => ({
-          ...identity,
-          text: desktopSeedText,
-          role: "user",
-          trust: "direct-user-event",
-          state: "live",
-          contentRevision: 1,
-          generation: "gen-seed-1",
-          occurredAt: 1700000000000,
-          timeZone: "Asia/Shanghai",
-        })),
-    });
-    const seedActor = seedAuthority.bindActor(
-      seedAccess,
-      seedProvider,
-      { providerId: "desktop-chat-user-v1", sessionId: "desktop-sess-1", messageId: "u-seed-1" },
-      { sessionMode: "persistent" },
-    );
-    const seedRef = await seedRegistry.capture(
-      seedAccess,
-      seedProvider,
-      { providerId: "desktop-chat-user-v1", sessionId: "desktop-sess-1", messageId: "u-seed-1" },
-    );
-    const seedPolicy = createMainPolicy({
-      registry: seedRegistry,
-      transport: client,
-      actorAuthority: seedAuthority,
-      resolveActor: () => CLI_SHARED_MEMORY_ACTOR,
-    });
-    const integrated = await seedPolicy.integrate(seedActor, seedRef);
-    expect(integrated.items.some((item) => item.status === "active")).toBe(true);
-
-    // 2. 包装 transport，记录所有对 policyCommand 的调用，断言 CLI 运行期间零写入
-    const policyCalls: Array<{ kind: string }> = [];
-    const wrappedBackend: ProductionMemoryBackend = {
-      transport: {
-        sourceCommand: (req) => client.sourceCommand(req),
-        policyCommand: (req) => {
-          policyCalls.push({ kind: req.kind });
-          return client.policyCommand(req);
-        },
-        recallCommand: (req) => client.recallCommand(req),
-        historyCommand: (req) => client.historyCommand(req),
-        contextCommand: (req) => client.contextCommand(req),
-      },
-      endpointFactory: { open: async () => { throw new Error("NOT_USED"); } } as never,
-      close: closeClientOnce,
-    };
-
-    const transcriptStore = new ConversationTranscriptStore(storageContext.dataRoot);
-    const sessions = new Map<string, ChatSession>();
-    sessions.set("desktop-sess-1", {
-      id: "desktop-sess-1",
-      title: "桌面预置",
-      mode: "chat",
-      modelProfileId: "profile-test",
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      messages: [{ id: "u-seed-1", role: "user", content: desktopSeedText, timestamp: 1700000000000 }],
-    });
-    const session: ChatSession = {
-      id: "cli-sess-1",
-      title: "CLI 测试",
-      mode: "chat",
-      modelProfileId: "profile-test",
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      messages: [],
-    };
-    sessions.set(session.id, session);
-
-    let lockOwned = true;
-    const cliMemory = createMainCliReadonlyMemory({
-      isPrimaryLockOwned: () => lockOwned,
-      getSession: (id) => sessions.get(id),
-      getSessionKind: (id) => {
-        const s = sessions.get(id);
-        return s ? { mode: s.mode, temporary: Boolean(s.temporary) } : null;
-      },
-      listSessionIds: () => [...sessions.keys()],
-      store: transcriptStore,
-      settings: () => createSettings(baseUrl),
-      openBackend: async () => wrappedBackend,
-    });
-
-    try {
-      // 3. 绑定 CLI 会话并发起一条原本在桌面会直接写入 F1 的偏好句（“我默认用 bash”），验证 F1-B 物理零写入且召回已有“开拓者”
-      const sessionGrant = cliMemory.bindSession("cli-sess-1");
-      const userTurnId = "cli-u-1";
-      const assistantTurnId = "cli-a-1";
-      const userText = "我默认用 bash";
-
-      const ticket = cliMemory.prepareCliUserMessage(sessionGrant, "cli-sess-1", userTurnId);
-      session.messages.push({ id: userTurnId, role: "user", content: userText, timestamp: Date.now() });
-      await transcriptStore.append("cli-sess-1", {
-        id: `user:${userTurnId}:r1`,
-        kind: "user",
-        turnId: userTurnId,
-        revision: 1,
-        at: Date.now(),
-        payload: { text: userText },
+      const desktopSeedText = "请叫我开拓者";
+      const seedAuthority = createMainActorAuthority({ resolveActor: () => CLI_SHARED_MEMORY_ACTOR });
+      const seedRegistry = createMainSourceRegistry(client, { coordinate: seedAuthority.coordinate });
+      const seedAccess = seedRegistry.authority.access(CLI_SHARED_MEMORY_SCOPE);
+      const seedProvider = createMainSourceProvider({
+        providerId: "desktop-chat-user-v1",
+        authorize: () => true,
+        withLease: async (identity, op) =>
+          op(async () => ({
+            ...identity,
+            text: desktopSeedText,
+            role: "user",
+            trust: "direct-user-event",
+            state: "live",
+            contentRevision: 1,
+            generation: "gen-seed-1",
+            occurredAt: 1700000000000,
+            timeZone: "Asia/Shanghai",
+          })),
       });
-      cliMemory.finishCliUserMessage(ticket);
+      const seedActor = seedAuthority.bindActor(
+        seedAccess,
+        seedProvider,
+        { providerId: "desktop-chat-user-v1", sessionId: "desktop-sess-1", messageId: "u-seed-1" },
+        { sessionMode: "persistent" },
+      );
+      const seedRef = await seedRegistry.capture(
+        seedAccess,
+        seedProvider,
+        { providerId: "desktop-chat-user-v1", sessionId: "desktop-sess-1", messageId: "u-seed-1" },
+      );
+      const seedPolicy = createMainPolicy({
+        registry: seedRegistry,
+        transport: client,
+        actorAuthority: seedAuthority,
+        resolveActor: () => CLI_SHARED_MEMORY_ACTOR,
+      });
+      const integrated = await seedPolicy.integrate(seedActor, seedRef);
+      expect(integrated.items.some((item) => item.status === "active")).toBe(true);
 
-      const releaseRun = cliMemory.admitRun(sessionGrant, "cli-sess-1");
-      const sink = createTranscriptSink({
+      const policyCalls: Array<{ kind: string }> = [];
+      const wrappedBackend: ProductionMemoryBackend = {
+        transport: {
+          sourceCommand: (req) => client.sourceCommand(req),
+          policyCommand: (req) => {
+            policyCalls.push({ kind: req.kind });
+            return client.policyCommand(req);
+          },
+          recallCommand: (req) => client.recallCommand(req),
+          historyCommand: (req) => client.historyCommand(req),
+          contextCommand: (req) => client.contextCommand(req),
+        },
+        endpointFactory: { open: async () => { throw new Error("NOT_USED"); } } as never,
+        close: closeOnce,
+      };
+
+      const transcriptStore = new ConversationTranscriptStore(storageContext.dataRoot);
+      const sqliteOwner = transcriptStore.startSqliteOwner({
+        legacyDataRoot: storageContext.dataRoot,
+        assertPrimary: () => true,
+      });
+      const sessions = new Map<string, ChatSession>();
+      sessions.set("desktop-sess-1", {
+        id: "desktop-sess-1",
+        title: "桌面预置",
+        mode: "chat",
+        modelProfileId: "profile-test",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: [{ id: "u-seed-1", role: "user", content: desktopSeedText, at: 1700000000000 }],
+      });
+      const session: ChatSession = {
+        id: "cli-sess-1",
+        title: "CLI 测试",
+        mode: "chat",
+        modelProfileId: "profile-test",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: [],
+      };
+      sessions.set(session.id, session);
+
+      let lockOwned = true;
+      const cliMemory = createMainCliReadonlyMemory({
+        isPrimaryLockOwned: () => lockOwned,
+        getSession: (id) => sessions.get(id),
+        getSessionKind: (id) => {
+          const s = sessions.get(id);
+          return s ? { mode: s.mode, temporary: Boolean(s.temporary) } : null;
+        },
+        listSessionIds: () => [...sessions.keys()],
         store: transcriptStore,
-        conversationId: "cli-sess-1",
-        runId: "cli-run-1",
-        assistantTurnId,
+        settings: () => createSettings(baseUrl),
+        openBackend: async () => wrappedBackend,
       });
 
-      const memRun = await cliMemory.openRun({
-        conversationId: "cli-sess-1",
-        runId: "cli-run-1",
-        transcriptSink: sink,
-        messages: [{ role: "user", content: userText }],
-        soulSystemBaseContent: "你是流萤。",
-        toolSystemContent: "",
-        timeoutMs: 30_000,
-        settings: { provider: "openai", apiKey: "test-key", baseUrl, model: "gpt-4o", contextWindowTokens: 128000 },
-      });
+      try {
+        const sessionGrant = cliMemory.bindSession("cli-sess-1");
+        cliMemory.noteFreshSession("cli-sess-1", "chat");
+        await cliMemory.ensureSessionObserved("cli-sess-1");
+        const userTurnId = "cli-u-1";
+        const assistantTurnId = "cli-a-1";
+        const userText = "我默认用 bash";
 
-      const vendorConfig = vendorConfigFromSettings(createSettings(baseUrl).modelProfiles![0]);
-      const deltas: string[] = [];
-      const response = await memRun.call({
-        request: {
-          model: vendorConfig.model,
-          messages: [
-            { role: "system", content: "你是流萤。" },
-            { role: "user", content: userText },
-          ],
-          stream: true,
-        },
-        config: vendorConfig,
-        adapter: getAdapterForConfig(vendorConfig),
-        timeoutMs: 15_000,
-        onDelta: (delta) => { if (typeof delta === "string") deltas.push(delta); },
-      });
+        const ticket = cliMemory.prepareCliUserMessage(sessionGrant, "cli-sess-1", userTurnId, userText);
+        session.messages.push({ id: userTurnId, role: "user", content: userText, at: Date.now() });
+        await transcriptStore.append("cli-sess-1", {
+          id: `user:${userTurnId}:r1`,
+          kind: "user",
+          turnId: userTurnId,
+          revision: 1,
+          at: Date.now(),
+          payload: { text: userText },
+        });
+        cliMemory.finishCliUserMessage(ticket);
 
-      expect(response.content ?? response.text ?? deltas.join("")).toContain("你好，开拓者！");
-      expect(capturedBodies).toHaveLength(1);
-      const wireBody = capturedBodies[0];
-
-      // 断言 1：已授权的 F1 记忆（“开拓者”）被真实召回进发往模型的 HTTP wire body
-      expect(wireBody).toContain("开拓者");
-      // 断言 2：明确注入只读边界提醒，防止模型声称记住了新内容
-      expect(wireBody).toContain(CLI_READONLY_MEMORY_NOTICE);
-      // 断言 3：policyCommand 仅发生了只读 audit，零 event / integrate / natural 写入！
-      const writeOps = policyCalls.filter((c) => c.kind !== "audit");
-      expect(writeOps).toEqual([]);
-      // 断言 4：使用的是共享本地用户源命名空间 + 独立 CLI 会话权威（不伪造桌面窗口）
-      expect(CLI_USER_SOURCE_PROVIDER).toBe("desktop-chat-user-v1");
-
-      await memRun.close();
-      releaseRun();
-
-      // 4. 丢锁后再次 openRun 必须 fail-closed 拒绝
-      lockOwned = false;
-      await expect(
-        cliMemory.openRun({
+        const releaseRun = cliMemory.admitRun(sessionGrant, "cli-sess-1");
+        const sink = createTranscriptSink({
+          store: transcriptStore,
           conversationId: "cli-sess-1",
-          runId: "cli-run-2",
+          runId: "cli-run-1",
+          assistantTurnId,
+        });
+
+        const memRun = await cliMemory.openRun({
+          conversationId: "cli-sess-1",
+          runId: "cli-run-1",
           transcriptSink: sink,
-          messages: [{ role: "user", content: "hi" }],
+          messages: [{ role: "user", content: userText }],
           soulSystemBaseContent: "你是流萤。",
           toolSystemContent: "",
           timeoutMs: 30_000,
           settings: { provider: "openai", apiKey: "test-key", baseUrl, model: "gpt-4o", contextWindowTokens: 128000 },
-        }),
-      ).rejects.toThrow("MEMORY_CLI_SESSION_DENIED");
+        });
+
+        const vendorConfig = vendorConfigFromSettings(createSettings(baseUrl).modelProfiles![0]);
+        const deltas: string[] = [];
+        const response = await memRun.call({
+          request: {
+            model: vendorConfig.model,
+            messages: [
+              { role: "system", content: "你是流萤。" },
+              { role: "user", content: userText },
+            ],
+            stream: true,
+          },
+          config: vendorConfig,
+          adapter: getAdapterForConfig(vendorConfig),
+          timeoutMs: 15_000,
+          onDelta: (delta) => { if (typeof delta === "string") deltas.push(delta); },
+        });
+
+        expect(response.content ?? response.text ?? deltas.join("")).toContain("你好，开拓者！");
+        expect(capturedBodies).toHaveLength(1);
+        const wireBody = capturedBodies[0];
+
+        expect(wireBody).toContain("开拓者");
+        expect(wireBody).toContain(CLI_READONLY_MEMORY_NOTICE);
+        // 仅允许只读 audit / generation 查询，零写入命令
+        const writeOps = policyCalls.filter((c) => c.kind !== "audit" && c.kind !== "generation");
+        expect(writeOps).toEqual([]);
+        expect(CLI_USER_SOURCE_PROVIDER).toBe("desktop-chat-user-v1");
+
+        await memRun.close();
+        releaseRun();
+
+        // 丢锁后 fail-closed 拒绝
+        lockOwned = false;
+        await expect(
+          cliMemory.openRun({
+            conversationId: "cli-sess-1",
+            runId: "cli-run-2",
+            transcriptSink: sink,
+            messages: [{ role: "user", content: "hi" }],
+            soulSystemBaseContent: "你是流萤。",
+            toolSystemContent: "",
+            timeoutMs: 30_000,
+            settings: { provider: "openai", apiKey: "test-key", baseUrl, model: "gpt-4o", contextWindowTokens: 128000 },
+          }),
+        ).rejects.toThrow("MEMORY_CLI_SESSION_DENIED");
+      } finally {
+        await cliMemory.close();
+        sqliteOwner.close();
+      }
     } finally {
-      await cliMemory.close();
+      await closeOnce();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("supports temporary modelProfileId + reasoning override (P1-3), DeepSeek thinking continuation (P1-4), and cross-session F2 history retrieval (P1-5)", async () => {
+    const { client, closeOnce } = await openFreshMemoryClient("cli-p1-345-test");
+    const capturedPayloads: Array<Record<string, unknown>> = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk.toString("utf8"); });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}") as Record<string, unknown>;
+        capturedPayloads.push(parsed);
+        res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+        const model = String(parsed.model ?? "");
+        if (model === "deepseek-v4") {
+          res.write(`data: ${JSON.stringify({ id: "ds-1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "DS_CHAIN_THOUGHT_OK" }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ id: "ds-1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "DeepSeek 思考回复完成。" }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ id: "ds-1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+        } else {
+          res.write(`data: ${JSON.stringify({ id: "cmpl-alt", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "收到，青铜阀门已核对。" }, finish_reason: null }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ id: "cmpl-alt", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    const baseSettings = createSettings(baseUrl);
+
+    try {
+      const wrappedBackend: ProductionMemoryBackend = {
+        transport: {
+          sourceCommand: (req) => client.sourceCommand(req),
+          policyCommand: (req) => client.policyCommand(req),
+          recallCommand: (req) => client.recallCommand(req),
+          historyCommand: (req) => client.historyCommand(req),
+          contextCommand: (req) => client.contextCommand(req),
+        },
+        endpointFactory: { open: async () => { throw new Error("NOT_USED"); } } as never,
+        close: closeOnce,
+      };
+
+      const transcriptStore = new ConversationTranscriptStore(storageContext.dataRoot);
+      const sqliteOwner = transcriptStore.startSqliteOwner({
+        legacyDataRoot: storageContext.dataRoot,
+        assertPrimary: () => true,
+      });
+      const sessions = new Map<string, ChatSession>();
+      const sessionA: ChatSession = {
+        id: "cli-hist-a",
+        title: "曲率引擎维修",
+        mode: "chat",
+        modelProfileId: "profile-test",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: [],
+      };
+      const sessionB: ChatSession = {
+        id: "cli-hist-b",
+        title: "跨会话查询",
+        mode: "chat",
+        modelProfileId: "profile-test",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: [],
+      };
+      const sessionDs: ChatSession = {
+        id: "cli-ds-cont",
+        title: "DeepSeek 续聊",
+        mode: "chat",
+        modelProfileId: "profile-deepseek",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        messages: [],
+      };
+      sessions.set(sessionA.id, sessionA);
+      sessions.set(sessionB.id, sessionB);
+      sessions.set(sessionDs.id, sessionDs);
+
+      const cliMemory = createMainCliReadonlyMemory({
+        isPrimaryLockOwned: () => true,
+        getSession: (id) => sessions.get(id),
+        getSessionKind: (id) => {
+          const s = sessions.get(id);
+          return s ? { mode: s.mode, temporary: Boolean(s.temporary) } : null;
+        },
+        listSessionIds: () => [...sessions.keys()],
+        store: transcriptStore,
+        settings: () => baseSettings,
+        openBackend: async () => wrappedBackend,
+      });
+
+      try {
+        // --- P1-3 + P1-5 准备：在 Session A 临时切换到 profile-alt + reasoning_effort=high，并落盘受 F2 归属证明保护的对话 ---
+        const grantA = cliMemory.bindSession(sessionA.id);
+        cliMemory.noteFreshSession(sessionA.id, "chat");
+        await cliMemory.ensureSessionObserved(sessionA.id);
+        const uA = "u-hist-a1";
+        const aA = "a-hist-a1";
+        const textA = "去年我们在星穹列车修好了曲率引擎的青铜阀门。";
+        const ticketA = cliMemory.prepareCliUserMessage(grantA, sessionA.id, uA, textA);
+        sessionA.messages.push({ id: uA, role: "user", content: textA, at: Date.now() });
+        await transcriptStore.append(sessionA.id, {
+          id: `user:v1:${uA}:r1`,
+          kind: "user",
+          turnId: uA,
+          revision: 1,
+          at: Date.now(),
+          payload: { text: textA },
+        });
+        cliMemory.finishCliUserMessage(ticketA);
+
+        const releaseA = cliMemory.admitRun(grantA, sessionA.id, {
+          modelProfileId: "profile-alt",
+          reasoning: { mode: "on", effort: "high" },
+        });
+        const sinkA = createTranscriptSink({ store: transcriptStore, conversationId: sessionA.id, runId: "run-a1", assistantTurnId: aA });
+        const altProfile = baseSettings.modelProfiles![1];
+        const altVendor = vendorConfigFromSettings({ ...altProfile, reasoning: { mode: "on", effort: "high" } });
+        const memRunA = await cliMemory.openRun({
+          conversationId: sessionA.id,
+          runId: "run-a1",
+          transcriptSink: sinkA,
+          messages: [{ role: "user", content: textA }],
+          soulSystemBaseContent: "你是流萤。",
+          toolSystemContent: "",
+          timeoutMs: 30_000,
+          settings: { ...altVendor, profileId: "profile-alt", contextWindowTokens: 128000 },
+        });
+        const boundSinkA = memRunA.bindSink(sinkA);
+        const respA = await memRunA.call({
+          request: {
+            model: altVendor.model,
+            messages: [
+              { role: "system", content: "你是流萤。" },
+              { role: "user", content: textA },
+            ],
+            stream: true,
+          },
+          config: altVendor,
+          adapter: getAdapterForConfig(altVendor),
+          timeoutMs: 15_000,
+        });
+        await boundSinkA.appendAssistant({ message: respA.assistantMessage });
+        await boundSinkA.checkpoint();
+        await memRunA.close();
+        releaseA();
+
+        // P1-3 断言：发往模型的请求使用了临时切换的 gpt-5 与 reasoning_effort=high，且未改写原设置
+        expect(capturedPayloads[0]?.model).toBe("gpt-5");
+        expect(capturedPayloads[0]?.reasoning_effort).toBe("high");
+        expect(baseSettings.modelProfiles![1].reasoning).toBeUndefined();
+
+        // --- P1-5 断言：在全新的 Session B 查询曲率引擎零件，F2 历史检索应召回 Session A 的“青铜阀门” ---
+        const grantB = cliMemory.bindSession(sessionB.id);
+        cliMemory.noteFreshSession(sessionB.id, "chat");
+        await cliMemory.ensureSessionObserved(sessionB.id);
+        const uB = "u-hist-b1";
+        const aB = "a-hist-b1";
+        const textB = "还记得上次修曲率引擎的时候换了什么青铜阀门吗？";
+        const ticketB = cliMemory.prepareCliUserMessage(grantB, sessionB.id, uB, textB);
+        sessionB.messages.push({ id: uB, role: "user", content: textB, at: Date.now() });
+        await transcriptStore.append(sessionB.id, {
+          id: `user:v1:${uB}:r1`,
+          kind: "user",
+          turnId: uB,
+          revision: 1,
+          at: Date.now(),
+          payload: { text: textB },
+        });
+        cliMemory.finishCliUserMessage(ticketB);
+
+        const releaseB = cliMemory.admitRun(grantB, sessionB.id);
+        const sinkB = createTranscriptSink({ store: transcriptStore, conversationId: sessionB.id, runId: "run-b1", assistantTurnId: aB });
+        const defVendor = vendorConfigFromSettings(baseSettings.modelProfiles![0]);
+        const memRunB = await cliMemory.openRun({
+          conversationId: sessionB.id,
+          runId: "run-b1",
+          transcriptSink: sinkB,
+          messages: [{ role: "user", content: textB }],
+          soulSystemBaseContent: "你是流萤。",
+          toolSystemContent: "",
+          timeoutMs: 30_000,
+          settings: { ...defVendor, profileId: "profile-test", contextWindowTokens: 128000 },
+        });
+        await memRunB.call({
+          request: {
+            model: defVendor.model,
+            messages: [
+              { role: "system", content: "你是流萤。" },
+              { role: "user", content: textB },
+            ],
+            stream: true,
+          },
+          config: defVendor,
+          adapter: getAdapterForConfig(defVendor),
+          timeoutMs: 15_000,
+        });
+        await memRunB.close();
+        releaseB();
+
+        const wireB = JSON.stringify(capturedPayloads[1]);
+        expect(wireB).toContain("星穹列车修好了曲率引擎的青铜阀门");
+
+        // --- P1-4 断言：DeepSeek 思考模式 + tools 两轮续聊（带原生 reasoning_content 签名回传，绝不报 CONTINUATION_UNAVAILABLE） ---
+        const dsVendor = vendorConfigFromSettings(baseSettings.modelProfiles![2]);
+        const dsAdapter = getAdapterForConfig(dsVendor);
+        const dummyTool = {
+          name: "ping_tool",
+          description: "ping",
+          parameters: { type: "object", properties: {} },
+        };
+        const grantDs = cliMemory.bindSession(sessionDs.id);
+        cliMemory.noteFreshSession(sessionDs.id, "chat");
+        await cliMemory.ensureSessionObserved(sessionDs.id);
+
+        // Turn 1
+        const uDs1 = "u-ds-1";
+        const aDs1 = "a-ds-1";
+        const tDs1 = cliMemory.prepareCliUserMessage(grantDs, sessionDs.id, uDs1, "第一轮思考问题");
+        sessionDs.messages.push({ id: uDs1, role: "user", content: "第一轮思考问题", at: Date.now() });
+        await transcriptStore.append(sessionDs.id, {
+          id: `user:v1:${uDs1}:r1`,
+          kind: "user",
+          turnId: uDs1,
+          revision: 1,
+          at: Date.now(),
+          payload: { text: "第一轮思考问题" },
+        });
+        cliMemory.finishCliUserMessage(tDs1);
+        const relDs1 = cliMemory.admitRun(grantDs, sessionDs.id);
+        const sinkDs1 = createTranscriptSink({ store: transcriptStore, conversationId: sessionDs.id, runId: "run-ds-1", assistantTurnId: aDs1 });
+        const runDs1 = await cliMemory.openRun({
+          conversationId: sessionDs.id,
+          runId: "run-ds-1",
+          transcriptSink: sinkDs1,
+          messages: [{ role: "user", content: "第一轮思考问题" }],
+          soulSystemBaseContent: "你是流萤。",
+          toolSystemContent: "",
+          timeoutMs: 30_000,
+          settings: { ...dsVendor, profileId: "profile-deepseek", contextWindowTokens: 128000 },
+        });
+        const boundSinkDs1 = runDs1.bindSink(sinkDs1);
+        const respDs1 = await runDs1.call({
+          request: {
+            model: dsVendor.model,
+            messages: [
+              { role: "system", content: "你是流萤。" },
+              { role: "user", content: "第一轮思考问题" },
+            ],
+            tools: [dummyTool],
+            stream: true,
+          },
+          config: dsVendor,
+          adapter: dsAdapter,
+          timeoutMs: 15_000,
+        });
+        await boundSinkDs1.appendAssistant({ message: respDs1.assistantMessage });
+        await boundSinkDs1.checkpoint();
+        await runDs1.close();
+        relDs1();
+
+        // Turn 2：带 tools 继续聊，DeepSeek 适配器会校验第 1 轮 assistant 消息的 nativeContinuationAuthorized 与 reasoning_content
+        const uDs2 = "u-ds-2";
+        const aDs2 = "a-ds-2";
+        const tDs2 = cliMemory.prepareCliUserMessage(grantDs, sessionDs.id, uDs2, "继续展开讲第二轮");
+        sessionDs.messages.push({ id: uDs2, role: "user", content: "继续展开讲第二轮", at: Date.now() });
+        await transcriptStore.append(sessionDs.id, {
+          id: `user:v1:${uDs2}:r1`,
+          kind: "user",
+          turnId: uDs2,
+          revision: 1,
+          at: Date.now(),
+          payload: { text: "继续展开讲第二轮" },
+        });
+        cliMemory.finishCliUserMessage(tDs2);
+        const relDs2 = cliMemory.admitRun(grantDs, sessionDs.id);
+        const sinkDs2 = createTranscriptSink({ store: transcriptStore, conversationId: sessionDs.id, runId: "run-ds-2", assistantTurnId: aDs2 });
+        const runDs2 = await cliMemory.openRun({
+          conversationId: sessionDs.id,
+          runId: "run-ds-2",
+          transcriptSink: sinkDs2,
+          messages: [
+            { role: "user", content: "第一轮思考问题" },
+            { role: "assistant", content: "DeepSeek 思考回复完成。" },
+            { role: "user", content: "继续展开讲第二轮" },
+          ],
+          soulSystemBaseContent: "你是流萤。",
+          toolSystemContent: "",
+          timeoutMs: 30_000,
+          settings: { ...dsVendor, profileId: "profile-deepseek", contextWindowTokens: 128000 },
+        });
+        await runDs2.call({
+          request: {
+            model: dsVendor.model,
+            messages: [
+              { role: "system", content: "你是流萤。" },
+              { role: "user", content: "第一轮思考问题" },
+              { role: "assistant", content: "DeepSeek 思考回复完成。" },
+              { role: "user", content: "继续展开讲第二轮" },
+            ],
+            tools: [dummyTool],
+            stream: true,
+          },
+          config: dsVendor,
+          adapter: dsAdapter,
+          timeoutMs: 15_000,
+        });
+        await runDs2.close();
+        relDs2();
+
+        const dsTurn2Payload = capturedPayloads[3] as { messages?: Array<{ role: string; reasoning_content?: string }> };
+        const dsAssistantMsg = dsTurn2Payload.messages?.find((m) => m.role === "assistant");
+        expect(dsAssistantMsg?.reasoning_content).toBe("DS_CHAIN_THOUGHT_OK");
+      } finally {
+        await cliMemory.close();
+        sqliteOwner.close();
+      }
     } finally {
-      await closeClientOnce();
+      await closeOnce();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
