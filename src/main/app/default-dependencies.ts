@@ -84,7 +84,7 @@ import { applyGeneralSettings, handleGeneralSettingsChanged, syncVolcanoSearchMc
 import { registerMemoryUserToolIpc } from "../features/memory/memory-user-ipc";
 import { configureDocumentIndexQueue } from "../knowledge/rag/document-index-queue";
 import { runDocumentIndexJob } from "../knowledge/rag/document-index-worker";
-import { createLlmClient } from "../agent/services/llm/llm-client";
+import { createSharedAgentRuntime, createSharedCoreServices, registerSharedCoreTools } from "./shared-core-assembly";
 import { createEmbeddingIndexService } from "../agent/services/embedding/embedding-index-service";
 import "../memory/legacy/rag-recall-source";
 import { addL2MemoryVector, deleteUserMemoryVectors, flushRAGStore, flushRAGStoreSync, getEntriesBySource, initRAG, isUserMemoryVectorStoreReady, } from "../knowledge/rag";
@@ -305,40 +305,17 @@ function handlePlanGetState(payload: { conversationId?: string }) {
 // ---- 低成本服务 ----
 
 function buildLowCostServices(shell: ShellResult, defaultMemory: DefaultMemory | null): CoreServices {
-  const llm = createLlmClient();
+  const { llm, git, resolveCodeGit, lsp } = createSharedCoreServices({
+    getWorkspaceSession: readOrdinaryWorkspaceSession,
+  });
   const embedding = createEmbeddingIndexService();
   const social = createSocialContextService({ llmClient: llm, enqueueLLMTask });
   const proactive = createProactiveLifecycle({ loadGeneralSettings, memoryHost:defaultMemory?.backgroundHost });
   // 主动聊天只做装配，触发器由 background 阶段启动
   proactive.initializeProactiveChatService();
 
-  bootstrapConfigGetters({ loadGeneralSettings });
-
-  // 把语言设置同步到 Locale Context
-  const startupSettings = loadGeneralSettings();
-  updateLocaleContext({
-    uiLocale: startupSettings.language,
-    dateLocale: startupSettings.language,
-    asrLanguage: startupSettings.asrLanguage,
-  });
-
   // 桌宠“工作中”信号：Agent 调用工具期间为 true
   setLive2dWorkSignalSender((working) => shell.windowManager.sendToPetWindow(IPC.LIVE2D_WORKING_CHANGED, working));
-
-  // Git 可执行文件的探测结果在进程内缓存：成功一次后不再重复探测，
-  // 免得启动高峰的偶发超时让 Git 面板误报；失败不缓存，下次重试
-  let gitExecutable: ResolvedGitExecutable | null = null;
-  const bundledGit = (): string =>
-    app.isPackaged
-      ? path.join(process.resourcesPath, "mingit", "cmd", "git.exe")
-      : path.join(app.getAppPath(), "resources", "mingit", "cmd", "git.exe");
-  const resolveCodeGit = async () => {
-    gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
-    return gitExecutable;
-  };
-  const git = createGitService({ getSession: readOrdinaryWorkspaceSession, resolveExecutable: resolveCodeGit, getBundledLocalReviewGitPath: bundledGit });
-
-  const lsp = new LspManager({ getServerOverrides: () => loadGeneralSettings().lspServerOverrides });
 
   // 截图服务：热键与原生 helper 的 IPC 在这里接好，预热留给 background
   const settingsForShell = loadGeneralSettings();
@@ -1460,7 +1437,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
 
         // 工具集中在这一个入口注册（依赖沙箱、Git、LSP 已就绪）
         registerAllTools: (services) =>
-          registerAllTools({
+          registerSharedCoreTools({
             personalMemoryMode:defaultMemory?"smh":"legacy",
             codeGitService: services.git,
             lspManager: services.lsp,
@@ -1502,7 +1479,7 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
         },
 
         createRuntime: (services) =>
-          createAgentRuntime({
+          createSharedAgentRuntime({
             ...(controlledMemory ? { sContext: controlledMemory.sContext } : {}),
             ...(defaultMemory ? { defaultMemory:defaultMemory } : {}),
             publishToolFinished: (event) => lifecyclePublisher.publishToolFinished(event),
@@ -1510,14 +1487,9 @@ export function createDefaultApplicationDependencies(options?:{finishMigrationCr
             buildPluginPromptContext: async () => "",
             collectTurnPluginContext: (input) => pluginV2 ? pluginV2.collectTurnPluginContext(input) : Promise.resolve(""),
             socialAtomStore: services.social.store,
-            chatsStore,
             socialContextScheduler: services.social.scheduler,
             getEmbeddingProvider:()=>createLocalEmbeddingProvider("bgem3"),
             getStickerEmbeddingIndex: () => services.embedding.ensureChatStickerIndex(),
-            toolRegistry,
-            loadUserProfile,
-            loadGeneralSettings,
-            loadModelSettings,
             llmClient: services.llm,
           }),
 

@@ -5,32 +5,29 @@
  * 绝不创建 BrowserWindow / 桌宠 / 托盘 / 截图热键 / 主动后台 / 渲染端 IPC。
  */
 import { createHash } from "node:crypto";
-import path from "node:path";
 import { app } from "electron";
 import { createStartupReadiness } from "../base/lifecycle/readiness";
 import { createShutdownCoordinator, type ShutdownCoordinator } from "../base/lifecycle/shutdown";
 import { logger, LogTag } from "../base/logging/logger";
 import { getStorageContext, type StorageContext } from "../base/storage/storage-context";
-import { loadUserProfile } from "../base/storage/settings-store";
 import { initializeTelemetry, shutdownTelemetry } from "../base/telemetry";
-import { updateLocaleContext } from "../base/identity/locale-context";
-import { bootstrapConfigGetters } from "./bootstrap-config";
-import { loadGeneralSettings } from "../platform/settings/settings-facade";
-import { createGitService, type GitService } from "../platform/git/git-service";
-import { resolveGitExecutable, type ResolvedGitExecutable } from "../platform/git/git-executable";
-import { LspManager } from "../platform/lsp/manager";
+import type { GitService } from "../platform/git/git-service";
+import type { LspManager } from "../platform/lsp/manager";
 import { loadModelSettings } from "../model/config/model-settings";
 import { getConversationTranscriptStore } from "../conversation/transcript/conversation-transcript-store";
 import { getAgentRunStore } from "../agent/loop/run-store";
 import { initPlanPaths } from "../agent/tools/plan-mode";
 import { initSandbox } from "../agent/sandbox/sandbox-exec";
-import { createLlmClient, type LlmClient } from "../agent/services/llm/llm-client";
-import { createAgentRuntime, type AgentRuntime } from "../agent/runtime/agent-runtime";
+import type { LlmClient } from "../agent/services/llm/llm-client";
+import type { AgentRuntime } from "../agent/runtime/agent-runtime";
 import { createMainCliReadonlyMemory, type MainCliReadonlyMemory } from "../agent/memory-runtime/main-cli-readonly-memory";
-import { registerAllTools } from "../agent/tools/tool-registration";
-import { toolRegistry } from "../tooling/registry/tool-registry";
 import * as chatsStore from "../features/sessions/chats-store";
 import { createWorkspaceBindingOwner } from "../features/sessions/workspace-binding-owner";
+import {
+  createSharedAgentRuntime,
+  createSharedCoreServices,
+  registerSharedCoreTools,
+} from "./shared-core-assembly";
 import { startTranscriptPersistence } from "./transcript-startup";
 
 export interface HeadlessCoreOptions {
@@ -101,33 +98,7 @@ export async function startHeadlessCore(options: HeadlessCoreOptions): Promise<H
     shutdown.register({ id: "cli-telemetry", phase: "flushPersistence", dispose: () => shutdownTelemetry() });
   }
 
-  bootstrapConfigGetters({ loadGeneralSettings });
-  const startupSettings = loadGeneralSettings();
-  updateLocaleContext({
-    uiLocale: startupSettings.language,
-    dateLocale: startupSettings.language,
-    asrLanguage: startupSettings.asrLanguage,
-  });
-
-  const llm = createLlmClient();
-  let gitExecutable: ResolvedGitExecutable | null = null;
-  const bundledGit = (): string =>
-    app.isPackaged
-      ? path.join(process.resourcesPath, "mingit", "cmd", "git.exe")
-      : path.join(app.getAppPath(), "resources", "mingit", "cmd", "git.exe");
-  const resolveCodeGit = async () => {
-    gitExecutable ??= await resolveGitExecutable({ systemCommand: "git", bundledPath: bundledGit() });
-    return gitExecutable;
-  };
-  const git = createGitService({
-    getSession: (id) => {
-      const kind = chatsStore.getSessionKind(id);
-      return kind && !kind.temporary ? (chatsStore.getSessionForWorkspaceAccess(id) ?? null) : null;
-    },
-    resolveExecutable: resolveCodeGit,
-    getBundledLocalReviewGitPath: bundledGit,
-  });
-  const lsp = new LspManager({ getServerOverrides: () => loadGeneralSettings().lspServerOverrides });
+  const { llm, git, lsp } = createSharedCoreServices();
 
   shutdown.register({ id: "cli-lsp", phase: "stopLocalResources", dispose: () => lsp.disposeAll() });
   shutdown.register({ id: "cli-git", phase: "stopLocalResources", dispose: () => git.dispose() });
@@ -139,7 +110,7 @@ export async function startHeadlessCore(options: HeadlessCoreOptions): Promise<H
   }
 
   initPlanPaths(dataRoot);
-  registerAllTools({
+  registerSharedCoreTools({
     personalMemoryMode: "smh",
     codeGitService: git,
     lspManager: lsp,
@@ -169,19 +140,8 @@ export async function startHeadlessCore(options: HeadlessCoreOptions): Promise<H
   shutdown.register({ id: "cli-memory-quiesce", phase: "quiesce", dispose: () => memory.quiesce() });
   shutdown.register({ id: "cli-memory-close", phase: "stopLocalResources", dispose: () => memory.close() });
 
-  const runtime = createAgentRuntime({
+  const runtime = createSharedAgentRuntime({
     defaultMemory: memory,
-    publishPluginHostEvent: async () => undefined,
-    buildPluginPromptContext: async () => "",
-    socialAtomStore: { listActive: () => [] },
-    chatsStore,
-    socialContextScheduler: { schedule: () => undefined },
-    getEmbeddingProvider: () => null,
-    getStickerEmbeddingIndex: () => null,
-    toolRegistry,
-    loadUserProfile,
-    loadGeneralSettings,
-    loadModelSettings,
     llmClient: llm,
   });
 
