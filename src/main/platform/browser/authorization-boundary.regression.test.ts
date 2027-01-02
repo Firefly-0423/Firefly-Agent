@@ -44,7 +44,9 @@ const unchangedBoundaries = {
   // Plugin tool approval (2026-11-22, Spec §7.2 & §14 item 5): checkPermission evaluates policyForTool for plugin
   // multi-risk / shell-asks-in-read-only rules and forwards declaredBy/risks/approvalTarget onto the approval card.
   // #225: owner-bound desktop write rejection stops only that run; no new grant, Skill authority or policy change.
-  "src/main/platform/permission/permission.ts": "39ee133f4e31de3961c977cfbfb44158e9cd9f883d13ba7ef8104d29da7813f8",
+  // CLI-0 (#270): adds session-only in-memory permission mode (never touches desktop disk config) and headless approval
+  // transport registration for the CLI host; zero allow/ask/deny policy or grant expansion (covered by permission.cli-host.test.ts).
+  "src/main/platform/permission/permission.ts": "8176e8eb6984b1bd75381123e8ad1c6682a1393c8062beadae8325ec274ca3ec",
   "src/main/platform/permission/bootstrap.ts": "765b21f85aa5f048ebed87c0fb0cf53c7fa3059f34dc3451521d4a58fc523ce1",
 } as const;
 it.each(Object.entries(unchangedBoundaries))("no_execution_or_permission_expansion: %s exactly matches approved boundary preimage", (file, expected) => { expect(hash(file)).toBe(expected); });
