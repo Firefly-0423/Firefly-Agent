@@ -22,7 +22,7 @@ interface EntryIdentity { revision: number; accountKey?: string; signal?: AbortS
 interface Options {
   actors: MainActorAuthority;
   sessionModes: MemorySessionModes;
-  resolveProfile(id: string): { id: string; revision: number } | null;
+  resolveProfile(id: string, identity?: Readonly<MemoryRunIdentity>): { id: string; revision: number } | null;
   /** Main adapter validates the entry/session against its authenticated host, never incoming payload fields. */
   resolveEntry(identity: Readonly<MemoryRunIdentity>, actor: MainActorContext): EntryIdentity | null;
   canRead(actor: MainActorContext, target: MainActorContext): boolean;
@@ -53,7 +53,7 @@ export function createMemoryRunAuthority(options: Options) {
       const target = options.actors.requireActor(token);
       if (target.sessionMode !== "persistent" || options.canRead(actor, target) !== true) fail("MEMORY_RUN_READ_DENIED");
     }
-    const profile = options.resolveProfile(context.identity.modelProfileId);
+    const profile = options.resolveProfile(context.identity.modelProfileId, context.identity);
     if (!profile || profile.id !== context.identity.modelProfileId) fail("MEMORY_RUN_PROFILE_DENIED");
     const profileRevision = positiveRevision(profile!.revision);
     const entry = options.resolveEntry(context.identity, actor);

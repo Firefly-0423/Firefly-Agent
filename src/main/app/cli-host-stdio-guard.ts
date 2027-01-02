@@ -36,12 +36,23 @@ function openProtocolOutput(outFd: number | undefined): NodeJS.WritableStream {
 }
 
 function openProtocolInput(inFd: number | undefined): NodeJS.ReadableStream {
-  if (inFd === undefined) return process.stdin;
-  try {
-    return new net.Socket({ fd: inFd, readable: true, writable: false });
-  } catch {
-    return fs.createReadStream("", { fd: inFd, autoClose: false });
+  if (inFd !== undefined) {
+    try {
+      return new net.Socket({ fd: inFd, readable: true, writable: false });
+    } catch {
+      return fs.createReadStream("", { fd: inFd, autoClose: false });
+    }
   }
+  // Windows GUI 子系统的 electron.exe 会让 process.stdin.fd 为 undefined 并在首读立刻触发 EOF；
+  // 通过非阻塞 libuv pipe 直接接管 OS fd 0，使默认 stdin/stdout 管道握手与专用 fd 通道等价。
+  if (process.platform === "win32" && (process.stdin as { fd?: number }).fd === undefined) {
+    try {
+      return new net.Socket({ fd: 0, readable: true, writable: false });
+    } catch {
+      // 无管道连接（如交互式控制台无重定向）时回落到 process.stdin
+    }
+  }
+  return process.stdin;
 }
 
 const fds = parseStdioFds(process.argv);

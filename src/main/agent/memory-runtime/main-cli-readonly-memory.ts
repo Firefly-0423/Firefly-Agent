@@ -136,40 +136,38 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
   })!;
 
   const admissions = new Map<string, CliRunAdmission>();
+  const models = createProductionModelRegistry({ settings: options.settings });
+  // 每个带临时 reasoning 覆盖的运行独享自己的只读模型注册表视图，彻底隔离并发多会话，绝不互相覆盖 revision/fingerprint
+  const runRegistries = new Map<string, ReturnType<typeof createProductionModelRegistry>>();
 
-  /**
-   * 为当前活跃 CLI 运行提供纯内存的 reasoning 覆盖视图，
-   * 使 productionModelRegistry 与 FireflyRunOptions.settings 保持完全一致，
-   * 避免触发 MEMORY_CONTEXT_REQUEST_CHANGED，且绝不改写桌面落盘的 model-settings.json。
-   */
-  function effectiveSettings(): ModelSettings {
-    const base = options.settings();
-    if (!base.modelProfiles?.length) return base;
-    const overridesByProfile = new Map<string, ReasoningPreference>();
-    for (const [sessionId, admission] of admissions) {
-      if (!admission.reasoning) continue;
-      const session = options.getSession(sessionId);
-      const targetId = admission.modelProfileId ?? session?.modelProfileId ?? base.defaultModelProfileId ?? base.modelProfiles[0]?.id;
-      if (targetId) overridesByProfile.set(targetId, admission.reasoning);
-    }
-    if (overridesByProfile.size === 0) return base;
-    let changed = false;
-    const modelProfiles = base.modelProfiles.map((profile) => {
-      const override = overridesByProfile.get(profile.id);
-      if (!override) return profile;
-      changed = true;
-      return { ...profile, reasoning: override };
+  function createRunModelRegistry(profileId: string, reasoning: ReasoningPreference) {
+    return createProductionModelRegistry({
+      settings: () => {
+        const base = options.settings();
+        if (!base.modelProfiles?.length) return base;
+        let changed = false;
+        const modelProfiles = base.modelProfiles.map((profile) => {
+          if (profile.id !== profileId) return profile;
+          changed = true;
+          return { ...profile, reasoning };
+        });
+        if (!changed) return base;
+        return {
+          ...base,
+          modelProfiles,
+          ...(base.profileId === profileId ? { reasoning } : {}),
+        };
+      },
     });
-    if (!changed) return base;
-    const topOverride = base.profileId ? overridesByProfile.get(base.profileId) : undefined;
-    return {
-      ...base,
-      modelProfiles,
-      ...(topOverride ? { reasoning: topOverride } : {}),
-    };
   }
 
-  const models = createProductionModelRegistry({ settings: effectiveSettings });
+  function releaseRunRegistry(runId: string): void {
+    const reg = runRegistries.get(runId);
+    if (reg) {
+      runRegistries.delete(runId);
+      reg.close();
+    }
+  }
   const source = createCliUserSourceProvider({
     authority,
     providerId: CLI_USER_SOURCE_PROVIDER,
@@ -352,7 +350,8 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
         const runAuthority = createMemoryRunAuthority({
           actors: actorAuthority,
           sessionModes,
-          resolveProfile: (id) => models.profile(id),
+          resolveProfile: (id, identity) =>
+            (identity ? runRegistries.get(identity.runId) : undefined)?.profile(id) ?? models.profile(id),
           resolveEntry: (identity, actor) => {
             if (identity.entry !== "cli" || actor.providerId !== CLI_USER_SOURCE_PROVIDER) return null;
             const admission = admissions.get(identity.sessionId);
@@ -393,7 +392,8 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
           clock,
           resolveModel: (grant, localRunWindow, ollamaRunCapacity, target) => {
             const run = runAuthority.require(grant);
-            return models.bind(run.identity.modelProfileId, localRunWindow, ollamaRunCapacity, target);
+            const registryForRun = runRegistries.get(run.identity.runId) ?? models;
+            return registryForRun.bind(run.identity.modelProfileId, localRunWindow, ollamaRunCapacity, target);
           },
           createCapture: ({ context, run }) => {
             const id = run.identity.sessionId;
@@ -441,7 +441,10 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                   const scoped = historyRunScopes.get(run);
                   const actors = run.readActorTokens.filter((token) => {
                     const other = actorAuthority.requireActor(token);
-                    return other.sessionId !== id && scoped?.others.has(other.sessionId);
+                    if (other.sessionId === id || !scoped?.others.has(other.sessionId)) return false;
+                    // 并发活跃会话属于实时 S，不得作为不可变历史 H 被捕获，避免互相失效
+                    if (admissions.has(other.sessionId) || records.get(other.sessionId)?.active) return false;
+                    return true;
                   });
                   if (!actors.length) return { tokens: [], coverage: "complete" as const };
                   const timeIntent = parseHistoryTimeIntent(
@@ -459,6 +462,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                       if (title) titles.set(token, title);
                     }
                   }
+                  let totalHits = 0;
                   const result = await queryScopedHistory({
                     actors,
                     assertCurrent,
@@ -470,11 +474,26 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                       if (!historical || historical.actor !== token || other.sessionId === id) {
                         return fail("MEMORY_ACTOR_DENIED");
                       }
+                      if (admissions.has(other.sessionId) || historical.active) {
+                        return { status: "coverage-insufficient" as const, diagnostics: ["MEMORY_HISTORY_COVERAGE_INSUFFICIENT"] };
+                      }
                       const original = scoped?.others.get(other.sessionId);
                       if (!original?.check()) {
                         return { status: "coverage-insufficient" as const, diagnostics: ["MEMORY_HISTORY_ORIGIN_UNPROVEN"] };
                       }
-                      return historical.native.capture(signal, original);
+                      try {
+                        return await historical.native.capture(signal, original);
+                      } catch (error) {
+                        const code = error instanceof Error ? error.message : "";
+                        if (
+                          !signal?.aborted
+                          && (code === "MEMORY_HISTORY_CANCELLED" || code === "MEMORY_HISTORY_STALE")
+                          && (admissions.has(other.sessionId) || historical.active || !original.check())
+                        ) {
+                          return { status: "coverage-insufficient" as const, diagnostics: ["MEMORY_HISTORY_COVERAGE_INSUFFICIENT"] };
+                        }
+                        throw error;
+                      }
                     },
                     query: async (covered) => {
                       const partition = history.grantSessions(state.actor, covered, { includeCurrent: false });
@@ -484,6 +503,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                         signal,
                         ...(timeIntent ? { temporal: timeIntent.query } : {}),
                       });
+                      totalHits += retrieved.hits.length;
                       return {
                         evidence: retrieved.evidence,
                         status: retrieved.status,
@@ -493,6 +513,14 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
                       };
                     },
                   });
+                  // 零命中且完整覆盖时无需把空闲会话的证据见证钉到本轮快照，避免其他会话并发启动时无谓触发 STALE
+                  if (totalHits === 0 && result.coverage.status === "complete") {
+                    return {
+                      tokens: [],
+                      ...(result.notice ? { notice: result.notice } : {}),
+                      coverage: "complete" as const,
+                    };
+                  }
                   return {
                     tokens: result.tokens,
                     ...(result.notice ? { notice: result.notice } : {}),
@@ -585,6 +613,8 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
       const currentProject = projectOf(id);
       const others = [...new Set(options.listSessionIds())].filter((otherId) => {
         if (otherId === id || !isOwnedPersistentSession(otherId)) return false;
+        // 并发活跃会话不进入本轮跨会话历史候选集合
+        if (admissions.has(otherId) || records.get(otherId)?.active) return false;
         const otherProject = projectOf(otherId);
         if (otherProject !== undefined && otherProject !== currentProject) return false;
         return options.getSession(otherId)?.messages.some((m) => m.role === "user") ?? false;
@@ -717,6 +747,10 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
           : { ...receiver.audience, mode: receiver.mode as "work" | "code", incarnation };
       };
 
+      if (admission.reasoning) {
+        runRegistries.set(input.runId, createRunModelRegistry(profileId, admission.reasoning));
+      }
+
       const runSignal = input.signal ? AbortSignal.any([input.signal, admission.signal]) : admission.signal;
       grant = core.runAuthority.issue({
         identity: {
@@ -747,6 +781,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
         },
       });
 
+      const runIdToRelease = input.runId;
       const wrapped: MainMemoryRun = {
         ...handle,
         async close() {
@@ -758,6 +793,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
               captureTargets.delete(run);
               historyRunScopes.delete(run);
             }
+            releaseRunRegistry(runIdToRelease);
             state.active = false;
             nativeObserver(id, state);
           }
@@ -770,6 +806,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
         captureTargets.delete(run);
         historyRunScopes.delete(run);
       }
+      releaseRunRegistry(input.runId);
       state.active = false;
       nativeObserver(id, state);
       throw error;
@@ -928,6 +965,7 @@ export function createMainCliReadonlyMemory(options: MainCliReadonlyMemoryOption
           await core.runtime.close();
         } finally {
           await core.backend.close().catch(() => undefined);
+          for (const runId of [...runRegistries.keys()]) releaseRunRegistry(runId);
           models.close();
         }
       });
