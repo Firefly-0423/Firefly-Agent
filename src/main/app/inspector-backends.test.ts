@@ -6,20 +6,15 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IPC } from "../../shared/ipc-channels";
 
-const fixtureState = vi.hoisted(() => ({ root:"", dataRoot:"", redirect:undefined as string|undefined, scope:{} as object, model:new AbortController(), modelListeners:new Set<()=>void>(), modal:vi.fn() }));
+const fixtureState = vi.hoisted(() => ({ root:"", dataRoot:"", redirect:undefined as string|undefined, scope:{} as object, modal:vi.fn() }));
 vi.mock("electron", () => ({ app:{getPath:()=>fixtureState.redirect??fixtureState.dataRoot, getAppPath:()=>fixtureState.root, isPackaged:false}, shell:{openPath:vi.fn()}, dialog:{showMessageBox:fixtureState.modal} }));
 vi.mock("../base/storage/storage-context", async importOriginal => ({ ...await importOriginal<typeof import("../base/storage/storage-context")>(), installedStorageContext:()=>fixtureState.scope }));
-vi.mock("../model/config/model-settings", async importOriginal => ({
-  ...await importOriginal<typeof import("../model/config/model-settings")>(),
-  listCachedSavedModelProfileIds:()=>["original-profile","changed-profile"],
-  acquireSavedModelProfileLease:()=>({ signal:fixtureState.model.signal, release:()=>{} }),
-  onModelConnectionChanged:(listener:()=>void)=>{fixtureState.modelListeners.add(listener); return ()=>fixtureState.modelListeners.delete(listener);},
-}));
 vi.mock("../features/chat/agui-bridge", () => ({findActiveConversationForRun:()=>undefined}));
 
+const modelFixture = (id:string, model:string) => ({id,provider:"Custom",baseUrl:"http://localhost:9/v1",model,apiKey:"",explicitTransport:"openai" as const});
 beforeEach(()=>{
   vi.resetModules(); fixtureState.root=fs.mkdtempSync(join(tmpdir(),"inspect-backends-doc-"));
-  fixtureState.dataRoot=fixtureState.root; fixtureState.redirect=undefined; fixtureState.scope={}; fixtureState.model=new AbortController(); fixtureState.modelListeners.clear(); fixtureState.modal.mockReset();
+  fixtureState.dataRoot=fixtureState.root; fixtureState.redirect=undefined; fixtureState.scope={}; fixtureState.modal.mockReset();
 });
 afterEach(()=>{
   vi.restoreAllMocks();
@@ -34,6 +29,9 @@ it("actual composed private side receives metadata-only retirement on same-docum
   const context=initializeStorageContext(resolveRuntimeProfile({argv:["--firefly-profile=test","--firefly-isolation-root="+fixtureState.root],
     isPackaged:false,env:{},productionAppData:join(fixtureState.root,"..","unopened-inspector-production")}));
   fixtureState.dataRoot=context.dataRoot; fixtureState.scope=context;
+  fs.mkdirSync(context.dataRoot,{recursive:true});
+  fs.writeFileSync(join(context.dataRoot,"model-settings.json"),JSON.stringify({schemaVersion:2,modelProfiles:[modelFixture("original-profile","flash"),modelFixture("changed-profile","pro")],defaultModelProfileId:"original-profile"}));
+  (await import("../model/config/model-settings")).loadModelSettings();
   const store=await import("../features/sessions/chats-store");store.initialize();
   const {getConversationTranscriptStore}=await import("../conversation/transcript/conversation-transcript-store");
   const transcript=getConversationTranscriptStore(context.dataRoot);
@@ -87,6 +85,7 @@ it("actual composed private side receives metadata-only retirement on same-docum
     expect(sideIngress.startSide).not.toHaveBeenCalled();expect(fixtureState.modal).not.toHaveBeenCalled();
   } finally {fixtureState.redirect=undefined;await installed.dispose();ipc.dispose();targets.dispose();}
 });
+
 
 it("uses only the exact Main loaded Chat entry for ordinary terminal, not lookalike origin/path",async()=>{
   const {createTerminalChatPageMatcher}=await import("./inspector-backends");

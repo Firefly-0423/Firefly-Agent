@@ -18,7 +18,7 @@ import { registerSideChatIpc } from "../features/chat/side-chat-ipc";
 import * as chatsStore from "../features/sessions/chats-store";
 import { registerUserTerminalIpc } from "../features/sessions/user-terminal-ipc";
 import { createTerminalJobsOwner } from "../features/sessions/user-terminal-jobs";
-import { acquireSavedModelProfileLease, getCachedSavedModelProfile, getDefaultModelProfile, listCachedSavedModelProfileIds, loadModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
+import { acquireSavedModelProfileLease, getCachedSavedModelProfile, getDefaultModelProfile, loadModelSettings, onModelConnectionChanged } from "../model/config/model-settings";
 import { activeChatTargetRegistry } from "../platform/interaction/active-chat-target";
 import { createInspectorTerminalAuthority } from "../platform/interaction/inspector-terminal-authority";
 import { isPrivateSideSession } from "../platform/interaction/side-chat-owner";
@@ -84,6 +84,12 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
     onWorkspaceBindingChanged: chatsStore.onWorkspaceBindingChanged,
     isReady: options.isReady,
   });
+  // Parent and side selections use the same saved catalog. A concrete model
+  // may have its own stable binding while the connection ID follows its default.
+  const isSelectableProfile = (id:string): boolean => {
+    const profile = getCachedSavedModelProfile(id);
+    return !!profile?.model.trim() && !!profile.baseUrl.trim();
+  };
   const parent = createInspectorParentSelectionReader({
     storageIdentity: installedStorageContext,
     sessionKind: id => chatsStore.getSessionKind(id) ?? null,
@@ -93,7 +99,7 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
       return session ? { id: session.id, mode: session.mode, modelProfileId: session.modelProfileId } : null;
     },
     defaultProfileId: () => getDefaultModelProfile(loadModelSettings())?.id,
-    hasSavedProfile: id => listCachedSavedModelProfileIds().includes(id),
+    hasSavedProfile: isSelectableProfile,
     isPrivateSideSession,
   });
   const terminal = createTerminalOwner({
@@ -135,10 +141,7 @@ export function registerInspectorBackends(options: InspectorBackendOptions) {
       },
       readParent: id => options.isReady() ? parent.read(id) : null,
       acquireModelLease: acquireSavedModelProfileLease,
-      isSelectableProfile: id => {
-        const profile = getCachedSavedModelProfile(id);
-        return !!profile?.model.trim() && !!profile.baseUrl.trim();
-      },
+      isSelectableProfile,
       inspectTask: inspectLiveChildTask, configureTask: configureLiveChildTask,
       parentFileAccessLevel: id => isPlanReadOnly(id) ? "read-only" : getCurrentLevel(),
       readParentWorkspace: (id,mode) => {
