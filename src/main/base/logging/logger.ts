@@ -46,5 +46,5 @@ export function initializeMainFileLogging(): () => void {
   }
 }
 
-export { logger, setLogLevel, LogTag } from "../../../shared/logger";
+export { logger, setLogLevel, setLoggerStderrOnly, LogTag } from "../../../shared/logger";
 export type { LogLevel } from "../../../shared/logger";

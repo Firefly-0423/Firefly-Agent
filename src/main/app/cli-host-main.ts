@@ -7,8 +7,13 @@
  * 3. 先抢占同一 profile 的单写者锁（附 suppressFocus 标记，不把运行中的桌面窗口弹到前台）；
  *    抢锁失败时立即输出 CLI_HOST_PROFILE_BUSY 并退出，绝不触碰数据库。
  */
+import {
+  destroyProtocolInput,
+  endProtocolOutput,
+  protocolIn,
+  writeProtocolRaw,
+} from "./cli-host-stdio-guard";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { runtimeProfile, storageContext } from "./identity-preflight";
 import { app } from "electron";
@@ -25,18 +30,6 @@ import {
   encodeCliHostFrame,
   type CliHostOutboundFrame,
 } from "../../shared/cli-host-protocol";
-
-function parseStdioFds(argv: readonly string[]): { inFd?: number; outFd?: number } {
-  const arg = argv.find((value) => value.startsWith("--firefly-cli-host-stdio-fds="));
-  if (!arg) return {};
-  const parts = arg.slice("--firefly-cli-host-stdio-fds=".length).split(",");
-  const inFd = Number.parseInt(parts[0] ?? "", 10);
-  const outFd = Number.parseInt(parts[1] ?? "", 10);
-  return {
-    ...(Number.isInteger(inFd) && inFd >= 3 ? { inFd } : {}),
-    ...(Number.isInteger(outFd) && outFd >= 3 ? { outFd } : {}),
-  };
-}
 
 function readFireflyHostVersion(): string {
   if (app.isPackaged) return app.getVersion();
@@ -58,41 +51,8 @@ function readFireflyHostVersion(): string {
   return app.getVersion();
 }
 
-function openProtocolOutput(outFd: number | undefined): NodeJS.WritableStream {
-  if (outFd === undefined) return process.stdout;
-  try {
-    return new net.Socket({ fd: outFd, readable: false, writable: true });
-  } catch {
-    return fs.createWriteStream("", { fd: outFd, autoClose: false });
-  }
-}
-
-function openProtocolInput(inFd: number | undefined): NodeJS.ReadableStream {
-  if (inFd === undefined) return process.stdin;
-  try {
-    return new net.Socket({ fd: inFd, readable: true, writable: false });
-  } catch {
-    return fs.createReadStream("", { fd: inFd, autoClose: false });
-  }
-}
-
-const fds = parseStdioFds(process.argv);
-const protocolOut: NodeJS.WritableStream = openProtocolOutput(fds.outFd);
-const protocolIn: NodeJS.ReadableStream = openProtocolInput(fds.inFd);
-
 function writeFrame(frame: CliHostOutboundFrame): void {
-  try {
-    protocolOut.write(encodeCliHostFrame(frame));
-  } catch {
-    // 对端管道关闭时静默忽略，交由退出链路清理
-  }
-}
-
-function handleOutputError(error: NodeJS.ErrnoException): void {
-  if (error.code !== "EPIPE") throw error;
-}
-for (const output of [process.stdout, process.stderr, protocolOut] as NodeJS.WritableStream[]) {
-  output?.on?.("error", handleOutputError);
+  writeProtocolRaw(encodeCliHostFrame(frame));
 }
 
 // 权限默认只读，且绝不改写桌面保存的 agent-permission.json
@@ -108,18 +68,8 @@ if (!gotLock) {
   }));
   process.stderr.write(`[Firefly CLI Host] CLI_HOST_PROFILE_BUSY: ${message}\n`);
   const exitBusy = () => app.exit(2);
-  try {
-    if (protocolIn !== process.stdin && "destroy" in protocolIn && typeof protocolIn.destroy === "function") {
-      protocolIn.destroy();
-    }
-  } catch {
-    // 忽略输入管道关闭异常
-  }
-  if (protocolOut !== process.stdout) {
-    protocolOut.end(exitBusy);
-  } else {
-    exitBusy();
-  }
+  destroyProtocolInput();
+  endProtocolOutput(exitBusy);
 } else {
   initializeMainFileLogging();
   // 防止 Electron 在无窗口状态下因默认事件退出，直到收到停机信号或输入管道关闭
@@ -132,13 +82,7 @@ if (!gotLock) {
     const shutdownAndExit = async (code: number): Promise<void> => {
       if (exiting) return;
       exiting = true;
-      try {
-        if (protocolIn !== process.stdin && "destroy" in protocolIn && typeof protocolIn.destroy === "function") {
-          protocolIn.destroy();
-        }
-      } catch {
-        // 忽略输入管道关闭异常
-      }
+      destroyProtocolInput();
       try {
         await controller?.dispose();
       } catch {
@@ -149,12 +93,7 @@ if (!gotLock) {
       } catch {
         // 尽力优雅刷盘
       }
-      const finish = () => app.exit(code);
-      if (protocolOut !== process.stdout) {
-        protocolOut.end(finish);
-      } else {
-        finish();
-      }
+      endProtocolOutput(() => app.exit(code));
     };
 
     let controller: ReturnType<typeof createCliHostController> | undefined;

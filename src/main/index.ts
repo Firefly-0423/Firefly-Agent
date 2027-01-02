@@ -1,12 +1,13 @@
 /** Route before normal identity, storage, plugins or lifecycle modules are loaded. */
 import { app, dialog } from "electron";
 import { diagnosticSwitchesAllowed, dispatchMainEntry } from "./base/identity/startup-entry";
-import { logger, LogTag } from "../shared/logger";
+import { logger, LogTag, setLoggerStderrOnly } from "../shared/logger";
 import { CLI_HOST_SWITCH } from "../shared/cli-host-protocol";
 dispatchMainEntry(app.commandLine.hasSwitch("firefly-memory-online-once"), {
   diagnostic: () => { void require("./features/diagnostics/memory-online-once/diagnostic-main").startDiagnosticMain(); },
   openrouter: () => { void require("./features/diagnostics/memory-openrouter-once/diagnostic-main").startOpenRouterDiagnosticMain(); },
   cliHost: () => {
+    setLoggerStderrOnly(true);
     try { require("./app/cli-host-main"); }
     catch (error) {
       const code = error instanceof Error ? error.message : "CLI_HOST_INTERNAL_ERROR";
