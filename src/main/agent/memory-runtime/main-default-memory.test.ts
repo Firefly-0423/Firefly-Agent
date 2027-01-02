@@ -796,14 +796,56 @@ it.each([false,true])("H1-3B: replays only exact native DeepSeek field; tool con
   await f.user("session-a","Continue the calendar.","continuity-after-restart");
   const next=f.memory.authorizeRun(f.event,"session-a"), run2=await f.memory.openRun(f.input("session-a","continuity-restored"));
   try {
-    await expect(run2.call(request())).rejects.toThrow("MEMORY_CONTEXT_PROVIDER_CONTINUATION_UNAVAILABLE");
-    expect(f.sent).toHaveLength(2);
-    await run2.call(f.call());
+    await run2.call(request());
     expect(f.sent).toHaveLength(3);
-    expect(f.sent[2]).not.toContain("fixture-native-only");
+    const resumed = JSON.parse(f.sent[2]);
+    expect(resumed.thinking.type).toBe("enabled");
+    expect(resumed.tools).toHaveLength(1);
+    expect(f.sent[2]).not.toMatch(/fixture-native-only|fixture-final|fixture-generic-only|reasoning_content/);
     expect(f.sent[2]).toContain("Tuesday is free.");
     expect(f.sent[2]).toContain("calendar-fixture");
+    expect(resumed.messages.some((m: {role:string}) => m.role === "assistant" || m.role === "tool")).toBe(false);
+    await run2.call(f.call());
+    expect(f.sent).toHaveLength(4);
+    expect(f.sent[3]).not.toContain("fixture-native-only");
+    expect(f.sent[3]).toContain("Tuesday is free.");
+    expect(f.sent[3]).toContain("calendar-fixture");
   } finally {await run2.close();next.release();}
+});
+
+it.each(["work", "code"] as const)("跨型号 %s 在原会话 Flash 回答后切到 Pro 连续发送两轮，保留工具和公开历史", async mode => {
+  const f = await fixture(mode, {reopenedSqlite:true});
+  const ds = (await import("../../model/providers/capabilities")).PROVIDER_CAPABILITIES.find(cap => cap.id === "deepseek")!;
+  const target = {provider:ds.displayName,model:"deepseek-flash",baseUrl:ds.baseUrl,reasoning:{mode:"on" as const,effort:"high" as const}};
+  Object.assign(f.config,target);
+  Object.assign(f.settings,target);
+  const flash = Object.assign(f.settings.modelProfiles![0],target);
+  const pro = {...flash,id:"variant-pro",model:"deepseek-v4-pro"};
+  f.settings.modelProfiles!.push(pro);
+  for (const n of [1,2,3]) {
+    if (n === 2) { f.chooseModel(pro.id); f.config.model = pro.model; }
+    await f.user("session-a","question-"+n,"user-"+n,1000+n);
+    const admission = f.memory.authorizeRun(f.event,"session-a");
+    const input = f.input("session-a","run-"+n);
+    const run = await f.memory.openRun(input);
+    try {
+      const sink = run.bindSink(input.transcriptSink!);
+      f.respond(async () => Response.json({choices:[{message:{role:"assistant",content:"answer-"+n,reasoning_content:"private-"+n},finish_reason:"stop"}]}));
+      const call = f.call();
+      const reply = await run.call({...call,request:{...call.request,tools:[{name:"lookup",description:"fixture",parameters:{type:"object"}}]}});
+      await sink.appendAssistant({message:reply.assistantMessage});
+      expect(f.sent).toHaveLength(n);
+      const body = JSON.parse(f.sent[n-1]);
+      expect(body.model).toBe(n===1 ? "deepseek-flash" : "deepseek-v4-pro");
+      expect(body.tools).toHaveLength(1);
+      expect(body.thinking.type).toBe("enabled");
+      if (n>1) {
+        expect(f.sent[n-1]).toContain("answer-1");
+        expect(f.sent[n-1]).not.toContain("private-1");
+      }
+      if (n===3) expect(f.sent[n-1]).toContain("answer-2");
+    } finally { await run.close(); admission.release(); }
+  }
 });
 
 async function completeToolRound(f: Awaited<ReturnType<typeof fixture>>,run: Awaited<ReturnType<typeof f.memory.openRun>>,input:FireflyRunOptions){

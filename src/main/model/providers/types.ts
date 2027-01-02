@@ -104,6 +104,8 @@ export type ProviderCapability = {
   toolChoiceModes?: ReadonlyArray<"named" | "required" | "auto" | "omit">;
   testStrategy: TestStrategy;
   cacheStrategy: CacheStrategy;
+  /** OpenAI 兼容协议启用思考及工具时，历史回答必须包含原生推理字段。 */
+  requiresThinkingHistory?: boolean;
   thinkingField: ThinkingField;
   supportsThinking: boolean;
   supportsTools: boolean;
