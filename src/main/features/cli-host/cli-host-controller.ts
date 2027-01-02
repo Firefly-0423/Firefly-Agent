@@ -103,9 +103,9 @@ function buildWorkspaceProof(rawRoot: string): { resolvedRoot: string; proof: Wo
   }
 }
 
-function projectSessionSummary(session: ChatSession, availableProfileIds?: ReadonlySet<string>) {
+function projectSessionSummary(session: ChatSession, availableProfileIds: ReadonlySet<string>) {
   const modelAvailable =
-    session.modelProfileId === undefined || availableProfileIds === undefined
+    session.modelProfileId === undefined
       ? true
       : availableProfileIds.has(session.modelProfileId);
   return {
@@ -528,22 +528,24 @@ export function createCliHostController(deps: CliHostControllerDeps) {
             break;
           }
           case EventType.CUSTOM: {
-            // H-3：直接透传核心真实 ContextUsageSnapshot 元数据，仅输出类别/长度/状态，绝不伪造摘要或泄露正文
+            // H-3：直接透传核心真实 ContextUsageSnapshot 元数据，仅输出类别/长度/状态，绝不伪造摘要或泄露正文。
+            // 注意：ContextUsageSnapshot 仅 totalTokens 可来自供应商实测（measured），分类明细始终为估算/按总值缩放估算。
             if (frame.name === "firefly.context.usage" && isContextUsageSnapshot(frame.value)) {
               const snapshot = frame.value;
-              const basis = snapshot.measured ? "measured-tokens" : "estimated-tokens";
+              const totalMeasured = Boolean(snapshot.measured);
               deps.sendFrame(
                 createCliHostEvent("context.summary", {
                   runId,
                   phase: snapshot.phase,
                   totalTokens: snapshot.totalTokens,
+                  totalBasis: totalMeasured ? "measured-tokens" : "estimated-tokens",
                   contextWindowTokens: snapshot.contextWindowTokens,
                   messageCount: snapshot.messageCount,
-                  measured: Boolean(snapshot.measured),
+                  measured: totalMeasured,
                   categories: snapshot.categories.map((item) => ({
                     category: item.key,
                     tokens: item.tokens,
-                    basis,
+                    basis: "estimated-tokens",
                     status: snapshot.phase,
                   })),
                 }),
@@ -696,7 +698,8 @@ export function createCliHostController(deps: CliHostControllerDeps) {
         if (!bound.ok) {
           return createCliHostErrorResponse(req.id, bound.code, bound.message);
         }
-        return createCliHostOkResponse(req.id, { session: projectSessionSummary(bound.session) });
+        const availableIds = new Set((deps.loadModelSettings().modelProfiles ?? []).map((p) => p.id));
+        return createCliHostOkResponse(req.id, { session: projectSessionSummary(bound.session, availableIds) });
       }
 
       case "workspace.clear": {
@@ -706,7 +709,8 @@ export function createCliHostController(deps: CliHostControllerDeps) {
         }
         chatsStore.clearWorkspaceBinding(req.params.sessionId);
         const refreshed = chatsStore.getSession(req.params.sessionId);
-        return createCliHostOkResponse(req.id, { session: refreshed ? projectSessionSummary(refreshed) : projectSessionSummary(existing) });
+        const availableIds = new Set((deps.loadModelSettings().modelProfiles ?? []).map((p) => p.id));
+        return createCliHostOkResponse(req.id, { session: projectSessionSummary(refreshed ?? existing, availableIds) });
       }
 
       case "run.start":

@@ -433,6 +433,23 @@ describe("createCliHostController", () => {
                 ],
               },
             } as BaseEvent);
+            observer.next({
+              type: EventType.CUSTOM,
+              name: "firefly.context.usage",
+              value: {
+                updatedAt: Date.now(),
+                messageCount: 3,
+                totalTokens: 1400,
+                contextWindowTokens: 128000,
+                phase: "terminal",
+                measured: true,
+                categories: [
+                  { key: "systemPrompt", tokens: 800 },
+                  { key: "conversation", tokens: 400 },
+                  { key: "retrieved", tokens: 200 },
+                ],
+              },
+            } as BaseEvent);
             observer.next({ type: EventType.RUN_FINISHED, runId: opts.runId, threadId: "t1", result: { status: "success" } } as BaseEvent);
             observer.complete();
           }),
@@ -448,8 +465,8 @@ describe("createCliHostController", () => {
       const rowA = listResp.result.models.find((m) => m.model === "model-A");
       expect(rowA).toMatchObject({ id: "conn-1", bindingId: "variant-model-a", bindingKind: "fixed-model" });
 
-      // 2. 用固定 bindingId 创建会话：即使连接默认切为 model-B，会话仍固定走 variant-model-a
-      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "s-fix", method: "session.create", params: { mode: "chat", modelProfileId: "variant-model-a" } }));
+      // 2. 用固定 bindingId 创建 work 会话并绑定工作区：即使连接默认切为 model-B，会话仍固定走 variant-model-a
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "s-fix", method: "session.create", params: { mode: "work", modelProfileId: "variant-model-a", workspaceRoot: workspaceDir } }));
       const fixedSessionId = (frames.find((f) => f.kind === "response" && f.id === "s-fix") as { result: { session: { id: string } } }).result.session.id;
 
       // 连接默认改为 model-B（仍保留 variant-model-a）
@@ -464,25 +481,59 @@ describe("createCliHostController", () => {
       });
       expect(requestedProfileIds[0]).toBe("variant-model-a");
 
-      // 3. 验证真实 context.summary 事件已发出（H-3 元数据，无正文）
-      const ctxEvt = frames.find((f) => f.kind === "event" && f.event === "context.summary") as {
-        payload: { totalTokens: number; contextWindowTokens: number; phase: string; categories: Array<{ category: string; tokens: number; basis: string; status: string }> };
-      };
-      expect(ctxEvt).toBeTruthy();
-      expect(ctxEvt.payload.totalTokens).toBe(1200);
-      expect(ctxEvt.payload.phase).toBe("preRequest");
-      expect(ctxEvt.payload.categories).toEqual([
-        { category: "systemPrompt", tokens: 800, basis: "estimated-tokens", status: "preRequest" },
-        { category: "conversation", tokens: 400, basis: "estimated-tokens", status: "preRequest" },
-      ]);
+      // 3. 验证真实 context.summary 事件（preRequest 估算 + terminal 实测总量，但分类明细始终为 estimated-tokens）
+      const ctxEvts = frames.filter((f) => f.kind === "event" && f.event === "context.summary") as Array<{
+        payload: {
+          totalTokens: number;
+          totalBasis: string;
+          measured: boolean;
+          contextWindowTokens: number;
+          phase: string;
+          categories: Array<{ category: string; tokens: number; basis: string; status: string }>;
+        };
+      }>;
+      expect(ctxEvts).toHaveLength(2);
+      expect(ctxEvts[0].payload).toMatchObject({
+        totalTokens: 1200,
+        totalBasis: "estimated-tokens",
+        measured: false,
+        phase: "preRequest",
+        categories: [
+          { category: "systemPrompt", tokens: 800, basis: "estimated-tokens", status: "preRequest" },
+          { category: "conversation", tokens: 400, basis: "estimated-tokens", status: "preRequest" },
+        ],
+      });
+      expect(ctxEvts[1].payload).toMatchObject({
+        totalTokens: 1400,
+        totalBasis: "measured-tokens",
+        measured: true,
+        phase: "terminal",
+        categories: [
+          { category: "systemPrompt", tokens: 800, basis: "estimated-tokens", status: "terminal" },
+          { category: "conversation", tokens: 400, basis: "estimated-tokens", status: "terminal" },
+          { category: "retrieved", tokens: 200, basis: "estimated-tokens", status: "terminal" },
+        ],
+      });
 
-      // 4. 移除 model-A 后，session.get 标明 modelAvailable:false，run.start 明确报不可用（绝不静默回退到 model-B）
+      // 4. 移除 model-A 后，session.get / workspace.bind / workspace.clear 均一致标明 modelAvailable:false，run.start 明确报不可用
       profiles = [
         { id: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-B", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
         { id: "variant-model-b", connectionId: "conn-1", displayName: "OpenAI Conn", provider: "chatgpt", model: "model-B", apiKey: "sk-1", baseUrl: "https://api.openai.com/v1" },
       ];
       await ctrl.handleLine(JSON.stringify({ kind: "request", id: "g-removed", method: "session.get", params: { sessionId: fixedSessionId } }));
       expect(frames.find((f) => f.kind === "response" && f.id === "g-removed")).toMatchObject({
+        ok: true,
+        result: { session: { id: fixedSessionId, modelProfileId: "variant-model-a", modelAvailable: false } },
+      });
+
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "wb-removed", method: "workspace.bind", params: { sessionId: fixedSessionId, workspaceRoot: workspaceDir } }));
+      expect(frames.find((f) => f.kind === "response" && f.id === "wb-removed")).toMatchObject({
+        ok: true,
+        result: { session: { id: fixedSessionId, modelProfileId: "variant-model-a", modelAvailable: false } },
+      });
+
+      await ctrl.handleLine(JSON.stringify({ kind: "request", id: "wc-removed", method: "workspace.clear", params: { sessionId: fixedSessionId } }));
+      expect(frames.find((f) => f.kind === "response" && f.id === "wc-removed")).toMatchObject({
         ok: true,
         result: { session: { id: fixedSessionId, modelProfileId: "variant-model-a", modelAvailable: false } },
       });

@@ -72,7 +72,7 @@ export type CliHostResponse =
 export interface CliHostContextCategorySummary {
   readonly category: string;
   readonly tokens: number;
-  readonly basis: "measured-tokens" | "estimated-tokens";
+  readonly basis: "estimated-tokens";
   readonly status: "preRequest" | "terminal";
 }
 
@@ -106,6 +106,7 @@ export interface CliHostEventPayloads {
     runId: string;
     phase: "preRequest" | "terminal";
     totalTokens: number;
+    totalBasis: "measured-tokens" | "estimated-tokens";
     contextWindowTokens: number;
     messageCount: number;
     measured: boolean;
